@@ -11,18 +11,35 @@ import { switchOnHarness } from './helpers/switch-on-world.mjs';
 
 const listingRequest = (seller) => ({ listingId: 'verified', version: 1, seller });
 
-test('with the switch on and the pinned client, get_listing leaves the seller unregistered before and after the client\'s held verifier refusal', async (t) => {
-  const { h } = await switchOnHarness(t);
+test('with the switch on and the pinned client, get_listing keeps the seller unregistered on mismatched bytes or indeterminate payment authority, and registers it once both verify', async (t) => {
+  const { h, node } = await switchOnHarness(t);
   const user = await linkedUser(h);
   const seller = createEphemeralWallet();
   const listing = fixtureListing(seller, { listingId: 'verified' });
   const locator = fixtureLocator(`${seller.address}:${listing.listingId}:${listing.listingVersion}`);
-  h.chain.seedStorage(locator, { data: listing, owner: seller.address });
+  node.programs.set(locator, { data: { ...listing, listingVersion: 2 }, owner: seller.address });
   h.directory.add(summaryFor(listing, locator), listing);
   const { listings } = h.app.services.switchOn;
   assert.equal(listings.isRegistered(seller.claim), false, 'empty at start');
-  assert.ok((await tool(h, user, 'get_listing', listingRequest(seller.claim))).error, 'the pinned client refuses the verification');
+  const refused = await tool(h, user, 'get_listing', listingRequest(seller.claim));
+  assert.equal(refused.transactable, false);
+  assert.equal(refused.checks.find(c => c.name === 'chain-readback-equals-directory-detail').ok, false);
   assert.equal(listings.isRegistered(seller.claim), false);
+  node.programs.set(locator, { data: listing, owner: seller.address });
+  // The client takes the DEM rail only while the node names the approved testnet; this one names another once the Listing is read.
+  const approved = node.chainIdentity;
+  node.identityAfterListing = 'c'.repeat(64);
+  const open = await tool(h, user, 'get_listing', listingRequest(seller.claim));
+  assert.equal(open.standardReaderInput, 'chain-readback');
+  assert.equal(open.checks.find(c => c.name === 'chain-readback-equals-directory-detail').ok, true);
+  assert.deepEqual([open.transactable, open.disposition, open.eligibility], [false, 'indeterminate', 'not-transactable']);
+  assert.match(open.checks.find(c => c.name === 'standard-reader-verified').detail, /malformed-rail-authority/);
+  assert.equal(listings.isRegistered(seller.claim), false);
+  Object.assign(node, { chainIdentity: approved, identityAfterListing: undefined });
+  const verified = await tool(h, user, 'get_listing', listingRequest(seller.claim));
+  assert.deepEqual([verified.transactable, verified.disposition, verified.eligibility], [true, 'verified', 'transactable']);
+  assert.deepEqual(verified.checks.filter(c => !c.ok), []);
+  assert.equal(listings.isRegistered(seller.claim), true);
 });
 
 test('a listing verifier given to createApp registers only the seller whose transactable result get_listing asked for: a result for another seller, a refused result and the request alone register nothing, and nothing is saved', async (t) => {

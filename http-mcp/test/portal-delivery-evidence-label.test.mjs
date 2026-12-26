@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { PURCHASED_REPORT_SCRIPT } from '../public/portal/purchased-report.mjs';
 // portal.js imports the ledger renderer; it renders nothing without a ledger.
 import { renderShowcaseProgress } from '../public/portal/showcase-progress.mjs';
+import { sellerTextLine } from '../public/portal/seller-text.mjs';
 import { ReportNode, reportDocument, reportProjection } from './helpers/purchased-report-dom.mjs';
 
 // The portal's layer labels and the purchase view that shows them, run from
@@ -15,7 +16,7 @@ class Node{constructor(tag){this.tag=tag;this.children=[];this.attributes={};}ap
   get text(){return this.tag==='#text'?this.value:this.children.map(child=>child.text).join('');}}
 const document={createElement:(tag)=>new Node(tag),createTextNode:(value)=>Object.assign(new Node('#text'),{value})};
 const {LAYER_TEXT,deliveryEvidenceText,protocolNodes}=vm.runInNewContext(
-  `${slice('const el = (tag','const log = (')}${slice('const details = (','// ---------------- wallet provider')}${slice('const LAYER_TEXT = {','async function purchaseFlow(')}; ({LAYER_TEXT,deliveryEvidenceText,protocolNodes})`,{Node,document});
+  `${slice('const el = (tag','const log = (')}${slice('const details = (','// ---------------- wallet provider')}${slice('const LAYER_TEXT = {','async function purchaseFlow(')}; ({LAYER_TEXT,deliveryEvidenceText,protocolNodes})`,{Node,document,sellerTextLine});
 // The rendered layer rows, as [label, text] pairs.
 const layers=(p)=>{
   const box=protocolNodes(p).find(node=>node.attributes.id==='dacs-layers'),dl=box.children[0],pairs=[];
@@ -78,7 +79,8 @@ function purchaseRenderer(enabled) {
   const end = source.indexOf('  async function pay(view)', start);
   const code = source.slice(start, end);
   // lastSellerIdentity: the seller identity panel's memory, declared just above the render slice (no identity in these views).
-  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: enabled, renderShowcaseProgress, lastSellerIdentity: undefined,
+  // ENDED: the statuses that remove a saved approval, none here. keptPayment: a payment kept for the right wallet, none here.
+  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: enabled, renderShowcaseProgress, sellerTextLine, lastSellerIdentity: undefined, ENDED: new Set(), keptPayment: null,
     simulatedProfile: false, sim: (s) => s, simLabel: (s) => s, simulatedBanner: () => null,
     compact: (...nodes) => nodes.filter(Boolean), termsRows: () => [], flow: (...nodes) => dom.app.replaceChildren(...nodes),
     modeText: (s) => s ?? 'TEST mode', action: () => new ReportNode('button'), recheckAction: () => new ReportNode('button') });
@@ -108,7 +110,7 @@ test('portal purchase hooks show the report in receipt and status branches, with
 });
 
 test('portal failed status reads clear the shown report for transport, HTTP and JSON errors; successful unavailable projection also clears it', async () => {
-  const dom = reportDocument(), context = vm.createContext({ document: dom.document, showcaseReportView: true,
+  const dom = reportDocument(), context = vm.createContext({ document: dom.document, showcaseReportView: true, sellerTextLine,
     $: () => dom.app, fetch: async () => { throw new Error('TEST transport unavailable'); } });
   vm.runInContext(`${PURCHASED_REPORT_SCRIPT}${slice('async function api(path, body)', '// Re-check DACS steps')}`, context);
   context.p = reportProjection();
@@ -120,7 +122,7 @@ test('portal failed status reads clear the shown report for transport, HTTP and 
     assert.match(dom.app.innerHTML, /Fresh purchase status read failed/);
   }
   for (const path of ['view', 'report', 'protocol/recheck']) {
-    fresh(); context.fetch = async () => ({ ok: true, json: async () => ({ evidence: { protocol: { stage: 'payment-evidenced', lastAttempt: { reason: 'TEST fresh read absent' } } } }) });
+    fresh(); context.fetch = async () => ({ ok: true, json: async () => ({ status: 'broadcast_reported', evidence: { protocol: { stage: 'payment-evidenced', lastAttempt: { reason: 'TEST fresh read absent' } } } }) });
     await vm.runInContext(`api('/portal/api/purchase/TEST/${path}',{})`, context);
     assert.doesNotMatch(dom.app.innerHTML, /TEST signed report text|[0-9a-f]{64}/);
     assert.match(dom.app.innerHTML, /TEST fresh read absent/);

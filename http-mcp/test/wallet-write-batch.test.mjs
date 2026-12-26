@@ -453,6 +453,7 @@ async function singleReservationFixture(t) {
   const {Demos,validateMnemonic}=await import('../public/portal/embedded-wallet/demos-runtime.mjs');
   const shipped=await import('../public/portal/embedded-wallet/sdk-provider.mjs');
   const {anchorRequest}=await import('./helpers/dacs-storage-anchor-wallet-fixture.mjs');
+  const {nodeTook}=await import('./helpers/node-broadcast-answer.mjs');
   const directory=mkdtempSync(join(tmpdir(),'wallet-single-reservation-'));
   const path=join(directory,'journal.sqlite');
   let journal=openDurableWalletJournal({path,mode:'create',lockTimeoutMs:0});
@@ -477,7 +478,7 @@ async function singleReservationFixture(t) {
       state.signed.push(signed.content.nonce);return signed;
     }
     async confirm(transaction) {return {result:200,response:{data:{valid:true,transaction:structuredClone(transaction)}}};}
-    async broadcast(validity) {state.sent.push(structuredClone(validity.response.data.transaction));return {result:200};}
+    async broadcast(validity) {const {transaction}=validity.response.data;state.sent.push(structuredClone(transaction));return nodeTook(transaction);}
   }
   const makeSession=()=>shipped.createSdkWalletSession({DemosCtor:OfflineDemos,validateMnemonic,anchorJournal:journal,
     transactionTransport:{profile:'simulated-loopback',network,rpcUrl:'http://127.0.0.1:9/portal/api/wallet-rpc'},approve:async()=>true});

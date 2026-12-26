@@ -18,6 +18,8 @@ import { createHash, createPublicKey, verify as edVerify } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { RUNTIME_SDK } from '../../scripts/embedded-wallet-runtime.mjs';
+import { linkOverHttp } from './wallet-link.mjs';
 
 export const REQUIRE = process.env.DACS_EMBEDDED_WALLET_REQUIRE === '1';
 
@@ -40,7 +42,7 @@ export const CORE_INTERFACE = Object.freeze({
   // §4 exact error codes.
   codes: Object.freeze({
     rejected: 'user_rejected', locked: 'locked', notConfigured: 'not_configured', unknown: 'outcome_unknown',
-    confirmRejected: 'confirm_rejected', broadcastRejected: 'broadcast_rejected',
+    confirmRejected: 'confirm_rejected',
   }),
 });
 
@@ -129,7 +131,7 @@ export function installLoopbackOnlyGuard() {
 }
 
 // ---------------------------------------------------------------------------
-// Installed SDK (public npm @kynesyslabs/demosdk 4.0.20 in wallet-build/).
+// Installed SDK from wallet-build/, checked against the shipped runtime.
 // ---------------------------------------------------------------------------
 const buildDir = new URL('../../wallet-build/', import.meta.url);
 const sdkDir = new URL('node_modules/@kynesyslabs/demosdk/', buildDir);
@@ -161,7 +163,7 @@ export async function loadInstalledSdk() {
   hookSdkResolution();
   const require = createRequire(new URL('package.json', buildDir));
   const version = JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version;
-  if (version !== '4.0.20') throw new Error(`expected @kynesyslabs/demosdk 4.0.20, found ${version}`);
+  if (version !== RUNTIME_SDK.version) throw new Error(`expected ${RUNTIME_SDK.name} ${RUNTIME_SDK.version}, found ${version}`);
   const { Demos } = await import(pathToFileURL(require.resolve('@kynesyslabs/demosdk/websdk')).href);
   const { Identities } = await import(new URL('build/abstraction/Identities.js', sdkDir).href);
   const { validateMnemonic: bip39Validate } = await import(pathToFileURL(require.resolve('@scure/bip39')).href);
@@ -170,11 +172,11 @@ export async function loadInstalledSdk() {
   return { Demos, Identities, validateMnemonic, version };
 }
 
-// A fresh SDK wallet (tier S): the SDK derives the key and signs. The mnemonic
+// An SDK wallet (tier S), fresh unless a test names its mnemonic: the SDK derives the key and signs. The mnemonic
 // stays in this closure and is only exposed for secret-absence probes.
-export async function createSdkWallet(sdk, { rpcUrl } = {}) {
+export async function createSdkWallet(sdk, { rpcUrl, mnemonic: given } = {}) {
   const demos = new sdk.Demos();
-  const mnemonic = demos.newMnemonic(256);
+  const mnemonic = given ?? demos.newMnemonic(256);
   await demos.connectWallet(mnemonic, { algorithm: 'ed25519' });
   if (rpcUrl) await demos.connect(rpcUrl);
   const address = String(demos.getAddress()).toLowerCase();
@@ -274,6 +276,8 @@ export async function startSdkChainFixture({ postFork = true } = {}) {
     switch (message) {
       case 'getAddressNonce':
         return nonces.get(String(data.address).toLowerCase()) ?? 0;
+      case 'getLastBlockNumber':
+        return blocks.length;
       case 'getNetworkInfo':
         return { chainId: 7, forks: { osDenomination: { activated: postFork, activationHeight: 0 }, signatureDomain: { activated: false, activationHeight: 0 } }, chainHead: blocks.length, simulated: true };
       case 'getNetworkParameters':
@@ -413,15 +417,11 @@ async function post(h, path, body) {
 }
 
 // Links an SDK-held wallet to an existing account through the one-time wallet
-// link (start_wallet_link + /portal/api/link/*), signed by `signHex`.
-export async function linkWalletViaPortal(h, linkUrl, { address, signHex }) {
-  const f = new URLSearchParams(new URL(linkUrl).hash.slice(1));
-  const body = { accountId: f.get('a'), expires: Number(f.get('e')), nonce: f.get('n'), token: f.get('t') };
-  const challenge = await post(h, '/portal/api/link/challenge', { ...body, address });
-  if (challenge.httpStatus !== 200) throw new Error(`link challenge failed: ${challenge.error}`);
-  const done = await post(h, '/portal/api/link/complete', { ...body, challengeId: challenge.challengeId, signature: await signHex(challenge.message) });
-  if (done.httpStatus !== 200) throw new Error(`link complete failed: ${done.error}`);
-  return done;
+// link and its code (start_wallet_link + /portal/api/link/*), signed by the wallet's `signHex`.
+export async function linkWalletViaPortal(h, link, wallet) {
+  const { status, body } = await linkOverHttp(h.origin, link, wallet);
+  if (status !== 200) throw new Error(`link complete failed: ${body.error}`);
+  return { ...body, httpStatus: status };
 }
 
 export { post as portalPost };

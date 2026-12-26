@@ -3,7 +3,8 @@
  * options onto these variables). Defaults are the safe ones: testnet, writes
  * off, a small daily cap.
  */
-import { lstatSync, realpathSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { demToOs } from './amount.js';
@@ -13,6 +14,11 @@ export type ConfirmChannelName = 'tty' | 'desktop' | 'stderr' | 'webhook';
 export interface Config {
   /** DEMOS_WALLET_MODE=purchase-only: the legacy tools may not open the wallet or sign. */
   purchaseOnly?: boolean;
+  buyerWalletMode?: 'keystore';
+  directoryOrigin?: string;
+  chainRpcUrl?: string;
+  trustedNodePublicKey?: string;
+  purchaseDailyCapOs?: bigint;
   network: 'testnet' | 'mainnet';
   rpcUrl: string;
   /** True when the RPC host is on the built-in testnet list. */
@@ -37,6 +43,11 @@ export interface Config {
   faucetAmountDem: number;
   /** Origin of the public DACS Directory the read-only discovery tools query. */
   directoryUrl: string;
+  /**
+   * Whether the discovery tools may be registered: always on testnet; on mainnet only with an
+   * explicit DACS_DIRECTORY_URL (the default Directory is testnet). Unset means true.
+   */
+  directoryConfigured?: boolean;
   /** Serve a local approval page (approval off the chat channel). */
   approvalPage: boolean;
   approvalBind: string;
@@ -59,6 +70,18 @@ function env(e: NodeJS.ProcessEnv, k: string): string | undefined {
   // an unset Claude Code plugin option can arrive as an empty string or an unsubstituted reference
   if (t === '' || t.startsWith('${')) return undefined;
   return t;
+}
+
+function walletMode<T extends string>(raw: string | undefined, setting: string, enabled: T): T | undefined {
+  if (raw === undefined || raw === 'off') return undefined;
+  if (raw === enabled) return enabled;
+  throw Object.assign(new Error(`The ${setting} must be off or ${enabled}. Correct it in the plugin settings and restart.`),
+    { code: 'wallet_mode_invalid' });
+}
+
+// The endpoint and pin checks need the exact configured text.
+function buyerSetting(raw: string | undefined): string | undefined {
+  return raw === '' || raw?.includes('${') ? undefined : raw;
 }
 
 function truthy(v: string | undefined): boolean {
@@ -118,8 +141,8 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   }
   const rpcIsKnownTestnet = KNOWN_TESTNET_HOSTS.has(host);
 
-  const capDem = env(e, 'DEMOS_DAILY_CAP_DEM') ?? '10';
-  const dailyCapOs = demToOs(capDem);
+  const capDem = env(e, 'DEMOS_DAILY_CAP_DEM');
+  const dailyCapOs = demToOs(capDem ?? '10');
 
   const allowRaw = env(e, 'DEMOS_RECIPIENT_ALLOWLIST');
   const recipientAllowlist = allowRaw
@@ -162,14 +185,20 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   const codeFallback = env(e, 'DEMOS_CODE_FALLBACK') === undefined ? true : truthy(env(e, 'DEMOS_CODE_FALLBACK'));
   if (!approvalPage && !codeFallback) throw new Error('at least one of DEMOS_APPROVAL_PAGE / DEMOS_CODE_FALLBACK must be on');
 
-  // not env(): an unsubstituted ${...} reference must refuse here, not read as unset
-  const rawWalletMode = e.DEMOS_WALLET_MODE?.trim();
-  const walletMode = rawWalletMode === '' ? undefined : rawWalletMode;
-  // never echo the value: it is operator input of any length
-  if (walletMode !== undefined && walletMode !== 'purchase-only') throw new Error('DEMOS_WALLET_MODE must be unset or purchase-only');
+  const purchaseOnly = walletMode(e.DEMOS_WALLET_MODE, 'wallet mode setting (DEMOS_WALLET_MODE)', 'purchase-only') !== undefined;
+  const buyerWalletMode = walletMode(e.DACS_BUYER_WALLET_MODE, 'buyer wallet setting (DACS_BUYER_WALLET_MODE)', 'keystore');
+
+  // the default Directory is testnet: a mainnet setup gets discovery only from an explicit Directory
+  const directoryRaw = env(e, 'DACS_DIRECTORY_URL');
+  const buyerOrigin = buyerSetting(e.DACS_DIRECTORY_ORIGIN);
 
   return {
-    purchaseOnly: walletMode === 'purchase-only',
+    purchaseOnly,
+    buyerWalletMode,
+    directoryOrigin: buyerOrigin?.trim() ? buyerOrigin : undefined,
+    chainRpcUrl: buyerSetting(e.DACS_CHAIN_RPC_URL),
+    trustedNodePublicKey: buyerSetting(e.DACS_TRUSTED_NODE_PUBLIC_KEY),
+    purchaseDailyCapOs: capDem === undefined ? undefined : dailyCapOs,
     network,
     rpcUrl,
     rpcIsKnownTestnet,
@@ -189,7 +218,8 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
     faucetApiUrl: env(e, 'DEMOS_FAUCET_API_URL') ?? 'https://faucet-api.invalid/api/request',
     faucetPageUrl: env(e, 'DEMOS_FAUCET_PAGE_URL') ?? 'https://faucet.invalid',
     faucetAmountDem: faucetAmount,
-    directoryUrl: directoryOrigin(env(e, 'DACS_DIRECTORY_URL') ?? DEFAULT_DIRECTORY_URL),
+    directoryUrl: directoryOrigin(directoryRaw ?? DEFAULT_DIRECTORY_URL),
+    directoryConfigured: network === 'testnet' || directoryRaw !== undefined,
     approvalPage,
     approvalBind,
     approvalPort,
@@ -198,17 +228,75 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   };
 }
 
+export function assertPrivateFile(path: string, what: string): void {
+  const st = statSync(path);
+  if (!st.isFile()) throw new Error(`${what} is not a regular file`);
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
+    throw new Error(`${what} must not be readable by group/others (chmod 600 ${path})`);
+  }
+}
+
+/** The most bytes a passphrase file may have. */
+const PASSPHRASE_FILE_MAX_BYTES = 4096;
+
 /**
- * A `.purchase-only` marker beside the keystore fences it: beside the configured
- * path and, when that path is a symlink, beside its target too.
+ * The text of a small private file, or undefined when there is none. It is opened once, without following a link and without waiting for a
+ * pipe. Its type, owner, mode and bytes all come from that one open file, so a change of the path meanwhile has no effect.
  */
-function purchaseOnlyMarkerPaths(keystorePath: string): string[] {
-  const paths = [`${keystorePath}.purchase-only`];
+function readPrivateText(path: string, what: string, maxBytes: number): string | undefined {
+  if (process.platform === 'win32') {
+    if (!existsSync(path)) return undefined;
+    assertPrivateFile(path, what);
+    return readFileSync(path, 'utf8');
+  }
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (e) {
+    const { code } = e as NodeJS.ErrnoException;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+    if (code === 'ELOOP' || code === 'EMLINK') throw new Error(`${what} must not be a link (${path})`);
+    throw e;
+  }
+  const bytes = Buffer.alloc(maxBytes + 1);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error(`${what} is not a regular file`);
+    if (st.uid !== process.geteuid?.()) throw new Error(`${what} must belong to the user who runs this server (${path})`);
+    if ((st.mode & 0o077) !== 0) throw new Error(`${what} must not be readable by group/others (chmod 600 ${path})`);
+    let length = 0;
+    for (let read = -1; read !== 0 && length < bytes.length; length += read) read = readSync(fd, bytes, length, bytes.length - length, null);
+    if (length > maxBytes) throw new Error(`${what} is too large (at most ${maxBytes} bytes)`);
+    return bytes.toString('utf8', 0, length);
+  } finally {
+    bytes.fill(0);
+    closeSync(fd);
+  }
+}
+
+/** The keystore's passphrase, for both servers: the setting, then `session`, then the private file. An error can name the file. */
+export function readPassphrase(cfg: Pick<Config, 'keystorePassphrase' | 'keystorePassphraseFile'>, session?: string | null): string {
+  let pass = cfg.keystorePassphrase ?? session ?? undefined;
+  if (!pass && cfg.keystorePassphraseFile) {
+    // the file holds the passphrase plus one trailing newline; onboarding refuses passphrases with edge whitespace
+    pass = readPrivateText(cfg.keystorePassphraseFile, 'keystore passphrase file', PASSPHRASE_FILE_MAX_BYTES)?.replace(/\r?\n$/, '');
+  }
+  if (!pass) throw new Error('the keystore needs a passphrase (DEMOS_KEYSTORE_PASSPHRASE or DEMOS_KEYSTORE_PASSPHRASE_FILE)');
+  return pass;
+}
+
+/**
+ * A `.purchase-only` marker beside the keystore fences it, and so does another call's or server's
+ * `.purchase-lock`: beside the configured path and, when that path is a symlink, beside its target too.
+ */
+function purchaseOnlyMarkerPaths(keystorePath: string, suffix: '.purchase-only' | '.purchase-lock'): string[] {
+  const paths = [keystorePath + suffix];
   try {
     const real = realpathSync(keystorePath);
-    if (real !== keystorePath) paths.push(`${real}.purchase-only`);
-  } catch {
+    if (real !== keystorePath) paths.push(real + suffix);
+  } catch (e) {
     // missing or dangling keystore: the marker beside the configured path still counts
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
   return paths;
 }
@@ -224,15 +312,74 @@ export function markerPresent(p: string): boolean {
   }
 }
 
+/** The lock file the current call made with `withKeystoreLock`, and what it wrote there. No other call sees it. */
+export const ownKeystoreLock = new AsyncLocalStorage<{ path: string; content: string }>();
+
+/**
+ * What both servers say when the wallet lock is taken. A server at work and one that stopped leave the same file, so it covers both.
+ * A server that was started meanwhile has no write tools for its whole life, so `atStart` says that it needs a restart.
+ */
+export const walletInUse = (lock: string, atStart = false): string =>
+  (atStart
+    ? `this wallet was in use, or a server stopped while using it (${lock}), when this server started. ` +
+      'This server has no write tools until it is restarted: restart it and try again when that server has finished. '
+    : `this wallet is in use, or a server stopped while using it (${lock}). Try again when that server has finished. `) +
+  'If the file stays, stop both servers, check on the chain whether the last payment went out, then remove it.';
+
+/** What both servers say when the keystore file has another hard link, or when their number cannot be read. */
+export const keystoreLinked = (keystore: string): string =>
+  `the keystore ${keystore} has more than one name (hard link), or their number cannot be read. Each name has a wallet lock of its own, so nothing is signed. ` +
+  'Stop both servers, keep the name that has the purchase files beside it, remove the other names, and check DEMOS_KEYSTORE. ' +
+  'A set-up that was stopped can leave one in the same folder that ends in .tmp: remove that one.';
+
+/** Whether the keystore has exactly one hard link. Without a clear answer it has not. */
+export function hasOneName(keystore: string): boolean {
+  try {
+    return statSync(keystore).nlink === 1;
+  } catch {
+    return false;
+  }
+}
+
+/** The lock file that stops this call: any but its own, and its own one too once that was removed or replaced. */
+function blockingLock(paths: string[]): string | undefined {
+  const own = ownKeystoreLock.getStore();
+  // Compared by content: a linked folder gives one file two names.
+  const isOwn = (p: string): boolean => {
+    try {
+      return own !== undefined && readFileSync(p, 'utf8') === own.content;
+    } catch {
+      return false;
+    }
+  };
+  return paths.find((p) => markerPresent(p) && !isOwn(p)) ?? (own && !isOwn(own.path) ? own.path : undefined);
+}
+
 /**
  * Why writes may NOT run with this config, or null if they may.
  * Writes need: the explicit enable flag, a key source, and either a known
  * testnet RPC or, on mainnet only, the explicit mainnet opt-in (an unlisted
  * RPC could be mainnet).
+ * `atStart` is for the look that decides which tools a server has: it changes the text of a taken lock and nothing else.
  */
-export function writeBlocker(c: Config): string | null {
+export function writeBlocker(c: Config, atStart = false): string | null {
   if (c.purchaseOnly) return 'purchase-only wallet: legacy signing is disabled';
-  if (c.keystorePath && purchaseOnlyMarkerPaths(c.keystorePath).some(markerPresent)) return 'purchase-only wallet: legacy signing is disabled';
+  if (c.keystorePath) {
+    const marker = purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').find(markerPresent);
+    if (marker) {
+      const base = marker.slice(0, -'.purchase-only'.length);
+      return `purchase-only wallet: legacy signing is disabled. If neither ${base}.purchase-initialized nor ${base}.purchases.json exists beside it, ` +
+        'no purchase wallet was ever opened with this keystore: a failed start left the marker, or you made it yourself. ' +
+        'Only the owner of the keystore may remove it, with both servers stopped.';
+    }
+    const lock = blockingLock(purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-lock'));
+    if (lock) return walletInUse(lock, atStart);
+    // The lock of this call covers the one name that the keystore had when it was taken.
+    const locked = ownKeystoreLock.getStore()?.path.slice(0, -'.purchase-lock'.length);
+    if (locked && !hasOneName(locked)) return keystoreLinked(locked);
+    // A start that saved its marker and then dropped its lock between these two looks shows only now. Start over for the marker's text.
+    if (purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').some(markerPresent)) return writeBlocker(c, atStart);
+  }
   if (!c.writesEnabled) return 'writes are disabled (set DEMOS_MCP_ENABLE_WRITES=1)';
   // The mainnet opt-in never opens testnet writes on an unlisted RPC.
   if (!c.rpcIsKnownTestnet && (c.network === 'testnet' || !c.allowMainnet)) {

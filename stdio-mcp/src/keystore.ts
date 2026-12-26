@@ -6,8 +6,8 @@
  * or passed to the model; every loaded secret is registered with the SecretGuard.
  */
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import type { Config } from './config.js';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { assertPrivateFile, readPassphrase, type Config } from './config.js';
 import type { SecretGuard } from './secrets.js';
 
 export interface KeystoreFile {
@@ -55,24 +55,21 @@ export function decryptKeystore(ks: KeystoreFile, passphrase: string): string {
   if (ks.version !== 1 || ks.kdf !== 'scrypt' || ks.cipher !== 'aes-256-gcm') throw new Error('unsupported keystore format');
   const { N, r, p, salt } = ks.kdfparams;
   if (!Number.isInteger(N) || N < 2 ** 14 || N > 2 ** 20 || r !== 8 || p !== 1) throw new Error('keystore KDF parameters out of range');
+  const iv = typeof ks.iv === 'string' ? Buffer.from(ks.iv, 'base64') : null;
+  const tag = typeof ks.tag === 'string' ? Buffer.from(ks.tag, 'base64') : null;
+  if (!iv || iv.length !== 12 || !tag || tag.length !== 16) {
+    throw new Error('keystore decryption failed (wrong passphrase or corrupted file)');
+  }
   const key = deriveKey(passphrase, Buffer.from(salt, 'base64'), N, r, p);
   try {
-    const d = createDecipheriv('aes-256-gcm', key, Buffer.from(ks.iv, 'base64'));
-    d.setAuthTag(Buffer.from(ks.tag, 'base64'));
+    const d = createDecipheriv('aes-256-gcm', key, iv);
+    d.setAuthTag(tag);
     return Buffer.concat([d.update(Buffer.from(ks.ciphertext, 'base64')), d.final()]).toString('utf8');
   } catch {
     // never echo the underlying error (it can include buffer fragments)
     throw new Error('keystore decryption failed (wrong passphrase or corrupted file)');
   } finally {
     key.fill(0);
-  }
-}
-
-function assertPrivateFile(path: string, what: string): void {
-  const st = statSync(path);
-  if (!st.isFile()) throw new Error(`${what} is not a regular file`);
-  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
-    throw new Error(`${what} must not be readable by group/others (chmod 600 ${path})`);
   }
 }
 
@@ -101,13 +98,7 @@ export function setSessionPassphrase(p: string | null): void {
 export function loadMnemonic(cfg: Config, guard: SecretGuard): string {
   if (cfg.keystorePath) {
     if (!existsSync(cfg.keystorePath)) throw new NoWalletError(cfg.keystorePath);
-    let pass = cfg.keystorePassphrase ?? sessionPassphrase ?? undefined;
-    if (!pass && cfg.keystorePassphraseFile && existsSync(cfg.keystorePassphraseFile)) {
-      assertPrivateFile(cfg.keystorePassphraseFile, 'keystore passphrase file');
-      // the file holds the passphrase plus one trailing newline; onboarding refuses passphrases with edge whitespace
-      pass = readFileSync(cfg.keystorePassphraseFile, 'utf8').replace(/\r?\n$/, '');
-    }
-    if (!pass) throw new Error('the keystore needs a passphrase (DEMOS_KEYSTORE_PASSPHRASE or DEMOS_KEYSTORE_PASSPHRASE_FILE)');
+    const pass = readPassphrase(cfg, sessionPassphrase);
     guard.register(pass);
     assertPrivateFile(cfg.keystorePath, 'keystore');
     const ks = JSON.parse(readFileSync(cfg.keystorePath, 'utf8')) as KeystoreFile;

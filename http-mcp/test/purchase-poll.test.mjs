@@ -19,6 +19,81 @@ test('one-second fake-clock purchase polls share one in-flight workflow; lost HT
   assert.equal(calls,1);assert.equal(timers.size,0);await poll.drain();
 });
 
+test('a report is answered once its work saved something, and the next poll joins that same work',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock);let complete,calls=0,saved=false;
+  const work=()=>{calls++;return new Promise(resolve=>complete=resolve);},current=()=>({saved}),isSaved=(result)=>result.saved;
+  let answer=null;const report=poll.report('purchase',work,current,isSaved).then(value=>{answer=value;});
+  await tick();clock.advance(1000);await tick();assert.equal(answer,null,'nothing is saved yet, so nothing is answered');
+  saved=true;clock.advance(1000);await report;assert.deepEqual(answer,{result:{saved:true},pending:true});
+  const next=poll.poll('purchase',work,current);await tick();complete({stage:'verified'});
+  assert.deepEqual(await next,{result:{stage:'verified'},pending:false});assert.equal(calls,1);assert.equal(clock.timers.size,0);
+});
+
+test('an outcome from before a report is never what the poll after the report answers',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock),current=()=>({stage:'saved'}),ends=[];
+  const work=()=>new Promise(resolve=>ends.push(resolve));
+  const before=poll.poll('purchase',work,current);await tick();clock.advance(1000);await before;ends[0]({stage:'unpaid'});await tick();
+  const report=poll.report('purchase',work,current,()=>true);await tick();clock.advance(1000);
+  assert.deepEqual(await report,{result:{stage:'saved'},pending:true});
+  const next=poll.poll('purchase',work,current);await tick();assert.equal(ends.length,2);ends[1]({stage:'paid'});
+  assert.deepEqual(await next,{result:{stage:'paid'},pending:false});
+});
+
+test('while another check of the purchase runs, a report is answered only when its own work is done',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock),current=()=>({stage:'saved'}),ends=[];
+  const work=()=>new Promise(resolve=>ends.push(resolve));
+  const other=poll.poll('purchase',work,current);await tick();clock.advance(1000);await other;
+  let answer=null;const report=poll.report('purchase',work,current,()=>true).then(value=>{answer=value;});
+  await tick();clock.advance(1000);await tick();assert.equal(answer,null);assert.equal(ends.length,2);
+  ends[0]({stage:'unpaid'});await tick();ends[1]({stage:'paid'});await report;
+  assert.deepEqual(answer,{result:{stage:'paid'},pending:false});
+  const next=poll.poll('purchase',work,current);await tick();assert.equal(ends.length,3,'the outcome of the older check is gone');
+  ends[2]({stage:'settled'});assert.deepEqual(await next,{result:{stage:'settled'},pending:false});
+});
+
+test('two reports with different hashes at once are each answered by their own work, and an unsaved hash is never answered early',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock),ends={},answers=[];let hash=null;
+  const report=(own)=>poll.report('purchase',()=>new Promise((resolve,reject)=>{ends[own]={resolve,reject};}),()=>({hash}),(result)=>result.hash===own)
+    .then((value)=>answers.push([own,value]),(error)=>answers.push([own,error.code]));
+  const first=report('h1'),second=report('h2');await tick();clock.advance(1000);await tick();assert.deepEqual(answers,[]);
+  hash='h2';clock.advance(1000);await tick();assert.deepEqual(answers,[],'the next poll would join the work of the other hash');
+  ends.h1.reject(Object.assign(new Error('another hash is saved'),{code:'hash_conflict'}));await first;ends.h2.resolve({hash:'h2',stage:'paid'});await second;
+  assert.deepEqual(answers,[['h1','hash_conflict'],['h2',{result:{hash:'h2',stage:'paid'},pending:false}]]);
+  const next=poll.poll('purchase',async()=>({stage:'verified'}),()=>({hash}));assert.deepEqual(await next,{result:{stage:'verified'},pending:false});assert.equal(clock.timers.size,0);
+});
+
+test('a second report never drops the settled outcome of the first report',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock),ends=[];let hash=null,calls=0;
+  const work=()=>{calls++;return new Promise(resolve=>ends.push(resolve));};
+  const first=poll.report('purchase',work,()=>({hash}),(result)=>result.hash==='h1');
+  await tick();
+  hash='h1';
+  clock.advance(1000);
+  assert.deepEqual(await first,{result:{hash:'h1'},pending:true});
+  const second=poll.report('purchase',work,()=>({hash}),(result)=>result.hash==='h2');
+  await tick();
+  ends[0]({hash:'h1',stage:'paid'});await tick();
+  ends[1]({hash:'h2',stage:'other'});
+  assert.deepEqual(await second,{result:{hash:'h2',stage:'other'},pending:false});
+  const next=poll.poll('purchase',work,()=>({hash}));
+  await tick();
+  ends[2]?.({hash:'h3',stage:'fresh'});
+  assert.equal(calls,2);
+  assert.deepEqual(await next,{result:{hash:'h1',stage:'paid'},pending:false});
+});
+
+test('a report that comes after an earlier one finished uncollected is answered after one poll, and the next poll joins its work',async()=>{
+  const clock=fakeClock(),poll=createPurchasePoll(clock),ends=[];let hash='h1';
+  const work=()=>new Promise(resolve=>ends.push(resolve));
+  const first=poll.report('purchase',work,()=>({hash}),(result)=>result.hash==='h1');await tick();clock.advance(1000);assert.equal((await first).pending,true);
+  ends[0]({hash:'h1',stage:'paid'});await tick();
+  let answer=null;const second=poll.report('purchase',work,()=>({hash}),(result)=>result.hash==='h2').then(value=>{answer=value;});await tick();
+  hash='h2';clock.advance(1000);await tick();
+  assert.deepEqual(answer,{result:{hash:'h2'},pending:true});await second;
+  const next=poll.poll('purchase',work,()=>({hash}));await tick();ends[1]({hash:'h2',stage:'other'});
+  assert.deepEqual(await next,{result:{hash:'h2',stage:'other'},pending:false});assert.equal(ends.length,2);assert.equal(clock.timers.size,0);
+});
+
 // Fake clock: timers fire only when the test advances time.
 function fakeClock(){
   const timers=new Map();let time=0,seq=0;

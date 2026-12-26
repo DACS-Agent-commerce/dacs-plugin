@@ -1,0 +1,325 @@
+// The two writes of a purchase that cost money: the Agreement's anchor CREATE under Approval 1 and the payment under
+// Approval 2. Each is recorded from the preview the buyer saw, claimed once right before the wallet request, and from
+// then on only read back.
+import {canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex} from '@kynesyslabs/dacs';
+import {PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs} from '@kynesyslabs/dacs-client';
+import {keylessAgreementProfile} from '@kynesyslabs/dacs-client/node-wallet';
+import {assertStorageCreatePayload, DACS_STORAGE_MAX_BYTES, storageFeeOs} from '../dist/storage_tx.js';
+import {endClaim, keptRequest, markIssued, MAX_CREATE_DATA_BYTES, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
+import {requireRoom} from './journal.mjs';
+
+const BAD_MATERIAL = 'approval_material_invalid';
+const BAD_RECORD = 'approval_intent_invalid';
+const CONFLICT = 'purchase_journal_conflict';
+const ISSUED = 'approval_write_issued';
+const SPENT = 'approval_write_spent';
+const FEE_CEILING_OS = BigInt(PAID_WRITE_FEE_CEILING_OS);
+const CONTENT_HASH_PROFILE = 'SDK CF-1 signed scope (top-level signature/signatures omitted)';
+const DEM_AMOUNT = /^(0|[1-9][0-9]*)(?:\.([0-9]{1,9}))?$/;
+const RECORD_MEMBERS = ['content', 'material', 'originalRequest'];
+
+const TRANSACTION = ['type', 'from', 'to', 'amount', 'data', 'nonce', 'timestamp', 'transaction_fee'];
+const DEBIT = ['sellerAmountDem', 'sdkGasDem', 'networkFeeDem', 'rpcFeeDem', 'additionalFeeDem', 'totalDem', 'totalOs', 'note'];
+const DETAILS = ['action', 'debit', 'network', 'networkBinding', 'evidence', 'sending', 'nonce', 'nonceSource', 'observedNonce', 'feeCeilingOs', 'referenceBlock'];
+/** What the wallet's preview of each write looks like, member by member. */
+export const WRITES = {
+  'anchor-create': {
+    approval: 1, action: 'immutable DACS storage anchor CREATE', nonceSource: 'anchor-plan-plus-chain',
+    transaction: [...TRANSACTION, 'network', 'chainIdentity'], debit: [...DEBIT, 'storageFeeDem'],
+    details: [...DETAILS, 'kind', 'artifactKind', 'jobId', 'owner', 'wallet', 'logicalAddress', 'storageAddress', 'programName', 'contentHash',
+      'contentHashProfile', 'envelopeHash', 'storageBytes', 'exactStorageBytes', 'exactCreate', 'timestamp', 'chainIdentity'],
+  },
+  payment: {
+    approval: 2, action: 'native DEM transfer', nonceSource: 'prepared-native-plus-chain',
+    transaction: TRANSACTION, debit: DEBIT, details: [...DETAILS, 'from', 'to', 'amountOs', 'amountDem'],
+  },
+};
+if (MAX_CREATE_DATA_BYTES !== DACS_STORAGE_MAX_BYTES) throw new Error('the approval records and the storage checks bound CREATE data differently');
+
+export const hasExactly = (value, names) => Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+/** A DEM amount as the wallet writes it, in OS. Any other text throws. */
+function osOfDem(text) {
+  const [, whole, fraction = ''] = DEM_AMOUNT.exec(text);
+  return BigInt(whole + fraction.padEnd(9, '0'));
+}
+/** Whether a write may name this fee limit. The approval records accept only canonical positive amounts, so the upper bound is left to check. */
+export const withinFeeCeiling = limitOs => BigInt(limitOs) <= FEE_CEILING_OS;
+/**
+ * Whether this is the limit that the SDK gives the payment of a saved purchase: what its signed CREATE left of the installed one. The SDK's own
+ * refusal, when too little is left or the cost of the CREATE cannot be read, passes unchanged.
+ */
+export const isPaymentLimit = (operation, limitOs) => limitOs === paymentFeeCeilingOs(operation, PAID_WRITE_FEE_CEILING_OS);
+/** The parts add up to the total, and what is left after the approved amount is a fee within the write's own limit. */
+function debitCovers({note, totalDem, totalOs, ...parts}, amountOs, limitOs) {
+  const total = Object.values(parts).reduce((sum, part) => sum + osOfDem(part), 0n), feeOs = total - amountOs;
+  return typeof note === 'string' && totalOs === String(total) && osOfDem(totalDem) === total && feeOs >= 0n && feeOs <= BigInt(limitOs);
+}
+/** The transaction carries nothing beyond what the wallet's own planner writes, and proposes no fee of its own. */
+function plainTransaction({content}, names, address) {
+  const {from_ed25519_address: sender = address, ...rest} = content, {rpc_address: relay, ...fees} = content.transaction_fee;
+  return hasExactly(rest, names) && sender === address && content.from === address && relay === null &&
+    hasExactly(fees, ['network_fee', 'rpc_fee', 'additional_fee']) && Object.values(fees).every(fee => fee === 0 || fee === '0');
+}
+
+/**
+ * Create the paid half of the approval guard from the guard's own functions. Only `createApprovalGuard` calls this.
+ * - record(owner, input) and refresh(owner, input) resolve {revision} once the previewed write reads back as `approved`.
+ * - claim(owner, input) resolves {revision} once it reads back as `issued`, an order record as `claimed`. Only withdraw undoes a claim, and only of
+ *   a payment. A payment first gets room by moving finished approvals, and refuses purchase_history_full, still `approved`, when the rest of its
+ *   purchase does not fit.
+ * - startSending({phase}) resolves once a claimed order record reads back as `issued`. It does nothing for a payment or a signature.
+ * - withdraw(owner, {...input, refusal}) resolves {revision} once this step's claim of a payment reads back as `approved` again. It needs two
+ *   proofs that nothing was signed. The wallet's gate asks finalCheck right before the key, and no such check passed since the claim, or only
+ *   the one for the signature did and the wallet then refused the content (`refusal` is paid_approval_mismatch, which it gives before the key).
+ *   And the wallet's whole journal, read with its lane held, is the one from before the claim, with no transfer claimed. Otherwise it refuses
+ *   approval_write_unclaimed or approval_write_unproven and the claim stays. The next claim needs a refresh first.
+ * - checkClaimed(step, open, phase) throws unless the step claimed its write, its state fits the phase and nothing was saved since.
+ * - read(owner, selector) returns the frozen {operationId, content, originalRequest, writeState} of an open write.
+ * Every refusal throws a coded error and grants nothing.
+ */
+export function createPaidWrites({
+  journal, binding, currentStep, stored, checkNow, checkCovered, checkNetwork, commit, insertIntent, makeRoom, approvedOperation, agreementMessage,
+  challengeApproved, refuse, demand, same, matches, walletRows,
+}) {
+  /** The network declaration a CREATE carries, taken from the bound transport and never from the payload. It does not hold the origin. */
+  const {transportBinding: declared} = keylessAgreementProfile({binding, publicOrigin: new URL(binding.local.endpoint).origin});
+  const {network, chainIdentity, pinVersion, endpoint, transportAuthority} = declared;
+  /** A CREATE transfers nothing itself and goes to the address its own data names, on the bound network. */
+  const onlyCreates = ({content: {to, amount, data: [, create], ...named}}) =>
+    amount === 0 && to === create.storageAddress && matches(declared, named, ['network', 'chainIdentity']);
+
+  /** What each write must agree on with the approval, the saved purchase and the bound network. */
+  const TERMS = {
+    'anchor-create'({shown, material: {createPreimage: create}, approved, operation}) {
+      const {plan} = operation.state.protocol.planned, {address, buyer, jobId} = approved, logicalAddress = fixedPriceAgreementLogicalAddress(jobId);
+      assertStorageCreatePayload(create, {
+        deployer: address, logicalAddress, nonce: shown.nonce, contentHash: plan.agreementHash, envelopeHash: shown.envelopeHash,
+        sizeBytes: shown.storageBytes, maxFeeOs: FEE_CEILING_OS, networkBinding: declared, contentHashOf: contentHash,
+        envelopeHashOf: data => sha256Hex(canonicalize(data)),
+      });
+      const storageOs = storageFeeOs(create.data), {storageAddress, programName} = create;
+      const expected = {jobId, owner: buyer, wallet: address, logicalAddress, storageAddress, programName, contentHash: plan.agreementHash,
+        contentHashProfile: CONTENT_HASH_PROFILE, chainIdentity, networkBinding: declared};
+      return agreementMessage(plan, approved) && matches(expected, shown, Object.keys(expected)) && same(JSON.parse(shown.exactCreate), create) &&
+        same(JSON.parse(shown.exactStorageBytes), create.data) && osOfDem(shown.debit.sellerAmountDem) === 0n &&
+        osOfDem(shown.debit.storageFeeDem) === storageOs && debitCovers(shown.debit, storageOs, shown.feeCeilingOs);
+    },
+    payment({shown, approved, operation, connectionId}) {
+      const {address, payee, priceOs, challenge} = approved, price = BigInt(priceOs);
+      const expected = {from: address, to: payee, amountOs: priceOs,
+        networkBinding: {network, chainIdentity, pinVersion, endpoint, transportAuthority, connectionId}};
+      return challengeApproved(challenge, operation, approved) && matches(expected, shown, Object.keys(expected)) &&
+        osOfDem(shown.amountDem) === price && osOfDem(shown.debit.sellerAmountDem) === price &&
+        debitCovers(shown.debit, price, approved.feeCeilingOs);
+    },
+  };
+
+  /** Run one comparison. A failure inside it, a missing member included, refuses with `code`. */
+  function requireMatch(code, compare) {
+    let result;
+    try { result = compare(); } catch (cause) { refuse(code, cause); }
+    demand(result, code);
+    return result;
+  }
+  /** Before a payment is recorded, refreshed or claimed: its approval still holds exactly the limit that the CREATE left. Reading one back needs no limit. */
+  function checkLimit({purchaseId, approval}, approved) {
+    if (approval !== 2) return;
+    const operation = requireMatch(BAD_MATERIAL, () => approvedOperation(purchaseId, approved));
+    demand(isPaymentLimit(operation, approved.feeCeilingOs), BAD_MATERIAL);
+  }
+  /** Compare a complete write with the approval, the saved purchase and the bound network. */
+  function checkWrite({purchaseId, approval, kind}, {content: {address, content: shown}, material, originalRequest}, approved, connectionId) {
+    const write = WRITES[kind];
+    requireMatch(BAD_RECORD, () => {
+      const [request] = originalRequest.params, transaction = approval === 2 ? request : request.transaction;
+      return plainTransaction(transaction, write.transaction, approved.address) && (approval === 2 || onlyCreates(transaction));
+    });
+    requireMatch(BAD_MATERIAL, () => address === approved.address && hasExactly(shown, write.details) && hasExactly(shown.debit, write.debit) &&
+      shown.action === write.action && shown.nonceSource === write.nonceSource && shown.network === network &&
+      ['evidence', 'sending'].every(name => typeof shown[name] === 'string') && isCount(shown.referenceBlock) &&
+      // The SDK gives each write its own limit. A payment's was approved with it, and a CREATE's came with its request.
+      shown.feeCeilingOs === material.feeCeilingOs && withinFeeCeiling(shown.feeCeilingOs) &&
+      (approval === 1 || shown.feeCeilingOs === approved.feeCeilingOs) &&
+      TERMS[kind]({shown, material, approved, operation: approvedOperation(purchaseId, approved), connectionId}));
+  }
+
+  /** Every check of a method's scope. The input may hold only `members` besides it. */
+  function open(owner, {purchaseId, approval, kind, operationId, ...others}, members = []) {
+    demand(Object.hasOwn(WRITES, kind ?? '') && WRITES[kind].approval === approval && Object.keys(others).every(name => members.includes(name)),
+      'approval_write_unknown');
+    const step = currentStep(), stage = stageOf(kind), {approved, slots} = checkNow(step, stage);
+    demand(owner === step.owner, 'purchase_lane_owner_required');
+    demand(purchaseId === step.purchaseId && operationId === step.operationId && approval === step.approval, 'approval_binding_invalid');
+    checkLimit(step, approved);
+    return {step, stage, slot: `${approval}:${kind}`, approved, slots, selector: {purchaseId, approval, kind}};
+  }
+  /** Copy the caller's objects before the first await, so later changes to them have no effect, and compare the copy. */
+  function checkedCopy({slot, selector, ...scope}, {operationId, content, material, originalRequest}) {
+    requireMatch(BAD_RECORD, () => originalRequest.method === 'sendTransaction' && originalRequest.params.length === 1 && hasExactly(originalRequest, ['method', 'params']));
+    const kept = keptRequest({slot, request: {method: 'preparedWrite', operationId, content}, material, originalRequest});
+    requireTextSizes(selector.kind, {request: kept.request, originalRequest: kept.originalRequest, ...kept.material});
+    const texts = Object.entries(kept.material).map(([name, text]) => [name, JSON.parse(text)]);
+    const copy = {content: JSON.parse(kept.request).content, material: Object.fromEntries(texts), originalRequest: JSON.parse(kept.originalRequest)};
+    const check = ({approved}) => {
+      checkWrite(selector, copy, approved, binding.local.connectionId);
+      checkLimit(selector, approved);
+    };
+    check(scope);
+    return {kept, check};
+  }
+  /** Require the stored write to be exactly this one, in this state and at this revision. */
+  function readBack(owner, {step, selector}, kept, writeState, revision) {
+    const saved = readKeptRequest(journal.approvalView(owner), selector);
+    demand(journal.liveView().revision === revision && saved.writeState === writeState && saved.bindingHash === step.bindingHash &&
+      matches(saved, kept, ['requestHash', 'materialHashes', 'originalRequestHash']), CONFLICT);
+  }
+
+  /** Look at the network once more, check everything again, save the previewed write and require it to read back. */
+  async function save(owner, scope, {kept, check}, write) {
+    const {step, stage, slot, selector: {purchaseId}} = scope;
+    await makeRoom(owner, purchaseId);
+    const {revision} = journal.liveView();
+    await checkNetwork(step);
+    const now = checkNow(step, stage);
+    demand(now.slots[slot]?.requestHash === scope.slots[slot]?.requestHash, SPENT);
+    demand(journal.liveView().revision === revision, CONFLICT);
+    check(now);
+    const saved = await write({purchaseId, slot, kept});
+    // The wallet's handle is used up by a permit, so the same bytes again would be a second write and not a repeat.
+    demand(!saved.unchanged, SPENT);
+    readBack(owner, scope, kept, 'approved', saved.revision);
+    check(checkNow(step, stage));
+    step.paid = {slot, stage, kept, check, claimTried: false, claimRevision: null, savedRevision: null, recorded: null, passed: [], isWithdrawn: false};
+    return {revision: saved.revision};
+  }
+  async function record(owner, input) {
+    const scope = open(owner, input, RECORD_MEMBERS);
+    return save(owner, scope, checkedCopy(scope, input), intent => insertIntent(owner, intent));
+  }
+
+  /** Require the write this very step recorded, before any claim of it. */
+  function unclaimed({step: {paid}, slot}) {
+    demand(paid?.slot === slot, SPENT);
+    demand(!paid.claimTried, ISSUED);
+    return paid;
+  }
+  /**
+   * Whether the stored write was approved on another connection than this one and has no claim. A claim is saved before the wallet is
+   * asked, as `issued` for a payment and as `claimed` for an order record, and is taken back only with proof, so nothing was signed for it.
+   * Only a payment names its connection. The stored preview itself stays unusable here.
+   */
+  function isFromEarlierConnection(owner, {slots, slot, selector}) {
+    if (slots[slot]?.writeState !== 'approved') return false;
+    const {connectionId = binding.local.connectionId} = read(owner, selector).content.content.networkBinding;
+    return connectionId !== binding.local.connectionId;
+  }
+  async function refresh(owner, input) {
+    const scope = open(owner, input, RECORD_MEMBERS);
+    if (scope.step.paid || !isFromEarlierConnection(owner, scope)) unclaimed(scope);
+    let preview;
+    // A preview that does not match the approval is another write than the recorded one.
+    try { preview = checkedCopy(scope, input); } catch (cause) { refuse(SPENT, cause); }
+    const keptSlot = scope.slots[scope.slot];
+    demand(keptSlot, SPENT);
+    const keptHeight = JSON.parse(keptSlot.request).content.content.referenceBlock;
+    const freshHeight = JSON.parse(preview.kept.request).content.content.referenceBlock;
+    demand(freshHeight >= keptHeight, BAD_RECORD);
+    return save(owner, scope, preview, intent => commit(owner, section => replaceStaleIntent(section, intent), intent.purchaseId));
+  }
+
+  /** Mark a payment and its purchase entry in one save, so that a stop can never leave one mark without the other. */
+  async function issuePayment(owner, purchaseId, issue) {
+    const {revision} = await journal.updateUnderOwner(owner, document => {
+      const {approvals, useIntents, entries} = document;
+      Object.assign(document, issue({approvals, useIntents}));
+      demand(Object.hasOwn(entries, purchaseId) && entries[purchaseId].payment === 'approved', 'purchase_journal_write_refused');
+      entries[purchaseId].payment = 'issued';
+      document.active = purchaseId;
+      // Its result, a stop, an unknown result and a renewal must all still find room once it may be out.
+      requireRoom(document, purchaseId);
+    });
+    const saved = await journal.read();
+    demand(saved.revision === revision && saved.active === purchaseId && saved.entries[purchaseId].payment === 'issued', CONFLICT);
+    return {revision};
+  }
+  async function claim(owner, input) {
+    const scope = open(owner, input), {step, stage, slot, selector} = scope, {purchaseId, kind} = selector;
+    unclaimed(scope);
+    // The move comes before every check of this claim, because it can take seconds and changes the revision.
+    if (kind === 'payment') await makeRoom(owner, purchaseId);
+    // Without a copy of what the wallet recorded before, this claim can never be taken back.
+    const recorded = kind === 'payment' && walletRows ? await walletRows(rows => rows).catch(() => null) : null;
+    const paid = unclaimed(scope);
+    demand(!paid.isWithdrawn, SPENT);
+    paid.recorded = recorded;
+    // A claim is tried once. After a refused or uncertain one the write is only read back in this step, or on this connection.
+    paid.claimTried = true;
+    const {revision: before} = journal.liveView();
+    await checkNetwork(step);
+    // An order record is saved as `issued` only by startSending. Until then the journal says that no request of it has started.
+    const writeState = kind === 'payment' ? 'issued' : 'claimed';
+    // These checks run inside the save, so nothing can happen between them and the write.
+    const issue = section => {
+      const now = checkNow(step, stage), issued = markIssued(section, {purchaseId, slot, writeState});
+      demand(journal.liveView().revision === before, CONFLICT);
+      // A refresh can fail after its save. This step then never checked the stored preview to the end.
+      demand(now.slots[slot].requestHash === paid.kept.requestHash, SPENT);
+      paid.check(now);
+      return issued;
+    };
+    const {revision} = await (kind === 'payment' ? issuePayment(owner, purchaseId, issue) : commit(owner, issue, purchaseId));
+    paid.savedRevision = revision;
+    readBack(owner, scope, paid.kept, writeState, revision);
+    checkNow(step, stage);
+    paid.claimRevision = revision;
+    return {revision};
+  }
+
+  /** Save that the claimed order record may be out, before its first request. A payment is saved so with its claim, and a signature is no request. */
+  async function startSending({phase}) {
+    const step = currentStep(), {slot, stage, kept, check, claimRevision = null} = step?.paid ?? {};
+    if (phase === 'sign' || stage !== 'anchor' || step.paid.isSending) return;
+    const {owner, purchaseId, approval} = step;
+    const {revision} = await commit(owner, section => {
+      const now = checkNow(step, stage);
+      demand(claimRevision !== null && journal.liveView().revision === claimRevision, 'approval_write_unclaimed');
+      check(now);
+      return endClaim(section, {purchaseId, slot, writeState: 'issued'});
+    }, purchaseId);
+    readBack(owner, {step, selector: {purchaseId, approval, kind: 'anchor-create'}}, kept, 'issued', revision);
+    Object.assign(step.paid, {claimRevision: revision, isSending: true});
+  }
+
+  async function withdraw(owner, {purchaseId, approval, kind, operationId, refusal}) {
+    const step = currentStep(), paid = step?.paid, expectedRevision = paid?.savedRevision ?? null;
+    demand(kind === 'payment' && owner === step?.owner && purchaseId === step.purchaseId && operationId === step.operationId && approval === step.approval &&
+      paid?.slot === `${approval}:${kind}` && expectedRevision !== null, 'approval_write_unclaimed');
+    // From here on no check of this claim passes, so a request that still runs cannot reach the key.
+    paid.claimRevision = paid.savedRevision = null;
+    const isUnsigned = () => paid.passed.length === 0 || (paid.passed.join() === 'sign' && refusal === 'paid_approval_mismatch');
+    if (!walletRows || !paid.recorded || !isUnsigned()) refuse('approval_write_unproven');
+    return walletRows(async rows => {
+      demand(rows && same(rows, paid.recorded), 'approval_write_unproven');
+      const {revision} = await journal.withdrawPaymentClaim(owner, {purchaseId, expectedRevision, isProven: isUnsigned});
+      readBack(owner, {step, selector: {purchaseId, approval, kind}}, paid.kept, 'approved', revision);
+      Object.assign(paid, {claimTried: false, isWithdrawn: true});
+      return {revision};
+    });
+  }
+
+  function checkClaimed(step, {slots}, phase) {
+    const {slot, stage, claimRevision = null} = step.paid ?? {}, wanted = stage === 'anchor' && phase === 'sign' ? 'claimed' : 'issued';
+    demand(claimRevision !== null && slots[slot]?.writeState === wanted && journal.liveView().revision === claimRevision, 'approval_write_unclaimed');
+    checkCovered(step, [stage]);
+  }
+
+  function read(owner, selector) {
+    const {request: {operationId, content}, material, originalRequest, writeState} = readKeptRequest(journal.approvalView(owner), selector);
+    const {approved} = stored(owner, selector.purchaseId, selector.approval);
+    // Each process has its own connection, and reading back authorizes nothing, so the saved connection is not compared.
+    requireMatch(BAD_RECORD, () => { checkWrite(selector, {content, material, originalRequest}, approved, content.content.networkBinding.connectionId); return true; });
+    return Object.freeze({operationId, content, originalRequest, writeState});
+  }
+  return {record, refresh, claim, startSending, withdraw, checkClaimed, read};
+}

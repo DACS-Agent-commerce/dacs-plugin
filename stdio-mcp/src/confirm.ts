@@ -99,6 +99,18 @@ export class ConfirmationGate {
   }
 
   /**
+   * Best-effort synchronous approval-page revocation. A revocation failure must not
+   * skip the caller's gate cleanup, replace its error or interrupt verification/cancel.
+   */
+  private revokePage(id: string): void {
+    try {
+      this.approval?.revoke(id);
+    } catch {
+      /* best effort: the caller's cleanup and error still apply */
+    }
+  }
+
+  /**
    * Generate a code for this prepared action and push it to every channel.
    * Returns the channels that accepted it; throws if none did (fail closed).
    */
@@ -116,8 +128,14 @@ export class ConfirmationGate {
     // still delivering is never lost
     this.entries.set(preparedId, { mac: this.mac(preparedId, digest, code), digest, expiresAt, attempts: 0, approved: false });
     if (this.approval) {
-      msg.approveUrl = await this.approval.register(preparedId, card ?? { headline: title, rows: lines.map((l, i) => [String(i + 1), l]), digest }, expiresAt);
-      this.guard.register(msg.approveUrl.split('/a/')[1]);
+      try {
+        msg.approveUrl = await this.approval.register(preparedId, card ?? { headline: title, rows: lines.map((l, i) => [String(i + 1), l]), digest }, expiresAt);
+        this.guard.register(msg.approveUrl.split('/a/')[1]);
+      } catch (error) {
+        this.revokePage(preparedId);
+        this.entries.delete(preparedId);
+        throw error;
+      }
     }
     const deliveredVia: string[] = [];
     for (const ch of this.channels) {
@@ -128,7 +146,7 @@ export class ConfirmationGate {
       }
     }
     if (deliveredVia.length === 0) {
-      this.approval?.revoke(preparedId);
+      this.revokePage(preparedId);
       this.entries.delete(preparedId);
       throw new ConfirmError(
         `no confirmation channel reached the human (tried: ${this.channels.map((c) => c.name).join(', ') || 'none'}); the action was not prepared`,
@@ -148,22 +166,26 @@ export class ConfirmationGate {
   async issueInteractive(id: string, title: string, lines: string[], card: ApprovalCard, spec: InteractiveSpec): Promise<{ deliveredVia: string[]; expiresAt: number }> {
     if (!this.approval) throw new ConfirmError('this step needs the local approval page (DEMOS_APPROVAL_PAGE=1)', true);
     const expiresAt = this.now() + Math.max(this.ttlMs, 15 * 60_000);
-    const url = await this.approval.register(id, card, expiresAt, spec);
-    this.guard.register(url.split('/a/')[1]);
-    const msg: ConfirmMessage = { preparedId: id, code: '', digest: card.digest, title: printable(title), lines: lines.map(printable), expiresAt, approveUrl: url };
-    const deliveredVia: string[] = [];
-    for (const ch of this.channels) {
-      try {
-        if (await ch.deliver(msg)) deliveredVia.push(ch.name);
-      } catch {
-        /* not counted */
+    try {
+      const url = await this.approval.register(id, card, expiresAt, spec);
+      this.guard.register(url.split('/a/')[1]);
+      const msg: ConfirmMessage = { preparedId: id, code: '', digest: card.digest, title: printable(title), lines: lines.map(printable), expiresAt, approveUrl: url };
+      const deliveredVia: string[] = [];
+      for (const ch of this.channels) {
+        try {
+          if (await ch.deliver(msg)) deliveredVia.push(ch.name);
+        } catch {
+          /* not counted */
+        }
       }
+      if (deliveredVia.length === 0) {
+        throw new ConfirmError('no channel reached the human with the page link; nothing was started', true);
+      }
+      return { deliveredVia, expiresAt };
+    } catch (error) {
+      this.revokePage(id);
+      throw error;
     }
-    if (deliveredVia.length === 0) {
-      this.approval.revoke(id);
-      throw new ConfirmError('no channel reached the human with the page link; nothing was started', true);
-    }
-    return { deliveredVia, expiresAt };
   }
 
   /** Wait (bounded) until the human approves on the page, denies, or the action expires. */
@@ -187,12 +209,12 @@ export class ConfirmationGate {
     if (!e) throw new ConfirmError('unknown, denied or already-used prepared_id', true);
     if (this.now() >= e.expiresAt) {
       this.entries.delete(preparedId);
-      this.approval?.revoke(preparedId);
+      this.revokePage(preparedId);
       throw new ConfirmError('confirmation expired; prepare the action again', true);
     }
     if (e.approved && e.digest === digest) {
       this.entries.delete(preparedId);
-      this.approval?.revoke(preparedId);
+      this.revokePage(preparedId);
       return 'local-approval-page';
     }
     if (rawCode === undefined || rawCode === '') {
@@ -209,17 +231,18 @@ export class ConfirmationGate {
       this.failures++;
       if (e.attempts >= MAX_ATTEMPTS) {
         this.entries.delete(preparedId);
+        this.revokePage(preparedId);
         throw new ConfirmError('wrong confirmation code; attempts exhausted, the action is void', true);
       }
       throw new ConfirmError(`wrong confirmation code (${MAX_ATTEMPTS - e.attempts} attempt(s) left)`, false);
     }
     this.entries.delete(preparedId); // single use
-    this.approval?.revoke(preparedId);
+    this.revokePage(preparedId);
     return 'out-of-band-code';
   }
 
   cancel(preparedId: string): boolean {
-    this.approval?.revoke(preparedId);
+    this.revokePage(preparedId);
     return this.entries.delete(preparedId);
   }
 

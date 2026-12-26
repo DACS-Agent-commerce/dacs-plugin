@@ -23,11 +23,15 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
 - **Blobs.** A blob with a NUL byte or invalid UTF-8 is unscannable when its extension is in `textExtensions`; any other
   binary blob is unscannable unless `binaryDispositions` holds its exact path and SHA-256 with a reason. Binary blobs still
   get every rule, decoded as UTF-8 with U+FFFD for invalid bytes; UTF-16 text is not decoded.
-- **Private list.** A regular file outside `--repo` (symlinks resolved; a FIFO or device is refused), at most
-  `maxPrivateListBytes` bytes and `maxPrivateEntries` entries, one exact entry per line. Blank and `#` lines and one leading
-  byte-order mark are ignored; a line with leading or trailing whitespace is refused. A bare label fails only when listed.
-  The list must also be outside the git dirs and every linked worktree of the repository git finds from `--repo`. Listing
-  the worktrees needs git 2.36 or later; when git finds the repository but refuses that listing, the run is refused as `git-refused`.
+- **Private list.** A regular file outside `--repo` and, except as below, every worktree and git directory of the repository git
+  finds from `--repo` (symlinks resolved; a FIFO or device is refused), at most `maxPrivateListBytes` bytes and `maxPrivateEntries`
+  entries, one exact entry per line. Blank and `#` lines and one leading byte-order mark are ignored; a line with leading or
+  trailing whitespace is refused. A bare label fails only when listed. A list inside `--repo`, the main worktree, any linked
+  worktree or any git directory (also when `--repo` points to a linked worktree, a subdirectory or `.git`, or the repository
+  has a separate git directory) is refused as `private-list-in-repo` (exit 2). Exception: when the git directory is not the
+  `.git` folder at the top of the main worktree (`--separate-git-dir` or a submodule), git may not name the main worktree from
+  a linked worktree or from that git directory. A list there may be read, so run with `--repo` in the main worktree. Listing the worktrees needs git 2.36 or later;
+  when git finds the repository but refuses that listing, the run is refused as `git-refused`.
 - **Wording list.** `--wording-list` (complete scope only; refused in generic scope, required in complete scope) names a second list, read
   exactly as the private list is, with its own limits (`maxWordingListBytes`, `maxWordingEntries`) and causes (`wording-list-in-repo`,
   `-unreadable`, `-malformed`, `-empty`). Its vocabulary is never in the repository: it holds the prohibited terms and the internal
@@ -46,10 +50,10 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   comments and string literals), an `owner/repo` reference and every GitHub issue, pull-request or discussion address passes only for a
   repository in `publicRepositories` (`owner`, `repositories`; whole segments, no case). Any address of the organisation's repositories,
   in page, clone, raw, API or escaped form, must name a listed one. Colour values, link fragments, entities, `PKCS` names and
-  `<name#n>` placeholders are not references. The nine upstream deprecation notices that npm copied into three lockfiles pass only through
+  `<name#n>` placeholders are not references. The twelve upstream deprecation notices that npm copied into four lockfiles pass only through
   `lockfileDispositions` (`path`, `blob`, `field`, `line`, `valueSha256`, `reason`): all five facts of the occurrence must match, and the
   field is found by parsing the lockfile. An entry whose path the target holds only at another blob stops the run with
-  `stale-lockfile-disposition` (exit 2), so a later lockfile change needs a new review; a seventh link or a wildcard needs a new owner decision.
+  `stale-lockfile-disposition` (exit 2), so a later lockfile change needs a new review; a thirteenth link or a wildcard needs a new owner decision.
 - **Wording (`R-WORDING`, complete scope).** In every text blob that is not source code (the `R-EVAL` extensions and `.css` and `.sh`; a `.json`
   manifest by every string in it, keys and repeated keys included, every other file, Markdown and HTML included, as text), paragraphs (runs of non-blank lines, wrapped lines joined,
   emphasis marks and invisible characters removed, white space collapsed, the entries normalised the same way) are read in three views: as
@@ -155,8 +159,9 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   written (lower case), or for a URL host the literal it resolves to, so on the reviewed line another spelling of the same address
   in the same context shares the entry.
   A path name never matches one. Editing a file changes its blob id, so its entries stop applying until they are reviewed again.
-  The shipped entries are the 55 object-identifier tokens on line 5 of `http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-7OGVXGZV.mjs`
-  and the three loopback notations on line 161 of `http-mcp/test/oauth-loopback.test.mjs`.
+  The shipped entries are the object-identifier tokens on lines 5 and 19 of two files in `http-mcp/public/portal/embedded-wallet/runtime-chunks/`
+  (62 in `chunk-MUNJXEFH.mjs` and 60 in `chunk-PJAAA3Q6.mjs`), the three loopback notations on line 161 of `http-mcp/test/oauth-loopback.test.mjs`,
+  and the public address in `http-mcp/test/helpers/seller-connection.mjs` that stands for the seller in tests, whose connection the helper sends to loopback.
 - **Allow-list entries.** A lockfile or generated bundle gets no exemption: a host or email there passes only through a
   `scopedAllowances` entry (`path`, `rule`, `value`, `context`, `reason`) for that exact path, rule, lower-case value and context
   (`url`, `host-port`, `quoted`, `bare` or `email`). `public-gate.config.json` may also hold the values its own entries name. A
@@ -244,7 +249,7 @@ All output leaves through `scripts/public-gate/redact.mjs` on a route listed in 
   line on the header, or line 0 from any rule but `pkcs12-file` is `scanner-report-malformed`. Results on one line of one
   occurrence (repeated, or from several rules) are one finding, so `R-SECRET` never has more findings than
   `maxReportEntries`.
-- **Baseline.** `secretBaseline` holds the ten reviewed non-secret rulings of the imported tree (path, blob id, rule, line,
+- **Baseline.** `secretBaseline` holds the twenty reviewed non-secret rulings of the imported tree (path, blob id, rule, line,
   reason). Each ruling, and each exception, is one exact line of the run-owned ignore, `<neutral name>:<rule>:<line + 1>`,
   for the one occurrence at its path and blob, so the scanner drops exactly that result; the same bytes at another path, a
   changed blob or a shifted line are not covered, and a `.gitleaksignore` in the target is never read. A ruling's line is at

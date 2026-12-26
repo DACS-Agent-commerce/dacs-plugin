@@ -1,6 +1,8 @@
-// The browser wallet's effect boundary; no production path loads this module.
+// The browser wallet's effect boundary, used by the session boundary.
 // Pre-checks authorize nothing after the wallet-fence wait; the pass repeats them under the fence.
 // The signer re-reads authority, then stop, then runs synchronous checks and the inner signature in one tick.
+// A transaction lane first saves `signing-started`, before its sign callback runs: from then on it never signs again,
+// whether or not the signed bytes follow. Its prepare callback runs before that and gets no handle, so it cannot sign.
 // Private signed bytes are saved by CAS. Each stage checks before saving its -started intent, then
 // receives a one-use transmitter that re-reads authority, then stop, then checks and sends in one tick.
 // Only a fulfilled inner transmission is acknowledged; an invoked but unfinished/failed one is unknown.
@@ -8,7 +10,8 @@
 // Requests become frozen intents before any adapter call. Raw store heads become empty, resumable or
 // closed once. Resumption requires identical identity/bytes and a nonempty prefix from the next stage.
 // Normal execution advances with the same transition rule. Started, unknown and final records close lanes.
-// records.head(lane) -> {revision, signed, last}, with raw signed/newest records (absent on empty lanes).
+// records.head(lane) -> {revision, signed, last, sends}, with raw signed/newest records (absent on empty lanes) and how often
+// the lane's message may have gone out.
 // records.append(lane, expectedRevision, record) -> {revision}; the record store owns persistence.
 // All authority/stop reads, including effect tails, share 10,000 ms. Sign, send and record waits have no
 // imposed deadline. The fence is held until every invoked inner signer and send settles; a hung inner call
@@ -20,17 +23,31 @@ export const PASS_READ_DEADLINE_MS = 10_000;
 const MAX_CAUSE_MESSAGE_LENGTH = 200;
 const IDENTITY_KEYS = Object.freeze(['operationId', 'pinVersion', 'approvalRevision']);
 const WORKFLOWS = new Map([['dispatch', ['dispatch']], ['confirm-broadcast', ['confirm', 'broadcast']]]);
+const SIGNING_STARTED_WORKFLOW = 'confirm-broadcast';
 const RESUME_TUPLES = [['dispatch'], ['confirm'], ['broadcast'], ['confirm', 'broadcast']];
 const STAGES = [...new Set([...WORKFLOWS.values()].flat())];
-const KINDS = new Set(['signed', 'signed-held', ...STAGES.flatMap((stage) => ['started', 'withheld', 'unknown', 'acknowledged'].map((suffix) => `${stage}-${suffix}`))]);
+const KINDS = new Set(['signing-started', 'signed', 'signed-held', ...STAGES.flatMap((stage) => ['started', 'withheld', 'unknown', 'acknowledged'].map((suffix) => `${stage}-${suffix}`))]);
+// A message whose send has no saved answer. Only a request that says so (`retained.again`) continues from one.
+const SENT_BEFORE = new Set(['dispatch-started', 'dispatch-unknown']);
+// A message goes out at most this often. The pass reads the count under the wallet's lock, so it holds over all tabs.
+const MESSAGE_SENDS = 2;
 const nonemptyString = (value) => typeof value === 'string' && value !== '';
 const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((byte, index) => byte === b[index]);
 
-function runCheck(checks, name, ...args) {
-  try { return checks[name](...args); } catch (cause) { throw refuse('eb_check_failed', cause); }
+// The refusal is the answer; a promise that rejects later must not also surface as an unhandled rejection.
+function quietThenable(value) {
+  try { if (typeof value?.then === 'function') value.then(undefined, () => {}); } catch {}
 }
+function runCheck(checks, name, ...args) {
+  let answer;
+  try { answer = checks[name](...args); } catch (cause) { throw refuse('eb_check_failed', cause); }
+  if (answer !== true) quietThenable(answer);
+  return answer;
+}
+// Only a nonempty string of at most MAX_CAUSE_MESSAGE_LENGTH characters can name a refusal code.
 function enforce(answer) {
-  if (answer !== true) throw nonemptyString(answer) ? refuse(answer) : refuse('eb_check_invalid', answer);
+  if (answer === true) return;
+  throw nonemptyString(answer) && answer.length <= MAX_CAUSE_MESSAGE_LENGTH ? refuse(answer) : refuse('eb_check_invalid', answer);
 }
 function describeCause(error) {
   let code = 'unknown', message = 'Unprintable cause';
@@ -70,8 +87,8 @@ function nextStage(workflow, last) {
 }
 
 // Parse once, before any further await. Missing/invalid signed values never reach the resume policy.
-function laneState(head) {
-  const { revision, signed, last } = head ?? {};
+function laneState(head, again) {
+  const { revision, signed, last, sends } = head ?? {};
   if (!Number.isSafeInteger(revision) || revision < 0) throw new TypeError('record store returned a malformed lane revision');
   if (revision === 0 && signed == null && last == null) return { state: 'empty', revision };
   const closed = { state: 'closed', revision };
@@ -81,7 +98,8 @@ function laneState(head) {
   const copied = Uint8Array.from(bytes);
   const identity = Object.fromEntries(IDENTITY_KEYS.map((key) => [key, signed[key]]));
   if (!Object.values(identity).every(nonemptyString)) return closed;
-  const next = nextStage(workflow, last);
+  const next = nextStage(workflow, last) ?? (again && workflow === 'dispatch' && last?.stage === 'dispatch' && SENT_BEFORE.has(last.kind)
+    && Number.isSafeInteger(sends) && sends < MESSAGE_SENDS ? 'dispatch' : undefined);
   return next === undefined ? closed : { state: 'resumable', revision, workflow, bytes: copied, identity: Object.freeze(identity), next };
 }
 function mayResume(state, own) {
@@ -99,15 +117,20 @@ const STEP_CHECKS = Object.freeze({
   sendTail: ['owner', 'admission', 'binding'],
 });
 const STEPS = new WeakMap();
+/** Returns the open step's private fence hold or refuses a closed, foreign or unowned step. */
+export function passHoldFor(handle, operationId) {
+  const pass = STEPS.get(handle)?.pass;
+  if (!pass?.live || pass.operationId !== operationId) throw refuse('tp1_fence_not_owned');
+  pass.owner();
+  return { capability: pass.capability };
+}
+
 function createPass({ fence, checks, clock, stoppedCode }, { operationId, approvalRevision }) {
   // The digest is the connection binding: only a nonempty string can name one, so any other answer fails closed.
   const readDigest = () => {
     const value = runCheck(checks, 'connectionDigest');
-    if (!nonemptyString(value)) {
-      // The refusal is the answer; a promise that rejects later must not also surface as an unhandled rejection.
-      try { if (typeof value?.then === 'function') value.then(undefined, () => {}); } catch {}
-      throw refuse('tp1_local_binding_invalid', value);
-    }
+    // runCheck has already quieted a thenable answer, so refusing it cannot leave an unhandled rejection.
+    if (!nonemptyString(value)) throw refuse('tp1_local_binding_invalid', value);
     return value;
   };
   const binding = { digest: readDigest(), generation: fence.connectionGeneration };
@@ -115,6 +138,7 @@ function createPass({ fence, checks, clock, stoppedCode }, { operationId, approv
   let live = true, current = null;
   const effects = [];
   const pass = {
+    operationId, get live() { return live; },
     capability: null, bytes: undefined,
     // Inner signer and send calls are owned by the pass: it waits for each one before the fence is released.
     track(effect) { effects.push(effect.then(() => {}, () => {})); return effect; },
@@ -138,7 +162,7 @@ function createPass({ fence, checks, clock, stoppedCode }, { operationId, approv
         if (error instanceof EffectBoundaryRefusal) throw error;
         let code;
         try { code = error?.code; } catch {}
-        const usable = typeof code === 'string' && code.length <= MAX_CAUSE_MESSAGE_LENGTH;
+        const usable = nonemptyString(code) && code.length <= MAX_CAUSE_MESSAGE_LENGTH;
         throw refuse(usable ? code : 'tp1_authority_failed', error);
       }
     },
@@ -151,7 +175,7 @@ function createPass({ fence, checks, clock, stoppedCode }, { operationId, approv
       STEPS.set(handle, current);
       return current;
     },
-    closeStep() { current = null; },
+    closeStep() { STEPS.delete(current.handle); current = null; },
     isLive: (step) => live && step === current,
     copyBytes: () => Uint8Array.from(pass.bytes),
     end() { live = false; current = null; },
@@ -199,11 +223,11 @@ export function ebTransmit(innerSend, handle) {
   };
 }
 
-function createLaneCursor(records, lane, identity) {
+function createLaneCursor(records, lane, identity, again) {
   let head, revision;
   const guarded = async (work) => { try { return await work(); } catch (cause) { throw refuse('eb_persist_failed', cause); } };
   const readHead = async () => {
-    if (head === undefined) { head = laneState(await records.head(lane)); revision = head.revision; }
+    if (head === undefined) { head = laneState(await records.head(lane), again); revision = head.revision; }
     return head;
   };
   return {
@@ -225,6 +249,9 @@ async function signOrResume(pass, cursor, own) {
     return state;
   }
   if (state.state !== 'empty') throw refuse('eb_lane_not_empty');
+  await own.prepare?.();
+  // A failed save leaves this pass without a signature. Whether the lane is used up is what its records say afterwards.
+  if (own.workflow === SIGNING_STARTED_WORKFLOW) await cursor.append({ kind: 'signing-started', approvedHash: own.approvedHash });
   const step = pass.openStep('sign');
   try { await own.sign(step.handle); } finally { pass.closeStep(); }
   if (step.state === 'open') throw refuse('eb_signer_bypassed');
@@ -266,12 +293,13 @@ async function runStage(pass, cursor, { name, send }) {
 // refused here, before any adapter call: a pass must acquire and keep its own fence hold, and a pass running under
 // someone else's hold could outlive it.
 function snapshotRequest(request) {
-  const { operationId, lane, pinVersion, approvalRevision, capability, sign, retained, stages } = request ?? {};
+  const { operationId, lane, pinVersion, approvalRevision, approvedHash, capability, prepare, sign, retained, stages } = request ?? {};
   if (capability !== undefined) throw refuse('tp1_fence_not_owned');
   const identity = Object.freeze({ operationId, pinVersion, approvalRevision });
   for (const [key, value] of [...Object.entries(identity), ['lane', lane]]) if (!nonemptyString(value)) throw new TypeError(`${key} must be a non-empty string`);
   if ((sign === undefined) === (retained === undefined)) throw new TypeError('exactly one of sign and retained is required');
   if (sign !== undefined && typeof sign !== 'function') throw new TypeError('request.sign must be a function');
+  if (prepare !== undefined && (typeof prepare !== 'function' || sign === undefined)) throw new TypeError('request.prepare must be a function beside request.sign');
   const retainedBytes = retained?.bytes;
   if (retained !== undefined && !(retainedBytes instanceof Uint8Array && retainedBytes.length > 0)) throw new TypeError('retained.bytes must be non-empty bytes');
   const steps = Array.from(Array.isArray(stages) ? stages : [], (stage) => Object.freeze({ name: stage?.name, send: stage?.send }));
@@ -280,17 +308,20 @@ function snapshotRequest(request) {
   const tuple = (sign === undefined ? RESUME_TUPLES : [...WORKFLOWS.values()]).find((candidate) => candidate.length === names.length && candidate.every((name, i) => name === names[i]));
   if (tuple === undefined) throw new TypeError('stages must be a closed workflow or resume tuple');
   const workflow = [...WORKFLOWS.keys()].find((name) => WORKFLOWS.get(name) === tuple);
-  return Object.freeze({ identity, lane, sign, workflow, tuple: Object.freeze([...tuple]), retained: retained === undefined ? undefined : Uint8Array.from(retainedBytes), stages: Object.freeze(steps) });
+  if (workflow === SIGNING_STARTED_WORKFLOW && !nonemptyString(approvedHash)) throw new TypeError('a transaction names its approvedHash');
+  return Object.freeze({ identity, lane, approvedHash, prepare, sign, workflow, tuple: Object.freeze([...tuple]), retained: retained === undefined ? undefined : Uint8Array.from(retainedBytes), again: retained?.again === true, stages: Object.freeze(steps) });
 }
 
 /**
  * Creates an unwired wallet pass runner with injected fence, checks and record store. admission and approval return
- * true or a refusal code; stopped returns boolean, readAuthority resolves for a current binding; when it rejects with
- * an error that is not a refusal, a string error code of at most 200 characters becomes the refusal code, otherwise
+ * true or a nonempty refusal code of at most 200 characters; any other answer refuses eb_check_invalid with the answer
+ * as the cause. stopped returns boolean, readAuthority resolves for a current binding; when it rejects with
+ * an error that is not a refusal, a nonempty string error code of at most 200 characters becomes the refusal code, otherwise
  * tp1_authority_failed; a refusal it throws is passed on as it is. connectionDigest
  * synchronously returns a nonempty string; any other answer refuses tp1_local_binding_invalid. Approval receives the
  * captured revision. runPass requires nonempty string operationId/pinVersion/approvalRevision/lane and either
- * sign or retained.bytes plus closed stages; resolves {operationId, passId, outcomes}. Invalid requests throw
+ * sign or retained.bytes plus closed stages (`retained.again: true` also continues a message sent before without a saved answer); a transaction also names the approvedHash its first record keeps, and may
+ * give prepare(), which runs before that record is saved; resolves {operationId, passId, outcomes}. Invalid requests throw
  * TypeError before adapter calls; refusal/persistence failures reject with EffectBoundaryRefusal and causes.
  * Every pass acquires its own fence hold: a request carrying a capability is refused tp1_fence_not_owned first.
  */
@@ -306,7 +337,7 @@ export function createEffectBoundary({ fence, checks, records, clock = SYSTEM_CL
   async function runSteps(pass, own) {
     const { operationId } = own.identity;
     const passId = newPassId();
-    const cursor = createLaneCursor(records, own.lane, { ...own.identity, lane: own.lane, passId });
+    const cursor = createLaneCursor(records, own.lane, { ...own.identity, lane: own.lane, passId }, own.again);
     await pass.verify(STEP_CHECKS.refresh);
     const state = await signOrResume(pass, cursor, own);
     pass.bytes = state.bytes;

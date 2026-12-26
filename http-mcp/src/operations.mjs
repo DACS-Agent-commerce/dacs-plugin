@@ -11,9 +11,12 @@ import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError, sellerSessionTransitionState } from '@kynesyslabs/dacs-client';
 import { transaction, isUniqueViolation } from './store/database.mjs';
 import { newId, sha256Hex } from './util/ids.mjs';
+import { CONFIRMED_PAYMENT_COPY_EVENT } from './wallet/confirmed-payment-copy.mjs';
 
 // The client's class, so the client's recovery branches recognise this store's errors.
 export { OperationError };
+
+const PURCHASE_HANDOFF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 function hydrate(row) {
   if (!row) return null;
@@ -29,7 +32,7 @@ function hydrate(row) {
     termsHash: row.terms_hash,
     state: JSON.parse(row.state),
     expiresAt: row.expires_at,
-    // The portal handoff's expiry as stored, unparsed; null until the client opens the handoff.
+    // Purchase links expire seven days after creation. Older rows and other operation kinds may have no expiry.
     handoffExpiresAt: row.handoff_expires_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -48,14 +51,15 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
   const handoffTokenFor = (id) => createHmac('sha256', handoffSecret).update(`dacs-handoff:${id}`).digest('base64url');
   const hashHandoffToken = (token) => sha256Hex(`dacs-handoff-hash:${token}`);
   const iso = () => new Date(now()).toISOString();
-  const insert = db.prepare(`INSERT INTO operations (id, account_id, kind, idempotency_key, request_hash, status, subject_id, terms, terms_hash, state, handoff_token_hash, expires_at, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const insert = db.prepare(`INSERT INTO operations (id, account_id, kind, idempotency_key, request_hash, status, subject_id, terms, terms_hash, state, handoff_token_hash, expires_at, created_at, updated_at, handoff_expires_at, job_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const byKey = db.prepare('SELECT * FROM operations WHERE account_id = ? AND kind = ? AND idempotency_key = ?');
   const byIdForAccount = db.prepare('SELECT * FROM operations WHERE id = ? AND account_id = ?');
   const byId = db.prepare('SELECT * FROM operations WHERE id = ?');
   const byHandoff = db.prepare('SELECT * FROM operations WHERE id = ? AND handoff_token_hash = ?');
   const byJobId = db.prepare("SELECT * FROM operations WHERE job_id = ? AND kind = 'purchase'");
   const listForAccount = db.prepare('SELECT * FROM operations WHERE account_id = ? ORDER BY created_at DESC LIMIT ?');
+  const listByWallet = db.prepare("SELECT * FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.buyer.wallet') = ? ORDER BY created_at DESC");
   const listBySubject = db.prepare('SELECT * FROM operations WHERE account_id = ? AND kind = ? AND subject_id = ? ORDER BY created_at DESC');
   const cas = db.prepare('UPDATE operations SET status = ?, state = ?, updated_at = ? WHERE id = ? AND status = ?');
   const nextSeq = db.prepare('SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM operation_events WHERE operation_id = ?');
@@ -75,7 +79,7 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
 
   // Same (account, kind, key) + same request -> the existing operation.
   // Same key with a different request -> conflict, never a silent overwrite.
-  function createIdempotent({ accountId, kind, idempotencyKey, request, status, subjectId = null, terms, termsHash, expiresAt, state = {} }) {
+  function createIdempotent({ accountId, kind, idempotencyKey, request, status, subjectId = null, terms, termsHash, expiresAt, state = {}, jobId = null }) {
     const requestHash = requestHashOf(request);
     return transaction(db, () => {
       const existing = byKey.get(accountId, kind, idempotencyKey);
@@ -87,11 +91,17 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
       }
       const id = newId(kind === 'purchase' ? 'pur' : kind === 'identity' ? 'idn' : 'pub');
       const handoffToken = handoffTokenFor(id);
+      const created = now();
+      const createdAt = new Date(created).toISOString();
+      const purchase = kind === 'purchase';
+      const linkExpiresAt = purchase ? new Date(created + PURCHASE_HANDOFF_TTL_MS).toISOString() : null;
       try {
-        insert.run(id, accountId, kind, idempotencyKey, requestHash, status, subjectId, JSON.stringify(terms), termsHash, JSON.stringify(state), hashHandoffToken(handoffToken), expiresAt, iso(), iso());
+        insert.run(id, accountId, kind, idempotencyKey, requestHash, status, subjectId, JSON.stringify(terms), termsHash, JSON.stringify(state),
+          hashHandoffToken(handoffToken), expiresAt, createdAt, createdAt, linkExpiresAt, purchase ? jobId : null);
       } catch (error) {
-        if (isUniqueViolation(error)) throw new OperationError('idempotency_conflict', 'concurrent request with the same idempotency key');
-        throw error;
+        if (!isUniqueViolation(error)) throw error;
+        if (/operations\.job_id/.test(error.message)) throw new OperationError('job_id_collision', 'the job id is already used by a retained operation');
+        throw new OperationError('idempotency_conflict', 'concurrent request with the same idempotency key');
       }
       appendEvent(id, 'created', { status });
       const operation=hydrate(byId.get(id));stageEvent(operation);
@@ -161,13 +171,22 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
     return listForAccount.all(accountId, Math.min(limit, 100)).map(hydrate);
   }
 
+  /** Every purchase of the account whose buyer wallet is `wallet`, newest first, without a limit. */
+  function listPurchasesOfWallet(accountId, wallet) {
+    return listByWallet.all(accountId, wallet).map(hydrate);
+  }
+
   function listForSubject(accountId, kind, subjectId) {
     return listBySubject.all(accountId, kind, subjectId).map(hydrate);
   }
 
+  // The saved copy of a confirmed payment stays in its row: a history names it by its confirmed hash only.
   function history(id) {
-    return events.all(id).map((e) => ({ seq: e.seq, at: e.at, type: e.type, data: JSON.parse(e.data) }));
+    return events.all(id).map((e) => {
+      const data = JSON.parse(e.data);
+      return { seq: e.seq, at: e.at, type: e.type, data: e.type === CONFIRMED_PAYMENT_COPY_EVENT ? { confirmedHash: data.confirmedHash } : data };
+    });
   }
 
-  return { createIdempotent, findByKey, findByJobId, get, getByHandoff, handoffTokenFor, transition, onTransition, record, list, listForSubject, history, appendEvent };
+  return { createIdempotent, findByKey, findByJobId, get, getByHandoff, handoffTokenFor, transition, onTransition, record, list, listPurchasesOfWallet, listForSubject, history, appendEvent };
 }

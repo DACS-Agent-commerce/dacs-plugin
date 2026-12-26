@@ -13,6 +13,7 @@ import { INTENT_HOOKS, INTENT_HOOK_ASSETS, applyIntentHooks } from '../src/porta
 import { startHarness } from './helpers/harness.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { linkAccount } from './helpers/oauth.mjs';
+import { START_ROUTES } from './helpers/start-routes.mjs';
 import { covers } from '../public/portal-intent/start.mjs';
 
 const PUBLIC = fileURLToPath(new URL('../public/portal/', import.meta.url));
@@ -73,7 +74,8 @@ test('switch off: the intent assets and routes do not exist (same answers as any
     assert.equal((await get(on, `/portal/assets/intent/${name}`)).status, 200, `${name} is served when on`);
   }
   const missingRoute = await post(off, '/portal/api/purchase/pur_x/no-such-step', {});
-  for (const step of ['intent/start', 'intent/plan', 'intent/sign']) {
+  assert.deepEqual(await post(on, '/portal/api/purchase/pur_x/intent/plan', {}), await post(on, '/portal/api/purchase/pur_x/no-such-step', {}), 'no plan step in either mode');
+  for (const step of START_ROUTES) {
     assert.deepEqual(await post(off, `/portal/api/purchase/pur_x/${step}`, {}), missingRoute, step);
     assert.notEqual((await post(on, `/portal/api/purchase/pur_x/${step}`, {})).body, missingRoute.body, `${step} exists when on`);
   }
@@ -97,8 +99,8 @@ test('other wallets never reach the Start: only the unlocked embedded wallet wit
   const source = applyIntentHooks(PUBLIC).get('portal.js').body.toString('utf8');
   const hook = INTENT_HOOKS.find((h) => h.name === 'embedded-start-branch').replacement;
   assert.match(hook, /^ {4}needBoundWallet\(t\);\n {4}\/\/ Embedded wallet only[^\n]*\n {4}if \(walletSource === 'embedded' && startIntent\?\.covers\(\{ provider, terms: t \}\)\) \{/);
-  // The per-step flow runs after main's own checks (payment network, bound wallet).
-  assert.ok(source.indexOf('needPaymentNetwork(t);\n    needBoundWallet(t);\n    // Embedded wallet only') > 0);
+  // The per-step flow runs after main's own checks (payment network, bound wallet) and remembers the wallet it checked.
+  assert.ok(source.indexOf('needPaymentNetwork(t);\n    const sameWallet = sameSigner(t, true);\n    needBoundWallet(t);\n    // Embedded wallet only') > 0);
 });
 
 test('switch on with the owner probe and showcase on: Start hooks stay on the purchase assets only', async (t) => {

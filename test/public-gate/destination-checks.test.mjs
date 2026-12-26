@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFil
 import path from 'node:path';
 import { test } from 'node:test';
 import { refuseExisting } from '../../scripts/public-gate/redact.mjs';
+import { writeStubGitleaks } from '../lib/stub-gitleaks.mjs';
 import { completeArgs, createRepo, gateArgs, makeTempDir, ROOT_COMMIT, runGate, writeList } from '../lib/gate-fixtures.mjs';
 
 const causeIs = (cause) => (error) => error.cause === cause;
@@ -90,3 +91,55 @@ test('a symlinked --out folder is refused before the scan and nothing is written
   assertRefused(runGate(gateArgs(absentRepo(), 'generic', ['--out', path.join(linked, 'report.json')])), 'output-unwritable');
   assert.deepEqual(readdirSync(real), []);
 });
+
+for (const flag of ['--out', '--private-evidence']) {
+  test(`refuses a symlink parent before scanning even with repeated separators for ${flag}`, () => {
+    const dir = makeTempDir('repeated');
+    const real = path.join(dir, 'real');
+    const linked = path.join(dir, 'linked');
+    mkdirSync(real);
+    symlinkSync(real, linked);
+    for (const separators of ['//', '////']) {
+      const file = `${linked}${separators}report.json`;
+      const output = flag === '--out';
+      const args = output ? gateArgs(absentRepo(), 'generic', [flag, file])
+        : completeArgs(absentRepo(), absentList(), ['--out', path.join(dir, 'out.json'), flag, file]);
+      assertRefused(runGate(args), output ? 'output-unwritable' : 'evidence-unwritable');
+    }
+    assert.deepEqual(readdirSync(real), []);
+    assert.ok(!existsSync(path.join(dir, 'out.json')));
+  });
+}
+
+test('publish rechecks evidence created during the scan before delivering the report', () => {
+  const repo = createRepo([{ path: 'a.txt', content: 'hello\n' }]);
+  const scanner = writeStubGitleaks();
+  // The gate runs a private copy of the extensionless CommonJS stub under TMPDIR.
+  // Give that copy its own package scope even when the test runs inside an ESM checkout.
+  const dir = makeTempDir('late-evidence');
+  writeFileSync(path.join(dir, 'package.json'), '{"type":"commonjs"}\n', { flag: 'wx' });
+  // Its version probe creates the log after option parsing, before publication.
+  const evidence = path.join(path.dirname(scanner.binary), 'calls.log');
+  const out = path.join(dir, 'report.json');
+  assert.ok(!existsSync(evidence));
+  const result = runGate(completeArgs(repo, writeList([['quartz', 'lantern'].join('-')]), [
+    '--gitleaks', scanner.binary, '--gitleaks-sha256', scanner.sha256, '--out', out, '--private-evidence', evidence,
+  ]), { env: { TMPDIR: dir } });
+  assertRefused(result, 'evidence-exists');
+  assert.ok(scanner.calls().some(({ args }) => args[0] === 'dir'));
+  assert.ok(!existsSync(out));
+});
+
+for (const suffix of ['missing/../destination.json', 'destination.json/']) {
+  test(`refuses an unresolved destination before scanning for either output: ${suffix}`, () => {
+    const dir = makeTempDir('unresolved');
+    const file = `${dir}/${suffix}`;
+    const out = path.join(dir, 'report.json');
+    assert.throws(() => refuseExisting(file, 'output'), causeIs('output-unwritable'));
+    assert.throws(() => refuseExisting(file, 'evidence'), causeIs('evidence-unwritable'));
+    assertRefused(runGate(gateArgs(absentRepo(), 'generic', ['--out', file])), 'output-unwritable');
+    assertRefused(runGate(completeArgs(absentRepo(), absentList(), ['--out', out, '--private-evidence', file])), 'evidence-unwritable');
+    assertRefused(runGate(completeArgs(absentRepo(), absentList(), ['--private-evidence', file])), 'evidence-unwritable');
+    assert.deepEqual(readdirSync(dir), []);
+  });
+}

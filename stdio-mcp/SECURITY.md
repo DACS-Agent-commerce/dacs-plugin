@@ -20,7 +20,7 @@ call MCP tools; the human holds the wallet. The design goal is:
 | Emergency stop | `~/.demos-mcp/KILL` refuses every prepare and submit while it exists. |
 | Model guesses the code | 40-bit code from a CSPRNG; HMAC-stored with a per-process key, constant-time compare; 3 attempts per action, then void; 10 failures lock writes for the process. |
 | Approval for a benign action reused for a malicious one | Each approval (page link or code) is bound to `(prepared_id, action digest)`. The digest covers kind, network, RPC, from, to, amount and fee quote. At submit, the signed bytes must match those approved fields before they are transmitted. Approvals are single use. A new prepare voids any older pending action, including under concurrent prepares; only the newest survives. A decision made while channels are still delivering is kept, and a deny voids the action. |
-| Overspend | Daily cap (amount + quoted fee) is checked at prepare and reserved at submit under a cross-process lock file. Each reservation is recorded with its own price, network fee and storage fee, and a release frees only that reservation's parts. A write that completed, or failed with a known fee, keeps the price and the fee paid and frees the rest of the quoted fee; a write that is pending or whose outcome is unknown keeps its whole reservation. The ledger is persisted; a corrupt ledger, or open reservations that add up to more than their day's total, block writes until the human fixes the ledger (see "Clearing an open reservation" below). A lock held by a running process is never removed because of its age; after a crash, the human removes `spend-ledger.json.lock` from the state directory. Optional recipient allow-list. |
+| Overspend | Daily cap (amount + quoted fee) is checked at prepare and reserved at submit under a cross-process lock file. Each reservation is recorded with its own price, network fee and storage fee, and a release frees only that reservation's parts. A write that completed, or failed with a known fee, keeps the price and the fee paid and frees the rest of the quoted fee; a write that is pending or whose outcome is unknown keeps its whole reservation. The ledger is persisted; a corrupt ledger, or open reservations that add up to more than their day's total, block writes until the human fixes the ledger (see "Clearing an open reservation" below). A lock held by a running process is never removed because of its age; after a crash, the human removes `spend-ledger.json.lock` from the state directory. Once a purchase was reserved from the same state directory, the daily purchase limits and `limits.json` bind these writes too (`BUYER.md`). The limits are read again right before the signed bytes leave. If one no longer covers the day, nothing is sent and the reservation stays charged. Optional recipient allow-list. |
 | Accidental mainnet use | Testnet default. Mainnet needs `DEMOS_NETWORK=mainnet` + `DEMOS_ALLOW_MAINNET=1` + explicit RPC. Testnet writes and faucet requests are refused in this release. |
 | Key material in outputs | Keys load only from an encrypted keystore or chmod-600 file named by the operator — never from tool arguments. Mnemonic, derived private key, passphrase and codes are registered with `SecretGuard`; every tool result and error string is scanned and blocked on a match (full secret, 24-char fragments of key hex/base64, any 4-word run of the mnemonic, or key-named JSON fields). SDK console output is redirected to stderr and redacted. Tool error messages pass through the guard; MCP schema errors are written so they do not echo input values. |
 | Double spend on broadcast timeout | The server never re-signs or re-broadcasts. An ambiguous broadcast outcome (timeout, transport error, non-200) is reported as `pending` after polling the same hash, never as `failed`. Note: the SDK transport itself may retry the *same* signed transaction on 5xx; that cannot spend twice (same hash and nonce). |
@@ -33,8 +33,11 @@ call MCP tools; the human holds the wallet. The design goal is:
 A reservation left open by a write that ended `pending` or `unknown` is never
 settled or released by the plugin. It stays in the ledger, and its whole quoted
 amount stays charged to the day it was made on, until the human clears it. The
-plugin has no tool that releases or settles a reservation by hand; the only way
-is to edit the ledger file, as follows.
+same holds for a write that ended while the computer's clock was behind that day:
+the ledger is not changed, the submit answer says that the reservation was not
+closed, and the plugin does not repeat the release. The plugin has no tool that
+releases or settles a reservation by hand; the only way is to edit the ledger
+file, as follows.
 
 1. **See it.** Open `spend-ledger.json` in the state directory (`DEMOS_STATE_DIR`,
    default `~/.demos-mcp`). Each open reservation is an entry in `reservations`
@@ -54,11 +57,18 @@ is to edit the ledger file, as follows.
    part of the entry that was not spent. That is all three parts if the write
    never landed. If it was `included` or `failed` with a fee paid, it is the entry's total
    minus the price and fee paid, which stay charged. Keep the numbers as decimal
-   strings. Removing the entry without lowering the day's total is also safe: the
-   whole amount then stays charged as older debit.
+   strings, and leave `version`, `prunedThrough` and `keyedReservations` as they
+   are: they record which days take no new amounts. Removing the entry without
+   lowering the day's total is also safe: the whole amount then stays charged as
+   older debit.
 4. **Do not** delete the ledger file (that resets the cap and is the opposite of
    a fix), or release a reservation for a write that may still land: it could then
    be spent twice against the cap.
+
+If the answer says that a daily limit stopped the write and that nothing was
+sent, there is no transaction to look for. Go to step 3 and lower the day by all
+three parts. If the answer says `unknown`, follow every step. Leave `sends` as it
+is: the write keeps its place in that day's count.
 
 If the ledger is refused because open reservations add up to more than their
 day's total, the day named in the error is the one to fix: the total must be at
@@ -223,6 +233,13 @@ path reads key material into a tool result in the first place.
    onboarding tools off until a restart even if the file is removed; one created
    after start-up stops applying when it is removed. To fence a wallet reliably,
    create the marker before onboarding starts, or with the server stopped.
+   A `<keystore>.purchase-lock` file blocks buying and sending, and a
+   server started while it existed keeps writes off until it is restarted. Both
+   servers take it before they buy or send; this one holds it from before a send's
+   signature until the result of the send is known. It is never removed because
+   of its age or because its process is gone. A marker with neither
+   `<keystore>.purchase-initialized` nor `<keystore>.purchases.json` beside it was
+   left by a failed start or made by hand; see [BUYER.md](BUYER.md).
 8. **Accept-and-pay ordering.** The payment is signed and node-confirmed before
    the agreement is countersigned. If the payment then fails on chain, the
    countersignature is withheld. If the payment outcome is `pending`, the

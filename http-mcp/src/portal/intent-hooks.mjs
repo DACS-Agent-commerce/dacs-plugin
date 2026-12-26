@@ -16,7 +16,21 @@ import { join, posix } from 'node:path';
 
 const START_BRANCH = `    // Embedded wallet only: one Start dialog, then machine-checked signatures.
     if (walletSource === 'embedded' && startIntent?.covers({ provider, terms: t })) {
-      const next = await startIntent.run({ id, token, address, provider, broker: offlineAgreementBroker, api, log, recheck: recheckUntilSettled });
+      let next;
+      try {
+        next = await startIntent.run({ id, token, address, provider, broker: offlineAgreementBroker, api, log, recheck: recheckUntilSettled });
+      } catch (error) {
+        if (error?.view?.id === id) render(error.view);
+        throw error;
+      }
+      // A recovery answer was shown in its own dialog. An Agreement CREATE is told by its outcome, and its one read is drawn.
+      if (next.kind === 'recovery') return;
+      if (next.kind === 'create') {
+        log(\`Agreement CREATE \${next.outcome}\${next.code === null ? '' : \` (\${next.code})\`}.\`);
+        if (next.view === null) log('Purchase status could not be refreshed.');
+        else render(next.view);
+        return;
+      }
       log(\`DACS step: \${next.evidence?.protocol?.stage ?? next.status}.\`, next.status === 'awaiting_approval' ? 'ok' : '');
       render(next);
       return;
@@ -58,12 +72,12 @@ export const INTENT_HOOKS = Object.freeze([
   // SDK class has no such method, so outside a Start nothing changes.
   Object.freeze({ asset: 'embedded-wallet/sdk-provider.mjs', name: 'source-phase-fence',
     anchor: '    const sourcePhase=async(body)=>{const auth=',
-    replacement: '    const sourcePhase=async(body)=>{demos.holdSourcePhase?.(body.phase);try{const auth=' }),
+    replacement: '    const sourcePhase=async(body)=>{demos.holdSourcePhase?.(body.phase,{tp1});try{const auth=' }),
   // Keep a successfully granted signature lease before the recheck can throw,
   // so the session's existing finally still releases it after a dropped Start.
   Object.freeze({ asset: 'embedded-wallet/sdk-provider.mjs', name: 'source-phase-answer-fence',
-    anchor: 'return v;};\n    if(transport.devnetAgreement){const bound=await sourcePhase',
-    replacement: "if(body.phase==='signature')lease=v;return v;}finally{demos.holdSourcePhase?.(body.phase);}};\n    if(transport.devnetAgreement){const bound=await sourcePhase" }),
+    anchor: 'return v;};\n    if(transport.devnetAgreement&&!tp1){const bound=await sourcePhase',
+    replacement: "if(body.phase==='signature')lease=v;return v;}finally{demos.holdSourcePhase?.(body.phase,{tp1,finish:true});}};\n    if(transport.devnetAgreement&&!tp1){const bound=await sourcePhase" }),
 ]);
 export const INTENT_HOOK_ASSETS = Object.freeze([...new Set(INTENT_HOOKS.map((h) => h.asset))]);
 

@@ -14,7 +14,8 @@ const PREPARATIONS = ['root', 'http-mcp', 'stdio', 'buyer'];
 const FLAGS = ['--prepare', '--candidate-dir', '--repo'];
 const EXIT = { available: 0, refused: 1, unavailable: 2 };
 const MAX_JSON_BYTES = 8 * 1024 * 1024;
-const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
+/** The largest candidate archive, in bytes, a check reads. */
+export const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES = 10_000;
 const SDK_SCOPE = '@kynesyslabs/';
 const REGISTRY = 'https://registry.npmjs.org';
@@ -37,6 +38,7 @@ const ALIAS_SPEC = refused('alias-spec');
 const LOCAL_RESOLUTION = refused('lock-local-resolution');
 const IDENTITY_MISMATCH = refused('lock-identity-mismatch');
 const COMMITTED_ARCHIVE = refused('committed-archive');
+const SHRINKWRAP = refused('npm-shrinkwrap');
 const UNCLASSIFIABLE = unverifiable('unclassifiable-spec');
 const OPTIONAL_SDK = unverifiable('optional-sdk-dependency');
 const LEGACY = { state: 'legacy-unavailable', cause: 'recorded-legacy-file-vendor' };
@@ -44,7 +46,8 @@ const LEGACY = { state: 'legacy-unavailable', cause: 'recorded-legacy-file-vendo
 const isPlainObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 const isLocalSpec = (spec) => (URL_SCHEME.test(spec) && !spec.startsWith('npm:')) || spec.includes('/') || spec.startsWith('.');
 const registryTarball = (name, version) => `${REGISTRY}/${name}/-/${name.split('/')[1]}-${version}.tgz`;
-const candidateArchiveName = ({ name, version }) => `${name.slice(1).replace('/', '-')}-${version}.tgz`;
+/** The file name a candidate archive of the SDK package record `{ name, version }` must have in the candidate directory. */
+export const candidateArchiveName = ({ name, version }) => `${name.slice(1).replace('/', '-')}-${version}.tgz`;
 const isRecordedLegacy = (rootPath, name, spec) => rootPath === LEGACY_ENTRY.root && name === LEGACY_ENTRY.name && spec === LEGACY_ENTRY.spec;
 
 /** Reads a regular JSON object of at most MAX_JSON_BYTES. Throws GateInputError(`<kind>-unreadable`, `<kind>-malformed` or file-too-large). */
@@ -117,7 +120,8 @@ function classifyLock(rootPath, lock) {
     if (!isPlainObject(record)) throw new GateInputError('lock-malformed', 'lock holds a record that is not an object');
     const constraints = CONSTRAINT_SECTIONS.flatMap((section) => sdkEntries(record[section], 'lock')
       .map(([name, spec]) => (key === '' && isRecordedLegacy(rootPath, name, spec) ? LEGACY : classifyConstraint(spec))));
-    return [...constraints, key === '' ? null : classifySdkRecord(rootPath, key, record)];
+    // npm ci also installs the packages that a shrinkwrap file inside such a package names, and this lock lists none of them. npm reads both spellings.
+    return [...constraints, record.hasShrinkwrap || record._hasShrinkwrap ? SHRINKWRAP : null, key === '' ? null : classifySdkRecord(rootPath, key, record)];
   }).filter(Boolean);
 }
 
@@ -168,6 +172,8 @@ async function checkRootPolicy(repo, { path: rootPath, optional }) {
   const present = await lstat(dir).then((found) => found.isDirectory(), () => false);
   if (!present) return { root: rootPath, ...(optional ? { state: 'absent', cause: 'optional-root-absent' } : unverifiable('root-absent')), records: [] };
   const findings = await findCommittedArchive(dir).catch((error) => [unverifiable(error.cause)]);
+  const shrinkwrap = await lstat(path.join(dir, 'npm-shrinkwrap.json')).then(() => SHRINKWRAP, (error) => (error.code === 'ENOENT' ? null : unverifiable('lock-unreadable')));
+  if (shrinkwrap) findings.push(shrinkwrap);
   try {
     const manifest = await readJsonObject(path.join(dir, 'package.json'), 'manifest');
     const manifestFindings = classifyManifest(rootPath, manifest);
@@ -221,6 +227,17 @@ export async function checkSdkInput({ prepare, candidateDir, repo = DEFAULT_REPO
   const unavailable = roots.some(({ needed, state }) => needed && state === 'legacy-unavailable');
   const exitCode = states.has('refused') ? EXIT.refused : states.has('unverifiable') || unavailable ? EXIT.unavailable : EXIT.available;
   return { exitCode, report: { prepare, available: exitCode === EXIT.available, roots: roots.map(({ root, state, cause }) => ({ root, state, cause })) } };
+}
+
+/**
+ * The exact registry SDK records `[{ name, version, integrity }]` of the checkout `repo` that a candidate check of `prepare` reads
+ * archives for: those of every root whose inventory entry lists `prepare` and whose policy state is published. Read-only.
+ * Throws GateInputError(inventory-malformed).
+ */
+export async function neededSdkArchiveRecords({ prepare, repo = DEFAULT_REPO }) {
+  const inventory = await readInventory();
+  const results = await Promise.all(inventory.filter((entry) => entry.prepare.includes(prepare)).map((entry) => checkRootPolicy(repo, entry)));
+  return results.filter(({ state }) => state === 'published').flatMap(({ records }) => records);
 }
 
 /** Parses the command line, prints the per-root report on stdout and returns the exit code; a refused command line prints one cause on stderr and returns 2. */

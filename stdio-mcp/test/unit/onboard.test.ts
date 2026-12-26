@@ -6,12 +6,14 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { createHash, randomInt } from 'node:crypto';
 import { harness, MockWallet, keypair } from '../helpers.js';
-import { decryptKeystore, type KeystoreFile } from '../../src/keystore.js';
+import { withKeystoreLock } from '../../src/keystore-lock.js';
+import { decryptKeystore, writeKeystore, type KeystoreFile } from '../../src/keystore.js';
 import type { ProofFetcher, WalletFactory } from '../../src/onboard.js';
 
 async function approvedFund(h: Awaited<ReturnType<typeof harness>>) {
@@ -112,6 +114,19 @@ test('onboard: status walks the steps; wallet is created locally and the phrase 
     for (let i = 0; i + 4 <= words.length; i++) assert.ok(!out.includes(words.slice(i, i + 4).join(' ')));
   }
   await h.approval!.stop();
+});
+
+test('onboard: a new keystore of the wallet page or of the command line has one name and takes the wallet lock', async () => {
+  const h = await harness(NO_KEY, { approval: true, walletFactory: factory() });
+  await createWallet(h);
+  const fromPage = h.config.keystorePath!, written = join(h.config.stateDir, 'written.json');
+  writeKeystore(written, JSON.parse(readFileSync(fromPage, 'utf8')) as KeystoreFile);
+  for (const path of [fromPage, written]) {
+    assert.equal(statSync(path).nlink, 1, path);
+    const lock = `${realpathSync(path)}.purchase-lock`;
+    assert.deepEqual(await withKeystoreLock(path, async () => ({ held: existsSync(lock) })), { held: true }, path);
+    assert.equal(existsSync(lock), false, path);
+  }
 });
 
 test('onboard: not remembering the passphrase keeps it in memory only; deny creates nothing', async () => {
@@ -265,6 +280,43 @@ test('onboard limit: edited on the page, lowers the cap, cannot exceed the opera
   await h.approval!.stop();
 });
 
+test('onboard limit: a damaged limit file is named on the page and left as it is, and the same page works once it is moved aside', async () => {
+  const h = await harness({ ...NO_KEY, DEMOS_DAILY_CAP_DEM: '10' }, { approval: true, walletFactory: factory() });
+  await h.call('demos_onboard_set_limit');
+  const url = h.channel.last().approveUrl!, file = join(h.config.stateDir, 'limits.json');
+  for (const damaged of ['{', '{"version":2}']) {
+    writeFileSync(file, damaged);
+    const { status, body } = await http(url + '/approve', 'POST', { limit: '3' });
+    assert.equal(status, 200);
+    assert.match(body, /The daily limit file is damaged or cannot be read, so your limit was not changed\./);
+    for (const unwanted of ['Something went wrong', 'recovery phrase', h.config.stateDir, 'limits.json']) assert.ok(!body.includes(unwanted), unwanted);
+    assert.equal(readFileSync(file, 'utf8'), damaged);
+  }
+  renameSync(file, file + '.damaged');
+  assert.match((await http(url + '/approve', 'POST', { limit: '3' })).body, /3 DEM/);
+  assert.equal(h.ledger.userLimitOs(), 3_000_000_000n);
+  await h.approval!.stop();
+});
+
+test('onboard limit: a full disk is not reported as a damaged limit file, and the same page works once there is room', async (t) => {
+  const h = await harness({ ...NO_KEY, DEMOS_DAILY_CAP_DEM: '10' }, { approval: true, walletFactory: factory() });
+  await h.call('demos_onboard_set_limit');
+  const url = h.channel.last().approveUrl!, file = join(h.config.stateDir, 'limits.json'), { openSync } = fs;
+  const full = t.mock.method(fs, 'openSync', (path: fs.PathLike, ...rest: [fs.OpenMode, fs.Mode?]) => {
+    if (String(path).startsWith(file)) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    return openSync(path, ...rest);
+  });
+  syncBuiltinESMExports();
+  let reply;
+  try { reply = await http(url + '/approve', 'POST', { limit: '3' }); } finally { full.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(reply.status, 500);
+  for (const unwanted of ['damaged', 'moved aside', '3 DEM', h.config.stateDir, 'limits.json']) assert.ok(!reply.body.includes(unwanted), unwanted);
+  assert.equal(h.ledger.userLimitOs(), null);
+  assert.match((await http(url + '/approve', 'POST', { limit: '3' })).body, /3 DEM/);
+  assert.equal(h.ledger.userLimitOs(), 3_000_000_000n);
+  await h.approval!.stop();
+});
+
 test('onboard ready card and optional 1 DEM self-payment through the normal approval flow', async () => {
   const wf = factory();
   const wallet = new MockWallet(keypair(91));
@@ -414,6 +466,37 @@ test('a crash before onboard.json is written still leads to backup recovery; key
   await h.approval!.stop();
 });
 
+
+test('onboard: a failed removal of the remembered passphrase file after a failed publish names the retained path', async (t) => {
+  const fs = (await import('node:fs')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const h = await harness(NO_KEY, { approval: true, walletFactory: factory() });
+  t.after(() => h.approval?.stop());
+  const ksPath = join(h.config.stateDir, 'wallet.keystore.json');
+  const pfPath = join(h.config.stateDir, 'wallet.passphrase');
+  // a dangling symlink at the keystore path: existsSync() is false, so creation proceeds, but link() fails (EEXIST)
+  fs.symlinkSync(join(h.config.stateDir, 'missing-target'), ksPath);
+  const prepared = await h.call('demos_onboard_create_wallet');
+  assert.equal(prepared.isError, false, prepared.text);
+  const url = h.channel.last().approveUrl!;
+  const realUnlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', (p: Parameters<typeof fs.unlinkSync>[0]) => {
+    if (String(p) === pfPath) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return realUnlink(p);
+  });
+  syncBuiltinESMExports();
+  let res: { status: number; body: string };
+  try {
+    res = await http(url + '/approve', 'POST', { passphrase: PASS, confirm: PASS, remember: 'on' });
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.match(res.body, /no wallet was created/i);
+  assert.match(res.body, /could not be removed \(EACCES\)[^]*wallet\.passphrase/);
+  assert.equal(existsSync(pfPath), true, 'the passphrase file is retained and reported');
+  assert.equal(fs.lstatSync(ksPath).isSymbolicLink(), true, 'no keystore was published');
+});
 
 for (const marker of ['STOP', 'KILL']) {
   test(`onboard: ${marker} during address lookup refuses wallet creation without files`, async () => {

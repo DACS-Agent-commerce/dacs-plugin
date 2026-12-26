@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync, existsSync, chmodSync, readdirSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { carryOver, classify, discover, judge, matches, newState, readKnown, readExpected, normalizeExpectedMessage, record, CARRY_OVER, TIMEOUT, PROCESS, INCOMPLETE } from '../scripts/run-test-files.mjs';
+import { carryOver, classify, discover, judge, matches, newState, readKnown, readExpected, readShard, shareOf, normalizeExpectedMessage, record, CARRY_OVER, TIMEOUT, PROCESS, INCOMPLETE } from '../scripts/run-test-files.mjs';
+import fileReporter from '../scripts/test-file-reporter.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const runner = join(root, 'scripts/run-test-files.mjs');
@@ -35,6 +36,54 @@ async function run(dir, files, { known, expected, timeout = 10, cwd = root, env 
   });
   return { ...result, rows: existsSync(out) ? readFileSync(out, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [] };
 }
+
+// The reporter's retention limit for a file's stderr.
+const DIAGNOSTIC_LIMIT = 16384;
+const loadFailureFile = 'test/load-failure.test.mjs';
+
+// Node's diagnostic for a missing import inside the run directory, padded with `frames` stack lines.
+function missingImport(frames = 0) {
+  return `Error [ERR_MODULE_NOT_FOUND]: Cannot find module '${join(process.cwd(), 'test/absent-module.mjs')}' imported from ${resolve(loadFailureFile)}\n`
+    + '    at frame (node:internal/modules/esm/resolve:1:1)\n'.repeat(frames)
+    + "  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///absent-module.mjs'\n}\n\nNode.js v22.0.0\n";
+}
+
+// The reporter's lines for a file that wrote the given stderr chunks and then failed with exit code 1.
+async function reportLoad(chunks) {
+  const events = [...chunks.map((message) => ({ type: 'test:stderr', data: { message } })),
+    { type: 'test:complete', data: { nesting: 0, name: loadFailureFile, file: resolve(loadFailureFile), details: { passed: false, error: { exitCode: 1, signal: null } } } }];
+  const lines = [];
+  for await (const line of fileReporter(events)) lines.push(JSON.parse(line));
+  return lines;
+}
+
+function slices(text, size) {
+  const parts = [];
+  for (let at = 0; at < text.length; at += size) parts.push(text.slice(at, at + size));
+  return parts;
+}
+
+test('a missing-import diagnostic within the stderr limit is a load failure, whole or in chunks', async () => {
+  const diagnostic = missingImport(2);
+  assert.ok(Buffer.byteLength(diagnostic) <= DIAGNOSTIC_LIMIT);
+  const exit = { type: 'test:exit', test: loadFailureFile, exitCode: 1, signal: null }, load = { type: 'test:load-failure', path: 'test/absent-module.mjs' };
+  assert.deepEqual(await reportLoad([diagnostic]), [exit, load]);
+  const half = Math.floor(diagnostic.length / 2);
+  assert.deepEqual(await reportLoad([diagnostic.slice(0, half), diagnostic.slice(half)]), [exit, load]);
+});
+
+test('one stderr chunk larger than the limit is never a load failure', async () => {
+  const diagnostic = missingImport(400);
+  assert.ok(Buffer.byteLength(diagnostic) > DIAGNOSTIC_LIMIT);
+  assert.deepEqual(await reportLoad([diagnostic]), [{ type: 'test:exit', test: loadFailureFile, exitCode: 1, signal: null }]);
+});
+
+test('stderr chunks that together cross the limit are never a load failure', async () => {
+  const diagnostic = missingImport(400), chunks = slices(diagnostic, 1024);
+  assert.ok(chunks.length > 1 && chunks.every((chunk) => Buffer.byteLength(chunk) <= DIAGNOSTIC_LIMIT));
+  assert.ok(Buffer.byteLength(diagnostic) > DIAGNOSTIC_LIMIT);
+  assert.deepEqual(await reportLoad(chunks), [{ type: 'test:exit', test: loadFailureFile, exitCode: 1, signal: null }]);
+});
 
 test('an exact known failure passes the gate and preserves test counts', async (t) => {
   const file = fixture('fail');
@@ -258,6 +307,18 @@ function onDisk(browser) {
   }).sort();
 }
 
+// A count of test files in a text: any number directly before "files" or "test files", any number in a sentence about discovery or discovered
+// files, and a current count next to "files" in either order. An issue reference (# and its number) is none, nor is a time or the number of a hash name.
+const statesCount = (text, counts) => {
+  const count = `(?<!#)\\b(?:${counts.join('|')})\\b(?!-|\\s*(?:m?s|seconds?|minutes?|bytes?)\\b)`;
+  return [
+    /\b\d+\s+(?:test\s+)?files?\b/i,
+    /\bdiscover\w*\b[^.]*?(?<!#)\b\d+\b/i,
+    new RegExp(`${count}\\s+(?:(?:discovered|test|web|browser)\\s+)*files?\\b`, 'i'),
+    new RegExp(`\\bfiles?\\b:?\\s+(?:(?:is|are|was|were|now|count|total|of)\\s+){0,3}${count}`, 'i'),
+  ].some((pattern) => pattern.test(text));
+};
+
 test('discovery finds every test file on disk, with and without browser files; CI.md names the command and states no count', () => {
   const withBrowser = discover(root, 'test', true), without = discover(root, 'test');
   assert.ok(without.length > 0 && withBrowser.length > without.length);
@@ -266,10 +327,15 @@ test('discovery finds every test file on disk, with and without browser files; C
   const docs = readFileSync(join(root, 'docs/CI.md'), 'utf8');
   assert.ok(docs.includes(`node --input-type=module -e "import { discover } from './scripts/run-test-files.mjs'; console.log(discover('.', 'test', true).length, discover('.', 'test').length)"`),
     'CI.md names the command that prints the discovery counts');
-  // No count in any wording: no number directly before "files" or "test files", none in a sentence about discovery or
-  // discovered files (an issue reference, # and its number, is not a count), and neither current count anywhere.
-  const counted = [/\b\d+\s+(?:test\s+)?files?\b/i, /\bdiscover\w*\b[^.]*?(?<!#)\b\d+\b/i, new RegExp(`(?<!#)\\b(?:${withBrowser.length}|${without.length})\\b`)];
-  for (const pattern of counted) assert.doesNotMatch(docs, pattern, 'CI.md states no discovery count; it goes stale with every new test file');
+  assert.equal(statesCount(docs, [withBrowser.length, without.length]), false, 'CI.md states no discovery count; it goes stale with every new test file');
+});
+
+test('a stated count of test files is found, and a time, a hash name and an issue number are none', () => {
+  const counts = [600, 512];
+  for (const text of ['600 test files', 'The runner discovers 546 files.', 'It runs 600 web test files.', '512 browser test files', 'Test files: 600', 'The number of test files is now 512.', 'Discovery finds 600.'])
+    assert.equal(statesCount(text, counts), true, text);
+  for (const text of ['The SHA-512 values name the bytes.', 'Each file has 600 seconds.', 'a file with a 600-second deadline', 'Each file SHA-512 is compared.', '600 seconds per file', 'the test files of #' + 600, 'It took 600 s for one file.'])
+    assert.equal(statesCount(text, counts), false, text);
 });
 
 test('a discovery that finds no test file fails', async (t) => {
@@ -606,6 +672,23 @@ test('record keeps results, tells the file summary from the closing one, and ref
   assert.equal(named.failures.length, 5, 'a status is judged when the file ends, not recorded as a failure');
 });
 
+// A sample entry for a clean install that failed because one SDK release was missing. The shipped list no longer holds one.
+const cleanInstallEntry = {
+  file: 'test/overnight-package.test.mjs', test: 'source -> reproducible npm tarball -> clean install',
+  expect: 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.0 is not in this registry',
+  card: 'P42aa', issue: 'DACS-Agent-commerce/dacs-plugin#326', reason: 'The pinned SDK package is unavailable in the public registry.',
+};
+const cleanInstallExpected = () => new Map([[JSON.stringify([cleanInstallEntry.file, cleanInstallEntry.test]), cleanInstallEntry]]);
+
+test('the clean install exception does not excuse a different SDK release', () => {
+  const expected = cleanInstallExpected();
+  const { file, test: title } = cleanInstallEntry;
+  const error = 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.1 is not in this registry';
+  const result = judge(file, { failures: [{ test: title, error }], passing: [], seen: [title], exit: 1 }, new Map(), expected);
+  assert.deepEqual(result.newFailures, [title]);
+  assert.deepEqual(result.expectedUntilCard, []);
+});
+
 test('judge excuses a sentinel only with its expected cause and leaves stale checks to complete files', () => {
   const file = 'test/a.test.mjs';
   const known = new Map([[JSON.stringify([file, PROCESS]), entry(file, PROCESS, 'exit code 1')]]);
@@ -645,6 +728,110 @@ test('invalid arguments fail before any test file starts', async (t) => {
     assert.equal(result.code, 1, String(timeout));
     assert.match(result.stderr, /Usage:/);
   }
+});
+
+// A run directory whose test/ folder holds a copy of a runner fixture under each name.
+function shardFolder(t, files) {
+  const dir = setup(t);
+  mkdirSync(join(dir, 'test'));
+  for (const [name, source] of Object.entries(files)) copyFileSync(join(root, fixture(source)), join(dir, `test/${name}.test.mjs`));
+  return dir;
+}
+
+test('the shards of a list hold each of its files once, in runs of neighbouring names whose lengths differ by at most one', () => {
+  for (let length = 1; length <= 9; length++) {
+    const files = Array.from({ length }, (_, index) => `test/${index}.test.mjs`);
+    for (let count = 1; count <= 4; count++) {
+      const shares = Array.from({ length: count }, (_, index) => shareOf([...files].reverse(), { index: index + 1, count }));
+      assert.deepEqual(shares.flat(), files, `${length} files in ${count} shards`);
+      const lengths = shares.map((share) => share.length);
+      assert.ok(Math.max(...lengths) - Math.min(...lengths) <= 1, `${length} files in ${count} shards: ${lengths}`);
+    }
+  }
+});
+
+test('a shard is written index/count, with whole numbers and an index from 1 to the count', () => {
+  assert.deepEqual([readShard('1/1'), readShard('2/2'), readShard('3/12')], [{ index: 1, count: 1 }, { index: 2, count: 2 }, { index: 3, count: 12 }]);
+  for (const value of [undefined, '', '1', '/2', '1/', '0/2', '3/2', '1/0', '01/2', '1/02', '-1/2', '1.5/2', '1/2/3', ' 1/2', '1/2\n', 'a/b']) {
+    assert.throws(() => readShard(value), /--shard requires <index>\/<count>/, JSON.stringify(value));
+  }
+});
+
+test('with --shard a run takes its share of the listed or discovered files and names the shard', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass', c: 'pass' });
+  const [a, b, c] = ['a', 'b', 'c'].map((name) => `test/${name}.test.mjs`);
+  for (const [files, shard, share] of [[[c, a, b], '1/2', [a, b]], [[c, a, b], '2/2', [c]], [[], '2/2', [c]]]) {
+    const result = await run(dir, [...files, '--shard', shard], { cwd: dir });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(result.rows.map(({ file }) => file), share);
+    assert.ok(result.stdout.startsWith(`Shard ${shard}: ${share.length} of 3 test files\n`), result.stdout);
+  }
+  const whole = await run(dir, [c, a, b], { cwd: dir });
+  assert.deepEqual(whole.rows.map(({ file }) => file), [a, b, c], 'without the option every file runs');
+  assert.doesNotMatch(whole.stdout, /Shard/);
+});
+
+test('a wrong shard value, a shard without a file and a missing file of the share fail before any test file starts', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass' });
+  const [a, b, gone] = ['a', 'b', 'gone'].map((name) => `test/${name}.test.mjs`);
+  for (const [args, message] of [
+    [[a, b, '--shard'], /--shard requires/], [[a, b, '--shard', '0/2'], /--shard requires <index>\/<count>/], [[a, b, '--shard', '3/2'], /--shard requires <index>\/<count>/],
+    [[a, b, '--shard', '1/2', '--shard', '2/2'], /Usage:/],
+    [[a, '--shard', '2/2'], /^Shard 2\/2 holds none of the 1 test files$/m],
+    [[a, gone, '--shard', '2/2'], /^Test file not found: test\/gone\.test\.mjs$/m],
+  ]) {
+    const result = await run(dir, args, { cwd: dir });
+    assert.equal(result.code, 1, args.join(' '));
+    assert.match(result.stderr, message, args.join(' '));
+    assert.equal(result.rows.length, 0, args.join(' '));
+  }
+});
+
+test('a listed failure counts in the shard that holds its file and is neither stale nor missing in the other one', async (t) => {
+  const dir = shardFolder(t, { a: 'fail', b: 'pass' }), listed = 'reads missing deploy contract';
+  // The expected-failure fixture reads a path relative to its own folder.
+  mkdirSync(join(dir, 'test/fixtures/ci-runner'), { recursive: true });
+  copyFileSync(join(root, fixture('expected-fail')), join(dir, fixture('expected-fail')));
+  const [a, b, expectedFile] = ['test/a.test.mjs', 'test/b.test.mjs', fixture('expected-fail')];
+  const lists = { known: [entry(a, failure)], expected: [expectedEntry(expectedFile, listed)] };
+  const holds = async (args) => {
+    const result = await run(dir, args, { cwd: dir, ...lists });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /; 0 stale known failures; 0 expected now passes; 0 stale expected$/m);
+    return result.rows.map(({ file, knownFailures, expectedUntilCard }) => [file, knownFailures, expectedUntilCard]);
+  };
+  const files = [a, b, expectedFile];
+  assert.deepEqual(await holds([...files, '--shard', '1/3']), [[a, [failure], []]]);
+  assert.deepEqual(await holds([...files, '--shard', '2/3']), [[b, [], []]]);
+  assert.deepEqual(await holds([...files, '--shard', '3/3']), [[expectedFile, [], [listed]]]);
+});
+
+test('in a discovery run with --shard an entry for a file of the other shard is not stale', async (t) => {
+  const dir = shardFolder(t, { a: 'fail', b: 'pass' });
+  const result = await run(dir, ['--shard', '2/2'], { cwd: dir, known: [entry('test/a.test.mjs', failure)] });
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(result.rows.map(({ file }) => file), ['test/b.test.mjs']);
+});
+
+test('an entry for a file outside the whole list fails each shard, for listed and for discovered files', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass' }), gone = 'test/gone.test.mjs';
+  for (const files of [['test/a.test.mjs', 'test/b.test.mjs'], []]) {
+    for (const shard of ['1/2', '2/2']) {
+      const known = await run(dir, [...files, '--shard', shard], { cwd: dir, known: [entry(gone, 'old failure')], expected: [] });
+      assert.equal(known.code, 1, shard);
+      assert.match(known.stderr, /^Stale known failure: Known failure matches no test: test\/gone\.test\.mjs: old failure$/m);
+      const expected = await run(dir, [...files, '--shard', shard], { cwd: dir, known: [], expected: [expectedEntry(gone, 'old failure')] });
+      assert.equal(expected.code, 1, shard);
+      assert.match(expected.stderr, /^Stale expected: Expected-until-card entry matches no test: test\/gone\.test\.mjs: old failure$/m);
+    }
+  }
+});
+
+test('an entry that names no test of its file fails the shard that holds the file', async (t) => {
+  const dir = shardFolder(t, { a: 'pass', b: 'pass' });
+  const codes = [];
+  for (const shard of ['1/2', '2/2']) codes.push((await run(dir, ['test/a.test.mjs', 'test/b.test.mjs', '--shard', shard], { cwd: dir, known: [entry('test/a.test.mjs', 'removed test')] })).code);
+  assert.deepEqual(codes, [1, 0]);
 });
 
 test('an interrupted run kills the running file\'s process group and removes its own TMPDIR', async (t) => {
@@ -856,8 +1043,8 @@ test('a listed cause on the first line never hides an unrelated failure on the s
 });
 
 test('each card-owned startup message leaves an appended unrelated failure new', () => {
-  const expected = readExpected(join(root, 'test/expected-until-card.json'));
-  for (const file of ['test/overnight-package.test.mjs']) {
+  const expected = cleanInstallExpected();
+  for (const file of [cleanInstallEntry.file]) {
     const { test: name, expect } = [...expected.values()].find((entry) => entry.file === file);
     for (const field of ['error', 'cause']) {
       const check = (message) => judge(file, { failures: [{ test: name, [field]: message }], passing: [], seen: [name], exit: 1 }, new Map(), expected, root);
@@ -987,7 +1174,7 @@ test('readExpected refuses an absolute path anywhere in expect and names the cau
   const scoped = "'@kynesyslabs/dacs@0.1.0-alpha.0' is not in this registry";
   assert.equal(read(scoped).size, 1, 'scoped package with its version');
   assert.equal(read('x'.repeat(16) + ' deploy/a.json').size, 1, 'exactly 30 characters');
-  assert.equal(readExpected(join(root, 'test/expected-until-card.json')).size, 44, 'the shipped list');
+  assert.equal(readExpected(join(root, 'test/expected-until-card.json')).size, 37, 'the shipped list');
   const refused = [
     ['absolute path in the middle', "ENOENT: no such file or directory, open '/work/http-mcp' then 'deploy/env-contract.json'"],
     ['absolute path after the cause', `${expectedCause} in /work/http-mcp`],
@@ -1010,4 +1197,44 @@ test('CI failing-test list matches expected JSON in both directions', () => {
   const bullets = [...section.matchAll(/^- `([^`]+)` — (.+) — (P\d+[a-z0-9]*) — ([A-Za-z0-9-]+\/[\w.-]+#\d+)$/gm)]
     .map(([, file, title, card, issue]) => [file, title, card, issue]);
   assert.deepEqual(bullets.sort(), entries.map(({ file, test, card, issue }) => [file, test, card, issue]).sort());
+});
+
+test('the events file holds exactly file, exit and per-title pass, fail, skip, todo and cancel counts', async t => {
+  const dir = setup(t), events = join(dir, 'events.jsonl'), file = fixture('pass');
+  writeFileSync(events, 'stale results\n');
+  const { code, rows, stderr } = await run(dir, ['--events', events, file]);
+  assert.equal(code, 0, stderr);
+  assert.equal(rows.length, 1);
+  assert.equal(Object.hasOwn(rows[0], 'events'), false);
+  assert.deepEqual(JSON.parse(readFileSync(events, 'utf8')), { file, exit: 0, events: {
+    'previous failure now passes': { pass: 1, fail: 0, skip: 0, todo: 0, cancel: 0 },
+    'skipped test': { pass: 0, fail: 0, skip: 1, todo: 0, cancel: 0 }
+  } });
+});
+
+test('a skipped, a todo, a cancelled and a repeated title count under their own keys', async t => {
+  const dir = setup(t), path = join(dir, 'events.jsonl'), file = 'test/fixtures/ci-runner/event-counts.mjs';
+  const { code } = await run(dir, ['--events', path, file]);
+  assert.equal(code, 1);
+  const empty = { pass: 0, fail: 0, skip: 0, todo: 0, cancel: 0 };
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { file, exit: 1, events: {
+    skipped: { ...empty, skip: 1 },
+    pending: { ...empty, todo: 1 },
+    repeated: { ...empty, pass: 2 },
+    ['__proto__']: { ...empty, pass: 1 },
+    parent: { ...empty, fail: 1 },
+    'parent > unfinished': { ...empty, cancel: 1 }
+  } });
+});
+
+test('a late process failure is counted alongside a listed test failure', async t => {
+  const dir = setup(t), path = join(dir, 'events.jsonl'), file = fixture('late');
+  const { code, rows } = await run(dir, ['--events', path, file], {
+    known: [entry(file, failure)], env: { CI_RUNNER_LATE: 'exit-code' }
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(rows[0].newFailures, [PROCESS]);
+  const { events } = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(events[failure].fail, 1);
+  assert.equal(events[PROCESS].fail, 1);
 });

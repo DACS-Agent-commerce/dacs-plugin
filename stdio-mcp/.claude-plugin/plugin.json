@@ -29,6 +29,36 @@
       "description": "Demos node RPC for read-only use. There is no built-in default.",
       "default": ""
     },
+    "wallet_mode": {
+      "type": "string",
+      "title": "Wallet mode",
+      "description": "Use purchase-only to disable legacy signing and hide legacy DACS tools. Otherwise use off.",
+      "default": "off"
+    },
+    "buyer_wallet_mode": {
+      "type": "string",
+      "title": "Buyer wallet mode",
+      "description": "Use keystore with purchase-only for buyer settings. Funded purchases remain off.",
+      "default": "off"
+    },
+    "directory_origin": {
+      "type": "string",
+      "title": "Buyer Directory origin",
+      "description": "HTTPS origin of the buyer Directory, without a path or trailing slash.",
+      "default": ""
+    },
+    "chain_rpc_url": {
+      "type": "string",
+      "title": "Buyer chain RPC origin",
+      "description": "The selected testnet node's origin. Purchases require HTTPS. HTTP is for reads only.",
+      "default": ""
+    },
+    "trusted_node_public_key": {
+      "type": "string",
+      "title": "Enrollment node public key",
+      "description": "Obtain the node's public key independently from its operator.",
+      "default": ""
+    },
     "directory_url": {
       "type": "string",
       "title": "DACS Directory URL",

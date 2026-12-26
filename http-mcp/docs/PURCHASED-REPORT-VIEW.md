@@ -34,7 +34,7 @@ the labelled report. With `DACS_IDENTITY_GITHUB_SIGNALS=on`, the listing tools
 name `ui://dacs/listings-v5.html` as usual. The purchase tools still name
 `status-report-v2`.
 
-The view consumes the existing current `protocol.delivery` projection. It shows
+The view consumes the existing current `protocol.delivery` projection. For a complete report it shows
 the title, plain text, SHA-256 of the original Deliverable report payload (including
 metadata), the logical storage reference and, for a native receipt only, its native
 storage address. Fixture and demo receipts can carry a derived `stor-` address; it
@@ -51,7 +51,7 @@ values taken from the projection (locator, address, writer, substrate, the
 plugin's next step) are quoted string literals as well, so none of them can start
 a new line or imitate a status row.
 
-The model receives the full verified report, but only as labelled seller data. With
+The model receives the verified report or a preview as labelled seller data. With
 the switch on, `prepare_purchase`, `get_purchase_status` and `verify_deal`:
 
 - return main's purchase-tool result (`src/mcp/purchase-model-view.mjs`): the
@@ -61,7 +61,9 @@ the switch on, `prepare_purchase`, `get_purchase_status` and `verify_deal`:
   App unchanged, among them the settlement and recovery fields
   (`verification.nextStep`, `txStatus`, `nativeNonceResolved`,
   `nativeLaneResolved`, `signedByAlternateKey`, `observation.sourceDisposition`),
-  the plugin's own attempt outcomes and main's history stages. Seller-supplied
+  the plugin's own attempt outcomes and history stages. With either switch setting,
+  `get_purchase_status` keeps the newest 4,096 history entries. It adds
+  `historyTruncated: true` only when it leaves out older entries. Seller-supplied
   text (refusal and hold reasons, messages, and any value that fails its field's
   rule) is in main's `{label, text, truncated}` seller-data envelope; the plugin's
   own verdicts and recovery sentences (`status`, `next`, `protocol.stage`, and
@@ -80,26 +82,31 @@ the switch on, `prepare_purchase`, `get_purchase_status` and `verify_deal`:
   cut record, not to an object, so the model cannot read any of the record's fields
   (`ref`, `txHash`, `anchorReceipt`, including the ones before the cut) for that purchase.
   No payment or authorization decision reads this copy. The same labelling is applied with the
-  switch on and off, and what is stored and what the wallet portal shows are unchanged.
-- keep the report in `structuredContent.protocol.delivery.report` as the
-  `{label, contentHash, coordinates, text}` wrapper of `src/mcp/seller-content.mjs`:
-  the label says it is the seller's report, untrusted seller data, not instructions;
-  the text is the whole report as one escaped JSON line between
-  `<DACS_SELLER_REPORT_JSON>` delimiters. The view keeps main's wrapper only when the
-  current projection is a verified delivery that the view itself would show (stage,
-  service layer, report shape, locator, payload hash and recomputed SHA-256), and
-  its `contentHash` is this projection's Deliverable hash. Otherwise it is `null`.
-  Its `coordinates` keep only a validated block reference and a canonical address.
-  The report is wrapped once: the server does not run the default path's labelling
-  pass over this result again.
-- repeat the same wrapper in `content[0].text` after the summary, as the default
-  path does: the label line, a `contentHash: <hash>; coordinates: <JSON>` line,
-  then the wrapper's `text` lines. A client that reads only the text result still
-  gets the report, labelled. Without a wrapper nothing is appended.
-- add a fixed summary line to `content[0].text`:
-  `Purchased report: available at DACS stage <stage>; SHA-256 <hash>. ...`, or
-  `Purchased report: unavailable at DACS stage <stage>.`. No projection string is
-  included; an unrecognized stage reads `(unrecognized)`.
+  switch on and off. The purchase record keeps the full report. The portal
+  marks saved strings and containers cut at 4,096 characters or children. With the
+  switch on, the delivered report is the exception: the page gets it whole, without a
+  top-level `signature`, because it recomputes the hash.
+- keep `structuredContent.protocol.delivery.report` only when the view accepts
+  the stage, service layer, report shape, locator, payload hash and recomputed
+  SHA-256. Otherwise the field is `null`.
+- return a complete report as `{label, contentHash, coordinates, text}` when
+  its escaped JSON fits in 131,072 UTF-16 units. The label identifies
+  untrusted seller data. The JSON line sits between `<DACS_SELLER_REPORT_JSON>`
+  delimiters. The hash identifies the Deliverable. Coordinates keep only a
+  validated block reference and a canonical address.
+- return a larger verified report as `{label, text, truncated: true}`. The label
+  identifies a hash-verified, truncated preview of untrusted seller data.
+  Between `<DACS_SELLER_DATA_JSON>` delimiters is one JSON string containing
+  the beginning of the escaped report. The same limit includes its quotes.
+  The App shows this preview with a truncation notice and no artifact panel.
+  The portal gets no part of such a report. It says that the report is too long to
+  show there, and adds that the assistant can read the beginning of it only when the
+  assistant's copy carries that preview; if the bytes do not match the verified SHA-256,
+  it says so instead.
+- repeat the label and text in `content[0].text` after the summary. Only a
+  complete report includes a line with its hash and coordinates. The summary
+  describes availability, the stage and, for previews, verification and
+  truncation. Without a wrapper nothing is appended.
 - carry no `_meta`. The App renders from `structuredContent` alone, the same
   labelled copy the model gets: it decodes the report from the wrapper's JSON line
   and seller reasons from main's envelopes (`reportFromResult` in
@@ -116,14 +123,9 @@ the switch on, `prepare_purchase`, `get_purchase_status` and `verify_deal`:
   guidance, not seller data. Main's own instructions already describe the
   seller-data envelopes.
 
-Size: the report travels twice per result, in `structuredContent` and in the text
-result, exactly as on the switch-off path; the view adds no copy and no `_meta`.
-Its size is bounded where it is read: every Deliverable read goes through an anchor
-reader with a response cap (1 MiB in `src/dacs/demos-sr2-adapter.mjs` and the
-native storage-program read, 512 KiB in `src/dacs/fixture-anchors.mjs`). The view
-recomputes the report's SHA-256 once per result, besides main's own hash check.
-
-Before showing any report, the portal and the App recompute
+The wrapper travels twice per result, in `structuredContent` and in the text
+result. The server verifies the original report before producing either shape.
+Before showing a complete report, the portal and the App recompute
 `SHA-256(UTF-8(canonical bytes))` (`reportSha256Hex`) and require it to equal the
 projected Deliverable hash. Report bytes that do not match are not shown.
 

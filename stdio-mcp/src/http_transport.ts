@@ -49,10 +49,26 @@ function refuse(res: ServerResponse, status: number): void {
   res.end(JSON.stringify({ error: status === 401 ? 'unauthorized' : 'forbidden' }));
 }
 
+function logCloseError(err: unknown): void {
+  const name = err && typeof err === 'object' && 'name' in err ? (err as { name?: unknown }).name : undefined;
+  const kind = (err instanceof Error || Object.prototype.toString.call(err) === '[object Error]') && typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_]*$/.test(name)
+    ? name
+    : typeof err;
+  process.stderr.write(`[demos-mcp:error] http transport close failed: ${kind}\n`);
+}
+
+function closeQuietly(resource: { close: () => Promise<void> } | undefined): void {
+  if (!resource) return;
+  try {
+    void Promise.resolve(resource.close()).catch(logCloseError);
+  } catch (err) {
+    logCloseError(err);
+  }
+}
+
 export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string; port: number; authPath: string; close: () => Promise<void> }> {
   if (deps.surface !== 'keyless') throw new Error('HTTP transport requires the keyless surface');
   const token = randomBytes(32).toString('hex');
-  const authPath = writeAuthFile(deps.config.stateDir, token);
   let boundPort = 0;
   const http = createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
     if (!bearerMatches(headerOne(req.headers.authorization), token)) {
@@ -80,23 +96,27 @@ export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string
       res.end(JSON.stringify({ error: 'not found' }));
       return;
     }
-    const mcp = createServer(deps);
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    let mcp: ReturnType<typeof createServer> | undefined;
+    let transport: StreamableHTTPServerTransport | undefined;
     res.on('close', () => {
-      void transport.close();
-      void mcp.close();
+      closeQuietly(transport);
+      closeQuietly(mcp);
     });
     try {
+      mcp = createServer(deps);
+      transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
       await mcp.connect(transport);
       await transport.handleRequest(req, res);
     } catch {
       if (!res.headersSent) {
         res.writeHead(500, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'transport failed' }));
+      } else if (!res.writableEnded) {
+        res.destroy();
       }
     }
   });
-  await new Promise<void>((resolve, reject) => {
+  const authPath = await new Promise<string>((resolve, reject) => {
     http.once('error', reject);
     http.listen(port, KEYLESS_BIND, () => {
       const addr = http.address();
@@ -106,7 +126,12 @@ export async function listenKeyless(deps: Deps, port = 0): Promise<{ url: string
         return;
       }
       boundPort = addr.port;
-      resolve();
+      // Publish synchronously before the event loop can dispatch a request.
+      try {
+        resolve(writeAuthFile(deps.config.stateDir, token));
+      } catch (cause) {
+        http.close(() => reject(cause));
+      }
     });
   });
   return {

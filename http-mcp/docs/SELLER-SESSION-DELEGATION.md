@@ -17,7 +17,7 @@ Already-issued writes remain eligible for read-only inspection through recovery 
 
 The app generates a fresh Ed25519 session key when a purchase first requests its identity presentation. The linked buyer wallet signs both the existing DACS identity presentation and a separate delegation during that purchase action. These remain separate signing requests; this change does not implement a combined wallet approval. The buyer still signs the Agreement, CREATE authorization, payment approval and completion signatures in its wallet.
 
-This is the plugin's private loopback seller transport, not a DACS Standard artifact or a chain transaction. The delegation authorizes the app to call the seller for one purchase. It does not authorize signing an Agreement, spending DEM or signing a bundle as the buyer.
+The delegation is a signed seller HTTP message. It does not create a chain transaction. The delegation authorizes the app to call the seller for one purchase. It does not authorize signing an Agreement, spending DEM or signing a bundle as the buyer.
 
 The delegation is an exact JSON object `{ payload, signature }`. Its payload has exactly these fields:
 
@@ -34,6 +34,13 @@ The delegation is an exact JSON object `{ payload, signature }`. Its payload has
     "contentHash": "<64 lowercase hex Listing hash>"
   },
   "jobId": "<canonical DACS job ID>",
+  "profile": {
+    "id": "dacs-testnet-tp1",
+    "revision": "TP-1",
+    "base": "<approved Standard revision>",
+    "chainIdentity": "<approved chain identity>",
+    "pinVersion": "<approved pin version>"
+  },
   "notBefore": 1791400000000,
   "expiresAt": 1791400600000
 }
@@ -42,10 +49,24 @@ The delegation is an exact JSON object `{ payload, signature }`. Its payload has
 Times are safe nonnegative integer Unix milliseconds; expiry must exceed `notBefore`. The signing bytes are UTF-8 of:
 
 ```
-dacs-chatgpt-plugin:seller-session-delegation:v1:<SDK canonicalize(payload)>
+dacs-seller-http:v1:delegation:<SDK canonicalize(payload)>
 ```
 
 The wallet signs these bytes with Ed25519, without an extra hash. The delegation signature is decoded with the same `decodeSignature` helper that identity presentations use (`src/wallet/demos-signature.mjs`): 128 hex characters in either case after stripping any number of leading `0x` (so the doubled `0x0x` prefix some wallets return is accepted), or 86 base64url characters encoding 64 bytes. The app stores and sends the accepted signature in canonical base64url. Unknown fields, noncanonical pins, malformed DIDs, invalid job IDs and malformed signatures fail closed (`peer_delegation_signature_invalid`). The request signature made by the session key keeps the existing strict encoding.
+
+## Sessions whose seller holds the key
+
+This section covers the buyer sessions of the non-operator app, whose purchase path is held (see [SWITCHES.md](SWITCHES.md)). The operator path above is unchanged: there the app still generates the session key.
+
+- The seller generates, holds and retires the session key. The app never has it, passes the client no `sessionSignerFor`, and refuses every endpoint proof.
+- Each buyer session has its own delegated seller transport, tied to that session's own TP-1 binding. The purchase actions do not use it yet. A copied or another session's binding is refused by the client (`authority_unbound`).
+- The delegation ends at the earliest of the approval deadline saved with the purchase terms, the purchase's saved current deadline, and the client's longest delegation. The app reads the saved purchase and its clock again at every check; a purchase it cannot read or that changed is refused.
+
+### Withdrawing an approval
+
+The buyer withdraws with `POST /portal/api/purchase/:id/withdraw-approval` and the purchase link's token. The app saves the time once, in `operations.withdrawn_at`, before it answers. From then on it refuses an approval, the begin of a seller session, a payment handoff, and any new Agreement delivery store, Start bind, claim, recovery pass or relay grant for that purchase with `approval_withdrawn`. A bind, a signature or an unsigned confirmation on the relay gets the relay's own answer, `relay_access_denied` (403), and only the server log names `approval_withdrawn`; a confirmation above 64 KiB is refused by the body limit (413). The database decides the order when two of these happen at once.
+
+A withdrawal is final for that purchase. By itself it cancels nothing, frees no wallet, refunds no fee and does not call back a request that was already sent. A purchase still waiting for its Agreement whose request no wallet fetched ends as `cancelled`, and its wallet is freed, when it is next asked about: at a re-check, a Start, a sign step or the step-by-step sign. A click that ends it also lifts its pause. A stop, a pause and every hold answer before that, and a fetched request ends nothing. The purchase client looks for the order record of a fetched request once that purchase is over, because the buyer cancelled it or its time ended: a re-check that finds the record on the chain frees the wallet. A re-check also ends the purchase when the chain proves that its request can no longer be recorded; `agreement-create-delivery.md` says when that is tried. If the relay already admitted the Agreement lane as signed (`lane_stage = 'signed'` for `create`) and leased a signature before the withdrawal, one transaction for the stored request may still be confirmed and broadcast once under its existing grant; its hash is fixed at the first confirmation. While no Agreement is recorded for the purchase, the withdrawal answer has a fixed `note` about its saved request. When the saved record is whole and says that no wallet fetched the request, it says that the purchase cannot go on and that No on its page, or a new check, ends it, after which its wallet can be freed. While the purchase is held after a restart it names only the No, and while the purchase path is held it names neither. Otherwise it has up to two sentences. When a signature was leased on that lane, or its state cannot be read, it says that the order record may still be written and cost its storage and network fees while no payment follows. A lane where only the bind was admitted has no such sentence, because every later step on it is refused. When a wallet fetched the request, it says that the purchase cannot go on and that the wallet stays locked for it. Unless only the bind was admitted, or a hold refuses the check, it adds that a cancel and a new check free the wallet if the order record is on the chain. While a check can still prove that the request can no longer be recorded, it also names another transaction from the wallet, followed by a new check, as a way out. A record that cannot be read gives no sentence, and the withdrawal is saved in every case. Once the payment was handed to the wallet it is refused with `invalid_state`, because a paid purchase must still be reported to the seller.
 
 ## Portal check before the wallet signs
 
@@ -54,8 +75,10 @@ The portal (`public/portal/seller-session-delegation.mjs`, used by `portal.js`) 
 - the message is the v1 prefix followed by the exact canonical JSON (sorted keys, no whitespace, no duplicate or extra fields) and equals the payload the server described;
 - `version` is `"1"` and `kind` is `"seller-session-delegation"`;
 - `buyer` is the DID of this purchase's wallet, `seller` is this purchase's seller claim, `listingPin` is exactly this purchase's Listing ID, version and content hash, and `jobId` is this purchase's job;
+- the five profile fields match the portal's wire profile and approved testnet identity record;
+- the buyer and seller are distinct and the job identifier is canonical;
 - the session key is 64 lowercase hex and is neither the buyer's nor the seller's key;
-- `notBefore < expiresAt`, `notBefore` is at most 5 minutes ahead of the browser clock, `expiresAt` is in the future, and the window is at most 24 hours.
+- the browser clock satisfies `notBefore <= now < expiresAt` and the window is at most 24 hours.
 
 The portal then logs a readable summary (seller, Listing and hash, job, expiry as an ISO date and time) instead of raw JSON. The wallet's own approval screen still shows the exact bytes it signs.
 

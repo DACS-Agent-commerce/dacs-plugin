@@ -1,70 +1,395 @@
-// The Start sequence for one DACS purchase with the embedded wallet
-// (DACS_INTENT_APPROVAL=on). DOM-free: the portal (start.mjs) and Node tests
-// drive the same function.
-//
-// Order and server checks are main's: identity, plan, Agreement signature,
-// the browser Agreement session (devnet profile), submit, then the one
-// Agreement CREATE. The difference is who approves: one intent dialog, then
-// the wallet gate (gate.mjs) checks each structured draft and derives the
-// bytes itself. A mismatch throws before that step is signed.
-import { buildIntent } from './intent.mjs';
+// Staged testnet Start sequence for the embedded wallet (DACS_INTENT_APPROVAL=on).
+// DOM-free: start.mjs and Node tests call runStart with injected boundedJson and sellerTextLine.
+// Six ordered POSTs (start -> begin -> delegation -> presentation -> context -> sign), each with
+// a per-route validator, bounded size/deadline, at most one signature, live-gate checks and stage5 handoff.
+import { IntentMismatch, buildIntent, canonicalJson } from './intent.mjs';
 
-// api(path, body) -> parsed JSON or throws; broker: the existing browser
-// Agreement broker client (devnet profile only); provider: the wallet's
-// request() target for the broker's one CREATE delivery; recheck(): the
-// portal's settled re-check after that write.
-export async function runStart({ id, token, address, gate, api, origin, broker = null, provider = null, recheck = null, log = () => {}, now = () => Date.now() }) {
+const MAX_BYTES = 65_536;
+const DEADLINE_SIGNED_MS = 35_000;
+const DEADLINE_UNSIGNED_STAGE3_MS = 65_000;
+const VIEW_READ_TIMEOUT_MS = 3_000;
+const POLL_INTERVAL_MS = 2_000;
+const defaultSetTimer = (fn, ms) => {
+  const timer = setTimeout(fn, ms);
+  timer.unref?.();
+  return () => clearTimeout(timer);
+};
+const CODE = /^[a-z0-9_]{1,64}$/;
+const SELLER_UNAVAILABLE_CAUSES = new Set(['response-auth', 'status-4xx', 'status-5xx', 'client-sign']);
+const POSITIVE_OS = /^[1-9][0-9]*$/;
+const ERROR_KEYS = new Set(['error', 'message', 'cause', 'details', 'buyerFunding']);
+const FORBIDDEN_VIEW_KEYS = ['evidence', 'planRunning', 'autoAdvance', 'showcaseProgress'];
+const VIEW_REQUIRED = ['id', 'status', 'terms', 'termsHash', 'delivery', 'expiresAt'];
+const VIEW_OPTIONAL = ['sellerName', 'sellerIdentity'];
+
+const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype;
+const exactKeys = (v, keys) => plain(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+const safeInt = (v) => Number.isSafeInteger(v) && !Object.is(v, -0);
+const canonicalIso = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(Date.parse(v)).toISOString() === v;
+const isCode = (v, feeCap) => typeof v === 'string' && ((feeCap && v === 'write-fee-cap') || CODE.test(v));
+const isCause = (v) => isCode(v, false) || SELLER_UNAVAILABLE_CAUSES.has(v);
+const isErrorStatus = (s) => Number.isInteger(s) && s >= 400 && s < 600;
+const isDelegationPair = (d) => exactKeys(d, ['payload', 'message']) && plain(d.payload) && typeof d.message === 'string' && d.message.length > 0;
+const isDelivery = (d) => plain(d) && typeof d.id === 'string' && typeof d.state === 'string';
+const resumeDelivery = (d, state) => isDelivery(d) && d.state === state && exactKeys(d, ['id', 'state']);
+const isScope = (c) => exactKeys(c, ['generatedAt']) && safeInt(c.generatedAt) && c.generatedAt >= 0;
+const isNonce = (c) => exactKeys(c, ['sessionNonce']) && typeof c.sessionNonce === 'string';
+const isVetRefs = (v) => exactKeys(v, ['buyer', 'seller']) && plain(v.buyer) && plain(v.seller);
+const isBundleWrap = (b) => exactKeys(b, ['bundle']) && plain(b.bundle);
+
+function isErrorBody(json) {
+  return plain(json) && Object.keys(json).every((k) => ERROR_KEYS.has(k)) && isCode(json.error, true) && typeof json.message === 'string'
+    && (json.cause === undefined || isCause(json.cause))
+    && (json.details === undefined || plain(json.details)) && (json.buyerFunding === undefined || plain(json.buyerFunding));
+}
+
+function isStartView(json, extra = []) {
+  if (!plain(json) || FORBIDDEN_VIEW_KEYS.some((k) => Object.hasOwn(json, k)) || !VIEW_REQUIRED.every((k) => Object.hasOwn(json, k))) return false;
+  const allowed = new Set([...VIEW_REQUIRED, ...VIEW_OPTIONAL, ...extra]);
+  return Object.keys(json).every((k) => allowed.has(k)) && typeof json.id === 'string' && typeof json.status === 'string'
+    && plain(json.terms) && typeof json.termsHash === 'string' && (json.delivery === null || isDelivery(json.delivery)) && typeof json.expiresAt === 'string';
+}
+
+function isValidResume(r, d) {
+  if (r === null) return isDelegationPair(d);
+  if (!plain(r) || typeof r.kind !== 'string') return false;
+  if (r.kind === 'begin') return d === null && exactKeys(r, ['kind', 'message', 'scope', 'needsProof']) && typeof r.message === 'string' && plain(r.scope) && typeof r.needsProof === 'boolean';
+  if (r.kind === 'failed') return d === null && exactKeys(r, ['kind', 'code', 'freshPurchase']) && typeof r.code === 'string' && typeof r.freshPurchase === 'boolean';
+  if (r.kind === 'create-recovery') return d === null && exactKeys(r, ['kind', 'delivery']) && resumeDelivery(r.delivery, 'claimed');
+  if (r.kind === 'reuse-delegation') return isDelegationPair(d) && exactKeys(r, ['kind']);
+  if (r.kind === 'pending') return isDelegationPair(d) && exactKeys(r, ['kind', 'next', 'identity', 'challenge', 'challengeScope']) && (r.next === 'presentation' || r.next === 'context') && isBundleWrap(r.identity) && isNonce(r.challenge) && isScope(r.challengeScope);
+  if (r.kind === 'accepted' || r.kind === 'signed') {
+    const keys = r.kind === 'signed' ? ['kind', 'identity', 'challenge', 'challengeScope', 'context', 'agreement', 'delivery'] : ['kind', 'identity', 'challenge', 'challengeScope', 'context', 'agreement'];
+    return isDelegationPair(d) && exactKeys(r, keys) && isBundleWrap(r.identity) && isNonce(r.challenge) && isScope(r.challengeScope)
+      && exactKeys(r.context, ['vetRefs']) && isVetRefs(r.context.vetRefs) && exactKeys(r.agreement, ['draft']) && plain(r.agreement.draft)
+      && (r.kind !== 'signed' || r.delivery === null || resumeDelivery(r.delivery, 'issued'));
+  }
+  return false;
+}
+
+const acceptStart = (json, { status } = {}) => {
+  if (isErrorStatus(status)) return isErrorBody(json);
+  if (status !== 200 || !isStartView(json, ['start', 'paidWriteFeeCeilingOs']) || typeof json.paidWriteFeeCeilingOs !== 'string' || !POSITIVE_OS.test(json.paidWriteFeeCeilingOs)) return false;
+  const s = json.start;
+  const over = s?.resume?.kind === 'failed' || s?.resume?.kind === 'create-recovery';
+  const walletOk = exactKeys(s?.wallet, ['plannedNonce'])
+    && ((over && s.wallet.plannedNonce === null) || (safeInt(s.wallet.plannedNonce) && s.wallet.plannedNonce > 0));
+  return exactKeys(s, ['intent', 'listing', 'delegation', 'wallet', 'resume'])
+    && exactKeys(s.intent, ['id', 'expiresAt']) && typeof s.intent.id === 'string' && canonicalIso(s.intent.expiresAt)
+    && plain(s.listing) && walletOk
+    && isValidResume(s.resume, s.delegation);
+};
+const acceptBegin = (json, { status } = {}) => (isErrorStatus(status) ? isErrorBody(json) : status === 200 && exactKeys(json, ['delegation']) && isDelegationPair(json.delegation));
+const acceptDelegation = (json, { status } = {}) => (isErrorStatus(status) ? isErrorBody(json)
+  : status === 200 && exactKeys(json, ['challenge', 'challengeScope', 'identity'])
+    && exactKeys(json.challenge, ['sessionNonce', 'expiresAt']) && typeof json.challenge.sessionNonce === 'string' && safeInt(json.challenge.expiresAt)
+    && isScope(json.challengeScope) && exactKeys(json.identity, ['bundle', 'message']) && plain(json.identity.bundle) && typeof json.identity.message === 'string' && json.identity.message.length > 0);
+const acceptPresentation = (json, { status } = {}) => (isErrorStatus(status) ? isErrorBody(json)
+  : status === 202 ? isErrorBody(json) && json.error === 'context_attempt_pending'
+    : status === 200 && exactKeys(json, ['next', 'challengeScope']) && json.next === 'context' && isScope(json.challengeScope));
+const acceptContext = (json, { status } = {}) => (isErrorStatus(status) ? isErrorBody(json)
+  : status === 202 ? isErrorBody(json) && (json.error === 'plan_in_progress' || json.error === 'context_attempt_pending')
+    : status === 200 && exactKeys(json, ['identity', 'challengeScope', 'context', 'agreement']) && isBundleWrap(json.identity) && isScope(json.challengeScope)
+      && exactKeys(json.context, ['vetRefs']) && isVetRefs(json.context.vetRefs) && exactKeys(json.agreement, ['draft']) && plain(json.agreement.draft));
+const acceptSign = (json, { status } = {}) => (isErrorStatus(status) ? isErrorBody(json) : status === 200 && isStartView(json) && isDelivery(json.delivery));
+
+function decodeError(status, json, sellerTextLine) {
+  const clean = sellerTextLine(json.message || `request failed (${status})`);
+  if (json.error === 'session_gone_reapprove') return Object.assign(new Error('The seller session ended or changed. Prepare a new unpaid purchase and approve both its session request proof and start again.'), { code: 'session_gone_reapprove', status });
+  if (json.error === 'write-fee-cap') return Object.assign(new Error(clean), { code: 'write-fee-cap', status });
+  return Object.assign(new Error(clean), { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
+}
+
+// Once a signature was made, the server's advice to go on or do the step again and its word that nothing was signed no longer hold.
+const OVERTAKEN = /\b(?:again|continue|nothing|prepare)\b/i;
+// A signature that the wallet kept from an earlier Start: a later one may send it `again`, or this was its `last` send. Each holds for
+// the step that sends it; a later step says `earlier` while the wallet made no signature of its own in this Start.
+const KEPT_SENT = { earlier: 'Earlier in this start your wallet sent a signature it already had, and it does not sign or send it again in this start', again: 'Your wallet sent the signature it already had, and it does not sign or send it again in this start', last: 'Your wallet sent the signature it already had once more, and no further start in this browser signs or sends it' };
+function refusedAfterSignature(status, json, sellerTextLine, keptSent) {
+  const reason = sellerTextLine(json.message).split(/(?<=[.;])\s+/).filter((part) => !OVERTAKEN.test(part)).join(' ').replace(/[\s.;]+$/, '');
+  return Object.assign(new Error(`The server refused this step (${json.error})${reason && `: ${reason}`}. ${KEPT_SENT[keptSent] ?? 'Your wallet already made a signature in this start, and it does not sign or send it again in this start'}. Nothing was paid. End this purchase and prepare a new one.`),
+    { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
+}
+
+async function refusalForNotApproved(gate, purchaseId, purpose, message, byBuyer = false) {
+  const empty = typeof gate.walletRecordsEmpty === 'function' ? await gate.walletRecordsEmpty(purchaseId, purpose, message) : false;
+  const why = byBuyer ? 'step 1 was not approved' : 'the purchase was not approved in time';
+  const text = empty
+    ? `Nothing was sent: ${why} and the purchase will run out on the server.`
+    : `Outcome unknown for purchase ${purchaseId}: wallet records could not be confirmed empty for this purchase. Check purchase ${purchaseId} status before starting again (${why}).`;
+  return Object.assign(new Error(text), { code: 'not_approved_in_time', field: 'rejected', notSent: empty, ...(!empty ? { outcomeUnknown: true } : {}) });
+}
+
+function refusalForStep2NotApproved(purchaseId) {
+  return Object.assign(
+    new Error(`Step 2 was not approved. Nothing was paid, but the order record may already exist. Keep the order number ${purchaseId} and check its status before you start again.`),
+    { code: 'not_approved_in_time', field: 'rejected', notSent: false },
+  );
+}
+
+export async function runStart({
+  id, token, address, gate, api, origin, sdk = false, boundedJson, sellerTextLine,
+  stage5 = null, recheck = null, log = () => {}, now = () => Date.now(),
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  setTimer = defaultSetTimer,
+}) {
+  if (typeof sdk !== 'boolean') throw new IntentMismatch('profile', 'the wallet profile is unknown; nothing is signed');
+  if (typeof boundedJson !== 'function' || typeof sellerTextLine !== 'function') throw new TypeError('runStart requires boundedJson and sellerTextLine functions');
   const base = `/portal/api/purchase/${encodeURIComponent(id)}/intent`;
-  const started = await api(`${base}/start`, { token, address });
-  const intent = await buildIntent({ view: started, start: started.start, wallet: address, now: now() });
-  if (intent.profile === 'devnet' && (!broker || !provider)) throw new Error('This purchase needs the browser Agreement session; nothing was signed.');
-  // The CREATE's operator RPC auth signatures are fenced by the SDK class the gate gave this session.
-  if (intent.profile === 'devnet' && !gate.fencesSdk) throw new Error('This wallet session cannot hold its operator RPC auth signatures to the Start; nothing was signed.');
-  log('Review the purchase start in your wallet. It is the only approval before payment.');
-  await gate.open(intent);
-  try {
-    const s = started.start;
-    let signature;
-    let delegationSignature;
-    if (s.needs?.identitySignature) {
-      log('Signing your identity presentation (checked against the approved start).');
-      signature = await gate.signIdentity(s.identity?.bundle);
-    } else await gate.noteIdentity(s.identity?.bundle);
-    if (intent.steps.includes('delegation')) {
-      if (s.needs?.delegationSignature) delegationSignature = await gate.signDelegation(s.delegation?.payload);
-      else gate.noteDelegation();
-    }
-    const planned = await api(`${base}/plan`, { token, intent: intent.record, ...(signature ? { signature } : {}), ...(delegationSignature ? { delegationSignature } : {}) });
-    let agreementSignature;
-    let anchorSignature;
-    if (planned.plan?.needs?.agreementSignature) {
-      log('Signing the Agreement (job, Listing, price, payee, parties and vet records checked).');
-      agreementSignature = await gate.signAgreement(planned.plan.draft);
-      if (intent.profile === 'fixture') anchorSignature = await gate.signAnchorAuthorization();
-    } else await gate.noteAgreement(planned.plan?.draft);
-    // Checked by now: the deadline is the Listing's term after generation.
-    log(`Agreement checked: deliverable ${intent.agreement.deliverable.hash}, delivery deadline ${new Date(planned.plan.draft.terms.deadline).toISOString()}.`);
-    if (intent.profile === 'devnet') await broker.authenticate({ address, sign: (message) => gate.signBrokerChallenge(message, { origin }) });
-    let next = await api(`${base}/sign`, { token, intent: intent.record, ...(agreementSignature ? { agreementSignature } : {}), ...(anchorSignature ? { anchorSignature } : {}) });
-    // This check lost to newer saved progress: read the saved state back and
-    // write nothing from this view (main's countersign handling).
-    if (next.evidence?.protocol?.notSaved) return recheck ? await recheck() : next;
-    if (intent.profile === 'devnet' && next.evidence?.protocol?.stage === 'agreement-signing') {
-      gate.expectAgreementCreate();
-      const covered = gate.coverCreate(provider);
-      log('Writing the Agreement record from your wallet (checked against the approved start; sent once).');
-      let delivered;
-      try {
-        delivered = await broker.approveOne(covered);
-      } catch (error) {
-        throw gate.lastRefusal ?? error;
+
+  const acceptStartFor = (json, info) => acceptStart(json, info) && (isErrorStatus(info?.status) || json.id === id);
+  const acceptSignFor = (json, info) => acceptSign(json, info) && (isErrorStatus(info?.status) || json.id === id);
+
+  const isSignedSend = (body) => Boolean(body && (body.buyerProofSignature !== undefined || body.delegationSignature !== undefined || body.signature !== undefined || body.agreementSignature !== undefined));
+  let signatureMade = false; // in this Start
+  let keptSent; // the member of KEPT_SENT that a refusal names, none once the wallet made a signature in this Start
+  let newlyMade = false; // whether it did
+  const signedUnknown = (stage, error, what = 'Connection lost') => {
+    const msg = `${what} after signing (${stage}): outcome unknown, nothing is signed again. Check purchase ${id} status before starting again.`;
+    log(msg, 'warn');
+    return Object.assign(new Error(msg), { code: error?.code ?? 'bounded_shape', cause: error, ...(error?.status !== undefined ? { status: error.status } : {}), outcomeUnknown: true });
+  };
+  async function postRaw(stage, body, accept, deadlineMs) {
+    const signedSend = isSignedSend(body);
+    let reply;
+    try {
+      reply = await boundedJson(`${base}/${stage}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        maxBytes: MAX_BYTES, deadlineMs, accept, credentials: 'same-origin',
+      });
+    } catch (error) {
+      if (signedSend) {
+        const failure = signedUnknown(stage, error);
+        if (error?.code === 'bounded_timeout' && typeof api === 'function') {
+          let cancel = () => {};
+          const view = await Promise.race([
+            Promise.resolve().then(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })).catch(() => null),
+            new Promise((resolve) => { cancel = setTimer(() => resolve(null), VIEW_READ_TIMEOUT_MS); }),
+          ]).finally(() => cancel());
+          if (view && typeof view === 'object' && view.id === id) failure.view = view;
+        }
+        throw failure;
       }
-      if (gate.lastRefusal) throw gate.lastRefusal;
-      if (delivered?.state && delivered.state !== 'completed') log(`Agreement record: ${delivered.state}. Nothing is resent; the server reads it back.`);
-      if (recheck) next = await recheck();
+      if (error?.code === 'bounded_timeout') {
+        const msg = (stage === 'presentation' || stage === 'context')
+          ? `Stage 3 timed out: outcome unknown; nothing is signed again. Check purchase ${id} status before starting again.`
+          : `Request timed out (${stage}): outcome unknown. Check purchase ${id} status before starting again.`;
+        log(msg, 'warn');
+        throw Object.assign(new Error(msg), { code: 'bounded_timeout', cause: error, outcomeUnknown: true });
+      }
+      throw error;
     }
-    return next;
+    if (!reply || !Number.isInteger(reply.status) || !accept(reply.json, { status: reply.status })) {
+      const err = Object.assign(new Error('unexpected stage response shape'), { code: 'bounded_shape', status: reply?.status });
+      throw signedSend ? signedUnknown(stage, err) : err;
+    }
+    if (isErrorStatus(reply.status)) {
+      if (signatureMade && reply.status < 500) throw refusedAfterSignature(reply.status, reply.json, sellerTextLine, keptSent);
+      const refusal = decodeError(reply.status, reply.json, sellerTextLine);
+      throw signatureMade ? signedUnknown(stage, refusal, 'The server failed') : refusal;
+    }
+    return reply;
+  }
+  async function postOk(stage, body, accept, deadlineMs) {
+    const reply = await postRaw(stage, body, accept, deadlineMs);
+    if (reply.status === 200) return reply.json;
+    const err = Object.assign(new Error(`unexpected stage status ${reply.status}`), { code: 'bounded_shape', status: reply.status });
+    throw isSignedSend(body) ? signedUnknown(stage, err) : err;
+  }
+  let signatureStarted = false;
+  // Preserves typed HTTP refusals (such as 409 write-fee-cap or session_gone_reapprove) thrown inside a signed submit callback.
+  async function withStageSubmit(run, post) {
+    let stageError = null;
+    try {
+      return await run(async (sig, kept) => {
+        // A submit without a signature sends none, so what is said of a kept one stays.
+        const signed = sig !== undefined;
+        if (signed) { signatureStarted = signatureMade = true; newlyMade ||= !kept; keptSent = kept; }
+        try { return await post(sig); } catch (error) { stageError = error; throw error; } finally { if (signed) keptSent = newlyMade ? undefined : 'earlier'; }
+      });
+    } catch (error) {
+      throw stageError ?? error;
+    }
+  }
+
+  // Only the buyer's own Reject ends the purchase, not a replaced, locked, escaped, scripted or expired dialog.
+  async function declineStart(error) {
+    if (!error?.byBuyer) return null;
+    const answer = await api(`/portal/api/purchase/${encodeURIComponent(id)}/decline`, { token, page: 'start' })
+      .catch((refused) => { log(`This purchase may still be open: ${sellerTextLine(refused?.message ?? '')}`); return null; });
+    if (!answer?.ended) return null;
+    log(sellerTextLine(answer.ended.text));
+    return answer;
+  }
+
+  const started = await postOk('start', { token, address, buyerClick: true }, acceptStartFor, DEADLINE_SIGNED_MS);
+  const resume = started.start.resume;
+  if (resume?.kind === 'failed') {
+    const fresh = resume.freshPurchase === true;
+    const err = new IntentMismatch('bootstrap', fresh ? 'this purchase bootstrap ended; prepare a fresh purchase' : 'this purchase bootstrap ended; no fresh purchase is offered');
+    err.freshPurchase = fresh;
+    err.bootstrapCode = sellerTextLine(resume.code);
+    throw err;
+  }
+  if (resume?.kind === 'create-recovery') return stage5 ? await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true }) : (recheck ? await recheck() : started);
+  if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
+  if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
+  const fence = gate.beginStart(address);
+  try {
+    signatureStarted = resume?.kind === 'reuse-delegation' || resume?.kind === 'pending' || resume?.kind === 'accepted' || resume?.kind === 'signed'
+      || (resume?.kind === 'begin' && resume.needsProof === false);
+
+    let startData = started.start;
+    if (resume?.kind === 'begin') {
+      try {
+        const beginAnswer = await withStageSubmit(
+          (submit) => gate.beginProof(started, { start: started.start, fence, submit }),
+          (buyerProofSignature) => postOk('begin', { token, intent: started.start.intent.id, ...(buyerProofSignature !== undefined ? { buyerProofSignature } : {}) }, acceptBegin, DEADLINE_SIGNED_MS),
+        );
+        gate.owned(fence);
+        if (!isDelegationPair(beginAnswer?.delegation)) throw new IntentMismatch('delegation', 'begin returned no valid delegation draft');
+        startData = { ...started.start, delegation: beginAnswer.delegation, resume: null };
+      } catch (error) {
+        if (error?.name === 'IntentMismatch' && error.field === 'rejected') {
+          const declined = await declineStart(error);
+          if (declined) return declined;
+          throw resume.needsProof === true ? await refusalForNotApproved(gate, started.id, 'delegation', resume.message, error.byBuyer === true) : refusalForStep2NotApproved(started.id);
+        }
+        throw error;
+      }
+    }
+
+    if (!isDelegationPair(startData.delegation)) throw new IntentMismatch('delegation', 'the Start carries no delegation draft');
+    const intent = await buildIntent({ view: started, start: startData, wallet: address, now: now(), sdk, sameWireProfile: gate.sameWireProfile, tp1IdentityRecord: gate.tp1IdentityRecord, paidWriteFeeCeilingOs: started.paidWriteFeeCeilingOs });
+    gate.owned(fence);
+    log('Review step 2 of 2 in your wallet to approve this purchase start.');
+    let approved;
+    try {
+      approved = await gate.open(intent, { start: fence });
+    } catch (error) {
+      if (error?.name === 'IntentMismatch' && error.field === 'rejected') {
+        const declined = await declineStart(error);
+        if (declined) return declined;
+        throw refusalForStep2NotApproved(started.id);
+      }
+      throw error;
+    }
+    const stillLive = gate.captureLive(), recordId = approved.record;
+
+    async function pollPresentation(expectedTime) {
+      for (;;) {
+        stillLive();
+        if (now() >= approved.expiresAt) throw new IntentMismatch('expiry', 'the purchase start expired while waiting for identity acceptance');
+        await wait(POLL_INTERVAL_MS);
+        stillLive();
+        const reply = await postRaw('presentation', { token, intent: recordId }, acceptPresentation, DEADLINE_UNSIGNED_STAGE3_MS);
+        stillLive();
+        if (reply.status === 200) {
+          if (reply.json.challengeScope.generatedAt !== expectedTime) throw new IntentMismatch('agreement', 'the presentation challenge time changed');
+          return reply.json;
+        }
+        log(sellerTextLine(reply.json.message || 'Identity acceptance still pending; polling again.'));
+      }
+    }
+
+    async function signAndFinish(draft) {
+      log(`Agreement checked: deliverable ${sellerTextLine(approved.agreement.deliverable.hash)}.`);
+      const sigRes = await withStageSubmit(
+        (submit) => gate.signAgreement(draft, { submit }),
+        (agreementSignature) => postOk('sign', { token, intent: recordId, agreementSignature }, acceptSignFor, DEADLINE_SIGNED_MS),
+      );
+      stillLive();
+      return stage5 ? await stage5({ id, token, address, gate, api, origin, view: sigRes.submitted, start: startData }) : (recheck ? await recheck() : sigRes.submitted);
+    }
+
+    async function runContextAndSign(expectedBundle, expectedTime) {
+      let ctx;
+      for (;;) {
+        stillLive();
+        if (now() >= approved.expiresAt) throw new IntentMismatch('expiry', 'the purchase start expired while waiting for context');
+        const reply = await postRaw('context', { token, intent: recordId }, acceptContext, DEADLINE_UNSIGNED_STAGE3_MS);
+        stillLive();
+        if (reply.status === 200) { ctx = reply.json; break; }
+        if (reply.json.error === 'context_attempt_pending') {
+          const msg = sellerTextLine(reply.json.message || 'Context attempt is pending; read back the purchase status.');
+          log(msg, 'warn');
+          throw Object.assign(new Error(msg), { code: 'context_attempt_pending', status: 202, readbackOnly: true });
+        }
+        log(sellerTextLine(reply.json.message || 'Agreement plan still running; polling again.'));
+        await wait(POLL_INTERVAL_MS);
+      }
+      if (canonicalJson(ctx.identity.bundle) !== canonicalJson(expectedBundle)) throw new IntentMismatch('identity', 'the context identity bundle differs from the retained presentation');
+      if (ctx.challengeScope.generatedAt !== expectedTime) throw new IntentMismatch('agreement', 'the context challenge time differs from the retained time');
+      gate.noteChallengeGeneratedAt(ctx.challengeScope.generatedAt);
+      await gate.checkVetRefs(ctx.context.vetRefs, ctx.agreement.draft);
+      stillLive();
+      return signAndFinish(ctx.agreement.draft);
+    }
+
+    const kind = resume?.kind ?? null;
+    if (kind === 'signed' || kind === 'accepted' || kind === 'pending') {
+      gate.noteDelegation();
+      gate.noteChallengeGeneratedAt(resume.challengeScope.generatedAt);
+      await gate.noteIdentity(resume.identity.bundle, { challengeNonce: resume.challenge.sessionNonce });
+      if (kind === 'pending') {
+        stillLive();
+        if (resume.next === 'presentation') {
+          const first = await postRaw('presentation', { token, intent: recordId }, acceptPresentation, DEADLINE_UNSIGNED_STAGE3_MS);
+          stillLive();
+          if (first.status === 202) await pollPresentation(resume.challengeScope.generatedAt);
+          else if (first.json.challengeScope.generatedAt !== resume.challengeScope.generatedAt) throw new IntentMismatch('agreement', 'the presentation challenge time changed');
+        }
+        return await runContextAndSign(resume.identity.bundle, resume.challengeScope.generatedAt);
+      }
+      await gate.checkVetRefs(resume.context.vetRefs, resume.agreement.draft);
+      if (kind === 'accepted') { stillLive(); return await signAndFinish(resume.agreement.draft); }
+      await gate.noteAgreement(resume.agreement.draft);
+      stillLive();
+      const view = await postOk('sign', { token, intent: recordId }, acceptSignFor, DEADLINE_SIGNED_MS);
+      stillLive();
+      return stage5 ? await stage5({ id, token, address, gate, api, origin, view, start: startData }) : (recheck ? await recheck() : view);
+    }
+
+    let delAnswer;
+    if (kind === 'reuse-delegation') {
+      gate.noteDelegation();
+      delAnswer = await postOk('delegation', { token, intent: recordId }, acceptDelegation, DEADLINE_SIGNED_MS);
+      stillLive();
+    } else {
+      const delRes = await withStageSubmit(
+        (submit) => gate.signDelegation(startData.delegation.payload, { message: startData.delegation.message, submit }),
+        (delegationSignature) => postOk('delegation', { token, intent: recordId, delegationSignature }, acceptDelegation, DEADLINE_SIGNED_MS),
+      );
+      stillLive();
+      delAnswer = delRes.submitted;
+    }
+
+    gate.noteChallengeGeneratedAt(delAnswer.challengeScope.generatedAt);
+    try {
+      await gate.checkChallenge(delAnswer.challenge, delAnswer.identity.bundle);
+    } catch (error) {
+      if (safeInt(delAnswer.challenge?.expiresAt) && now() >= delAnswer.challenge.expiresAt) {
+        stillLive();
+        await postRaw('presentation', { token, intent: recordId }, acceptPresentation, DEADLINE_SIGNED_MS).catch(() => {});
+        stillLive();
+      }
+      throw error;
+    }
+    stillLive();
+    const presRes = await withStageSubmit(
+      (submit) => gate.signIdentity(delAnswer.identity.bundle, { message: delAnswer.identity.message, submit }),
+      (signature) => postRaw('presentation', { token, intent: recordId, signature }, acceptPresentation, DEADLINE_SIGNED_MS),
+    );
+    stillLive();
+    if (presRes.submitted.status === 202) await pollPresentation(delAnswer.challengeScope.generatedAt);
+    else if (presRes.submitted.json.challengeScope.generatedAt !== delAnswer.challengeScope.generatedAt) throw new IntentMismatch('agreement', 'the presentation challenge time changed');
+    return await runContextAndSign(delAnswer.identity.bundle, delAnswer.challengeScope.generatedAt);
+  } catch (error) {
+    if (signatureStarted && error?.name === 'IntentMismatch' && !error.outcomeUnknown && !error.signatureNotKept) {
+      throw Object.assign(new IntentMismatch(error.field, `Outcome unknown for purchase ${id}: ${error.message.replace(/^Nothing was signed:\s*/i, '')}. Nothing is signed again. Check purchase ${id} status before starting again.`, { prefix: '' }), { outcomeUnknown: true });
+    }
+    throw error;
   } finally {
-    gate.finish();
+    gate.finish(fence);
   }
 }

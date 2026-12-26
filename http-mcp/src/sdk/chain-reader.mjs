@@ -11,33 +11,87 @@
 // assertDemosCciResponseBounds before it is returned.
 import { DEMOS_CCI_RESPONSE_LIMITS, assertDemosCciResponseBounds } from '@kynesyslabs/dacs/identity';
 import { fetchBoundedJson, OutboundError } from '../util/http.mjs';
+import { confirmedCopyMatchesChain, resultRecorded } from '../wallet/confirmed-payment-copy.mjs';
 import { normalizeDemosAddress } from '../wallet/demos-signature.mjs';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const SIMULATION_HEADER = 'x-dacs-simulation';
 // Only a chain fixture on this machine may mark its answers simulated; a remote node's marker is ignored.
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+/** Returns whether `rpcUrl` targets this machine's loopback address. */
+export function isLoopbackRpc(rpcUrl) {
+  try {
+    return LOOPBACK_HOSTS.has(new URL(rpcUrl).hostname);
+  } catch {
+    return false;
+  }
+}
 const UNSIGNED_SDK_HEADERS = Object.freeze({ identity: 'ed25519:', signature: '', timestamp: '' });
 const SIMULATED = 'simulated-fixture';
 const PUBLIC_READ = 'public-chain-read';
+export { PUBLIC_READ, SIMULATED, SIMULATION_HEADER };
 // The reads the client's public reader offers; a native chainReader() offers them too.
 const CHAIN_READS = Object.freeze(['readStorageProgram', 'getAddressBalance', 'getTransactionFees', 'networkIdentity', 'getAddressNonce',
   'observePurchaseTransfer', 'observeTransfer', 'getTransaction', 'findTransferAtNonce']);
 
-function delegatedReads(chainReads) {
+const HASH = /^[a-f0-9]{64}$/;
+const NO_SIGNED_COPY = Object.freeze({ status: 'unavailable', reason: 'no signed copy to compare with' });
+const UNVERIFIED_COPY = Object.freeze({ status: 'unavailable', reason: 'confirmed payment readback unverified' });
+
+/** Asks the node through the read-only `readRpc` of a purchase source. Resolves its answer; throws on a non-200 result. */
+export async function readNode({ readRpc }, message, data, signal) {
+  const answer = await readRpc('/', { method: 'nodeCall', params: [{ message, data }] }, { signal });
+  if (answer?.result !== 200 || !Object.hasOwn(answer, 'response')) throw new Error(`${message} returned a non-200 result`);
+  return answer.response;
+}
+
+const RESULT_NOT_RECORDED = Object.freeze({ status: 'pending', reason: 'the result of the block that includes this payment is not recorded yet' });
+
+function delegatedReads(chainReads, assertCurrent, confirmedCopy, transactionStatus) {
   if (chainReads === null) return {};
   const reads = {};
   for (const name of CHAIN_READS) {
     if (typeof chainReads[name] !== 'function') throw new TypeError(`the chain reads passed in have no ${name}`);
-    reads[name] = (...args) => chainReads[name](...args);
+    reads[name] = async (...args) => { assertCurrent(); return chainReads[name](...args); };
   }
+  // A native reader names its comparison with the signed copy in `sourceDisposition`, and leaves it out when it has no copy.
+  // When a confirmed payment copy reader is provided, compare the full confirmed transaction body and finality against it.
+  const observe = reads.observePurchaseTransfer;
+  reads.observePurchaseTransfer = async (...args) => {
+    const seen = await observe(...args);
+    if (seen?.status !== 'included' || Object.hasOwn(seen, 'sourceDisposition')) return seen;
+    const hash = args[0], options = args[1];
+    if (confirmedCopy === null || typeof hash !== 'string' || !HASH.test(hash)) return NO_SIGNED_COPY;
+    let copy;
+    try { copy = confirmedCopy(hash); } catch { copy = null; }
+    if (!copy) return NO_SIGNED_COPY;
+    // The status is read first, so that the body compared below is the one after the block's result was recorded.
+    let recorded = null;
+    assertCurrent();
+    try { recorded = resultRecorded(await transactionStatus(hash, options), seen.blockNumber); } catch { /* A failed read says nothing about the result. */ }
+    assertCurrent();
+    options?.signal?.throwIfAborted?.();
+    if (recorded !== true) return recorded === false ? RESULT_NOT_RECORDED : UNVERIFIED_COPY;
+    let body = null;
+    try { body = await reads.getTransaction(hash, options); } catch { /* A failed read leaves no body to compare. */ }
+    // A session that ended or an abort throws here as it does in the first read, whether the second read answered or failed.
+    assertCurrent();
+    options?.signal?.throwIfAborted?.();
+    return confirmedCopyMatchesChain({ seen, body, copy, hash }) ? { ...seen, sourceDisposition: 'included' } : UNVERIFIED_COPY;
+  };
   return reads;
 }
 
 /**
  * Creates the Demos chain reader for identity reads, with the reads of
  * `chainReads` (the client's public reader or a native transport's
- * chainReader()) when one is passed.
+ * chainReader()) when one is passed. `assertCurrent` runs before each read,
+ * `evidenceMode` included, and throws once the reader's session has ended. An
+ * included transfer without `sourceDisposition` is answered `unavailable`
+ * unless `confirmedCopy` returns a verified signed copy that matches the
+ * observation's finality and full transaction body. That copy path first asks
+ * `transactionStatus(hash, options)`, the node's `getTransactionStatus` answer,
+ * and is `pending` until the result of the including block is recorded.
  *
  * Returns a frozen object: `network`, `rpcOrigin`, `pinnedIdentity` and
  * `observer` (from `chainReads`, else null), `evidenceMode`
@@ -48,12 +102,16 @@ function delegatedReads(chainReads) {
  * `unavailable` (no answer, non-200 result) or `invalid` (oversized, malformed
  * or out-of-bounds answer).
  *
- * Throws TypeError when `chainReads` lacks one of the public reads.
+ * Throws TypeError when `chainReads` lacks one of the public reads or
+ * `confirmedCopy` is neither a function nor null, or comes without a
+ * `transactionStatus` function.
  */
-export function createDemosChainReader({ rpcUrl, network, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, chainReads = null }) {
+export function createDemosChainReader({ rpcUrl, network, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, chainReads = null, assertCurrent = () => {}, confirmedCopy = null, transactionStatus = null }) {
+  if (confirmedCopy !== null && typeof confirmedCopy !== 'function') throw new TypeError('confirmedCopy must be a function or null');
+  if (confirmedCopy !== null && typeof transactionStatus !== 'function') throw new TypeError('confirmedCopy needs a transactionStatus function');
   const endpoint = new URL(rpcUrl);
-  const reads = delegatedReads(chainReads);
-  const loopback = LOOPBACK_HOSTS.has(endpoint.hostname);
+  const reads = delegatedReads(chainReads, assertCurrent, confirmedCopy, transactionStatus);
+  const loopback = isLoopbackRpc(endpoint);
   let markedSimulated = false;
 
   const observingFetch = async (input, init) => {
@@ -63,6 +121,7 @@ export function createDemosChainReader({ rpcUrl, network, timeoutMs = DEFAULT_TI
   };
 
   async function getIdentities(address, { timeoutMs: readTimeoutMs = timeoutMs } = {}) {
+    assertCurrent();
     const envelope = await fetchBoundedJson(endpoint, {
       fetchImpl: observingFetch,
       method: 'POST',
@@ -90,6 +149,7 @@ export function createDemosChainReader({ rpcUrl, network, timeoutMs = DEFAULT_TI
     pinnedIdentity: chainReads?.pinnedIdentity ?? null,
     observer: chainReads?.observer ?? null,
     get evidenceMode() {
+      assertCurrent();
       return markedSimulated || (loopback && chainReads?.evidenceMode === SIMULATED) ? SIMULATED : PUBLIC_READ;
     },
     getIdentities,

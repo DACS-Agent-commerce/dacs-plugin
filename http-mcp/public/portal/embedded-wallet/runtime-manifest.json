@@ -1,14 +1,14 @@
 {
   "schema": "dacs-embedded-wallet-runtime-manifest/1",
   "entry": "demos-runtime.mjs",
-  "runtimeLabel": "upstream-demosdk-4.0.20-browser-bundle",
+  "runtimeLabel": "upstream-demosdk-4.0.35-browser-bundle",
   "sdk": {
     "name": "@kynesyslabs/demosdk",
-    "version": "4.0.20"
+    "version": "4.0.35"
   },
   "esbuild": "0.25.12",
   "shippedPackages": [
-    "@kynesyslabs/demosdk@4.0.20",
+    "@kynesyslabs/demosdk@4.0.35",
     "@noble/hashes@1.8.0",
     "@noble/hashes@2.4.0",
     "@noble/post-quantum@0.4.1",
@@ -16,11 +16,9 @@
     "axios@1.20.0",
     "base64-js@1.5.1",
     "buffer@6.0.3",
-    "comlink@4.4.2",
     "falcon-sign@1.0.4",
     "ieee754@1.2.1",
-    "node-forge@1.4.0",
-    "tlsn-js@0.1.0-alpha.12.0"
+    "node-forge@1.4.5"
   ],
   "noticePackages": [
     "@cryptkeeperzk/ejs@3.1.9",
@@ -28,7 +26,7 @@
     "@cryptkeeperzk/snarkjs@0.7.2",
     "@iden3/bigarray@0.0.2",
     "@iden3/binfileutils@0.0.11",
-    "@kynesyslabs/demosdk@4.0.20",
+    "@kynesyslabs/demosdk@4.0.35",
     "@noble/hashes@1.8.0",
     "@noble/hashes@2.4.0",
     "@noble/post-quantum@0.4.1",
@@ -48,7 +46,7 @@
     "ieee754@1.2.1",
     "js-sha3@0.8.0",
     "nanoassert@2.0.0",
-    "node-forge@1.4.0",
+    "node-forge@1.4.5",
     "node-seal@5.1.7",
     "poseidon-lite@0.3.0",
     "r1csfile@0.0.46",
@@ -60,105 +58,177 @@
   "files": [
     {
       "path": "demos-runtime.mjs",
-      "bytes": 433454,
-      "sha256": "bb7f1b738b0ee7ba7edeac3b44cd6cd870c08d2d8459e92286fe5c2e8f67af9f",
+      "bytes": 433455,
+      "sha256": "f28c24cabc4246652bf547dab1d8db12b5e454a12f028bf58386b7bc46bdf106",
       "imports": [
-        "runtime-chunks/entry-AMKAXJUC.mjs"
+        "runtime-chunks/entry-EUWZF7NH.mjs"
       ],
       "dynamicImports": []
     },
     {
-      "path": "runtime-chunks/chunk-5IRCV4HQ.mjs",
+      "path": "runtime-chunks/chunk-2C5NSABF.mjs",
+      "bytes": 259,
+      "sha256": "43b7114de5759d2489ae8ffb3bb1141a8eebd441badf0913c5856a9e7474c724",
+      "imports": [
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
+      ],
+      "dynamicImports": []
+    },
+    {
+      "path": "runtime-chunks/chunk-3JD52L77.mjs",
+      "bytes": 259,
+      "sha256": "43b7114de5759d2489ae8ffb3bb1141a8eebd441badf0913c5856a9e7474c724",
+      "imports": [
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
+      ],
+      "dynamicImports": []
+    },
+    {
+      "path": "runtime-chunks/chunk-BML2JVMX.mjs",
       "bytes": 245,
-      "sha256": "3a3fac0091a991bd373a4c21519d7a52c82920dae84c36f767f532e72a6b4d59",
+      "sha256": "3c17efe9cb9fc9c580710327dd64dc4f0b4432334030a444b716bf31651d16b5",
       "imports": [
-        "runtime-chunks/chunk-KXC4D26L.mjs",
-        "runtime-chunks/chunk-MUBQWBE4.mjs"
+        "runtime-chunks/chunk-3JD52L77.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
       ],
       "dynamicImports": []
     },
     {
-      "path": "runtime-chunks/chunk-DZZ3U4SS.mjs",
-      "bytes": 445468,
-      "sha256": "da67b50d569e75948b25b421e764c29d4c689124a17a9494413e7aa7cd206ccd",
+      "path": "runtime-chunks/chunk-GXSW4E6A.mjs",
+      "bytes": 25458,
+      "sha256": "58a1a2488422f022f241d20cb5df3f50a8d9ba626812cbf067ab7ee43835d349",
       "imports": [
-        "runtime-chunks/chunk-EYOTYNCT.mjs",
-        "runtime-chunks/chunk-ICGVKFMM.mjs",
-        "runtime-chunks/chunk-MUBQWBE4.mjs"
+        "runtime-chunks/chunk-QSVLQI3F.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
+      ],
+      "dynamicImports": []
+    },
+    {
+      "path": "runtime-chunks/chunk-H5XVR5LA.mjs",
+      "bytes": 61389,
+      "sha256": "ea5c25c38fe93cb73ee198d855092885a146d0b43c6c1e785d33fc2630923dff",
+      "imports": [
+        "runtime-chunks/chunk-QSVLQI3F.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
+      ],
+      "dynamicImports": []
+    },
+    {
+      "path": "runtime-chunks/chunk-MUNJXEFH.mjs",
+      "bytes": 418335,
+      "sha256": "8d53125b389c92065e082fdf1c34b3573878e49d6d8e8fa4471eb9bf68209991",
+      "imports": [
+        "runtime-chunks/chunk-2C5NSABF.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs",
+        "runtime-chunks/chunk-ZSP3X36D.mjs"
       ],
       "dynamicImports": [
-        "runtime-chunks/chunk-5IRCV4HQ.mjs"
+        "runtime-chunks/chunk-BML2JVMX.mjs",
+        "runtime-chunks/chunk-BML2JVMX.mjs"
       ]
     },
     {
-      "path": "runtime-chunks/chunk-EYOTYNCT.mjs",
-      "bytes": 259,
-      "sha256": "83eba8a8a10098b06da8545d3dc3ba60164b34c19796f896a202a54be8a85e59",
+      "path": "runtime-chunks/chunk-ODTVX7ZC.mjs",
+      "bytes": 305,
+      "sha256": "ff27a8a999aea1bbb34e34cb6c89bc55440223ec80a857c35338920743023784",
       "imports": [
-        "runtime-chunks/chunk-MUBQWBE4.mjs"
+        "runtime-chunks/chunk-QSVLQI3F.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
       ],
       "dynamicImports": []
     },
     {
-      "path": "runtime-chunks/chunk-ICGVKFMM.mjs",
-      "bytes": 259,
-      "sha256": "83eba8a8a10098b06da8545d3dc3ba60164b34c19796f896a202a54be8a85e59",
+      "path": "runtime-chunks/chunk-PJAAA3Q6.mjs",
+      "bytes": 413764,
+      "sha256": "34f3d91f3b88487846566755a17f31e0a1dfa2da5b50466060301a9da00e385a",
       "imports": [
-        "runtime-chunks/chunk-MUBQWBE4.mjs"
-      ],
-      "dynamicImports": []
-    },
-    {
-      "path": "runtime-chunks/chunk-KXC4D26L.mjs",
-      "bytes": 259,
-      "sha256": "83eba8a8a10098b06da8545d3dc3ba60164b34c19796f896a202a54be8a85e59",
-      "imports": [
-        "runtime-chunks/chunk-MUBQWBE4.mjs"
-      ],
-      "dynamicImports": []
-    },
-    {
-      "path": "runtime-chunks/chunk-M4TQ5UNJ.mjs",
-      "bytes": 23098,
-      "sha256": "b7cc9788689f51a724055732adc335aad97d4b724fd38a85439a9caa2885c360",
-      "imports": [
-        "runtime-chunks/chunk-DZZ3U4SS.mjs",
-        "runtime-chunks/chunk-EYOTYNCT.mjs",
-        "runtime-chunks/chunk-ICGVKFMM.mjs",
-        "runtime-chunks/chunk-MUBQWBE4.mjs"
+        "runtime-chunks/chunk-GXSW4E6A.mjs",
+        "runtime-chunks/chunk-ODTVX7ZC.mjs",
+        "runtime-chunks/chunk-QSVLQI3F.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
       ],
       "dynamicImports": [
-        "runtime-chunks/chunk-Z5FLFX6Z.mjs"
+        "runtime-chunks/chunk-PPJ7QY6A.mjs",
+        "runtime-chunks/chunk-PPJ7QY6A.mjs"
       ]
     },
     {
-      "path": "runtime-chunks/chunk-MUBQWBE4.mjs",
+      "path": "runtime-chunks/chunk-PPJ7QY6A.mjs",
+      "bytes": 307,
+      "sha256": "b28af5eeab9ff7d742d89cddfd2a3f96daad983e2614480aa5432d0a02ed033c",
+      "imports": [
+        "runtime-chunks/chunk-QSVLQI3F.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs",
+        "runtime-chunks/chunk-YTA3QHX4.mjs"
+      ],
+      "dynamicImports": []
+    },
+    {
+      "path": "runtime-chunks/chunk-QSVLQI3F.mjs",
+      "bytes": 30536,
+      "sha256": "0d9ea0017f4f821570d42ccf3c28aa5428b9181363f2248280ca69d76181fac2",
+      "imports": [
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
+      ],
+      "dynamicImports": []
+    },
+    {
+      "path": "runtime-chunks/chunk-URFK6TWI.mjs",
+      "bytes": 31640,
+      "sha256": "6b173b19e6b2823824d2cc02e21f5f1f51ab4669614c0092d1c340af1d281919",
+      "imports": [
+        "runtime-chunks/chunk-GXSW4E6A.mjs",
+        "runtime-chunks/chunk-ODTVX7ZC.mjs",
+        "runtime-chunks/chunk-PJAAA3Q6.mjs",
+        "runtime-chunks/chunk-QSVLQI3F.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
+      ],
+      "dynamicImports": [
+        "runtime-chunks/chunk-H5XVR5LA.mjs"
+      ]
+    },
+    {
+      "path": "runtime-chunks/chunk-X7ZGB7RP.mjs",
       "bytes": 28752,
-      "sha256": "3efde2764f83b4cb8747867f5ff05c4c44fd6e1f124e9a9d831f2f052e1d0596",
+      "sha256": "7df9cd55c76a9d64402d7de7ea69577db1cde2aae1211c168fc60b6fe3129cba",
       "imports": [],
       "dynamicImports": []
     },
     {
-      "path": "runtime-chunks/chunk-Z5FLFX6Z.mjs",
-      "bytes": 61451,
-      "sha256": "31ee85e0e08fb382ae0f78e55a81615103a9649a18bfa8906f17671cceff325f",
+      "path": "runtime-chunks/chunk-YTA3QHX4.mjs",
+      "bytes": 303,
+      "sha256": "eb71d2d8dd4528f4329e948ee5997a721c82c956c50f356d297c6bfc99db189b",
       "imports": [
-        "runtime-chunks/chunk-MUBQWBE4.mjs"
+        "runtime-chunks/chunk-QSVLQI3F.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
       ],
       "dynamicImports": []
     },
     {
-      "path": "runtime-chunks/entry-AMKAXJUC.mjs",
-      "bytes": 83287,
-      "sha256": "6975d044dd7c4d6dcd25911b6ee3f3cda894eb65bcc1ece1591471706cf78e50",
+      "path": "runtime-chunks/chunk-ZSP3X36D.mjs",
+      "bytes": 259,
+      "sha256": "43b7114de5759d2489ae8ffb3bb1141a8eebd441badf0913c5856a9e7474c724",
       "imports": [
-        "runtime-chunks/chunk-DZZ3U4SS.mjs",
-        "runtime-chunks/chunk-EYOTYNCT.mjs",
-        "runtime-chunks/chunk-ICGVKFMM.mjs",
-        "runtime-chunks/chunk-MUBQWBE4.mjs"
+        "runtime-chunks/chunk-X7ZGB7RP.mjs"
+      ],
+      "dynamicImports": []
+    },
+    {
+      "path": "runtime-chunks/entry-EUWZF7NH.mjs",
+      "bytes": 239417,
+      "sha256": "34d6cbb395baebe1cef2f84a13a4b65a6bb88a4d4fc05cc269b9d67a1be82ab7",
+      "imports": [
+        "runtime-chunks/chunk-2C5NSABF.mjs",
+        "runtime-chunks/chunk-GXSW4E6A.mjs",
+        "runtime-chunks/chunk-MUNJXEFH.mjs",
+        "runtime-chunks/chunk-ODTVX7ZC.mjs",
+        "runtime-chunks/chunk-PJAAA3Q6.mjs",
+        "runtime-chunks/chunk-QSVLQI3F.mjs",
+        "runtime-chunks/chunk-X7ZGB7RP.mjs",
+        "runtime-chunks/chunk-ZSP3X36D.mjs"
       ],
       "dynamicImports": [
-        "runtime-chunks/chunk-M4TQ5UNJ.mjs"
+        "runtime-chunks/chunk-URFK6TWI.mjs"
       ]
     }
   ]

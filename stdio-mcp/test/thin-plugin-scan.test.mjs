@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {createHash} from 'node:crypto';
 import {createRequire, isBuiltin} from 'node:module';
-import {createModuleScanner} from '../scripts/thin-plugin-scan.mjs';
+import {createModuleScanner, registrationPositions} from '../scripts/thin-plugin-scan.mjs';
 
 const ts = createRequire(import.meta.url)('typescript');
 const config = {primitives: [
@@ -70,6 +71,67 @@ test('non-literal and reflective imports come back as unverifiable, not clean', 
   assert.deepEqual(p.found.violation, []);
   assert.deepEqual(p.found.unverifiable.map(r => r.rule).sort(),
     ['aliased-require', 'aliased-require', 'nonliteral-import', 'nonliteral-import', 'reflective-loader', 'reflective-loader', 'reflective-loader']);
+});
+
+const digest = text => createHash('sha256').update(text).digest('hex');
+const details = rows => rows.map(r => [r.rule, r.line, r.detail]);
+
+test('a finding about code that the scanner cannot read names that code exactly', t => {
+  const p = project(t, {'m.mjs': [
+    'await import(name);', 'require(`./${name}`);', 'eval(text);', 'const e = globalThis.Function;', 'const r = require;',
+    'const target = import.meta.resolve("./x.js");', 'table[key](1, two);', 'keep(table[key]);', 'const o = {[key]: value};', 'exports[key] = value;',
+    'import "./absent.js";', '',
+  ].join('\n')});
+  p.scan('m.mjs');
+  assert.deepEqual(details(p.found.unverifiable), [
+    ['nonliteral-import', 1, 'import(name)'], ['nonliteral-import', 2, 'require(`./${name}`)'], ['reflective-loader', 3, 'eval(text)'], ['reflective-loader', 4, 'e = globalThis.Function'],
+    ['aliased-require', 5, 'r = require'], ['aliased-require', 5, 'r = require'], ['reflective-loader', 6, 'import.meta.resolve("./x.js")'], ['computed-member-call', 7, 'table[key](1, two)'],
+    ['computed-member-read', 8, 'table[key]'], ['computed-member', 9, '[key]: value'], ['computed-export', 10, 'exports[key] = value'], ['unresolved-import', 11, './absent.js'],
+  ]);
+});
+
+test('the named code has no comment and no line break, and stays the same when the lines around it change', t => {
+  const code = ['keep(', '  table // the table', '    .rows[key]', ');', ''].join('\n');
+  const p = project(t, {'a.mjs': code, 'b.mjs': `// one more line\nif (ready) {\n${code.replaceAll(/^/gm, '    ')}\n}\n`, 'literal.mjs': 'keep(table[`a\nb${key}`]);\nkeep(table[`a b${key}`]);\n'});
+  for (const file of ['a.mjs', 'b.mjs', 'literal.mjs']) p.scan(file);
+  assert.deepEqual(p.found.unverifiable.map(r => [r.file, r.line, r.detail]), [
+    ['a.mjs', 2, 'table .rows[key]'], ['b.mjs', 4, 'table .rows[key]'],
+    ['literal.mjs', 1, `table[\`a b\${key}\`]… sha256:${digest('table[`a\nb${key}`]')}`], ['literal.mjs', 3, 'table[`a b${key}`]'],
+  ]);
+});
+
+test('code over the length limit is cut and ends with the digest of all of it, so another ending is another finding', t => {
+  const long = ending => `table[${'key + '.repeat(40)}${ending}]`;
+  const p = project(t, {'long.mjs': `keep(${long('one')});\nkeep(${long('two')});\n`});
+  p.scan('long.mjs');
+  assert.deepEqual(p.found.unverifiable.map(r => r.detail), ['one', 'two'].map(ending => `${long(ending).slice(0, 160)}… sha256:${digest(long(ending))}`));
+});
+
+test('two places on one line give two findings, also when their code is the same', t => {
+  const p = project(t, {'two.mjs': 'keep(table[key], table[key], other[key]);\ntable[a]()[b]();\n'});
+  p.scan('two.mjs');
+  assert.deepEqual(details(p.found.unverifiable), [
+    ['computed-member-read', 1, 'table[key]'], ['computed-member-read', 1, 'table[key]'], ['computed-member-read', 1, 'other[key]'],
+    ['computed-member-call', 2, 'table[a]()[b]()'], ['computed-member-call', 2, 'table[a]()'],
+  ]);
+});
+
+test('an import address outside the project is told apart by its digest and never shown', t => {
+  const addresses = ['https://example.invalid/one.mjs', 'https://example.invalid/two.mjs', '/fixture/three.mjs'];
+  const p = project(t, {'far.mjs': addresses.map(address => `import '${address}';\n`).join('')});
+  p.scan('far.mjs');
+  assert.deepEqual(details(p.found.unverifiable), addresses.map((address, index) => ['unresolved-import', index + 1, `<non-local-specifier> sha256:${digest(address)}`]));
+});
+
+test('a readback finding outside a named definition gives the code it was found in', t => {
+  const p = project(t, {
+    'escape.ts': 'keep(c.getTxByHash);\nother(c.getTxByHash);\n', 'target.ts': '({getTxByHash: box.read} = c);\n',
+    'unnamed.ts': 'on(async () => { await c.getTxByHash(one); });\non(async () => { await c.getTxByHash(two); });\n',
+  });
+  for (const file of ['escape.ts', 'target.ts', 'unnamed.ts']) p.scan(file);
+  assert.deepEqual(p.found.unverifiable.filter(r => r.file === 'escape.ts').map(r => r.detail), ['getTxByHash: c.getTxByHash', 'getTxByHash: c.getTxByHash']);
+  assert.deepEqual(p.found.unverifiable.filter(r => r.rule === 'readback-alias-target').map(r => r.detail), ['getTxByHash: box.read']);
+  assert.deepEqual(p.found.violation.map(r => r.detail), ['one', 'two'].map(hash => `execution-readback:<anonymous> async () => { await c.getTxByHash(${hash}); }`));
 });
 
 test('eval and Function read through the global object, an alias or a comma are unverifiable', t => {
@@ -594,6 +656,33 @@ test('a wrapped value under a parenthesised key still matches a renamed canonica
   assert.deepEqual(p.found.unverifiable, []);
 });
 
+test('canonical-json structural check exempts only direct sorted Object.keys strict equality comparisons', t => {
+  const canonicalConfig = {primitives: [{id: 'canonical-json', names: ['canonicalize'], calls: ['JSON.stringify', 'sort']}]};
+  const files = {
+    'exact-eq.mjs': 'const exactKeys = (v, keys) => plain(v) && JSON.stringify(Object.keys(v).sort()) === JSON.stringify([...keys].sort());\n',
+    'exact-neq.mjs': 'const exactKeys = (v, keys) => plain(v) && JSON.stringify(Object.keys(v).sort()) !== JSON.stringify([...keys].sort());\n',
+    'returns-string.mjs': 'const keyText = (v) => JSON.stringify(Object.keys(v).sort());\n',
+    'compares-and-serializes.mjs': 'const both = (v, keys) => JSON.stringify(Object.keys(v).sort()) === JSON.stringify([...keys].sort()) ? JSON.stringify(v) : "";\n',
+    'object-entries.mjs': 'const exactEntries = (v, pairs) => JSON.stringify(Object.entries(v).sort()) === JSON.stringify([...pairs].sort());\n',
+    'replacer-left.mjs': 'const withReplacer = (v, keys, r) => JSON.stringify(Object.keys(v).sort(), r) === JSON.stringify([...keys].sort());\n',
+    'replacer-right.mjs': 'const withRightReplacer = (v, keys, r) => JSON.stringify(Object.keys(v).sort()) === JSON.stringify([...keys].sort(), r);\n',
+    'stored-in-var.mjs': 'const viaVar = (v, keys) => { const s = JSON.stringify(Object.keys(v).sort()); return s === JSON.stringify([...keys].sort()); };\n',
+    'named-canonicalize.mjs': 'const canonicalize = (v, keys) => JSON.stringify(Object.keys(v).sort()) === JSON.stringify([...keys].sort());\n',
+  };
+  const p = project(t, files, canonicalConfig);
+  for (const f of Object.keys(files)) p.scan(f);
+  assert.deepEqual(p.found.violation.map(r => `${r.file}:${r.detail}`).sort(), [
+    'compares-and-serializes.mjs:canonical-json:both',
+    'named-canonicalize.mjs:canonical-json:canonicalize',
+    'object-entries.mjs:canonical-json:exactEntries',
+    'replacer-left.mjs:canonical-json:withReplacer',
+    'replacer-right.mjs:canonical-json:withRightReplacer',
+    'returns-string.mjs:canonical-json:keyText',
+    'stored-in-var.mjs:canonical-json:viaVar',
+  ]);
+  assert.deepEqual(p.found.unverifiable, []);
+});
+
 test('a type-only re-export of a waived dependency namespace is not a runtime namespace escape', t => {
   const p = project(t, {
     'helper.ts': '// thin-plugin-waiver primitive:execution-readback -- status display only\nexport function show(c: any) { return c.getTxByHash("h"); }\n',
@@ -623,4 +712,131 @@ test('the scan returns each module\'s import edges with type-only flags', t => {
   ]);
   assert.deepEqual([...p.modules.keys()].map(f => path.basename(f)).sort(), ['entry.ts', 'helper.ts', 'types.ts']);
   assert.deepEqual(p.found.violation, []);
+});
+
+const appToolRow = {callee: 'registerAppTool', nameArg: 1};
+const builtIns = [['registerTool', {at: 0, strict: false}], ['register', {at: 0, strict: false}]];
+const withCalls = registrationCalls => ({...config, registrationCalls});
+
+test('argument-index and scan-only-root grammar passes positive controls and refuses malformed or forbidden cases', t => {
+  assert.deepEqual([...registrationPositions([appToolRow, 'addTool', 'registerTool'])],
+    [...builtIns, ['registerAppTool', {at: 1, strict: true}], ['addTool', {at: 0, strict: false}]]);
+  const p = project(t, {
+    'named.mjs': [
+      'registerAppTool(server, "app_tool", {});', 'apps.registerAppTool(server, "member_app_tool", {});',
+      'server.registerTool("built_in", "second", {});', 'server.register("short_built_in", {});', 'addTool("string_row", {});', '',
+    ].join('\n'),
+    'unnamed.mjs': [
+      'registerAppTool("first");', 'registerAppTool("first", name);', 'registerAppTool(...pair, "after_spread");',
+      'server.registerTool(name, "second");', 'addTool(name, "second");', '',
+    ].join('\n'),
+  }, withCalls([appToolRow, 'addTool']));
+  assert.deepEqual(p.scan('named.mjs').registrations, ['app_tool', 'member_app_tool', 'built_in', 'short_built_in', 'string_row']);
+  assert.deepEqual(p.found.unverifiable, []);
+  assert.deepEqual(p.scan('unnamed.mjs').registrations, []);
+  assert.deepEqual(p.found.unverifiable, ['registerAppTool("first")', 'registerAppTool("first", name)', 'registerAppTool(...pair, "after_spread")']
+    .map((detail, index) => ({rule: 'nonliteral-registration-name', file: 'unnamed.mjs', line: index + 1, detail})));
+  assert.deepEqual(p.found.violation, []);
+
+  for (const rows of [
+    [{...appToolRow, nameArg: 2}], [{...appToolRow, nameArg: '1'}], [{...appToolRow, nameArg: -1}], [{...appToolRow, nameArg: 1.5}],
+    [{callee: 'registerAppTool'}], [{nameArg: 1}], [{...appToolRow, optional: true}],
+    [{...appToolRow, callee: ''}], [{...appToolRow, callee: 'apps.registerAppTool'}], [{...appToolRow, callee: 1}], ['apps.addTool'],
+    [appToolRow, appToolRow], [appToolRow, 'registerAppTool'], ['addTool', 'addTool'],
+    [{callee: 'registerTool', nameArg: 0}], [{callee: 'register', nameArg: 1}],
+    [null], [1], [['registerAppTool', 1]], 'registerAppTool', {},
+  ]) {
+    const label = JSON.stringify(rows);
+    assert.equal(registrationPositions(rows), null, label);
+    assert.throws(() => project(t, {}, withCalls(rows)), /invalid scanner context/, label);
+  }
+});
+
+test('absent registration-call and scan-only keys behave as empty lists, and present null or non-array values are refused', t => {
+  assert.deepEqual([...registrationPositions()], builtIns);
+  assert.deepEqual([...registrationPositions(undefined)], builtIns);
+  assert.ok(!Object.hasOwn(config, 'registrationCalls'));
+  const p = project(t, {'server.mjs': 'server.registerTool("built_in", {});\nregisterAppTool(server, "app_tool", {});\n'});
+  assert.deepEqual(p.scan('server.mjs').registrations, ['built_in']);
+  assert.deepEqual(p.found.unverifiable, []);
+  assert.equal(registrationPositions(null), null);
+  assert.throws(() => project(t, {}, withCalls(null)), /invalid scanner context/);
+});
+
+test('member require via call, apply or bind, and computed or aliased createRequire, are unverifiable', t => {
+  const p = project(t, {
+    'member-require.mjs': [
+      'mod.require.call(mod, "./x.js");',
+      'mod.require.apply(mod, ["./x.js"]);',
+      'const r = mod.require.bind(mod); r("./x.js");',
+      'mod.require["call"](mod, "./x.js");',
+      '(mod.require).bind(mod)("./x.js");',
+      'require.apply(null, ["./x.js"]);',
+      'const b = require.bind(null); b("./x.js");',
+      '',
+    ].join('\n'),
+    'create-require.mjs': [
+      'import * as m from "node:module";',
+      'm["createRequire"](import.meta.url)("./x.js");',
+      'm[`createRequire`](import.meta.url)("./x.js");',
+      'const f = m.createRequire; f(import.meta.url)("./x.js");',
+      'const g = m["createRequire"]; g(import.meta.url)("./x.js");',
+      '',
+    ].join('\n'),
+  });
+  p.scan('member-require.mjs');
+  p.scan('create-require.mjs');
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'member-require.mjs').map(r => `${r.rule}:${r.line}`).sort(),
+    [1, 2, 3, 4, 5, 6, 7].map(l => `aliased-require:${l}`),
+  );
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'create-require.mjs' && r.rule === 'aliased-require').map(r => `${r.rule}:${r.line}`).sort(),
+    [2, 3, 4, 5].map(l => `aliased-require:${l}`),
+  );
+});
+
+test('process.getBuiltinModule accessed by computed name, read as a value, or destructured is unverifiable', t => {
+  const noReadback = {primitives: [{id: 'job-id', names: ['deriveJobId']}]};
+  const p = project(t, {
+    'computed.mjs': [
+      'process["getBuiltinModule"]("fs");',
+      'process[`getBuiltinModule`]("fs");',
+      'process?.["getBuiltinModule"]("fs");',
+      'globalThis.process["getBuiltinModule"]("fs");',
+      'const g = process["getBuiltinModule"]; g("fs");',
+      'const h = process.getBuiltinModule; h("fs");',
+      'export function dyn(k) { return process[k]("fs"); }',
+      'export function dynRead(k) { const f = process[k]; return f; }',
+      '',
+    ].join('\n'),
+    'destructured.mjs': [
+      'const { getBuiltinModule: g } = process; g("fs");',
+      'const { ["getBuiltinModule"]: h } = process; h("fs");',
+      'let j; ({ getBuiltinModule: j } = process); j("fs");',
+      'export function param({ getBuiltinModule: m } = process) { return m("fs"); }',
+      'const { getBuiltinModule: n } = globalThis.process; n("fs");',
+      '',
+    ].join('\n'),
+    'safe.mjs': [
+      'const { getBuiltinModule: ignored } = other;',
+      'const env = process.env;',
+      'const pid = process.pid;',
+      'export function ok(o, k) { return o[k]; }',
+      '',
+    ].join('\n'),
+  }, noReadback);
+  for (const f of ['computed.mjs', 'destructured.mjs', 'safe.mjs']) p.scan(f);
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'computed.mjs').map(r => `${r.rule}:${r.line}`).sort(),
+    [1, 2, 3, 4, 5, 6, 7, 8].map(l => `reflective-loader:${l}`),
+  );
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'destructured.mjs').map(r => `${r.rule}:${r.line}`).sort(),
+    [1, 2, 3, 4, 5].map(l => `reflective-loader:${l}`),
+  );
+  assert.deepEqual(
+    p.found.unverifiable.filter(r => r.file === 'safe.mjs'),
+    [],
+  );
 });

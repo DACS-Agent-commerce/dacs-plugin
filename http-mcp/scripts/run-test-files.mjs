@@ -1,4 +1,4 @@
-// Usage: node scripts/run-test-files.mjs <dir> <out.jsonl> [timeoutSec=600] [--known <file>] [--expected <file>] [--browser] [file...]
+// Usage: node scripts/run-test-files.mjs <dir> <out.jsonl> [timeoutSec=600] [--known <file>] [--expected <file>] [--events <file>] [--shard <index>/<count>] [--browser] [file...]
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, appendFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,8 +40,23 @@ function discoverTests(dir, browser) {
   return discover(dir, TEST_ROOT, browser);
 }
 
+/** Reads a shard written <index>/<count>, for example 1/2; throws for anything else. */
+export function readShard(value) {
+  const [, index, count] = /^([1-9]\d*)\/([1-9]\d*)$/.exec(value ?? '')?.map(Number) ?? [];
+  if (!index || index > count) throw new Error('--shard requires <index>/<count>, with an index from 1 to the count');
+  return { index, count };
+}
+
+/** The files of one shard. The sorted list is cut into `count` runs of neighbouring files, so the list alone decides where a file runs. */
+export function shareOf(files, { index, count }) {
+  const sorted = [...files].sort();
+  const end = (shards) => Math.ceil(shards * sorted.length / count);
+  return sorted.slice(end(index - 1), end(index));
+}
+
 // A plain relative path in the form posix.normalize gives, on one line, that stays inside the run directory.
-const isRunPath = (path) => typeof path === 'string' && path.trim() !== '' && !/[\r\n]/.test(path) && path === posix.normalize(path) &&
+/** Whether a reporter path is normalized and relative to the run directory. */
+export const isRunPath = (path) => typeof path === 'string' && path.trim() !== '' && !/[\r\n]/.test(path) && path === posix.normalize(path) &&
   !path.startsWith('/') && path !== '..' && !path.startsWith('../');
 
 export function readKnown(path) {
@@ -87,7 +102,7 @@ export function normalizeExpectedMessage(message, dir) {
   return message.replaceAll(`${given}/`, '').replaceAll(`${existsSync(given) ? realpathSync(given) : given}/`, '');
 }
 
-export const newState = () => ({ counts: undefined, success: undefined, fileSummary: false, fileSuccess: undefined, exited: undefined, error: undefined, passing: [], seen: [], failures: [], loadFailures: [] });
+export const newState = () => ({ events: Object.create(null), counts: undefined, success: undefined, fileSummary: false, fileSuccess: undefined, exited: undefined, error: undefined, passing: [], seen: [], failures: [], loadFailures: [] });
 
 // Adds one reporter line to a file's state; a line that is not a reporter event
 // makes the file a process failure.
@@ -111,7 +126,15 @@ export function record(state, line, name = (test) => test) {
     if (isRunPath(event.path)) state.loadFailures.push(event.path);
     else state.error = 'Invalid reporter output';
   } else {
-    if (event.type === 'test:pass' || event.type === 'test:fail') state.seen.push(event.test);
+    if (event.type === 'test:pass' || event.type === 'test:fail') {
+      state.seen.push(event.test);
+      const counts = state.events[name(event.test)] ??= { pass: 0, fail: 0, skip: 0, todo: 0, cancel: 0 };
+      if (event.skipped) counts.skip++;
+      else if (event.todo) counts.todo++;
+      else if (event.type === 'test:pass') counts.pass++;
+      else if (event.cancelled) counts.cancel++;
+      else counts.fail++;
+    }
     if (event.type === 'test:fail' && !event.todo && !event.skipped) {
       const test = name(event.test);
       // Node's file-level failure says only "test failed"; its exit status says what happened.
@@ -234,11 +257,15 @@ function runOne(dir, file, timeoutMs, tapOut, known) {
       current = undefined;
       const { counts, passing, seen, failures, error, loadFailures } = state;
       failures.push(...classify({ ...state, code, signal, timedOut, timeoutMs, pending, failing: failures.map(({ test }) => test) }));
+      // A late exit can fail the file without a test:fail event of its own.
+      if (failures.some(failure => failure.test === PROCESS) && !state.events[PROCESS]?.fail) {
+        state.events[PROCESS] = { pass: 0, fail: 1, skip: 0, todo: 0, cancel: 0 };
+      }
       failures.splice(0, failures.length, ...carryOver(file, { failures, loadFailures, started: seen.some((test) => name(test) !== PROCESS) }, known));
       if (failures.length) {
         if (stderr) appendFileSync(tapOut, `\n${stderr.split('\n').map((line) => `# stderr: ${line}`).join('\n')}\n`);
       } else rmSync(tapOut);
-      done({ file, exit: code, signal, timedOut, ms: Date.now() - t0, tests: counts?.tests ?? null,
+      done({ file, events: state.events, exit: code, signal, timedOut, ms: Date.now() - t0, tests: counts?.tests ?? null,
         pass: counts?.passed ?? null, fail: counts?.failed ?? null, cancelled: counts?.cancelled ?? null,
         skipped: counts?.skipped ?? null, todo: counts?.todo ?? null, failing: [...new Set(failures.map(({ test }) => test))], passing, seen, failures,
         ...(error ? { error } : {}), ...(code !== 0 || timedOut ? { stderr } : {}) });
@@ -251,24 +278,33 @@ export const annotation = (value) => String(value).replace(/%/g, '%25').replace(
 
 async function main() {
   const args = process.argv.slice(2);
-  const optionFile = (option) => {
+  const optionFile = (option, value = 'a file') => {
     const index = args.indexOf(option);
     if (index === -1) return undefined;
-    if (!args[index + 1] || args[index + 1].startsWith('--')) throw new Error(`${option} requires a file`);
+    if (!args[index + 1] || args[index + 1].startsWith('--')) throw new Error(`${option} requires ${value}`);
     return args.splice(index, 2)[1];
   };
+  const eventsPath = optionFile('--events');
+  const shardArg = optionFile('--shard', '<index>/<count>'), shard = shardArg === undefined ? undefined : readShard(shardArg);
   const knownArg = optionFile('--known'), expectedArg = optionFile('--expected');
   const browserIndex = args.indexOf('--browser'), browser = browserIndex !== -1;
   if (browser) args.splice(browserIndex, 1);
   const [dir, out, timeoutArg = '600', ...only] = args;
   const timeoutMs = Number(timeoutArg) * 1000;
   if (!dir || !out || !Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 || only.some((file) => file.startsWith('--'))) {
-    throw new Error('Usage: run-test-files.mjs <dir> <out.jsonl> [timeoutSec=600] [--known <file>] [--expected <file>] [--browser] [file...]');
+    throw new Error('Usage: run-test-files.mjs <dir> <out.jsonl> [timeoutSec=600] [--known <file>] [--expected <file>] [--events <file>] [--shard <index>/<count>] [--browser] [file...]');
   }
   const known = readKnown(knownArg && resolve(dir, knownArg));
   const expected = readExpected(expectedArg && resolve(dir, expectedArg), known);
-  const files = (only.length ? only.map((file) => posix.normalize(file)) : discoverTests(dir, browser)).sort();
-  if (!files.length || new Set(files).size !== files.length || files.some((file) => file.startsWith('/') || file.startsWith('../'))) throw new Error('Expected unique relative test files');
+  const all = (only.length ? only.map((file) => posix.normalize(file)) : discoverTests(dir, browser)).sort();
+  if (!all.length || new Set(all).size !== all.length || all.some((file) => file.startsWith('/') || file.startsWith('../'))) throw new Error('Expected unique relative test files');
+  const files = shard ? shareOf(all, shard) : all;
+  if (shard) {
+    if (!files.length) throw new Error(`Shard ${shardArg} holds none of the ${all.length} test files`);
+    const missing = files.filter((file) => !existsSync(join(dir, file)));
+    if (missing.length) throw new Error(`Test file not found: ${missing.join(', ')}`);
+    console.log(`Shard ${shardArg}: ${files.length} of ${all.length} test files`);
+  }
   // docs/TESTING.md: the suites run with TMPDIR set to a fresh directory you own.
   // GitHub sets none, which leaves the shared /tmp, so such a run makes a private
   // one under the system temp directory and every file gets it; it is removed at the end.
@@ -282,6 +318,7 @@ async function main() {
     });
   }
   writeFileSync(out, '');
+  if (eventsPath) writeFileSync(eventsPath, '');
   const tapDir = resolve(`${out}.failures`);
   mkdirSync(tapDir, { recursive: true });
   const results = [], newFailures = [], recovered = [], stale = [], expectedRecovered = [], expectedStale = [];
@@ -297,6 +334,8 @@ async function main() {
   for (const file of files) {
     const result = await runOne(dir, file, timeoutMs, join(tapDir, `${file.replace(/[\\/]/g, '__')}.tap`), known);
     Object.assign(result, judge(file, result, known, expected, dir));
+    if (eventsPath) appendFileSync(eventsPath, JSON.stringify({ file, exit: result.exit, events: result.events }) + '\n');
+    delete result.events;
     delete result.passing;
     delete result.seen;
     results.push(result);
@@ -317,9 +356,10 @@ async function main() {
     }
     for (const test of result.staleExpected) reportExpectedStale(file, test);
   }
-  // A discovery run covers every test file, so an entry for any other file is stale too.
-  if (!only.length) for (const entry of known.values()) if (!files.includes(entry.file)) reportStale(entry.file, entry.test);
-  if (!only.length) for (const entry of expected.values()) if (!files.includes(entry.file)) reportExpectedStale(entry.file, entry.test);
+  // A discovery run covers every test file, so an entry for any other file is stale too. With --shard the given
+  // list is the whole one: an entry for a file outside it is stale in each shard, and an entry for a file of another shard is judged there.
+  if (!only.length || shard) for (const entry of known.values()) if (!all.includes(entry.file)) reportStale(entry.file, entry.test);
+  if (!only.length || shard) for (const entry of expected.values()) if (!all.includes(entry.file)) reportExpectedStale(entry.file, entry.test);
   const total = (field) => results.reduce((sum, result) => sum + (result[field] ?? 0), 0);
   const knownCount = results.reduce((sum, result) => sum + result.knownFailures.length, 0);
   const expectedCount = results.reduce((sum, result) => sum + result.expectedUntilCard.length, 0);

@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync, readlinkSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
-import { purchaseTimeline } from './purchase-timeline.mjs';
+import { purchaseTimeline, readLogTail } from './purchase-timeline.mjs';
 
 const minute=60_000,sha=(value)=>createHash('sha256').update(value).digest('hex');
 const HASH=/^[0-9a-f]{64}$/,ID=/^pur_[A-Za-z0-9_-]{16}$/;
@@ -537,7 +537,7 @@ function failedTransfer(key,value,purchases,authority){
     const verdict=verify(authority.networkInfo,authority.activatedChains),info=authority.networkInfo;
     if(verdict==='unavailable')authority.unavailable.push({source:'node2-transport.sqlite',recordId:sha(key)});
     if(verdict!=='invalid')return false;
-    if(verify({chainId:info.chainId,forks:{signatureDomain:{activated:info.forks?.signatureDomain?.activated!==true}}},new Set())!=='valid')return true;
+    if(verify({chainId:info.chainId,forks:{osDenomination:info.forks.osDenomination,signatureDomain:{activated:info.forks?.signatureDomain?.activated!==true}}},new Set())!=='valid')return true;
     if(!authority.mismatch.some(row=>row.hash===tx.hash))authority.mismatch.push({hash:tx.hash,purchaseIds:[...purchases.values()].filter(p=>p.buyer===c.from&&p.scope.network===n.network&&p.scope.chainIdentity===n.chainIdentity).map(p=>p.purchaseId).sort()});
     return false;
   };
@@ -613,8 +613,10 @@ function sellerWrites(operatorState,present,sellers,buyers,stateRoots,purchases,
 }
 // networkInfo is the configured node's getNetworkInfo answer, when the caller
 // has one; it only decides how a retained failed transfer's signature is checked.
-export function opsHealth({databasePath,operatorState=null,logPath=null,now=Date.now(),recentHours=24,limit=100,thresholds={},networkInfo=null}={}) {
+// logTail lets a caller pass a pre-read readLogTail result so piped logs are read once.
+export function opsHealth({databasePath,operatorState=null,logPath=null,logTail,now=Date.now(),recentHours=24,limit=100,thresholds={},networkInfo=null}={}) {
   if(!Number.isSafeInteger(now)||now<0||!Number.isSafeInteger(limit)||limit<1||limit>10000||!Number.isFinite(recentHours)||recentHours<=0)fail();
+  if(logTail!==undefined&&logTail!==null&&(typeof logTail!=='object'||typeof logTail.text!=='string'))fail();
   for(const [key,value] of Object.entries(thresholds))if(!Object.hasOwn(STAGE_THRESHOLDS,key)||!Number.isSafeInteger(value)||value<1)fail();
   const configured={...STAGE_THRESHOLDS,...thresholds};
   // Every selected file set is validated, and every directory holding live
@@ -633,7 +635,7 @@ export function opsHealth({databasePath,operatorState=null,logPath=null,now=Date
       stateRoots.push(...fileSet(path).roots);present.push(source);
     }
   }
-  const {rows,legacyPublications}=readPurchases(databasePath,now,stateRoots),logged=logPath?purchaseTimeline(readFileSync(logPath,'utf8')):new Map();
+  const {rows,legacyPublications}=readPurchases(databasePath,now,stateRoots),tail=logTail!==undefined?logTail:(logPath?readLogTail(logPath):null),logged=tail?purchaseTimeline(tail.text,{truncated:tail.truncated}):new Map();
   // An unresolved write attempt alerts at once, on any stage (expired,
   // cancelled and completed included), until a resolving attempt. The unknown
   // payment stages are never terminal and keep their thresholds. Possible
@@ -658,10 +660,14 @@ export function opsHealth({databasePath,operatorState=null,logPath=null,now=Date
   });
   const authority={networkInfo,activatedChains:new Set(),unavailable:[],mismatch:[]};
   const {journals,unconfirmed}=sellerWrites(operatorState,present,rows.map(row=>row.seller),new Set(rows.map(row=>row.buyer).filter(value=>/^0x[0-9a-f]{64}$/.test(value??''))),stateRoots,new Map(rows.map(row=>[row.purchaseId,row])),authority);
-  return {format:'dacs-ops-health/v2',legacyPublications,at:new Date(now).toISOString(),healthy:stuck.length===0&&unconfirmed.length===0&&authority.unavailable.length===0&&authority.mismatch.length===0&&!legacyPublications.some(row=>OPEN_PUBLICATIONS.has(row.status)),purchases,stuck,seller:{journals,unconfirmed},signatureAuthorityUnavailable:authority.unavailable,signatureFormMismatch:authority.mismatch,thresholdsMs:configured};
+  const logOlderOmitted=tail?Boolean(tail.olderOmitted??(tail.truncated&&!tail.tooLongLines&&!tail.damagedPurchaseLines)):false;
+  return {format:'dacs-ops-health/v2',legacyPublications,at:new Date(now).toISOString(),healthy:stuck.length===0&&unconfirmed.length===0&&authority.unavailable.length===0&&authority.mismatch.length===0&&!legacyPublications.some(row=>OPEN_PUBLICATIONS.has(row.status)),...(logOlderOmitted?{logTruncated:true}:{}),...(tail?.tooLongLines>0?{logLinesTooLong:tail.tooLongLines}:{}),...(tail?.damagedPurchaseLines>0?{logDamagedPurchaseLines:tail.damagedPurchaseLines}:{}),purchases,stuck,seller:{journals,unconfirmed},signatureAuthorityUnavailable:authority.unavailable,signatureFormMismatch:authority.mismatch,thresholdsMs:configured};
 }
 export function formatOpsHealth(report) {
   const lines=[`${report.healthy?'HEALTHY':'STUCK'} ${report.at}`];
+  if(report.logTruncated)lines.push('server log: older purchase lines were not read');
+  if(report.logLinesTooLong>0)lines.push(report.logLinesTooLong===1?'server log: 1 line was too long and was left out':`server log: ${report.logLinesTooLong} lines were too long and were left out`);
+  if(report.logDamagedPurchaseLines>0)lines.push(report.logDamagedPurchaseLines===1?'server log: 1 damaged or incomplete purchase line was left out':`server log: ${report.logDamagedPurchaseLines} damaged or incomplete purchase lines were left out`);
   for(const purchase of report.purchases){
     lines.push(`purchase ${purchase.purchaseId} stage=${purchase.stage} ageMs=${purchase.ageMs} outcome=${purchase.outcome}${purchase.causeCode?` cause=${purchase.causeCode}`:''}${purchase.lastAttemptDispatched===false?' last-attempt=not-sent':''}${purchase.createRetirement==='none'?'':` create-retirement=${purchase.createRetirement}`}`);
     for(const event of purchase.timeline)lines.push(`  ${event.at} gapMs=${event.gapMs} ${event.lane}:${event.stage} source=${event.source}`);

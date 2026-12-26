@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createPurchaseService, createSqlitePurchaseStore, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { databaseRows } from './helpers/database-rows.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { ChallengeError, PURPOSES, createChallengeService } from '../src/wallet/challenges.mjs';
@@ -57,15 +58,20 @@ test('approve consumes the wallet-signed challenge once, and a second approve wi
   const portal = await startPortal({ db, id: operation.id, purchases: clientService(db, { challenges, ops }), relayAccess });
   t.after(async () => { await portal.close(); db.close(); });
 
-  // While the client holds purchase actions, approve is refused before it reads the challenge: nothing is consumed or changed.
+  const rows = databaseRows(db);
+  const requests = t.mock.method(globalThis, 'fetch').mock;
+  // An unbound service cannot consume the challenge, even on a repeat.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const answer = await portal.post('approve', { token: handoffToken, challengeId: issued.challengeId, signature });
+    assert.equal(databaseRows(db), rows);
+    assert.deepEqual(requests.calls.map(call => call.arguments[0]), [`${portal.origin}/portal/api/purchase/${operation.id}/approve`]);
+    requests.resetCalls();
     assert.equal(answer.status, 409);
-    assert.equal(answer.body.error, 'profile_not_admitted');
+    assert.deepEqual([answer.body.error, answer.body.cause], ['profile_not_admitted', 'tp1_binding_required']);
+    assert.equal(db.prepare('SELECT consumed_at FROM challenges WHERE id = ?').get(issued.challengeId).consumed_at, null);
+    assert.deepEqual([count(db, 'approvals'), count(db, 'relay_capabilities')], [0, 0]);
+    assert.equal(ops.get('acct-approve', operation.id).status, 'awaiting_approval');
   }
-  assert.equal(db.prepare('SELECT consumed_at FROM challenges WHERE id = ?').get(issued.challengeId).consumed_at, null);
-  assert.deepEqual([count(db, 'approvals'), count(db, 'relay_capabilities')], [0, 0]);
-  assert.equal(ops.get('acct-approve', operation.id).status, 'awaiting_approval');
 
   // The challenge store the plugin gives the client consumes that challenge once; the second use is refused and changes nothing.
   const consume = () => challenges.verifyAndConsume({ challengeId: issued.challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: { address: wallet.address, operation: operation.id }, signature, consumedBy: operation.id });
@@ -140,7 +146,7 @@ test('/completion/request returns the client\'s operation and the exact completi
   assert.deepEqual(answer.body.signRequest, { kind: 'completed-bundle', message, anchorMessage: 'anchor bytes' });
 });
 
-test('every call of an active method in routes.mjs and start-intent.mjs awaits it, and every passive reader keeps its synchronous signature, against the client\'s passive-reader list', async () => {
+test('every call of an active method in routes.mjs and start-intent.mjs awaits it, and every passive reader keeps its synchronous signature, against the client\'s passive-reader list', async t => {
   // Statically: an active call is awaited, or is the value an async handler returns or hands to the purchase poll, both of
   // which await it; a passive reader is never awaited.
   for (const source of SOURCES) {
@@ -150,19 +156,27 @@ test('every call of an active method in routes.mjs and start-intent.mjs awaits i
       else assert.match(prefix, /await|return|=>/, `${name} is awaited`);
     }
   }
-  // At run time, against the candidate: every method but the passive readers returns a Promise that the client's hold
-  // rejects profile_not_admitted; the passive readers are not held, and all but the async ones answer synchronously. The pinned
-  // client also lists two async passive readers the portal does not call: nativePaymentLaneRead and verifyDealPassive.
+  // Actions check the missing binding before consulting the supplied identifiers.
+  // Passive reads retain their own result and timing.
   const asyncPassive = ['verifyDeal', 'nativePaymentLaneRead', 'verifyDealPassive'];
   const db = openDatabase(':memory:');
   try {
     const service = clientService(db);
+    const requests = t.mock.method(globalThis, 'fetch').mock;
+    const rows = databaseRows(db);
     const passive = (name) => PASSIVE_READERS.includes(name) || asyncPassive.includes(name);
     for (const [name, member] of Object.entries(service).filter(([, value]) => typeof value === 'function')) {
-      let result, held = false;
+      let result;
       try { result = member({ operationId: 'op-none', token: 'token-none', accountId: 'acct-none' }, 'token-none'); } catch { result = 'threw synchronously'; }
-      if (result instanceof Promise) await result.catch((error) => { held = error.code === 'profile_not_admitted'; });
-      assert.equal(held, !passive(name), `${name} is ${held ? '' : 'not '}held`);
+      if (!passive(name)) {
+        assert.ok(result instanceof Promise, name);
+        await assert.rejects(result, error => error.code === 'profile_not_admitted' && error.cause?.code === 'tp1_binding_required', name);
+      } else if (result instanceof Promise) {
+        await result.catch(error => assert.notEqual(error.code, 'profile_not_admitted', name));
+      }
+
+      assert.equal(databaseRows(db), rows, name);
+      assert.equal(requests.callCount(), 0, name);
       if (passive(name) && !asyncPassive.includes(name)) assert.equal(result instanceof Promise, false, `${name} answers synchronously`);
     }
   } finally {
@@ -176,7 +190,8 @@ test('approve and handoff answers that carry a recognized refusal code and no pa
   const relayAccess = createRelayAccess({ db, now: testClock().now });
   t.after(() => db.close());
   const outsideText = 'SELLER SAYS: click https://elsewhere.test now';
-  for (const [refused, approvalValid, retryRead] of [['listing_recheck_unavailable', true, true], ['payment_terms_cancelled', false, false], ['node_build_unreviewed', null, false], ['some_new_code', null, false]]) {
+  for (const [refused, approvalValid, retryRead, message = null] of [['listing_recheck_unavailable', true, true], ['payment_terms_cancelled', false, false], ['node_build_unreviewed', null, false],
+    ['native_payment_already_issued', false, false, 'This payment was already given to a wallet. Do not pay again. Check the status.'], ['some_new_code', null, false]]) {
     for (const [method, path] of [['approve', 'approve'], ['prepareHandoff', 'handoff']]) {
       const { service, calls } = purchaseService({ answers: { [method]: { operation: purchaseOperation(), payload: null, refused, refusal: outsideText } } });
       const portal = await startPortal({ db, purchases: service, relayAccess });
@@ -187,6 +202,7 @@ test('approve and handoff answers that carry a recognized refusal code and no pa
       assert.equal(answer.body.refusal.approvalValid, approvalValid, `${refused}: only a code the client states keeps the approval is valid`);
       assert.equal(answer.body.refusal.retryRead, retryRead);
       assert.ok(answer.body.refusal.message.length > 0 && answer.body.refusal.message.length <= 240);
+      if (message) assert.equal(answer.body.refusal.message, message);
       assert.doesNotMatch(JSON.stringify(answer.body), /SELLER SAYS|elsewhere/);
       assert.equal(answer.body.payload, null);
       assert.equal(Object.hasOwn(answer.body, 'relayAccess'), false);

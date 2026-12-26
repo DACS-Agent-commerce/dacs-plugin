@@ -3,7 +3,7 @@
 // transaction/identity write); it resolves true ONLY when the person clicks
 // Approve with a real, trusted pointer or keyboard event. A model-supplied
 // flag, a scripted click, Escape, a timeout, a second concurrent request or
-// locking the wallet all resolve false.
+// locking the wallet all resolve false; the person's own Reject resolves 'rejected'.
 import { el, uniqueId } from './dom.mjs';
 
 const PURPOSES = {
@@ -44,7 +44,7 @@ export function createApprovalController(host, { timeoutMs = 300_000 } = {}) {
     if (current.dialog.open) current.dialog.close();
     current.dialog.remove();
     if (current.returnFocus?.isConnected) current.returnFocus.focus();
-    current.resolve(approved === true);
+    current.resolve(approved);
   };
 
   function approve(request) {
@@ -53,9 +53,31 @@ export function createApprovalController(host, { timeoutMs = 300_000 } = {}) {
     return new Promise((resolve) => {
       const titleId = uniqueId('ew-approval-title');
       const purposeId = uniqueId('ew-approval-purpose');
+      const show = (dialog, initialFocus) => {
+        // Escape closes the dialog as a rejection.
+        dialog.addEventListener('cancel', (event) => { event.preventDefault(); finish(false); });
+        host.append(dialog);
+        pending = { resolve, dialog, timer: setTimeout(() => finish(false), timeoutMs), returnFocus: document.activeElement };
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else dialog.setAttribute('open', '');
+        initialFocus.focus();
+      };
+      if (request?.informationOnly === true) {
+        const close = el('button', { type: 'button', class: 'ew-primary', 'data-approval': 'close' }, 'Close');
+        close.addEventListener('click', () => finish(false));
+        show(el('dialog', { class: 'ew-approval', 'aria-labelledby': titleId, 'aria-describedby': purposeId },
+          el('h2', { id: titleId }, 'Information'),
+          el('p', { id: purposeId, class: 'ew-approval-purpose' }, purpose),
+          el('pre', { class: 'ew-approval-content', tabindex: '0' }, content),
+          el('div', { class: 'ew-actions' }, close),
+        ), close);
+        // Its answer is always false, so the caller learns here that the dialog was shown.
+        request.onShown?.();
+        return;
+      }
       const reject = el('button', { type: 'button', class: 'ew-secondary', 'data-approval': 'reject' }, 'Reject');
       const accept = el('button', { type: 'button', class: 'ew-primary', 'data-approval': 'approve' }, 'Approve');
-      reject.addEventListener('click', () => finish(false));
+      reject.addEventListener('click', (event) => finish(event.isTrusted ? 'rejected' : false));
       accept.addEventListener('click', (event) => {
         if (event.isTrusted) finish(true);
       });
@@ -69,16 +91,7 @@ export function createApprovalController(host, { timeoutMs = 300_000 } = {}) {
         el('p', { class: 'ew-muted' }, 'Approve only if you started this yourself and the content above is exactly what you expect. An AI assistant or a website cannot approve on your behalf.'),
         el('div', { class: 'ew-actions' }, reject, accept),
       );
-      // Escape closes the dialog as a rejection.
-      dialog.addEventListener('cancel', (event) => {
-        event.preventDefault();
-        finish(false);
-      });
-      host.append(dialog);
-      pending = { resolve, dialog, timer: setTimeout(() => finish(false), timeoutMs), returnFocus: document.activeElement };
-      if (typeof dialog.showModal === 'function') dialog.showModal();
-      else dialog.setAttribute('open', '');
-      reject.focus();
+      show(dialog, reject);
     });
   }
 

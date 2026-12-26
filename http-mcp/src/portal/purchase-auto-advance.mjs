@@ -5,6 +5,7 @@ const WAITING=['agreement-signing','agreement-anchored','committed','seller-comm
 export function purchasePhase(view){
   const p=view.evidence?.protocol;
   if(FAILED.includes(view.status)||p?.stage?.endsWith('-rejected')||p?.stage==='completed')return 'ended';
+  if(view.evidence?.outcomeUnknown)return 'readback';
   if(['awaiting_approval','approved'].includes(view.status))return 'approval';
   if(['payment_handoff','broadcast_reported','payment_uncertain'].includes(view.status))return 'readback';
   if(view.status==='agreement_pending')return !p?.notSaved&&(p?.stage==='identity'||view.autoAdvance?.requiresSignature!==false)?'approval':'readback';
@@ -51,7 +52,7 @@ export function signatureKind(view){
   return view.evidence?.protocol?.stage==='awaiting-countersignature'?'bundle':null;
 }
 
-export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},refusal=error=>notice(error.message,'bad'),setTimer=setTimeout,clearTimer=clearTimeout,storage=null,key='dacs:auto'}){
+export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},lock=()=>{},refusal=error=>notice(error.message,'bad'),setTimer=setTimeout,clearTimer=clearTimeout,storage=null,key='dacs:auto'}){
   let timer=null,inflight=null,paused=false,stopped=false,view=null,delay=500,recovering=false,txHash=null,disposed=false;
   // Tab-scoped journal (sessionStorage on the page): one entry per wallet
   // request kind, written before the wallet is asked and never cleared.
@@ -71,7 +72,7 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
     return true;
   }
   // The page's hash only stands in for a lost report. Once the server holds a
-  // pointer (the page's, or one corrected through verify_deal), or refuses the
+  // pointer (this page's, or one that another page reported), or refuses the
   // page's as a conflict, reads stop supplying it.
   function retire(next){if(next?.evidence?.reportedTxHash)txHash=null;}
   const conflict=error=>{if(error?.code==='hash_conflict')txHash=null;};
@@ -104,8 +105,9 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       conflict(error);
       if(disposed)return null;
       if(refused(error))refuse(error);
-      else if(!recoverable(error)){stopped=true;clear();end();notice(error.message,'bad');}
-      else{recovering=true;delay=Math.min(delay*2,8000);checking(error);}
+      // The purchase is still open: the wallet is locked once, and the buyer may unlock it again.
+      else if(!recoverable(error)){if(!stopped)end(false);stopped=recovering=true;clear();lock(true);notice(error.message,'bad');}
+      else{recovering||=!stopped;delay=Math.min(delay*2,8000);checking(error);}
       return null;
     }).finally(()=>{inflight=null;schedule();});
     return inflight;
@@ -121,14 +123,20 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       if(disposed)return true;
       if(refused(error)){refuse(error);return true;}
       if(!recoverable(error))return false;
-      conflict(error);recovering=true;delay=500;
+      // Once the automatic checks have ended, no later one would clear the lock: the error is shown and locks no button.
+      conflict(error);if(stopped)return false;
+      recovering=true;delay=500;
       checking(error);schedule();return true;
     },
     get recovering(){return recovering;},
+    // Buttons stay locked until a read succeeds. Once the automatic checks have ended, Re-check is the only way to such a read, so it alone works.
+    blocks(button){return recovering&&!(stopped&&button.matches('[id="dacs-recheck"]'));},
+    // Drawing a saved view again is no read, so the lock stays.
+    redraw(draw){const locked=recovering;draw();if(locked){recovering=true;schedule();lock(stopped);}},
     markWrite(){return claim('payment');},
     claim,asked,signatureAsked,live,
     get disposed(){return disposed;},
-    rememberHash(hash){if(typeof hash==='string'&&/^(0x)?[0-9a-fA-F]{64}$/.test(hash))txHash=hash;},
+    rememberHash(hash){if(typeof hash==='string'&&/^(0x)?[0-9a-fA-F]{64}$/.test(hash))txHash=hash.toLowerCase().replace(/^0x/,'');},
     readbackOnly,
     // Teardown is final: no late action, read or failure restarts polling.
     destroy(){disposed=stopped=true;clear();},
@@ -156,7 +164,8 @@ export function createPurchaseWalletIdle({wallet=()=>null,document=globalThis.do
   document.addEventListener('visibilitychange',visibility);
   return{
     unlocked(){if(!active){lock();return false;}last=now();schedule();return !wallet()?.getPublicState().locked;},
-    end(){active=false;lock();},
+    // Only a final end keeps the wallet locked; after any other the idle rule goes on.
+    end(final=true){if(final)active=false;lock();},
     destroy(){active=false;lock();document.removeEventListener('pointerdown',activity);document.removeEventListener('keydown',activity);document.removeEventListener('visibilitychange',visibility);},
   };
 }

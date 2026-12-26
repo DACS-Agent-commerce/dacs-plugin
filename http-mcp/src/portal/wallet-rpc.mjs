@@ -5,7 +5,7 @@
 // held for the independent security and live gates.
 //
 // Why it exists: the portal CSP is connect-src 'self', and the upstream
-// @kynesyslabs/demosdk 4.0.16 sends every node call through axios to the
+// @kynesyslabs/demosdk 4.0.35 sends every node call through axios to the
 // Demos instance's rpc_url (set by its public connect(rpc_url)). Pointing that
 // rpc_url at this route keeps the browser same-origin without CDN, CSP or
 // axios changes. The browser keeps the key: it signs locally and this route
@@ -15,7 +15,7 @@
 //  - one fixed destination (the configured chain RPC), no redirects, timeout,
 //    request and response byte caps, no retry;
 //  - only the SDK calls the embedded wallet makes: nodeCall getNetworkInfo,
-//    getNetworkParameters, getAddressNonce, getTweet, and execute
+//    getNetworkParameters, getAddressNonce, getLastBlockNumber, getTweet, and execute
 //    confirmTx/broadcastTx (native send, identity change and the
 //    storage-program create that publishes a seller listing; the fixture
 //    validates each); anything else is refused with 403;
@@ -33,14 +33,20 @@ import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, rpcAuthRefusal, tra
 import { isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { fetchBoundedJson, OutboundError } from '../util/http.mjs';
 import { allowlistedCause } from '../util/allowlisted-cause.mjs';
-import { RELAY_ACCESS_HEADER, RelayAccessError } from '../wallet/relay-access.mjs';
+import { AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES } from '../../public/portal/agreement-create-limits.mjs';
+import { ALREADY_FORWARDED, RELAY_ACCESS_HEADER, RelayAccessError } from '../wallet/relay-access.mjs';
+import { sameWallet } from '../wallet/signed-relay-request.mjs';
+import { purchasePathHeld } from '../sdk/purchase-hold.mjs';
+import { tp1ProfileAnswer } from './tp1-authority.mjs';
+
+const PROFILE_PATH = '/portal/api/embedded-wallet/profile';
 
 export const WALLET_RPC_PATH = '/portal/api/wallet-rpc';
 // The header a simulated fixture chain puts on every answer (the client's chain reader checks the same name).
 const SIMULATION_HEADER = 'x-dacs-simulation';
 // A relay capability's form: 32 bytes in unpadded base64url.
 const CAPABILITY_SHAPE = /^[A-Za-z0-9_-]{43}$/;
-const NODE_CALLS = new Set(['getNetworkInfo', 'getNetworkParameters', 'getAddressNonce', 'getTweet']);
+const NODE_CALLS = new Set(['getNetworkInfo', 'getNetworkParameters', 'getAddressNonce', 'getLastBlockNumber', 'getTweet']);
 const EXECUTE_EXTRAS = new Set(['confirmTx', 'broadcastTx']);
 const AUTH_HEADERS = {
   identity: /^(ed25519|falcon|ml-dsa):(0x)?[0-9a-f]*$/i,
@@ -49,6 +55,28 @@ const AUTH_HEADERS = {
 };
 const GITHUB_HANDLE = /^[A-Za-z0-9-]{1,39}$/;
 const RESPONSE_LIMIT = 4 * 1024 * 1024;
+// The wallet phases that need signed admission: the two signing phases and the claim of a confirmed hash for broadcast.
+const SIGNED_BINDING_PHASES = new Set(['bind', 'signature', 'broadcast']);
+const PLAIN_CODE = /^[a-z0-9_]{1,64}$/;
+const WRITES_STOPPED = Object.freeze({ error: 'writes_stopped', message: 'writes are stopped while the stop file is present; readback stays available' });
+
+// The relay's own stop, before a request is admitted. A stop met later, on the way to the node, keeps the answer that the outcome is unknown.
+class RelayStopped extends Error {
+  constructor() { super(WRITES_STOPPED.message); this.code = WRITES_STOPPED.error; }
+}
+
+function validateStoppedNow(stoppedNow) {
+  if (stoppedNow === null) return () => false;
+  if (typeof stoppedNow !== 'function' || Object.prototype.toString.call(stoppedNow) === '[object AsyncFunction]') {
+    throw new TypeError('stoppedNow must be a synchronous function');
+  }
+  const check = () => { try { return stoppedNow() !== false; } catch { return true; } };
+  let first;
+  try { first = stoppedNow(); } catch { return check; }
+  if (typeof first?.then === 'function') Promise.resolve(first).catch(() => {});
+  if (typeof first !== 'boolean') throw new TypeError('stoppedNow must return a boolean synchronously');
+  return check;
+}
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -72,7 +100,13 @@ const authHeaders = (req) => {
 
 // The native relay's answer to a failed call: the relay's own refusal, the client's held-profile refusal, a refused
 // RPC auth set (stale clock, replay, busy) or transfer as 409, and anything else as 500 (`unknown`), never retried.
+// A confirmation or broadcast already taken for its grant is the one refusal with a code of its own, as its first request may
+// have reached the node.
 function relayFailure(res, error, unknown) {
+  if (error instanceof RelayStopped) return res.status(409).json(WRITES_STOPPED);
+  if (error instanceof RelayAccessError && error.causeCode === ALREADY_FORWARDED) {
+    return res.status(error.httpStatus).json({ error: ALREADY_FORWARDED, message: 'this request was already taken for this grant; read back, never resend' });
+  }
   if (error instanceof RelayAccessError) return res.status(error.httpStatus).json({ error: error.code, message: error.message });
   if (error?.code === 'profile_not_admitted') {
     const cause = allowlistedCause(error);
@@ -82,18 +116,65 @@ function relayFailure(res, error, unknown) {
   return refusal ? res.status(refusal[0]).json(refusal[1]) : res.status(500).json(unknown(error));
 }
 
-// The native relay runs over the client's own transport (its node-wallet session's held facade), which owns the node
-// connection, its lane journal and its no-resend rule. Every call needs a relay capability (src/wallet/relay-access.mjs)
-// in the x-dacs-relay-access header, checked before the body is parsed and again just before the transport is called,
-// after any wait behind the same purchase's earlier call. Once it or its handoff expires it admits only lease releases
-// and readbacks (which read the retained record and never send). Bind, signature and execute are refused 403: no signed
-// bytes are forwarded. Bodies are capped at 64 KiB; failures are never 502/503/504, never retried, and never logged with a capability.
-function createNativeRelayRouter({ config, logger, nativeTransport, relayAccess }) {
-  if (!isDevnetAgreementTransport(nativeTransport)) throw new TypeError('the native wallet relay requires the client\'s registered transport');
+/** Returns the wallet origin guard. Non-browser callers may omit Origin. */
+export { originGuard as sameOrigin };
+const originGuard = (config) => (req, res, next) => (!req.get('origin') || req.get('origin') === config.publicOrigin ? next() : res.status(403).json({ error: 'wrong_origin' }));
+
+// The embedded wallet's profile answer without a simulated chain: the testnet pin (testnet-tp1) with its record and URLs,
+// the held testnet profile (writes stay off, so the portal can say why nothing can be sent), or writes off. Public and
+// non-secret. The portal page opens no wallet until it has read one of these.
+function embeddedProfileAnswer(config) {
+  const tp1Profile = tp1ProfileAnswer(config);
+  if (tp1Profile) return tp1Profile;
+  const testnet = config.embeddedWalletTestnet;
+  if (testnet?.profile !== 'held') return { writes: 'off' };
+  return {
+    writes: 'off',
+    testnet: {
+      profile: 'held',
+      executable: false,
+      network: testnet.network,
+      reason: 'held. The external security review is on hold. Live gates are not met; no testnet writes in this build.',
+      gates: ['external-security-review', 'live-wallet-compatibility', 'testnet-network-identity', 'human-approval'],
+    },
+  };
+}
+
+// Each passive buyer call uses a registered keyless view; signed calls use the registered signed transport. The public profile comes from the process binding.
+// Every call needs a relay capability (src/wallet/relay-access.mjs) in the x-dacs-relay-access header, checked before the
+// body is parsed and again just before the transport is called, after any wait behind the same purchase's earlier call.
+// Only retained readback survives expiry. The keyless route refuses lease release before selecting a view; a fixed
+// registered transport still takes it. Bind, signature, broadcast claims and execute are refused 403 unless the router has
+// signed admission and the registered
+// transport. Then each one is admitted once at its turn in the purchase's queue and sent to that transport in the same tick;
+// the purchase hold refuses them first. Bodies are capped at 64 KiB, except a live Agreement CREATE grant on
+// DEVNET_NATIVE_RPC_PATH while writes are open (up to AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES);
+// failures are never 502/503/504, never retried, and never logged with a capability.
+// With a resolver, as the app mounts it, it also answers the embedded-wallet profile route; with a fixed transport, only
+// for the testnet pin (tp1ProfileAnswer).
+//
+// Every capability call also needs the request's own account proof (`requestAccount`), and that account must be the
+// capability's: the owner of its purchase and of the wallet the purchase is bound to. The proof is read before the queue, at the
+// turn, before the transport is called and before the answer leaves. A missing, failed or foreign proof is the capability's own
+// refusal.
+function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, nativeProfile, relayAccess, requestAccount, operations, accounts, signedAdmission, signedTransport, isStopped = () => false }) {
+  if (nativeTransport !== null && (nativeTransportFor !== null || !isDevnetAgreementTransport(nativeTransport))) {
+    throw new TypeError('the native wallet relay requires one registered transport or one resolver');
+  }
+  if (signedTransport !== null && (nativeTransportFor === null || !isDevnetAgreementTransport(signedTransport))) {
+    throw new TypeError('the signed relay requires the resolver and the registered transport');
+  }
   if (!relayAccess) throw new TypeError('the native wallet relay requires relayAccess');
+  if ([requestAccount, operations?.get, accounts?.walletOwner].some((part) => typeof part !== 'function')) {
+    throw new TypeError('the native wallet relay requires requestAccount, operations and accounts');
+  }
   const router = express.Router();
-  const json = express.json({ limit: '64kb' });
-  const sameOrigin = (req, res, next) => (!req.get('origin') || req.get('origin') === config.publicOrigin ? next() : res.status(403).json({ error: 'wrong_origin' }));
+  const profile = nativeTransportFor ? embeddedProfileAnswer(config) : tp1ProfileAnswer(config);
+  if (profile) router.post(PROFILE_PATH, (_req, res) => res.json(profile));
+  // Signed admission hashes the exact bytes the parser read.
+  const json = express.json({ limit: '64kb', verify: (req, _res, bytes) => { req.rawBody = bytes; } });
+  const createJson = express.json({ limit: AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES, verify: (req, _res, bytes) => { req.rawBody = bytes; } });
+  const sameOrigin = originGuard(config);
   const presented = (req) => req.get(RELAY_ACCESS_HEADER);
   // Checked before the body is parsed, so a caller without a capability never gets a body read.
   const capabilityShape = (req, res, next) => (CAPABILITY_SHAPE.test(presented(req) ?? '') ? next() : relayFailure(res, new RelayAccessError()));
@@ -106,77 +187,191 @@ function createNativeRelayRouter({ config, logger, nativeTransport, relayAccess 
     tail.then(() => { if (queues.get(operationId) === tail) queues.delete(operationId); });
     return run;
   }
-  // Admits the call, waits its turn, admits it again and calls the transport in the same tick; `needsLive` refuses a non-live capability.
-  function relayed(req, { wallet, phase, needsLive }, call) {
+  // The account that the request's own proof names now, or null.
+  const provenAccount = async (req, res) => { try { return await requestAccount(req, res); } catch { return null; } };
+  // `access` when `account` is its account and still owns its purchase and the wallet that purchase is bound to.
+  function ownedBy(account, access) {
+    if (account === null || access.accountId !== account) throw new RelayAccessError();
+    const operation = operations.get(access.accountId, access.operationId);
+    if (operation?.kind !== 'purchase' || operation.terms?.buyer?.wallet !== access.wallet || accounts.walletOwner(access.wallet) !== access.accountId) throw new RelayAccessError();
+    return access;
+  }
+  function sameAccess(access, first) {
+    if (access.operationId !== first.operationId || access.accountId !== first.accountId || access.wallet !== first.wallet) throw new RelayAccessError();
+    return access;
+  }
+  // What `work` gives once `check` has passed after it; a failed check drops the result or the error.
+  async function checkedAfter(work, check) {
+    try { return await work(); } finally { await check(); }
+  }
+  async function relayed(req, res, { wallet, phase, hash }, call) {
     const admit = () => {
       const access = relayAccess.admit({ presented: presented(req), wallet, phase });
-      if (needsLive && !access.live) throw new RelayAccessError();
+      if (phase === 'rpc' && !access.live) throw new RelayAccessError();
       return access;
     };
-    return inQueue(admit().operationId, () => { admit(); return call(); });
+    // A fresh proof, then the capability and the stores in the same tick.
+    const confirm = async () => ownedBy(await provenAccount(req, res), admit());
+    const first = await confirm(), again = async () => sameAccess(await confirm(), first);
+    return inQueue(first.operationId, async () => {
+      const access = await again();
+      if (nativeTransport) return checkedAfter(() => call(nativeTransport), again);
+      if (!nativeProfile) throw new RelayAccessError();
+      const request = { phase, hash, admit };
+      try {
+        const view = await nativeTransportFor(access, request);
+        if (!isDevnetAgreementTransport(view)) throw new RelayAccessError();
+        await again();
+        request.check();
+        try { return await call(view); }
+        finally {
+          request.check();
+          if (request.verify) await request.verify();
+        }
+      } finally {
+        await request.close?.();
+        await again();
+        request.check?.();
+      }
+    });
+  }
+  // A signed call: the hold, the stop check, the exact Origin, the account proof and a live capability before the queue; the proof,
+  // the stop check and the capability again, then admission once at the turn (it burns the authentication), then `send` in the same tick.
+  // A stop throws RelayStopped; every other refusal before the send is RelayAccessError. A proof lost after it drops the answer and leaves the outcome unknown, never refused.
+  async function signedRelayed(req, res, { wallet, phase }, admitSigned, send) {
+    if (purchasePathHeld()) throw Object.assign(new RelayAccessError(), { causeCode: 'purchase_path_held' });
+    // Asked once before the queue, on the RPC path before the body is read, and again at the turn.
+    if (req.writesStopped ?? isStopped()) throw new RelayStopped();
+    if (req.get('origin') !== config.publicOrigin) throw new RelayAccessError();
+    const headers = { identity: req.get('identity'), timestamp: req.get('timestamp'), signature: req.get('signature') };
+    const admit = () => {
+      const access = relayAccess.admit({ presented: presented(req), wallet, phase });
+      if (!access.live) throw new RelayAccessError();
+      return access;
+    };
+    const first = ownedBy(await provenAccount(req, res), admit());
+    return inQueue(first.operationId, async () => {
+      const account = await provenAccount(req, res);
+      if (isStopped()) throw new RelayStopped();
+      const access = sameAccess(ownedBy(account, admit()), first);
+      const { requestHash } = admitSigned({ access, rawBody: req.rawBody, body: req.body, headers });
+      return checkedAfter(() => send({ access, headers, requestHash }), async () => {
+        if (await provenAccount(req, res) !== access.accountId) throw Object.assign(new Error('the account proof ended before the answer'), { code: 'account_proof_ended' });
+      });
+    });
+  }
+  // The lease of a signature answer is recorded before the answer leaves; a refused record drops the answer.
+  const signedBinding = (body) => async ({ access, headers }) => {
+    const answer = await signedTransport.walletBinding(body, headers);
+    if (body.phase === 'signature') signedAdmission.recordLease({ access, leaseId: answer?.leaseId });
+    return answer;
+  };
+  const signedExecute = (body) => ({ access, headers, requestHash }) => signedTransport.rpc(body, headers,
+    { currentAuthorization: signedAdmission.currentAuthorization({ access, requestHash, nativeTransport: signedTransport }) });
+  // Logs only the phase and a plain cause code: admission's own cause for a refusal, else the transport's code.
+  function signedRefused(phase, error) {
+    const code = error instanceof RelayAccessError ? error.causeCode : error?.code;
+    logger?.warn('native_wallet_signed_refused', { phase, cause: PLAIN_CODE.test(code ?? '') ? code : 'signed_relay_refused' });
   }
 
-  router.post('/portal/api/devnet-native-wallet-profile', sameOrigin, (_req, res) => res.json(nativeTransport.profile(config.publicOrigin)));
+  router.post('/portal/api/devnet-native-wallet-profile', sameOrigin, (_req, res) => {
+    if (nativeTransport) return res.json(nativeTransport.profile(config.publicOrigin));
+    return nativeProfile ? res.json(nativeProfile) : relayFailure(res, new RelayAccessError());
+  });
   router.get(DEVNET_NATIVE_RPC_PATH, (_req, res) => res.json({ result: 200, response: { relay: 'dacs-native-only', profile: 'devnet-native' } }));
   router.post(DEVNET_NATIVE_BINDING_PATH, sameOrigin, capabilityShape, json, async (req, res) => {
     const body = isObject(req.body) ? req.body : {};
     // Lane-resolution proofs are server-only (cancel/settlement); the browser reads back {phase,address,hash}.
     if (['failedNonceFence', 'consumedByHash'].some((name) => Object.hasOwn(body, name))) return res.status(400).json({ error: 'invalid_params' });
     const { phase, address, hash } = body;
+    if (signedAdmission && SIGNED_BINDING_PHASES.has(phase)) {
+      try {
+        return res.json(await signedRelayed(req, res, { wallet: address, phase }, signedAdmission.admitBinding, signedBinding(body)));
+      } catch (error) {
+        signedRefused(phase, error);
+        return relayFailure(res, error, () => ({ error: 'network_binding_unavailable', message: 'native transport binding failed or its outcome is unknown; nothing is retried' }));
+      }
+    }
     try {
-      // bind and signature would carry wallet-signed bytes; a readback reads only the transport's retained record; a
-      // lease release never signs or resends.
-      if (phase === 'bind' || phase === 'signature') throw new RelayAccessError();
-      const call = phase === 'readback' ? () => nativeTransport.binding({ phase, address, hash }) : () => nativeTransport.walletBinding(body, authHeaders(req));
-      return res.json(await relayed(req, { wallet: address, phase, needsLive: false }, call));
+      // A broadcast claim can authorize a send. Like bind and signature it requires signed admission.
+      if (phase !== 'readback' && !(nativeTransport && phase === 'release')) throw new RelayAccessError();
+      if (nativeTransportFor && (typeof address !== 'string' || Object.keys(body).length !== 3)) throw new RelayAccessError();
+      return res.json(await relayed(req, res, { wallet: address, phase, hash }, view => phase === 'readback'
+        ? view.binding({ phase, address, hash }) : view.walletBinding(body, authHeaders(req))));
     } catch (error) {
       logger?.info('native_wallet_binding_held', { code: error.code ?? 'unavailable' });
       return relayFailure(res, error, (cause) => ({ error: cause.code ?? 'network_binding_unavailable', message: 'native transport binding/readback is held; nothing is retried' }));
     }
   });
-  router.post(DEVNET_NATIVE_RPC_PATH, sameOrigin, capabilityShape, json, async (req, res) => {
+  // Passive pre-parse check for DEVNET_NATIVE_RPC_PATH: larger limit applies only to a live Agreement CREATE grant
+  // owned by this request's account and wallet. Uses up, admits and saves nothing; full checks run after parsing.
+  // While writes are stopped it reads no account and answers false. signedRelayed takes this answer of the stop.
+  async function allowsLargeCreateRpc(req, res) {
+    if (!signedAdmission || typeof signedAdmission.hasLiveCreateGrant !== 'function' || purchasePathHeld()) return false;
+    req.writesStopped = isStopped();
+    if (req.writesStopped || req.get('origin') !== config.publicOrigin) return false;
+    const identity = req.get('identity');
+    if (typeof identity !== 'string' || !/^ed25519:/i.test(identity)) return false;
     try {
-      if (req.body?.method === 'execute') throw new RelayAccessError();
-      return res.json(await relayed(req, { wallet: null, phase: 'rpc', needsLive: true }, () => nativeTransport.rpc(req.body, authHeaders(req))));
+      const access = relayAccess.admit({ presented: presented(req), wallet: null, phase: 'rpc' });
+      if (!access.live || !sameWallet(identity.slice('ed25519:'.length), access.wallet)) return false;
+      ownedBy(await provenAccount(req, res), access);
+      return signedAdmission.hasLiveCreateGrant(access);
+    } catch { return false; }
+  }
+  const rpcJson = async (req, res, next) => ((await allowsLargeCreateRpc(req, res)) ? createJson : json)(req, res, next);
+  const executeUnknown = () => ({ result: 500, response: 'native transport held or outcome unknown; read back, never resend', require_reply: false, extra: null });
+  router.post(DEVNET_NATIVE_RPC_PATH, sameOrigin, capabilityShape, rpcJson, async (req, res) => {
+    const method = relayedCall(req.body);
+    if (signedAdmission && method?.startsWith('execute:')) {
+      try {
+        return res.json(await signedRelayed(req, res, { wallet: null, phase: 'rpc' }, signedAdmission.admitExecute, signedExecute(req.body)));
+      } catch (error) {
+        signedRefused(method.slice('execute:'.length), error);
+        return relayFailure(res, error, executeUnknown);
+      }
+    }
+    try {
+      if (!method?.startsWith('nodeCall:') || method === 'nodeCall:getTweet') throw new RelayAccessError();
+      const wallet = method === 'nodeCall:getAddressNonce' ? req.body.params[0].data?.address : null;
+      if (method === 'nodeCall:getAddressNonce' && typeof wallet !== 'string') throw new RelayAccessError();
+      return res.json(await relayed(req, res, { wallet, phase: 'rpc' }, view => view.rpc(req.body, authHeaders(req))));
     } catch (error) {
       logger?.info('native_wallet_rpc_held', { code: error.code ?? 'unavailable' });
-      return relayFailure(res, error, () => ({ result: 500, response: 'native transport held or outcome unknown; read back, never resend', require_reply: false, extra: null }));
+      return relayFailure(res, error, executeUnknown);
     }
   });
   return router;
 }
 
 /**
- * Returns the wallet relay router. With `nativeTransport` (the client's registered transport, a held facade) and
- * `relayAccess` it is the native relay; otherwise the embedded-wallet profile route and, when configured, the
- * simulated-loopback relay. Throws TypeError for a native transport that is not the client's, or without relayAccess.
+ * Returns one native router with a per-session resolver, separate native profile and embedded-wallet profile
+ * route, or with a fixed registered transport and that route only for the testnet pin. With the resolver,
+ * `signedAdmission` and `signedTransport` (the registered transport admission checks)
+ * together turn on the signed phases; with both null they stay refused. Either native router also takes
+ * `requestAccount(req, res)` (resolves the request's own existing account or null), the operation store and the account service.
+ * Throws TypeError for conflicting transports, missing access or one of those three, only one of the two signed options,
+ * signed options without the resolver, or an unregistered signedTransport.
+ * Without a transport the embedded wallet keeps its profile route and configured simulated or held routes.
  */
-export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, logger, offlineAgreementBroker = null, nativeTransport = null, relayAccess = null }) {
-  if (nativeTransport !== null) return createNativeRelayRouter({ config, logger, nativeTransport, relayAccess });
+export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, logger, offlineAgreementBroker = null,
+  nativeTransport = null, nativeTransportFor = null, relayAccess = null, nativeProfile = null, requestAccount = null, operations = null, accounts = null,
+  signedAdmission = null, signedTransport = null, stoppedNow = null }) {
+  const isStopped = validateStoppedNow(stoppedNow);
+  if ((signedAdmission === null) !== (signedTransport === null)) throw new TypeError('signed relay needs both signedAdmission and signedTransport');
+  if (signedTransport !== null && nativeTransport === null && nativeTransportFor === null) throw new TypeError('the signed relay requires the native wallet relay');
+  if (nativeTransport !== null || nativeTransportFor !== null) {
+    return createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, relayAccess, nativeProfile, requestAccount, operations, accounts, signedAdmission, signedTransport, isStopped });
+  }
   const router = express.Router();
   const enabled = config.embeddedWallet?.writes === 'simulated-loopback' && Boolean(config.chain);
   const rpcUrl = enabled ? config.chain.rpcUrl : null;
   const rpcOrigin = enabled ? new URL(rpcUrl).origin : null;
   const json = express.json({ limit: '64kb' });
 
-  // Public, non-secret description of what this server enables. The held
-  // testnet profile is reported (writes stay off) so the portal can say why
-  // nothing can be sent; no relay exists for it.
-  const testnet = config.embeddedWalletTestnet;
-  router.post('/portal/api/embedded-wallet/profile', (_req, res) => {
-    if (testnet?.profile === 'held') {
-      return res.json({
-        writes: 'off',
-        testnet: {
-          profile: 'held',
-          executable: false,
-          network: testnet.network,
-          reason: 'held. The external security review is on hold. Live gates are not met; no testnet writes in this build.',
-          gates: ['external-security-review', 'live-wallet-compatibility', 'testnet-network-identity', 'human-approval'],
-        },
-      });
-    }
-    if (!enabled) return res.json({ writes: 'off' });
+  // Public, non-secret description of what this server enables.
+  router.post(PROFILE_PATH, (_req, res) => {
+    if (!enabled) return res.json(embeddedProfileAnswer(config));
     return res.json({
       writes: 'simulated-loopback',
       rpcUrl: `${config.publicOrigin}${WALLET_RPC_PATH}`,
@@ -211,6 +406,10 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
   router.post(WALLET_RPC_PATH, json, async (req, res) => {
     const kind = relayedCall(req.body);
     if (!kind) return res.status(403).json({ result: 403, response: 'not relayed', require_reply: false, extra: null });
+    if (kind.startsWith('execute:') && isStopped()) {
+      logger?.warn('wallet_rpc_writes_stopped', { call: kind });
+      return res.status(409).json(WRITES_STOPPED);
+    }
     if (kind.startsWith('execute:') && !fixtureObserved) {
       return res.status(409).json({ result: 409, response: 'not_simulated: the configured chain has not been observed as a simulated fixture', require_reply: false, extra: null });
     }
@@ -233,7 +432,7 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
     }
   });
 
-  // GitHub user lookup that SDK 4.0.16 addGithubIdentity performs directly
+  // GitHub user lookup that SDK 4.0.35 addGithubIdentity performs directly
   // against api.github.com (GET /users/<name> -> login, id). The portal CSP
   // forbids that origin, so in this simulated profile the server reads the one
   // configured loopback origin instead and returns only {login, id}.

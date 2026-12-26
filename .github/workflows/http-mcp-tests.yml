@@ -5,24 +5,37 @@ on:
     paths:
       - 'http-mcp/**'
       - '.github/workflows/http-mcp-tests.yml'
+      - '.github/workflows/*.yml'
+      - '.github/workflows/*.yaml'
       - 'scripts/ci/**'
       - 'package.json'
       - 'package-lock.json'
+      - '**/*.tgz'
+      - '**/*.tar'
+      - '**/*.tar.gz'
+      - 'stdio-mcp/package-lock.json'
   push:
-    branches: [main]
+    branches: [main, phase0-completion]
     paths:
       - 'http-mcp/**'
       - '.github/workflows/http-mcp-tests.yml'
+      - '.github/workflows/*.yml'
+      - '.github/workflows/*.yaml'
       - 'scripts/ci/**'
       - 'package.json'
       - 'package-lock.json'
+      - '**/*.tgz'
+      - '**/*.tar'
+      - '**/*.tar.gz'
+      - 'stdio-mcp/package-lock.json'
 
 permissions:
   contents: read
 
 concurrency:
-  # A new push to a pull request cancels its running test. Each push to main gets
-  # its own group, so a later push neither cancels nor replaces a pending run.
+  # A new push to a pull request cancels its running test. Each push to main or
+  # phase0-completion gets its own group, so a later push neither cancels nor
+  # replaces a pending run.
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -46,54 +59,45 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
+          node-version: "22.22.2"
+      # The archive script runs on the Node release its pin names. This job restores no archive cache, so it always
+      # packs the SDK itself and checks that the pinned commit holds every required one.
+      - name: Pack the pinned SDK source
+        run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-sdk-work"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
           node-version: "22.23.3"
           cache: npm
           cache-dependency-path: |
             http-mcp/package-lock.json
             http-mcp/wallet-build/package-lock.json
-      - name: Pack the pinned SDK source
+      - name: Use the npm release of the plugin installs
         run: |
           test "$(node -v)" = "v22.23.3"
           if [ "$(npm -v)" != "10.9.9" ]; then
             npm install --global npm@10.9.9 --no-audit --no-fund
           fi
           test "$(npm -v)" = "10.9.9"
-          umask 022
-          sdk_source="$RUNNER_TEMP/http-mcp-sdk-source"
-          archive_dir="$RUNNER_TEMP/http-mcp-sdk-candidate"
-          mkdir -p "$sdk_source" "$archive_dir"
-          git -C "$sdk_source" init -q
-          # Full history: the ancestry check below cannot be answered by a shallow clone.
-          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git bac497604b30ab88a35a8baa93498f649c88b80f
-          git -C "$sdk_source" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$sdk_source" rev-parse HEAD)" = "bac497604b30ab88a35a8baa93498f649c88b80f"
-          # The lockfile names the same SDK source commit as this checkout.
+      # The pinned SDK's own relay authorization tests. They run after packing, so they
+      # cannot change the archives and can use the build that packing leaves behind.
+      - name: Run the pinned SDK relay authorization tests
+        run: |
+          sdk_source="$RUNNER_TEMP/http-mcp-sdk-work/sdk-source"
           test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
-          # The pinned source carries the held transport facade's relay authorization option.
-          git -C "$sdk_source" merge-base --is-ancestor e8be7beeebb2796c31b0314c83cbc4b26550a78b HEAD
-          # No dependency install scripts run before the archives are checked against the lock.
-          (cd "$sdk_source" && npm ci --ignore-scripts --no-audit --no-fund)
-          (
-            umask 077
-            cd "$sdk_source"
-            npm pack --json --pack-destination "$archive_dir" > /dev/null
-            cd packages/dacs-client
-            npm pack --json --pack-destination "$archive_dir" > /dev/null
-            cd ../dacs-node
-            npm pack --json --pack-destination "$archive_dir" > /dev/null
-          )
-          # The plugin pins demosdk 4.0.23; the wallet-build root, also checked by --prepare http-mcp, pins 4.0.20.
-          npm pack @kynesyslabs/demosdk@4.0.23 --silent --pack-destination "$archive_dir" > /dev/null
-          npm pack @kynesyslabs/demosdk@4.0.20 --silent --pack-destination "$archive_dir" > /dev/null
+          report="$RUNNER_TEMP/relay-authorization.tap"
+          (cd "$sdk_source/packages/dacs-client" && node --test --test-concurrency=1 test/relay-authorization.test.mjs) | tee "$report"
+          grep -qx '# tests 7' "$report"
+          grep -qx '# pass 7' "$report"
+          grep -qx '# fail 0' "$report"
       # The candidate gate hashes the source archives and the published wallet SDK
       # against their lockfile pins before any package is placed in the npm cache.
       - name: Validate the SDK input before the http-mcp install
         run: node ../scripts/ci/sdk-input.mjs --prepare http-mcp --candidate-dir "$RUNNER_TEMP/http-mcp-sdk-candidate"
       - name: Seed the SDK archives in a fresh npm cache
-        run: |
-          for name in dacs dacs-client dacs-node; do
-            npm cache add "$RUNNER_TEMP/http-mcp-sdk-candidate/kynesyslabs-${name}-0.1.0-alpha.0.tgz" --cache "$RUNNER_TEMP/http-mcp-npm-cache"
-          done
+        run: node ../scripts/ci/seed-sdk-cache.mjs http-mcp "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-npm-cache"
+      - name: Complete the offline package candidate
+        timeout-minutes: 10
+        run: node ../scripts/ci/package-check-candidate.mjs "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-sdk-work/sdk-source"
       - run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/http-mcp-npm-cache"
       - name: Validate the SDK input before the wallet-build install
         run: node ../scripts/ci/sdk-input.mjs --prepare http-mcp
@@ -134,6 +138,13 @@ jobs:
           test "$(id -g pwuser)" = 1001
           command -v setpriv
           chown -R 1001:1001 "$GITHUB_WORKSPACE" "$HOME"
+          # The test user may read the checked SDK archives but not change them.
+          chmod -R a+rX,go-w "$RUNNER_TEMP/http-mcp-sdk-candidate"
+          setpriv --reuid=1001 --regid=1001 --clear-groups bash -c '
+            cd "$RUNNER_TEMP/http-mcp-sdk-candidate"
+            for file in *.tgz; do test -r "$file" && test ! -w "$file" || exit 1; done
+            test ! -w .
+          '
       - name: Run tests as pwuser
         run: |
           setpriv --reuid=1001 --regid=1001 --clear-groups bash -c '
@@ -145,6 +156,9 @@ jobs:
             } | tee -a test-results.runner.txt >> "$GITHUB_STEP_SUMMARY"
             # Browser downloads go to a directory pwuser owns, outside /tmp (test/helpers/overnight-acceptance-browser.mjs).
             export DACS_TEST_DOWNLOAD_PARENT="$HOME/dacs-test-downloads"
+            # The clean-install test takes the unpublished SDK from these archives, checked against the lockfile.
+            export DACS_SDK_ARCHIVE_DIR="$RUNNER_TEMP/http-mcp-sdk-candidate"
+            export DACS_SDK_CANDIDATE_DIR="$RUNNER_TEMP/http-mcp-sdk-candidate"
             exec npm run test:ci
           '
       - name: Upload per-file results
@@ -155,5 +169,6 @@ jobs:
           path: |
             http-mcp/test-results.runner.txt
             http-mcp/test-results.jsonl
+            http-mcp/test-events.jsonl
             http-mcp/test-results.jsonl.failures/*.tap
           if-no-files-found: warn

@@ -7,17 +7,18 @@
 // cannot verify which network an extension would send on (needPaymentNetwork).
 // The experimental embedded wallet (embedded-wallet-bridge.mjs) is an explicit
 // opt-in alternative with the same provider envelope; it is loaded only on
-// request and supports connect and sign. Payments, identity add/remove and
-// seller listing publication are available in it only when the server reports
-// the simulated-loopback profile (a local fixture chain). The explicit testnet
-// profile is held: the page says so and the wallet refuses every write.
+// request and supports connect and sign. The server can enable simulated
+// writes or pinned native testnet payments. The held profile refuses writes.
 // All rendering uses textContent; server data is never parsed as HTML.
 
+import { approvedPayment, approvedTerms, createApprovedPayments, matchApproved, matchTerms } from './approved-payment.mjs';
+import { createPaymentNotes, neverLeftWallet } from './payment-notes.mjs';
 import { renderShowcaseProgress } from './showcase-progress.mjs';
 import { sellerNamePanel } from './seller-name.mjs';
 import { sellerIdentityPanel } from './seller-identity.mjs';
 import { checkSellerSessionDelegation, describeSellerSessionDelegation } from './seller-session-delegation.mjs';
 import { renderPurchasedReport } from './purchased-report.mjs';
+import { sellerTextLine } from './seller-text.mjs';
 
 const showcaseReportView = document.body.dataset.showcaseReportView === '1';
 
@@ -32,13 +33,16 @@ const el = (tag, props = {}, ...children) => {
   for (const child of children) node.append(child instanceof Node ? child : document.createTextNode(String(child ?? '')));
   return node;
 };
-const log = (message, cls = '') => $('log').append(el('p', { class: cls }, `${new Date().toLocaleTimeString()} ${message}`));
+const log = (message, cls = '') => $('log').append(el('p', { class: cls }, `${new Date().toLocaleTimeString()} ${sellerTextLine(message)}`));
 
 // SIMULATED offline profile: the server's embedded-wallet profile reports a
 // local fixture chain (simulated-loopback). Page headings, the title and the
 // primary approval labels then say SIMULATED and never present the page as
 // Demos testnet. Every other profile keeps the existing wording.
 let simulatedProfile = false;
+// Whether this server buys through the SDK: false for a profile read at boot that does not, null while unknown.
+let pageSdk = null;
+let profileRead = null;
 const sim = (text) => (simulatedProfile ? `${text} (SIMULATED fixture, not Demos testnet)` : text);
 const simLabel = (text) => (simulatedProfile ? `${text} (SIMULATED fixture)` : text);
 const flow = (...nodes) => $('flow').replaceChildren(...nodes);
@@ -55,6 +59,8 @@ let embeddedWritesConfigured = false; // server profile is simulated-loopback
 let embeddedTestnetHeld = false; // server profile is the held testnet profile
 let offlineAgreementBroker = null; // explicit loopback public-envelope client
 const WRITE_METHODS = ['sendTransaction', 'addGithubIdentity', 'addTwitterIdentity', 'removeWeb2Identity'];
+const paymentNotes = createPaymentNotes(() => localStorage, () => navigator.locks);
+const approvedPayments = createApprovedPayments(() => localStorage);
 
 function discoverProvider() {
   return new Promise((resolve) => {
@@ -83,13 +89,18 @@ function discoverProvider() {
   });
 }
 
+// The server's wallet relay serves only the browser whose sign-in owns the purchase.
+const OTHER_BROWSER = 'Open this purchase in the browser where you signed in. This browser cannot use your wallet for it.';
 // The wallet's structured code (e.g. payment_cancelled) goes with its error.
 function envelopeError(res) {
   if (res && typeof res === 'object' && res.success === false) {
-    throw Object.assign(new Error(res.error?.message || 'wallet rejected the request'),{code:res.error?.code});
+    const code = res.error?.code;
+    throw Object.assign(new Error(code === 'relay_access_denied' ? OTHER_BROWSER : res.error?.message || 'wallet rejected the request'),{code});
   }
 }
 
+// What the open purchase page does once a wallet is connected.
+let onConnected = null;
 async function connect() {
   const res = await provider.request({ method: 'connect' });
   envelopeError(res);
@@ -98,6 +109,7 @@ async function connect() {
   if (!value.startsWith('0x')) value = `0x${value}`;
   address = value.toLowerCase();
   walletState('connected', walletSource === 'embedded' ? `Connected: ${address} (experimental embedded wallet)` : `Connected: ${address}`);
+  await onConnected?.();
   return address;
 }
 
@@ -165,11 +177,6 @@ function onEmbeddedProvider(embeddedProvider) {
   enableConnect();
 }
 
-// The server's embedded-wallet write profile. Only the explicit simulated
-// loopback profile, with a same-origin relay URL, becomes a writing transport;
-// the default ("off") leaves payments, publication and identity changes
-// unavailable. The held testnet profile becomes a transport that carries only
-// its network label, so the wallet itself answers held_for_review.
 // Each optional publication block in a source binding, with its exact fields.
 const SOURCE_PUBLICATIONS={settlementPublication:['policy','artifactKind','phase','railId','phaseIndex','authority'],
   deliveryPublication:['policy','artifactKind','phase','phaseIndex','authority'],demoArtifactPublication:['policy','artifactKinds','authority']};
@@ -181,46 +188,22 @@ function sameSourceBinding(a,b){
   return Boolean(a&&b&&Object.keys(a).length===keys.length&&Object.keys(b).length===keys.length&&base.every(k=>Object.hasOwn(a,k)&&Object.hasOwn(b,k)&&a[k]===b[k])
     &&extensions.every(k=>samePublication(a[k],b[k],SOURCE_PUBLICATIONS[k])));
 }
+// The wallet validates the entire testnet announcement, including unexpected
+// fields. A malformed announcement must still select the testnet reader.
+// Only `writes: 'off'` opens a wallet without a transport. A failed read or an
+// answer this page does not recognize throws: an unpinned wallet still signs.
 async function embeddedTransport() {
-  const match = /^\/portal\/purchase\/([^/]+)$/.exec(location.pathname);
-  const token = match && (fragment.get('t') || sessionStorage.getItem(`dacs:${match[1]}`));
-  if(match && token){
-    const view=await api(`/portal/api/purchase/${match[1]}/view`,{token});
-    const binding=view.terms?.protocol?.transportBinding;
-    if(binding?.source==='devnet-agreement-transport/v1'){
-      const profile=await api('/portal/api/devnet-native-wallet-profile');
-      if(profile.profile!=='devnet-agreement'||!sameSourceBinding(binding,profile.transportBinding)||view.terms.domain?.mode!=='public-chain-read'||view.terms.domain.chainIdentity!==binding.chainIdentity||view.terms.domain.network!==binding.network)throw new Error('The separately supplied source transport does not match these signed purchase terms. Nothing is sent.');
-      const {createOfflineAgreementBrokerClient}=await import('/portal/assets/offline-agreement-broker.mjs');
-      offlineAgreementBroker=createOfflineAgreementBrokerClient({id:match[1],token,api});
-      const {createDevnetAgreementWalletTransport}=await import('/portal/assets/embedded-wallet/sdk-provider.mjs');
-      return createDevnetAgreementWalletTransport(profile);
-    }
-  }
-  let profile;
-  try {
-    profile = await api('/portal/api/embedded-wallet/profile');
-  } catch {
-    return undefined;
+  const profile = await api('/portal/api/embedded-wallet/profile');
+  if (profile?.writes === 'testnet-tp1') {
+    const { writes, ...transport } = profile;
+    return transport.profile === writes ? transport : { profile: writes };
   }
   if (profile?.testnet?.profile === 'held' && typeof profile.testnet.network === 'string' && profile.testnet.network) {
     return { profile: 'testnet-held', network: profile.testnet.network };
   }
-  if (profile?.writes !== 'simulated-loopback' || typeof profile.rpcUrl !== 'string') return undefined;
-  let rpc;
-  try {
-    rpc = new URL(profile.rpcUrl);
-  } catch {
-    return undefined;
-  }
-  if (rpc.origin !== location.origin) return undefined;
-  if (profile.agreementBroker?.enabled === true && profile.agreementBroker.kind === 'loopback-test-only') {
-    const match = /^\/portal\/purchase\/([^/]+)$/.exec(location.pathname);
-    const token = match && (fragment.get('t') || sessionStorage.getItem(`dacs:${match[1]}`));
-    if (match && token) {
-      const { createOfflineAgreementBrokerClient } = await import('/portal/assets/offline-agreement-broker.mjs');
-      offlineAgreementBroker = createOfflineAgreementBrokerClient({ id: match[1], token, api });
-    }
-  }
+  if (profile?.writes === 'off') return undefined;
+  const rpc = profile?.writes === 'simulated-loopback' && typeof profile.rpcUrl === 'string' ? new URL(profile.rpcUrl) : null;
+  if (rpc?.origin !== location.origin) throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
   return {
     profile: 'simulated-loopback',
     rpcUrl: rpc.href,
@@ -229,25 +212,40 @@ async function embeddedTransport() {
   };
 }
 
+const TP1_BOOT_KEYS = ['authorityUrl', 'bindingUrl', 'chainIdentity', 'network', 'pinVersion', 'profile', 'rpcUrl', 'writes'];
 // Read once at boot, before any flow renders.
-async function detectSimulatedProfile() {
-  let profile;
-  try {
-    profile = await api('/portal/api/embedded-wallet/profile');
-  } catch {
-    return;
-  }
-  simulatedProfile = profile?.writes === 'simulated-loopback' && profile?.evidenceMode === 'simulated-fixture';
-  if (!simulatedProfile) return;
-  const title = 'DACS wallet portal — SIMULATED offline fixture';
-  document.title = title;
-  $('portal-title').textContent = title;
-  $('network-scope').textContent = 'SIMULATED offline fixture — not Demos testnet, no real funds, not ChatGPT.';
-  $('wallet-network-note').textContent = 'This server uses a local SIMULATED fixture chain, not Demos testnet. A wallet extension’s network does not apply here; use the experimental embedded wallet below.';
+function detectSimulatedProfile() {
+  profileRead = (async () => {
+    const profile = await api('/portal/api/embedded-wallet/profile');
+    if (profile?.writes === 'off' && profile?.testnet?.profile === 'held' && typeof profile.testnet.network === 'string' && profile.testnet.network) pageSdk = null;
+    else if (profile?.writes === 'off' || profile?.writes === 'simulated-loopback') pageSdk = false;
+    else if (profile?.writes === 'testnet-tp1') {
+      const exact = typeof profile === 'object' && !Array.isArray(profile)
+        && Reflect.ownKeys(profile).length === TP1_BOOT_KEYS.length && TP1_BOOT_KEYS.every((k) => Object.hasOwn(profile, k));
+      if (exact) {
+        const projected = Object.fromEntries(Object.entries(profile).filter(([k]) => k !== 'writes'));
+        try {
+          const { readTp1Transport } = await import('/portal/assets/embedded-wallet/tp1-pin.mjs');
+          pageSdk = readTp1Transport(projected, location.origin).tp1 === true ? true : null;
+        } catch {
+          pageSdk = null;
+        }
+      } else pageSdk = null;
+    } else throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
+    simulatedProfile = profile.writes === 'simulated-loopback' && profile.evidenceMode === 'simulated-fixture';
+    if (!simulatedProfile) return;
+    const title = 'DACS wallet portal — SIMULATED offline fixture';
+    document.title = title;
+    $('portal-title').textContent = title;
+    $('network-scope').textContent = 'SIMULATED offline fixture — not Demos testnet, no real funds, not ChatGPT.';
+    $('wallet-network-note').textContent = 'This server uses a local SIMULATED fixture chain, not Demos testnet. A wallet extension’s network does not apply here; use the experimental embedded wallet below.';
+  })();
+  return profileRead.catch(() => {});
 }
 
 async function useEmbeddedWallet() {
-  if (walletSource === 'embedded') return;
+  // Hidden while a wallet is opening or open; shown again after a failure.
+  if ($('embedded-choice').hidden) return;
   walletSource = 'embedded';
   forgetConnection();
   $('embedded-choice').hidden = true;
@@ -257,15 +255,20 @@ async function useEmbeddedWallet() {
     document.head.append(el('link', { rel: 'stylesheet', href: '/portal/assets/embedded-wallet/embedded-wallet.css', 'data-embedded-wallet': 'true' }));
   }
   try {
+    await profileRead;
     const transactionTransport = await embeddedTransport();
     embeddedWritesConfigured = transactionTransport?.profile === 'simulated-loopback';
     embeddedTestnetHeld = transactionTransport?.profile === 'testnet-held';
     const { openEmbeddedWallet } = await import('/portal/assets/embedded-wallet-bridge.mjs');
     if (walletSource !== 'embedded') return;
-    embedded = await openEmbeddedWallet($('embedded-wallet'), { onPublicState: onEmbeddedState, onProviderReady: onEmbeddedProvider, transactionTransport, anchorJournal: offlineAgreementBroker?.anchorJournal });
+    embedded = await openEmbeddedWallet($('embedded-wallet'), { onPublicState: onEmbeddedState, onProviderReady: onEmbeddedProvider, transactionTransport, sdk: pageSdk });
     await embedded.ready;
   } catch (error) {
-    walletState('embedded_unavailable', 'The experimental embedded wallet could not be loaded on this page.');
+    // The person may have gone back to the extension while this was loading.
+    if (walletSource === 'embedded') {
+      walletState('embedded_unavailable', 'The experimental embedded wallet could not be loaded on this page.');
+      $('embedded-choice').hidden = false;
+    }
     throw error;
   }
 }
@@ -292,15 +295,17 @@ const otherWallet = (writes) => (writes === 'payment'
   : 'Use the Demos wallet extension for this page.');
 const EXTENSION_PAYMENT_HELD = 'Payments from an installed wallet extension are held: this page cannot verify which Demos network the extension would send on. Nothing was signed or sent.';
 
-// A payment leaves only a wallet whose network this page can match to the
-// purchase's bound network. An installed extension reports none, so it is
-// held. The embedded wallet's session network is the server's simulated
-// loopback relay, accepted only for a purchase bound to that same simulated
-// network. Called before the approval signature and again before sending.
+// Match the embedded session to the purchase before approval and again
+// before sending. An installed extension reports no verifiable network.
 function needPaymentNetwork(terms) {
   if (walletSource !== 'embedded' || provider?.isDacsEmbeddedWallet !== true) throw new Error(EXTENSION_PAYMENT_HELD);
   const session = provider.writeProfile?.() ?? null;
   const bound = terms?.domain ?? null;
+  if (session?.profile === 'testnet-tp1') {
+    if (session.evidenceMode === 'testnet-tp1-pinned' && bound?.mode === 'public-chain-read'
+      && session.network === bound.network && session.chainIdentity === bound.chainIdentity) return;
+    throw new Error('This wallet session does not match the testnet and chain in these terms. Nothing was signed or sent.');
+  }
   if(terms?.protocol?.transportBinding?.source==='devnet-agreement-transport/v1'){
     if(bound?.mode==='public-chain-read'&&session?.profile==='devnet-agreement'&&session.evidenceMode==='explicit-pinned-transport-single-node'&&session.network===bound.network&&bound.chainIdentity===terms.protocol.transportBinding.chainIdentity&&sameSourceBinding(session.transportBinding,terms.protocol.transportBinding))return;
     throw new Error('This wallet source capability does not match the exact pin and domain in these approved terms. Nothing was signed or sent.');
@@ -312,15 +317,19 @@ function needPaymentNetwork(terms) {
 
 // The reviewed Demos wallet 0.5.7 source (pin cafb747) reads sign params[0] as
 // the plain message string, so that is exactly what is sent. Source
-// compatibility only: not confirmed against an installed wallet.
-async function walletSign(message) {
+// compatibility only: not confirmed against an installed wallet. Returns the
+// signature string; with an effect, `{ signature }`, plus the server's answer as
+// `submitted` when the embedded wallet has already submitted the signature.
+async function walletSign(message, effect) {
   if (typeof message !== 'string') throw new Error('sign message must be a string');
-  const res = await provider.request({ method: 'sign', params: [message] });
-  if (typeof res === 'string') return res;
+  const embedded = walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true;
+  const res = await provider.request({ method: 'sign', params: [message], ...(embedded && effect && { effect }) });
+  if (typeof res === 'string') return effect ? { signature: res } : res;
   envelopeError(res);
   const sig = res?.data?.signature ?? res?.data?.data ?? (typeof res?.data === 'string' ? res.data : null) ?? res?.signature;
   if (typeof sig !== 'string') throw new Error('wallet did not return a signature');
-  return sig;
+  if (!effect) return sig;
+  return { signature: sig, ...(embedded && Object.hasOwn(res.data ?? {}, 'submitted') && { submitted: res.data.submitted }) };
 }
 
 // Only values under hash-named keys count; a bare 64-hex string elsewhere
@@ -340,35 +349,122 @@ function findHash(value, depth = 0) {
   return null;
 }
 
+// `recheck` says whether the page shows the button that the last sentence names.
 const UNKNOWN_OUTCOME = {
-  payment: (hash) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Check the purchase status in ChatGPT before doing anything else.`,
+  payment: (hash, order, recheck = false) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Do not start another payment. Keep your order number: ${order}.${recheck ? ' Use “Re-check DACS steps” to check again.' : ''}`,
 };
 
-async function walletSend(tx, { kind = 'payment' } = {}) {
-  const res = await provider.request({ method: 'sendTransaction', params: [tx] });
-  // The embedded wallet's broadcast may have reached the node: never retried.
-  // The hash is shown so the person can give it to verify_deal or re-check.
-  if (res?.success === false && res.error?.code === 'outcome_unknown') {
-    const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
-    throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash)), { txHash: hash === 'unknown' ? null : hash });
+// The pinned wallet answers these before it signs anything.
+const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
+// A wallet that was locked, signed something else, timed out waiting or could not save never proves that nothing was sent.
+const NEVER_PROVES = /^(?:locked|payload_mismatch|tp1_fence_timeout)$|^eb_/;
+const senderFor = (proof) => (tx, options) => walletSend(tx, { ...options, proof });
+async function emptyHistory(wallet, lane) {
+  try {
+    const res = await wallet.request({ method: 'readEffectHistory', params: [{ lane }] });
+    return res?.success === true && res.data?.lane === lane && !res.data.hash && !findHash(res.data)
+      && Array.isArray(res.data.records) && res.data.records.length === 0;
+  } catch { return false; }
+}
+
+// The pinned wallet keeps a record of each send, so this browser must be able to note the payment before asking it.
+const notesPayments = () => provider?.writeProfile?.()?.profile === 'testnet-tp1';
+const walletChanged = (expected, embedded = true) => Object.assign(new Error(
+  `The wallet was changed before it was asked, so no wallet was asked. Connect the ${embedded ? 'embedded wallet' : 'wallet'}${expected ? ` ${expected}` : ' for this purchase'} to continue.`
+), { code: 'wallet_changed', notAsked: true });
+function requireSameWallet(checked, checkedAddress, expected, terms, embedded = true) {
+  if (!checked || provider !== checked || !checkedAddress || address !== checkedAddress) throw walletChanged(expected, embedded);
+  if (terms) { try { needPaymentNetwork(terms); } catch { throw walletChanged(expected, true); } }
+}
+
+const NO_APPROVAL = 'This browser has no record of the terms you approved, so the payment cannot be checked.';
+const OTHER_NETWORK = 'The connected wallet cannot be matched to the network of the purchase you approved.';
+const CHECK_STATUS = 'Your wallet was not asked for the payment this time. A payment for this purchase may already have been sent. Do not buy it again. Check the purchase status in ChatGPT. Also look in your wallet\'s history for this payment; if it is there, keep its transaction hash. Start a new purchase only if the purchase status tells you to.';
+// The statuses in which a purchase ends: no payment follows, so its approval record is removed.
+const ENDED = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
+
+// Stops an attempt before the wallet is asked for the payment. This page cannot know whether another tab or an earlier
+// attempt already asked for one, so every refusal sends the buyer to the purchase status.
+function refuse(reason) {
+  const firstBrowser = reason === NO_APPROVAL ? ' You can also open this purchase in the browser where you approved it.' : '';
+  throw new Error(`${reason} ${CHECK_STATUS}${firstBrowser}`);
+}
+
+async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {}) {
+  const checked = provider, checkedAddress = address;
+  let approved = null;
+  if (kind === 'payment') {
+    try { approved = approvedPayments.read(effect?.operationId); matchApproved(approved, tx, checkedAddress); } catch (error) { refuse(error.message); }
   }
-  envelopeError(res);
-  return findHash(res);
+  const request = { method: 'sendTransaction', params: [tx] };
+  if (effect && walletSource === 'embedded' && checked?.isDacsEmbeddedWallet === true) request.effect = effect;
+  const id = effect?.operationId, nonce = tx.content?.nonce;
+  // This page may close before the wallet answers, so the payment is noted before the wallet is asked.
+  const noted = notesPayments();
+  const check = () => {
+    requireSameWallet(checked, checkedAddress, approved?.payer ?? checkedAddress, approved && approvedTerms(approved));
+    try { beforeAsk?.(); } catch (error) { throw Object.assign(error, { notAsked: true }); }
+  };
+  const send = async () => {
+    if (proof && noted) proof.pending = () => {
+      const note = paymentNotes.read(id);
+      return note && note.nonce === nonce && note.txHash === null;
+    };
+    if (proof) proof.asked = true;
+    const res = await checked.request(request);
+    // An answer with another nonce names another transfer that the wallet keeps, so its hash is not noted.
+    const named = res?.data?.nonce ?? null, own = named === nonce, other = named !== null && !own;
+    // The embedded wallet's broadcast may have reached the node: never retried.
+    // The hash is noted and shown, and it goes to the server with the report of this error. Without a nonce it is `unconfirmed`: the page
+    // never reports it by itself. One that is not known to be this payment's own is kept apart from `txHash` as `reportedHash`.
+    if (res?.success === false && res.error?.code === 'outcome_unknown') {
+      const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown', found = other ? null : findHash(res.data);
+      paymentNotes.write(id, { nonce, txHash: found, ...(found && !own && { unconfirmed: true }) });
+      const error = Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash, id)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+      if (error.txHash && (other || (noted && !own))) Object.assign(error, { txHash: null, reportedHash: hash });
+      throw error;
+    }
+    // Any other failure keeps the note this call made: it may name an earlier attempt, or come after the confirm request.
+    if (proof && res?.success === false) {
+      const code = res.error?.code, state = res.data?.state;
+      const held = state === undefined || state === 'held';
+      const empty = noted && await emptyHistory(checked, JSON.stringify(['pay', id, nonce]));
+      proof.empty = !proof.blocked && empty && held && typeof code === 'string' && !NEVER_PROVES.test(code) && !findHash(res);
+      proof.local = proof.empty && code !== 'busy';
+      proof.busyBeforeSign = proof.empty && walletSource === 'embedded' && checked?.isDacsEmbeddedWallet === true && res.data === null && code === 'busy';
+      if (proof.local && proof.pending?.()) paymentNotes.clear(id);
+    } else if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
+    envelopeError(res);
+    const txHash = other ? null : findHash(res);
+    if (noted) paymentNotes.write(id, { nonce, txHash });
+    return txHash;
+  };
+  if (noted) return paymentNotes.once(id, nonce, send, check);
+  paymentNotes.refuseNoted(id);
+  check();
+  return send();
 }
 
 // ---------------- server API ----------------
 async function api(path, body) {
+  const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
   const reportRead = showcaseReportView && /^\/portal\/api\/purchase\/[^/]+\/(view|report|protocol\/recheck|auto\/recheck)$/.test(path);
   try {
     const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), credentials: 'same-origin' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error([data.message || `request failed (${response.status})`, data.buyerFunding?.message].filter(Boolean).join(' ')), { code: data.error });
     // Every purchase status read carries evidence; an unreadable body (read as {} above) is a failed read.
+    if (purchaseRead && (typeof data?.status !== 'string' || !data.status)) throw new Error('The response carried no purchase status.');
     if (reportRead && !data.evidence) throw new Error('the response carried no purchase status');
     if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), data.evidence?.protocol);
     return data;
   } catch (error) {
     if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), null, `Fresh purchase status read failed: ${error.message}`);
+    if (purchaseRead) {
+      const message = sellerTextLine(error.message);
+      const text = error.code === 'buyer_access_closed' ? message : `Purchase status is unknown. ${message}`;
+      throw Object.assign(new Error(text), { code: error.code, status: error.status, indeterminate: error.indeterminate });
+    }
     throw error;
   }
 }
@@ -377,12 +473,15 @@ async function api(path, body) {
 // second with the settled result or the current pending view; each pending
 // view goes to onPending as it arrives. Polling stops at the deadline (about
 // the old 70 s long-poll bound, inside a tunnel's 100 s response limit) and
-// returns the latest view marked deadlineReached. Polls only read: the
-// server runs one workflow per purchase, and nothing is resent.
-async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now() } = {}) {
+// returns the latest view marked deadlineReached. The server runs one
+// workflow per purchase. A recheck may continue an order that was already started.
+async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now(), resume = false, resumeSuspensionId } = {}) {
   const deadline = now() + deadlineMs;
+  let first = true;
   for (;;) {
-    const view = await api(`/portal/api/purchase/${id}/protocol/recheck`, { token });
+    const body = first && resume ? { token, resume: true, ...(resumeSuspensionId ? { resumeSuspensionId } : {}) } : { token };
+    first = false;
+    const view = await api(`/portal/api/purchase/${id}/protocol/recheck`, body);
     if (!view.poll?.pending) return view;
     if (now() >= deadline) return { ...view, poll: { ...view.poll, deadlineReached: true } };
     onPending?.(view);
@@ -395,9 +494,8 @@ const fragment = new URLSearchParams(location.hash.slice(1));
 if (location.hash) history.replaceState(null, '', location.pathname);
 const path = location.pathname.split('/').filter(Boolean); // ['portal', kind, id]
 
-// Embedded payments and identity changes require the server's explicit
-// simulated-loopback transport. Unconfigured and held profiles keep their
-// existing refusals; consent alone never grants a write capability.
+// The simulated wallet can pay and change identities. The pinned testnet
+// wallet supports native payments only.
 function needWallet({ writes = false } = {}) {
   if (writes && walletSource === 'embedded') {
     // Locked: no session yet, so the server profile decides; unlocked: the
@@ -425,10 +523,16 @@ const run = (fn) => async () => {
 // Secondary actions (cancel) never reach the wallet; they are marked apart
 // from the step actions but share the same lock.
 let busy = false;
+let onClickError = null;
 const LOCKABLE = 'button[data-action], button[data-secondary-action]';
 function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}) {
   const button = el('button', { class: cls, type: 'button', [secondary ? 'data-secondary-action' : 'data-action']: 'true', ...(step ? { 'data-publish-step': step } : {}), ...(id ? { id } : {}) }, label);
-  button.addEventListener('click', async () => {
+  button.addEventListener('click', locked(fn));
+  return button;
+}
+// Runs `fn` under that lock, for a click or for the page itself.
+function locked(fn) {
+  return async () => {
     if (busy) return;
     busy = true;
     const all = [...document.querySelectorAll(LOCKABLE)];
@@ -437,13 +541,14 @@ function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}
       await fn();
     } catch (error) {
       log(error.message, 'bad');
+      if (typeof error?.bootstrapCode === 'string' && error.bootstrapCode) log(`Bootstrap code: ${sellerTextLine(error.bootstrapCode)}`, 'bad');
+      await onClickError?.(error);
     } finally {
       busy = false;
       // Re-enable only buttons still on the page; a re-render replaces them.
       for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = false;
     }
-  });
-  return button;
+  };
 }
 
 // Evidence labels come only from what the server recorded; a configured
@@ -488,7 +593,8 @@ async function linkFlow() {
   // The fragment is stripped from the address bar on first load, so keep the
   // link for this tab to render its true state after a reload.
   let body = null;
-  if (fragment.get('n')) {
+  const opened = Boolean(fragment.get('n'));
+  if (opened) {
     body = { accountId: fragment.get('a'), expires: Number(fragment.get('e')), nonce: fragment.get('n'), token: fragment.get('t') };
     sessionStorage.setItem('dacs:link', JSON.stringify(body));
   } else {
@@ -500,22 +606,49 @@ async function linkFlow() {
   }
   const ended = (title, text) => flow(el('h2', {}, sim(title)), el('p', {}, text));
   if (!body) return ended('Wallet link unavailable', 'This page was opened without a complete link. Ask ChatGPT for a new wallet link (start_wallet_link).');
-  const state = await api('/portal/api/link/view', body);
-  if (state.state === 'used') return ended('Wallet link already used', 'This one-time link has already linked a wallet. Ask ChatGPT for a new link to add another wallet.');
-  if (state.state === 'expired') return ended('Wallet link expired', `This link expired at ${new Date(state.expiresAt).toLocaleString()}. Ask ChatGPT for a new link.`);
-  if (state.state !== 'valid') return ended('Wallet link invalid', 'This link is not valid. Ask ChatGPT for a new wallet link.');
+  const show = (state) => {
+    if (state.state === 'used') return ended('Wallet link already used', 'This one-time link has already linked a wallet. Ask ChatGPT for a new link to add another wallet.');
+    if (state.state === 'expired') return ended('Wallet link expired', `This link expired at ${new Date(state.expiresAt).toLocaleString()}. Ask ChatGPT for a new link.`);
+    return flow(
+      el('h2', {}, sim('Link a wallet to your account')),
+      details([['Account', state.accountId], ['Wallets on this account', state.accountWallets], ['Link expires', new Date(state.expiresAt).toLocaleString()]]),
+      el('p', { class: 'muted' }, 'Only continue if you started this from your own ChatGPT conversation. This link works once.'),
+      action(simLabel('Sign and link'), async () => {
+        needWallet();
+        const challenge = await api('/portal/api/link/challenge', { ...body, address });
+        const signature = await walletSign(challenge.message);
+        const done = await api('/portal/api/link/complete', { ...body, challengeId: challenge.challengeId, signature });
+        log(done.alreadyLinked ? 'This wallet was already linked.' : `Linked ${done.address}.`, 'ok');
+        ended('Wallet linked', 'This one-time link is now used. You can return to ChatGPT.');
+      }),
+    );
+  };
+  // Without a code the server answers only a browser that gave this link's code before; null asks for the code.
+  const viewLink = (proof) => api('/portal/api/link/view', { ...body, ...proof }).catch((error) => {
+    if (error.code !== 'not_found') throw error;
+    return null;
+  });
+  const known = opened ? null : await viewLink();
+  if (known) return show(known);
+  // The code goes only into this one request: never into the address, the tab's storage or a log.
+  const code = el('input', { id: 'link-code', type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+  const submit = action('Continue', async () => {
+    const state = await viewLink({ proofCode: code.value.trim().toLowerCase() });
+    if (!state) throw new Error('This link and code do not match. Check the code, or ask ChatGPT for a new link.');
+    show(state);
+  });
+  code.addEventListener('keydown', (event) => {
+    // Key code 229 is a key that an input method still composes with, also where isComposing is already false.
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.repeat || submit.disabled) return;
+    event.preventDefault();
+    submit.click();
+  });
   flow(
     el('h2', {}, sim('Link a wallet to your account')),
-    details([['Account', state.accountId], ['Wallets on this account', state.accountWallets], ['Link expires', new Date(state.expiresAt).toLocaleString()]]),
-    el('p', { class: 'muted' }, 'Only continue if you started this from your own ChatGPT conversation. This link works once.'),
-    action(simLabel('Sign and link'), async () => {
-      needWallet();
-      const challenge = await api('/portal/api/link/challenge', { ...body, address });
-      const signature = await walletSign(challenge.message);
-      const done = await api('/portal/api/link/complete', { ...body, challengeId: challenge.challengeId, signature });
-      log(done.alreadyLinked ? 'This wallet was already linked.' : `Linked ${done.address}.`, 'ok');
-      ended('Wallet linked', 'This one-time link is now used. You can return to ChatGPT.');
-    }),
+    el('p', {}, 'Enter the link code that ChatGPT showed with this link.'),
+    el('label', { for: 'link-code' }, 'Link code'),
+    code,
+    submit,
   );
 }
 
@@ -539,7 +672,7 @@ const EVIDENCE_TEXT = {
 };
 function deliveryEvidenceText(delivery) {
   const text = EVIDENCE_TEXT[delivery?.evidencePublication] ?? 'Unknown';
-  return delivery?.evidenceHold?.reason ? `${text} (${delivery.evidenceHold.reason})` : text;
+  return delivery?.evidenceHold?.reason ? `${text} (${sellerTextLine(delivery.evidenceHold.reason)})` : text;
 }
 // Complete-profile stage ledger: achieved (simulated) and held stages apart.
 const DEVNET_STAGE_TEXT = { 'achieved-simulated': 'Achieved (SIMULATED loopback fixture only)', pending: 'Not reached yet', stopped: 'Stopped' };
@@ -577,9 +710,9 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
     el('p', { id: 'dacs-limits', class: 'warn', role: 'note' }, sourceBinding ? 'Explicit source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment. Single-node inclusion is not consensus finality. Vet, claims, delivery and completion remain held. Source capability is not supplied live authority or independent review.' : 'Offline fixture only: anchors are a SIMULATED substrate, DACS-2 vetting is not performed, and finality is not independently established.'),
     p.devnet ? devnetNodes(p.devnet) : null,
     p.lastAttempt && p.lastAttempt.outcome !== 'verified' && p.lastAttempt.outcome !== 'anchored' && p.lastAttempt.outcome !== 'accepted' && p.lastAttempt.outcome !== 'ready'
-      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.reason ? ` (${p.lastAttempt.reason})` : ''}`)
+      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.causeCode ? ` (${p.lastAttempt.causeCode})` : ''}.${p.lastAttempt.reason ? ' Its saved reason is not shown, because the seller or the operator may have written it.' : ''}`)
       : null,
-    showNext && p.next ? el('p', {}, p.next) : null,
+    showNext && p.next ? el('p', {}, sellerTextLine(p.next)) : null,
   ].filter(Boolean);
 }
 
@@ -590,6 +723,35 @@ async function purchaseFlow(id) {
   const needBoundWallet = (t) => {
     if (address !== t.buyer.wallet) throw new Error('connect the wallet bound to this purchase');
   };
+  const sameSigner = (t, network = false) => {
+    const checked = provider, checkedAddress = address;
+    let asked = false;
+    return () => {
+      try { requireSameWallet(checked, checkedAddress, t.buyer.wallet, network ? t : null, network); asked = true; }
+      catch (error) { throw asked ? Object.assign(error, { message: 'The wallet was changed, so it was not asked for the next signature.' }) : error; }
+    };
+  };
+  // The Agreement broker waits before each of its requests, so the wallet is compared again at the request itself.
+  const brokerSign = (sameWallet) => async (message) => { sameWallet(); return walletSign(message); };
+  const brokerWallet = (sameWallet) => ({ request: (request) => { sameWallet(); return provider.request(request); } });
+  // Step-by-step signing is for purchases without the SDK, on a page that knows its profile.
+  const needStepByStep = (t) => {
+    if (typeof pageSdk !== 'boolean') throw Object.assign(new Error('This page could not read its wallet profile, so nothing is signed. Reload the page to try again.'), { code: 'profile_unknown' });
+    if (pageSdk || t.protocol?.wireProfile !== undefined) throw Object.assign(new Error('This purchase cannot be signed step by step. It needs the one purchase start in the embedded wallet.'), { code: 'sdk_purchase_start_only' });
+  };
+  // The saved approval of this purchase, for a wallet session on the approved network.
+  function approvedRecord() {
+    const record = approvedPayments.read(id);
+    if (!record) throw new Error(NO_APPROVAL);
+    try { needPaymentNetwork(approvedTerms(record)); } catch { throw new Error(OTHER_NETWORK); }
+    return record;
+  }
+  // Compares the text to sign with the terms on the page and with an approval this browser already holds.
+  function newApproval(terms, termsHash, message) {
+    const record = approvedPayment({ id, terms, termsHash, address, message }), earlier = approvedPayments.read(id);
+    if (earlier && JSON.stringify(earlier) !== JSON.stringify(record)) throw new Error('The text to sign does not match the terms shown (earlier approval).');
+    return record;
+  }
   // The plan step can outlive its request (seller approvals can hold it past a
   // tunnel's response limit; the server then answers 202 plan_in_progress),
   // and the server runs one per purchase. Every attempt, after an error or a
@@ -598,28 +760,31 @@ async function purchaseFlow(id) {
   // it is, without a signature.
   async function savedPlan() {
     const view = await api(`/portal/api/purchase/${id}/view`, { token });
-    const p = view.evidence?.protocol;
-    if (view.status === 'agreement_pending' && p?.stage === 'agreement-signing' && !p.notSaved) {
+    const p = view.evidence?.protocol, pending = view.status === 'agreement_pending' && !view.evidence?.outcomeUnknown;
+    if (pending && p?.stage === 'agreement-signing' && !p.notSaved) {
       log('The Agreement plan is saved; continuing from it. Nothing before the Agreement is signed again.');
       return api(`/portal/api/purchase/${id}/agreement/plan`, { token });
     }
-    if (view.status !== 'agreement_pending') {
+    if (!pending) {
       render(view);
       return false;
     }
     return null;
   }
-  async function planAgreement(t) {
+  async function planAgreement(t, sameWallet = sameSigner(t, true)) {
+    needStepByStep(t);
     const identity = await api(`/portal/api/purchase/${id}/agreement/identity`, { token, address });
     // Check the delegation against these purchase terms before the wallet
     // signs anything; a mismatch throws and nothing is signed.
     const delegation = identity.signRequest.delegation ? checkSellerSessionDelegation(identity.signRequest.delegation, t) : null;
     log('Sign your identity presentation in your wallet (no funds move).');
+    sameWallet();
     const presentation = await walletSign(identity.signRequest.message);
     let delegationSignature;
     if (delegation) {
       log(describeSellerSessionDelegation(delegation));
       log('Sign this app-session authorization in your wallet.');
+      sameWallet();
       delegationSignature = await walletSign(identity.signRequest.delegation.message);
     }
     try {
@@ -641,36 +806,43 @@ async function purchaseFlow(id) {
     // Only a wallet that could later pay on the bound network signs anything.
     needWallet({ writes: 'payment' });
     needPaymentNetwork(t);
+    const sameWallet = sameSigner(t, true);
     needBoundWallet(t);
     let planned = await savedPlan();
+    needStepByStep(t);
     if (planned === false) return;
-    planned ??= await planAgreement(t);
+    planned ??= await planAgreement(t, sameWallet);
     const s = planned.signRequest.summary;
     log(`Agreement ${planned.signRequest.agreementHash}: ${s.amount} (${s.amountOs} OS) to ${s.payee}, deadline ${s.deadline}.`);
     log('Sign the Agreement in your wallet (no funds move).');
+    sameWallet();
     const agreementSignature = await walletSign(planned.signRequest.agreementMessage);
     let anchorSignature;
     if (planned.signRequest.anchorMessage) {
       log('Sign the Agreement anchor authorization in your wallet (SIMULATED fixture write; no funds move).');
+      sameWallet();
       anchorSignature = await walletSign(planned.signRequest.anchorMessage);
     } else {
       if (offlineAgreementBroker) {
         log('Authenticate this exact Agreement browser session with your linked wallet. Payment remains held.');
-        await offlineAgreementBroker.authenticate({ address, sign: walletSign });
+        sameWallet();
+        await offlineAgreementBroker.authenticate({ address, sign: brokerSign(sameWallet) });
       } else log('The explicitly injected packaged wallet must approve the exact simulated storage CREATE and its network debit. Payment remains held.');
     }
     let next = await api(`/portal/api/purchase/${id}/agreement/sign`, { token, agreementSignature, anchorSignature });
     if (offlineAgreementBroker && !planned.signRequest.anchorMessage && next.evidence?.protocol?.stage === 'agreement-signing') {
       log('Review and deliberately approve the exact Agreement CREATE and complete simulated debit in the packaged wallet.');
-      await offlineAgreementBroker.approveOne(provider);
+      await offlineAgreementBroker.approveOne(brokerWallet(sameWallet));
       next = await recheckUntilSettled();
     }
     log(`DACS step: ${next.evidence?.protocol?.stage ?? next.status}.`, next.status === 'awaiting_approval' ? 'ok' : '');
     render(next);
   }
   async function countersign(t) {
+    needStepByStep(t);
     needWallet();
     needBoundWallet(t);
+    const sameWallet = sameSigner(t);
     let request;
     try {
       request = await api(`/portal/api/purchase/${id}/completion/request`, { token });
@@ -682,8 +854,10 @@ async function purchaseFlow(id) {
       return;
     }
     log(`Counter-sign the completed bundle ${request.signRequest.bundleHash} in your wallet. This records protocol completion, not satisfaction with the service.`);
+    sameWallet();
     const bundleSignature = await walletSign(request.signRequest.bundleMessage);
     log('Sign the anchor authorization for your bundle copy (SIMULATED fixture write; no funds move).');
+    sameWallet();
     const anchorSignature = await walletSign(request.signRequest.anchorMessage);
     const next = await api(`/portal/api/purchase/${id}/completion/countersign`, { token, bundleSignature, anchorSignature });
     log(`DACS step: ${next.evidence?.protocol?.stage ?? next.status}.`, next.evidence?.protocol?.stage === 'completed' ? 'ok' : '');
@@ -692,20 +866,179 @@ async function purchaseFlow(id) {
   // Show each new pending view while the server is still checking; actions
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
+  // A refusal of the seller can be saved with a suspension, which the next click must name.
+  const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout', 'seller_refused']);
+  // The payment may already be out, in another tab or an earlier page.
+  const GIVEN_OUT_REFUSALS = new Set(['signed_relay_recovery_unavailable', 'native_payment_already_issued']);
+  // These refusals carry no view, so the saved state is drawn.
+  const refreshOn = (codes) => async (error) => {
+    if (!codes.has(error?.code)) return;
+    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the refusal. */ }
+  };
+  // After a stop, a saved pause or a suspension the next click resumes. A payment that may be out is not offered again.
+  const refreshIfStopped = refreshOn(STOP_REFUSALS), refreshIfGivenOut = refreshOn(GIVEN_OUT_REFUSALS);
+  onClickError = refreshOn(new Set(['invalid_state']));
+  // Asks the server for the payment of an approved purchase, by the route `action`.
+  const askPayment = async (action, body) => {
+    try { return await api(`/portal/api/purchase/${id}/${action}`, { token, ...body }); }
+    catch (error) { await refreshIfGivenOut(error); throw error; }
+  };
+  let lastSuspensionId = null, writesSuspended = false, explicitRecheck = false;
+  let recheckShown = false; // Whether the drawn page has the Re-check button. Texts name it only then.
   async function recheckUntilSettled() {
+    const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId));
+    explicitRecheck = false;
     let shown = '';
-    const view = await recheckPurchase(id, token, { onPending: (pending) => {
+    const view = await recheckPurchase(id, token, { resume, resumeSuspensionId: lastSuspensionId, onPending: (pending) => {
       const next = JSON.stringify({ ...pending, poll: undefined });
       if (next === shown) return;
       shown = next;
       render(pending);
       for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = true;
     } });
-    if (view.poll?.deadlineReached) log('Still checking the DACS steps. Nothing was resent; the server keeps checking. Use “Re-check DACS steps” to look again.', 'warn');
+    if (view.poll?.deadlineReached) {
+      // Drawn before the text is logged: this view has the button, also where the pending one had none.
+      render(view);
+      log(`Still checking the DACS steps. The server keeps checking.${recheckShown ? ' Use “Re-check DACS steps” to look again.' : ''}`, 'warn');
+    }
     return view;
   }
-  const recheckAction = () => action('Re-check DACS steps', async () => render(await recheckUntilSettled()), { cls: 'secondary', id: 'dacs-recheck' });
+  const recheckAction = () => {
+    recheckShown = true;
+    return el('div', {}, action('Re-check DACS steps', async () => {
+      explicitRecheck = true;
+      try { render(await recheckUntilSettled()); } catch (error) {
+        endProof(error);
+        await refreshIfStopped(error);
+        throw error;
+      } finally { explicitRecheck = false; }
+      await giveKnownHash();
+    }, { cls: 'secondary', id: 'dacs-recheck' }),
+    el('p', { id: 'dacs-recheck-note', class: 'muted' }, 'Pressing “Re-check DACS steps” may continue an order that was already started. It does not send a payment, and your wallet asks you before it signs anything.'));
+  };
+  // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent. Only the wallet and network
+  // of this purchase are asked: another wallet's record says nothing about this payment.
+  async function checkPayment(nonce) {
+    needWallet();
+    const { terms } = lastView;
+    if (address !== terms.buyer.wallet) throw new Error(`Connect the wallet of this purchase (${terms.buyer.wallet}) to check this payment.`);
+    if (walletSource === 'embedded') try { needPaymentNetwork(terms); } catch { throw new Error(OTHER_NETWORK); }
+    const res = await paymentNotes.alone(id, () => provider.request({ method: 'readEffectHistory', params: [{ lane: JSON.stringify(['pay', id, nonce]) }] }));
+    envelopeError(res);
+    const kinds = res?.data?.records?.map((record) => record.kind);
+    let noRecord = false;
+    if (!kinds) throw new Error('This wallet keeps no payment record. Connect the embedded wallet that was asked to pay.');
+    if (neverLeftWallet(kinds)) {
+      paymentNotes.clear(id);
+      log('The wallet record shows that this payment never left the wallet.');
+    } else if (kinds.length) paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
+    else noRecord = true;
+    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } finally {
+      if (noRecord) log(`This wallet has no record of this payment, but it may already have been sent. Do not start another payment. Keep your order number: ${id}.${recheckShown ? ' Use “Re-check DACS steps” to check again.' : ''}`, 'warn');
+    }
+    await giveKnownHash();
+  }
+  // The hash that the server answered for, also with a final refusal: this page does not give it again. After a passing refusal,
+  // a timeout, an unknown code or a report without an answer, the hash stays to be given by the buyer's next connect or re-check click.
+  const FINAL_REPORT_CODES = new Set([
+    'agreement_payment_held',
+    'buyer_access_closed',
+    'hash_conflict',
+    'invalid_report',
+    'invalid_state',
+    'invalid_tx_hash',
+    'not_found',
+  ]);
+  let givenHash = null;
+  const bareHash = (hash) => findHash(hash)?.toLowerCase().replace(/^0x/, '') ?? null;
+  async function sendReport(body) {
+    // The server takes a hash that comes with the wallet's error as a note about that error, so the payment's own hash still goes out alone.
+    const answered = () => { if (body.txHash && !body.walletError) givenHash = bareHash(body.txHash); };
+    let reported;
+    // The report of a stopped server takes a hash only in its bare form.
+    const given = body.txHash ? { ...body, txHash: bareHash(body.txHash) ?? body.txHash } : body;
+    try { reported = await api(`/portal/api/purchase/${id}/report`, { token, ...given }); } catch (error) {
+      if (FINAL_REPORT_CODES.has(error.code)) answered();
+      throw error;
+    }
+    answered();
+    return reported;
+  }
+  // Gives the server a payment's hash that it does not have: the one this browser noted, also from the wallet's own record. It goes out
+  // alone, under this page's link, and only with the wallet and network of this purchase, until the server has answered for it. A final
+  // refusal is told and not repeated. The wallet is asked for nothing.
+  const hashToGive = () => {
+    if (!['payment_handoff', 'payment_uncertain'].includes(lastView?.status) || lastView.evidence?.reportedTxHash || address !== lastView.terms.buyer.wallet) return null;
+    try { needPaymentNetwork(lastView.terms); } catch { return null; }
+    const note = paymentNotes.read(id), hash = note?.unconfirmed ? null : bareHash(note?.txHash);
+    return hash === givenHash ? null : hash;
+  };
+  async function giveKnownHash() {
+    const txHash = hashToGive();
+    if (!txHash) return;
+    let reported;
+    try { reported = await sendReport({ txHash }); } catch (error) {
+      log(`The payment's transaction hash could not be reported to the server.${error.code && error.message ? ` (${error.message})` : ''}`, 'warn');
+      return;
+    }
+    render(reported);
+    await followPendingReport(reported);
+  }
+  // Shown in place of every payment action while a payment may have been sent.
+  const paymentWarning = ({ nonce, txHash, unconfirmed }) => compact(
+    el('p', { class: 'warn', role: 'alert' }, txHash ? UNKNOWN_OUTCOME.payment(txHash, id, recheckShown)
+      : `This payment may have been sent, and this page has no answer from the wallet. ${nonce === null ? CHECK_STATUS : 'Unlock the wallet that was asked and check its record before doing anything else.'}`),
+    // The wallet's record settles whether a hash without a nonce is this payment's. It is asked by the payment's nonce, so not without one.
+    nonce !== null && (!txHash || unconfirmed) ? action('Check this payment in your wallet', () => checkPayment(nonce)) : null);
   let lastSellerIdentity;
+  const UNSENT_OUTCOMES = new Set(['no_transaction_reported', 'not_broadcast', 'hash_required']);
+  const UNKNOWN_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
+  let unsent = null, lastView = null, keptPayment = null;
+  const retryKept = async () => {
+    const kept = keptPayment;
+    if (!kept) return;
+    if (!provider || !address) throw new Error(kept.reason);
+    needWallet({ writes: 'payment' });
+    if (notesPayments()) await paymentNotes.requireNotes(id);
+    if (paymentNotes.read(id)) { keptPayment = null; render(kept.view); paymentNotes.refuseNoted(id); }
+    // The purchase may have ended elsewhere: render drops the kept payment unless the server still waits for it.
+    const now = await api(`/portal/api/purchase/${id}/view`, { token });
+    render(now);
+    if (keptPayment !== kept) return;
+    try { const record = approvedRecord(); matchTerms(record, kept.view.terms); matchApproved(record, kept.view.payload, address); }
+    catch (error) { if (error.message === NO_APPROVAL) refuse(NO_APPROVAL); throw new Error(kept.reason); }
+    // The old reason stops being true once the wallet is asked. A new refusal keeps the payment again.
+    keptPayment = null;
+    render(now);
+    // Only the payment and its relay access come from the answer that handed it out; the rest is what was just read.
+    await payHanded({ ...now, payload: kept.view.payload, relayAccess: kept.view.relayAccess });
+  };
+  // When the wallet changed during the request that hands an approved payment out, it is kept for the right one. pay() refuses any other payment.
+  const payHanded = async (next, checked = provider, checkedAddress = address) => {
+    if (provider === checked && address === checkedAddress) provider.setRelayAccess?.(next.relayAccess?.capability);
+    else if (next.payload && matchesApproval(next, checkedAddress)) {
+      const error = walletChanged(checkedAddress);
+      keptPayment = { view: next, reason: error.message };
+      render(next);
+      throw error;
+    }
+    await pay(next);
+  };
+  const matchesApproval = (view, payer) => {
+    try { const record = approvedPayments.read(id); matchTerms(record, view.terms); matchApproved(record, view.payload, payer); return true; } catch { return false; }
+  };
+  const endProof = (error) => {
+    if (error?.code !== 'payment_recovery_uncertain' || typeof unsent !== 'object' || !unsent || unsent.ended || !lastView) return;
+    unsent = { ended: true };
+    render(lastView);
+  };
+  const unsentText = (status) => {
+    const fact = 'Nothing was sent. Nothing was paid.';
+    const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
+    const message = status === 'cancelled' ? `This purchase was cancelled. ${fact}`
+      : `${unsent.walletBusy ? 'Your wallet was busy, so it was not asked to sign this payment. ' : ''}${fact}${terms} You can ask to cancel this purchase.`;
+    return `${message} Keep your order number: ${id}.`;
+  };
   const termsRows = (view) => {
     const t = view.terms;
     return [
@@ -724,10 +1057,22 @@ async function purchaseFlow(id) {
     ];
   };
   const render = (view) => {
+    recheckShown = false;
+    lastSuspensionId = view.sellerSuspension?.id ?? null;
+    writesSuspended = view.writesSuspended === true;
     if (view.sellerIdentity) lastSellerIdentity = view.sellerIdentity;
     else if (lastSellerIdentity) view = { ...view, sellerIdentity: lastSellerIdentity };
+    if (ENDED.has(view.status)) { approvedPayments.remove(id); keptPayment = null; }
     const ev = view.evidence ?? {};
+    if (typeof unsent === 'object') {
+      lastView = view;
+      const outcome = view.verification?.outcome;
+      if (unsent && !unsent.ended && (paymentNotes.read(id) || ev.reportedTxHash || ev.outcomeUnknown || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && !UNSENT_OUTCOMES.has(outcome)))) unsent = { ended: true };
+      else if (unsent && !unsent.ended && view.status === 'cancelled') unsent.status = 'cancelled';
+    }
     const t = view.terms;
+    const linkReminder = view.linkExpiresAt ? el('p', { class: 'warn' },
+      `This link works until ${new Date(view.linkExpiresAt).toLocaleString()}. Save or print your report before then: after that this page no longer opens.`) : null;
     const report = showcaseReportView ? el('section', { id: 'purchased-report', class: 'purchased-report' }) : null;
     if (report) renderPurchasedReport(report, ev.protocol);
     if (view.status === 'settled_verified' && ev.receipt) {
@@ -736,6 +1081,7 @@ async function purchaseFlow(id) {
       // (and is not) is stated below it.
       flow(...compact(
         el('h2', {}, t.protocol?.transportBinding ? 'Native payment observation (mixed fixture commitment)' : ev.simulated || simulatedProfile ? 'Simulated purchase receipt' : 'Payment observation (single RPC node, tuple-only)'),
+        linkReminder,
         t.protocol?.transportBinding ? el('p',{class:'warn'},'Explicit source-pinned native Agreement and DEM transport; directory and seller commitment are TEST fixtures. One node observed the tuple; finality, delivery, completion and human acceptance are not established.') : simulatedBanner(ev.simulated),
         details([
           ['Status', 'settled_verified'],
@@ -762,7 +1108,7 @@ async function purchaseFlow(id) {
         // A notSaved view is one check that lost to newer saved progress, and a
         // saved counter-signature is only read back: re-check, never sign again.
         ev.protocol?.stage === 'awaiting-countersignature' && !ev.protocol.notSaved && !ev.protocol.bundle?.counterSigned ? action(simLabel('Counter-sign completed bundle'), () => countersign(t), { id: 'dacs-countersign' }) : null,
-        ev.protocol && (ev.protocol.notSaved || ev.protocol.bundle?.counterSigned || !['completed', 'awaiting-countersignature'].includes(ev.protocol.stage)) ? recheckAction() : null,
+        view.poll?.deadlineReached || (ev.protocol && (ev.protocol.notSaved || ev.protocol.bundle?.counterSigned || !['completed', 'awaiting-countersignature'].includes(ev.protocol.stage))) ? recheckAction() : null,
       ));
       return;
     }
@@ -771,28 +1117,63 @@ async function purchaseFlow(id) {
     // names the "Approve DEM testnet purchase" step it stands in for, because
     // existing tests outside core find these pages by those phrases.
     let heading;
-    if (view.status === 'agreement_pending') heading = sim('Review and sign the DACS Agreement');
-    else if (simulatedProfile) heading = view.status === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
-    else heading = view.status === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
+    const asked = ev.outcomeUnknown ? null : view.status; // With an unknown outcome the buyer is asked for no step.
+    const agreementOnly = ev.protocol?.limits?.payment === 'held';
+    const claimed = view.status === 'agreement_pending' && view.delivery?.state === 'claimed';
+    const canSignAgreement = !ev.protocol?.notSaved && !claimed && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage));
+    if (asked === 'agreement_pending') heading = canSignAgreement ? sim('Review and sign the DACS Agreement') : sim('DACS Agreement status');
+    else if (simulatedProfile) heading = asked === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
+    else heading = asked === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
+    const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
+    // The server's saved facts prove it. What this page saw itself, a payment note, a reported hash or an unknown outcome comes first.
+    const notSent = view.paymentNotSent === true && !(typeof unsent === 'object' && unsent) && !paymentNotes.read(id) && !ev.reportedTxHash && !ev.outcomeUnknown;
     const nodes = [
       el('h2', {}, heading),
+      linkReminder,
       simulatedBanner(ev.simulated),
-      simulatedProfile && view.status === 'awaiting_approval'
+      simulatedProfile && asked === 'awaiting_approval'
         ? el('p', { class: 'muted' }, 'This simulated step stands in for “Approve DEM testnet purchase” on a real server: the seller, chain and payment here are local fixtures, and no real DEM moves.')
         : null,
-      details([...termsRows(view), ...(view.status === 'awaiting_approval' ? [['Approve before', new Date(t.approvalExpiresAt).toLocaleString()]] : [])]),
+      details([...termsRows(view), ...(asked === 'awaiting_approval' ? [['Approve before', new Date(t.approvalExpiresAt).toLocaleString()]] : [])]),
       renderShowcaseProgress(view.showcaseProgress, el),
-      ...protocolNodes(ev.protocol, ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(view.status), t.protocol?.transportBinding),
+      ...protocolNodes(ev.protocol, !proven && !notSent && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
       report,
     ];
+    // Before payment, or once the server has read it back, a note says nothing new.
+    const noteless = ['agreement_pending', 'broadcast_reported', 'settled_verified', 'payment_failed', 'payment_mismatch'];
+    const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
+    if (keptPayment && (note || ev.reportedTxHash || ev.outcomeUnknown || !['approved', 'payment_handoff'].includes(view.status))) keptPayment = null;
+    const noteAt = nodes.length;
+    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status) : `Nothing was paid. The payment was not sent, and this page will not send it. You can ask to cancel this purchase. Keep your order number: ${id}.`));
+    // A native payment in an unknown status offers the manual re-check click, also when paused by a stop. One that no wallet was
+    // asked for, or that is proven not sent, is not unknown and offers it only while paused.
+    const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
+    if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
     if (view.status === 'agreement_pending') {
-      const agreementOnly = ev.protocol?.limits?.payment === 'held';
       nodes.push(el('p', { class: 'muted' }, agreementOnly ? 'Payment remains held. Agreement storage approval includes only the exact simulated CREATE and the network debit displayed by the packaged wallet.' : 'Total debit when you pay later: the amount above plus the network fee your wallet shows before sending; the wallet refuses a different debit.'));
-      if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
+      if (claimed) {
+        const buyerWallet = t.buyer?.wallet ? `wallet ${t.buyer.wallet}` : 'the buyer wallet';
+        const retirementNote = view.delivery.retirement === 'retired'
+          ? ' That request can no longer be included.'
+          : view.delivery.retirement === 'pending-retirement'
+            ? ' A withdrawal check for that request is still waiting.'
+            : '';
+        const nextStep = view.delivery.retirement === 'retired' ? 'Check this page again.' : view.delivery.canProveUnused === true
+          ? `Another transaction from ${buyerWallet} uses up the account number of that request; after it, check this page again.`
+          : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
+        nodes.push(el('p', { class: 'warn', role: 'alert' }, `A wallet already fetched the Agreement request for this purchase.${retirementNote} Nothing new is offered to sign here. ${nextStep}`));
+      } else if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
       nodes.push(recheckAction());
+      // Until the Agreement is planned this is the start page's No, afterwards the Agreement page's.
+      if (view.canDecline) nodes.push(action('No, end this purchase', async () => render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' }));
+    } else if (note && view.status !== 'payment_uncertain') {
+      nodes.push(el('p', {}, 'No resend is offered. With the wallet of this purchase connected, this page reports the payment\'s transaction hash to the server once it knows it. verify_deal only reads the saved purchase and cannot save a new hash.'));
+    } else if (proven || notSent) {
+      // The message replaces the payment actions and next step.
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), async () => {
         needWallet({ writes: 'payment' });
+        if (notesPayments()) await paymentNotes.requireNotes(id);
         let challenge;
         try {
           challenge = await api(`/portal/api/purchase/${id}/challenge`, { token, address });
@@ -806,27 +1187,94 @@ async function purchaseFlow(id) {
         }
         // The server's re-checks passed; only a wallet on the bound network signs.
         needPaymentNetwork(t);
+        let approved;
+        try { approved = newApproval(t, view.termsHash, challenge.message); } catch (error) { refuse(error.message); }
         log('Sign the exact purchase terms in your wallet.');
-        const signature = await walletSign(challenge.message);
-        const next = await api(`/portal/api/purchase/${id}/approve`, { token, challengeId: challenge.challengeId, signature });
+        if (t.domain?.mode !== 'simulated-fixture' && typeof provider.setRelayAccess !== 'function') throw new Error('The embedded wallet cannot accept payment access.');
+        let current = true;
+        const approval = () => (current && Date.parse(challenge.expiresAt) > Date.now()) || 'approval_consumed';
+        const approvalRefresh = async () => {
+          const fresh = await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null);
+          current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !fresh.evidence?.outcomeUnknown && !!view.termsHash && fresh.termsHash === view.termsHash;
+          return approval();
+        };
+        const post = async (signature) => {
+          approvedPayments.save(id, approved);
+          const next = await askPayment('approve', { challengeId: challenge.challengeId, signature });
+          current = false;
+          return next;
+        };
+        const checked = provider, checkedAddress = address;
+        const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post });
+        const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
         log('Approval recorded.', 'ok');
-        await pay(next);
+        await payHanded(next, checked, checkedAddress);
       }));
+    } else if (keptPayment) {
+      nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason), action(simLabel('Send payment from wallet'), retryKept));
     } else if (view.status === 'payment_handoff' && ev.protocol?.nativePayment) {
-      nodes.push(el('p', {}, 'The native payment was delivered to the wallet once. This operation is readback-only; use verify_deal with the wallet transaction hash. No resend is offered.'));
+      nodes.push(el('p', {}, 'This payment was given to the purchase page once, and this page cannot tell whether a wallet sent it. The purchase stays held, and the payment will not be given out again. Do not pay again. If your wallet shows a transaction hash, keep it. verify_deal only reads the saved purchase and cannot save a new hash.'));
     } else if (view.status === 'approved' || view.status === 'payment_handoff') {
       nodes.push(action(simLabel('Send payment from wallet'), async () => {
         needWallet({ writes: 'payment' });
-        needPaymentNetwork(t);
-        await pay(await api(`/portal/api/purchase/${id}/handoff`, { token }));
+        if (notesPayments()) await paymentNotes.requireNotes(id);
+        // A handoff gives a native payment out only once, so the approval and the wallet's network are checked before it.
+        try { approvedRecord(); } catch (error) { refuse(error.message); }
+        const checked = provider, checkedAddress = address;
+        const next = await askPayment('handoff');
+        await payHanded(next, checked, checkedAddress);
       }));
     } else {
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ['Payment evidence', modeText(ev.paymentMode)]]));
       nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
-      if (view.verification?.outcome) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
+      if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
+    if (resumable) nodes.push(...compact(
+      view.writesSuspended === true ? el('p', {}, 'Checking this payment was paused while writes were stopped. Use “Re-check DACS steps” to continue. No payment is sent again.') : null,
+      recheckAction(),
+    ));
+    else if (view.poll?.deadlineReached && !recheckShown) nodes.push(recheckAction());
+    const statusText = view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
+    const waitSeconds = (ms) => { const s = Math.max(1, Math.ceil(ms / 1000)); return s === 1 ? '1 second' : `${s} seconds`; };
+    const nextCheckText = Number.isFinite(view.verification?.retryAfterMs) && view.verification.retryAfterMs > 0
+      ? `${view.verification.outcome === 'recheck_limit' ? 'Re-check limit reached; ' : view.verification.outcome === 'recheck_paused' ? 'Re-check is paused; ' : ''}next check is available in ${waitSeconds(view.verification.retryAfterMs)}.`
+      : null;
+    for (const text of [view.ended?.text, proven || notSent ? null : statusText, nextCheckText]) if (text) nodes.push(el('p', { role: 'status' }, text));
+    if (note) nodes.splice(noteAt, 0, ...paymentWarning(note));
     flow(...compact(...nodes));
   };
+  // Reports a wallet error and returns the last view the server answered, or `view` when no report of an unknown
+  // outcome got through. The server keeps the hash given with an error only for a native payment. For any other payment
+  // the hash goes first and on its own: the server stores it and reads it back, also if the error text is lost.
+  async function reportWalletError(view, error) {
+    if (error.notAsked) return view;
+    const native = view.evidence?.protocol?.nativePayment;
+    let latest = view, pending = null;
+    const report = async (body) => {
+      try {
+        latest = await sendReport(body);
+        if (latest.poll?.pending) pending = latest.poll;
+      } catch (failure) {
+        if (!error.outcomeUnknown && !native) throw failure;
+        if (failure.code === 'payment_recovery_uncertain') error.unsure = true;
+        const reason = native && Object.hasOwn(failure, 'code') && failure.message ? ` (${failure.message})` : '';
+        log(`The wallet result could not be reported to the server.${reason}`, 'warn');
+      }
+    };
+    if (error.outcomeUnknown && error.txHash && !native) await report({ txHash: error.txHash });
+    const txHash = error.txHash ?? error.reportedHash;
+    await report({ walletError: error.message, ...(native && txHash ? { txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
+    return pending && !latest.poll && !ENDED.has(latest.status) ? { ...latest, poll: pending } : latest;
+  }
+  async function followPendingReport(reported) {
+    if (!reported.poll?.pending) return;
+    try {
+      render(await recheckUntilSettled());
+    } catch (error) {
+      await refreshIfStopped(error);
+      throw error;
+    }
+  }
   async function pay(view) {
     if (!view.payload) {
       render(view);
@@ -835,39 +1283,70 @@ async function purchaseFlow(id) {
       log(`No transaction to send (status ${view.status}).`);
       return;
     }
-    // Same network gate on the exact handoff, right before the wallet is asked.
-    needPaymentNetwork(view.terms);
+    // Right before the wallet is asked, the wallet's network and the exact handoff are compared with the approval. A
+    // refusal is not a wallet error: nothing is reported or noted.
+    try {
+      const record = approvedRecord();
+      matchTerms(record, view.terms);
+      matchApproved(record, view.payload, address);
+    } catch (error) {
+      try { render(view); } catch { /* An answer without terms cannot be drawn. The refusal is still shown. */ }
+      refuse(error.message);
+    }
     log('Confirm the transfer in your wallet.');
+    unsent = null;
+    const proof = view.evidence?.protocol?.nativePayment ? { blocked: !!view.evidence.reportedTxHash } : null;
+    const walletSend = senderFor(proof);
     let txHash = null;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload);
+      txHash = await walletSend(view.payload, { effect: { operationId: id } });
     } catch (error) {
-      const reported = await api(`/portal/api/purchase/${id}/report`, { token, walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) });
-      // A native payment's report carries the wallet's code; the server
-      // decides from the operator's own records.
+      const reported = await reportWalletError(view, error);
+      if (error.code === 'wallet_changed' && error.notAsked && !proof?.asked && !paymentNotes.read(id)) {
+        keptPayment = { view, reason: error.message };
+        render(reported);
+        throw error;
+      }
+      keptPayment = null;
+      if (proof?.asked && !error.outcomeUnknown && !error.notAsked) {
+        const answered = reported !== view; // false after a lost report: only the wallet's own proof counts
+        const handoff = answered && reported.status === 'payment_handoff';
+        const server = handoff && reported.verification?.outcome === 'no_transaction_reported';
+        if (proof.empty && !error.unsure && !reported.evidence?.reportedTxHash && ['payment_handoff', 'payment_uncertain', 'cancelled'].includes(reported.status)) {
+          if (server && !proof.local && proof.pending?.()) paymentNotes.clear(id);
+          if ((proof.local || server) && !paymentNotes.read(id))
+            // A report kept while writes are stopped or paused has no verification either, and says nothing about the terms.
+            unsent = { kind: handoff && reported.verification === null && !reported.walletReports ? 'terms' : 'wallet', status: reported.status, ...(proof.busyBeforeSign ? { walletBusy: true } : {}) };
+        }
+        render(reported);
+        if (unsent && !unsent.ended) return;
+        throw new Error(`Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: ${id}.`);
+      }
       render(reported);
-      // A native payment cancelled meanwhile: the server refuses the wallet's
-      // lane read and the operator's source refuses its transfer (signature
-      // lease, confirmTx, broadcast), so this attempt was not sent. An earlier
-      // attempt (one read back as failed) may have been. Say so, from the
-      // server's own state.
-      if (view.evidence?.protocol?.nativePayment && reported.status === 'cancelled') {
-        throw new Error('This purchase was cancelled. The operator refused this attempt at its transfer, so it was not sent. An earlier attempt may have been sent; the purchase status reads it back.');
+      if (reported.poll?.pending) {
+        // This page goes on checking by itself, so the text names no button.
+        log(error.message, 'bad');
+        return followPendingReport(reported);
       }
-      // Still payment_handoff after a refused attempt: the transfer has the
-      // terms of another purchase's cancelled payment, so the operator's
-      // source refused it and this purchase was not cancelled.
-      if (view.evidence?.protocol?.nativePayment && reported.status === 'payment_handoff') {
-        throw new Error('The operator refused this attempt at its transfer, so it was not sent: the transfer has the same terms as a cancelled purchase\'s payment. This purchase was not cancelled. Cancel it (cancel_wallet_handoff) and prepare it again: the new purchase pays at a new nonce.');
-      }
+      if (error.outcomeUnknown && !error.notAsked) error.message = UNKNOWN_OUTCOME.payment(error.txHash ?? error.reportedHash ?? 'unknown', id, recheckShown);
       throw error;
     }
-    const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });
-    log(`Wallet result reported; verification: ${reported.verification?.outcome ?? 'pending'}.`, reported.status === 'settled_verified' ? 'ok' : '');
+    keptPayment = null;
+    let reported;
+    try { reported = await sendReport({ txHash }); }
+    catch (error) { if (paymentNotes.read(id)) render(view); throw error; } // The noted hash is shown.
+    log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
+    // The server saved the hash and still reads the payment: this check joins that read and sends nothing.
+    await followPendingReport(reported);
   }
+  window.addEventListener('storage', (event) => {
+    if (((unsent && !unsent.ended) || keptPayment) && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);
+  });
   render(await api(`/portal/api/purchase/${id}/view`, { token }));
+  onConnected = async () => { if (hashToGive()) await locked(giveKnownHash)(); };
+  await onConnected();
 }
 
 // ---------------- identity add/remove (offline candidate) ----------------

@@ -8,21 +8,33 @@
       "optional": true
     }
   ],
+  "pinnedPackages": [
+    {
+      "name": "@kynesyslabs/dacs",
+      "integrity": "sha512-zGrFQ0zxrmqwu5HCRr+IVd3JVTuzoDiliOrZBS1vOM5pEjxMZVWTO3gs79U7f+a4V5XBJwU7iR+RFwn2mGzyUg=="
+    },
+    {
+      "name": "@kynesyslabs/dacs-client",
+      "integrity": "sha512-lHcHbJfmMtCTfYtyz3yV6jX/56hFBhC3ep7h1gh8BhlhEya/CGBeFb5LzS4ANjxDyHhB4eAjo9MWXXJPG26FfQ=="
+    },
+    {
+      "name": "@kynesyslabs/dacs-node",
+      "integrity": "sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w=="
+    }
+  ],
   "forbiddenDirs": [
     "src/dacs/"
+  ],
+  "scanOnlyRoots": [
+    "src/server.ts"
   ],
   "entries": [
     {
       "name": "dacs_search",
       "modules": [
         {
-          "file": "src/server.ts",
+          "file": "buyer/src/tools-discovery.mjs",
           "registration": "dacs_search"
-        },
-        {
-          "file": "buyer/src/server.mjs",
-          "registration": "dacs_search",
-          "optional": true
         }
       ]
     },
@@ -30,36 +42,21 @@
       "name": "dacs_get_listing",
       "modules": [
         {
-          "file": "src/server.ts",
+          "file": "buyer/src/tools-discovery.mjs",
           "registration": "dacs_get_listing"
-        },
-        {
-          "file": "buyer/src/server.mjs",
-          "registration": "dacs_get_listing",
-          "optional": true
         }
       ]
     },
     {
       "name": "dacs_buy_prepare",
-      "modules": [
-        {
-          "file": "src/server.ts",
-          "registration": "dacs_buy_prepare"
-        }
-      ]
+      "sameAs": "dacs_buy"
     },
     {
       "name": "dacs_buy",
       "modules": [
         {
-          "file": "src/server.ts",
-          "registration": "dacs_buy"
-        },
-        {
           "file": "buyer/src/server.mjs",
-          "registration": "dacs_buy",
-          "optional": true
+          "registration": "dacs_buy"
         }
       ]
     },
@@ -67,13 +64,8 @@
       "name": "dacs_purchase_status",
       "modules": [
         {
-          "file": "src/server.ts",
-          "registration": "dacs_purchase_status"
-        },
-        {
           "file": "buyer/src/server.mjs",
-          "registration": "dacs_purchase_status",
-          "optional": true
+          "registration": "dacs_purchase_status"
         }
       ]
     }

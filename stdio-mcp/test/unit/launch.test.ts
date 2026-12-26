@@ -30,11 +30,15 @@ const NAMES = [
 ];
 
 /** Runs a copy of the launcher from <tmp>/<name>/scripts/ with nothing built beside it. */
-function runFrom(name: string) {
+function runFrom(name: string, checkout = false) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'demos launch '));
   const root = path.join(base, name);
   fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
   fs.copyFileSync(LAUNCHER, path.join(root, 'scripts', 'launch.mjs'));
+  if (checkout) {
+    fs.writeFileSync(path.join(root, 'package.json'), '{}');
+    fs.writeFileSync(path.join(root, 'tsconfig.json'), '{}');
+  }
   const env = { ...process.env };
   delete env.NODE_USE_ENV_PROXY;
   delete env.NODE_OPTIONS;
@@ -48,7 +52,7 @@ function runFrom(name: string) {
 
 /** The `cd` target exactly as printed, newlines included. */
 function printedTarget(stderr: string): string {
-  const m = /\n {2}cd ([\s\S]*) && npm ci && npm run build\n/.exec(stderr);
+  const m = /\n {2}cd ([\s\S]*) && npm ci && npm ci --prefix buyer && npm run build\n/.exec(stderr);
   assert.ok(m, `no build command in:\n${stderr}`);
   return m[1]!;
 }
@@ -76,5 +80,17 @@ test('missing build: the printed cd lands in the plugin folder in a POSIX shell'
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
     }
+  }
+});
+
+test('A source checkout with a TypeScript configuration gets build instructions before installation', () => {
+  const { base, run } = runFrom('checkout', true);
+  try {
+    assert.equal(run.status, 1);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, /^demos-mcp is not built yet\. Run:\n/);
+    assert.match(run.stderr, / && npm ci && npm ci --prefix buyer && npm run build\n/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
   }
 });

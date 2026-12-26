@@ -13,9 +13,8 @@
 //     installed bytes and the installed graph closure with the tarball.
 //  4. Boot the INSTALLED bin on 127.0.0.1 with fresh cookie keys and data and no
 //     directory/RPC configuration; check /health, MCP initialize + tools/list
-//     over Streamable HTTP, and every wallet asset and every declared graph file
-//     over HTTP (status, MIME, nosniff, exact bytes), then the graph closure of
-//     the downloaded bytes.
+//     over Streamable HTTP. Follow the disabled page's import edges, check
+//     each descriptor against frozen tar bytes and bind health to the SDK lock.
 //  5. Bounded SIGTERM shutdown and removal of the task directory.
 //
 // Asset presence and byte equality prove packaging only. They do NOT prove the
@@ -33,13 +32,14 @@
 // Exit 0 all checks pass, 1 any check fails or the deadline passes.
 import { createHash, randomBytes } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { CANDIDATE_DIR_ENV, installOffline, isolatedNpmEnv, lockProblems, seedOfflineCache } from './candidate-archives.mjs';
+import { CANDIDATE_DIR_ENV, readCandidate, installOffline, isolatedNpmEnv, lockProblems, seedOfflineCache } from './candidate-archives.mjs';
+import { ASSETS, assetsFor, checkPath, qualifyServedGraph } from './served-graph.mjs';
 import { RUNTIME_BANNER, RUNTIME_ENTRY, RUNTIME_MANIFEST, RUNTIME_SDK_LABEL, checkRuntimeGraph, parseRuntimeManifest, runtimeManifestPaths } from './embedded-wallet-runtime.mjs';
 
 export { RUNTIME_BANNER, RUNTIME_SDK_LABEL };
@@ -131,7 +131,9 @@ export function mimeEssence(value) {
 
 // Reads every regular file from an npm tarball (gzip + ustar/pax). Paths are
 // returned relative to the single top-level directory ("package/").
-export function parseTarEntries(gz) {
+export function parseTarEntries(gz, { declaredPaths } = {}) {
+  const declared = declaredPaths && new Set(declaredPaths);
+  let link = null;
   const tar = gunzipSync(gz, { maxOutputLength: 512 * 1024 * 1024 });
   const files = new Map();
   let longName = null;
@@ -150,7 +152,9 @@ export function parseTarEntries(gz) {
     const type = field(156, 1);
     const body = tar.subarray(offset + 512, offset + 512 + size);
     offset += 512 + Math.ceil(size / 512) * 512;
+    if (type === 'K') { link = body.toString().replace(/\0.*$/s, ''); continue; }
     if (type === 'x') {
+      link = /(?:^|\n)\d+ linkpath=([^\n]*)\n/.exec(body.toString())?.[1] ?? link;
       longName = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(body.toString('utf8'))?.[1] ?? longName;
       continue;
     }
@@ -161,6 +165,19 @@ export function parseTarEntries(gz) {
     const prefix = field(345, 155);
     const name = longName ?? (prefix ? `${prefix}/${field(0, 100)}` : field(0, 100));
     longName = null;
+    const target = link ?? field(157, 100);
+    link = null;
+    if (declared) {
+      checkPath(type === '5' ? name.replace(/\/$/, '') : name);
+      const path = name.slice(name.indexOf('/') + 1);
+      if (declared.has(path) && (type === '1' || type === '2')) {
+        const root = name.split('/')[0] + '/';
+        const destination = type === '1' ? posix.normalize(target) : posix.join(posix.dirname(name), target);
+        if (!destination.startsWith(root) || target.startsWith('/') || target.includes('\\')) {
+          throw Object.assign(new Error('asset_path_escape: ' + path), { code: 'asset_path_escape', asset: path });
+        }
+      }
+    }
     if (type !== '0' && type !== '') continue;
     const slash = name.indexOf('/');
     if (slash < 0) throw new Error(`tar entry outside a top-level directory: ${name}`);
@@ -199,7 +216,7 @@ export function checkRuntimeGraphFiles(files) {
   const problems = [];
   const head = entry.subarray(0, 1024).toString('utf8');
   if (!head.includes(RUNTIME_BANNER)) problems.push('runtime banner missing (not the generated wallet-build output)');
-  if (!head.includes(RUNTIME_SDK_LABEL)) problems.push('runtime banner does not name the pinned upstream SDK 4.0.20');
+  if (!head.includes(RUNTIME_SDK_LABEL)) problems.push('runtime banner does not name the pinned upstream SDK 4.0.35');
   return [...problems, ...checkRuntimeGraph(graph)];
 }
 
@@ -250,6 +267,26 @@ export function checkAssetResponse(path, expectedBytes, response) {
   return problems;
 }
 
+function sdkLockDigest(candidate, lock) {
+  return sha256(JSON.stringify([...candidate.sdk.keys()].sort().map(name => {
+    const record = lock ? lock.packages?.['node_modules/' + name] : candidate.sdk.get(name);
+    return [name, record?.version ?? null, record?.integrity ?? null];
+  })));
+}
+
+export function checkRevisionBinding({ health, packageJson, lock, candidate }) {
+  const problems = [];
+  if (!packageJson.version || health?.server?.version !== packageJson.version) problems.push('server.version differs from package.json');
+  const { package: name, version } = health?.sdk ?? {};
+  const archive = candidate.sdk.get(name);
+  if (!archive || archive.version !== version) problems.push('no candidate entry for the reported SDK');
+  else if (lock.packages?.['node_modules/' + name]?.integrity !== archive.integrity) problems.push('SDK integrity differs from the installed lock');
+  const installed = sdkLockDigest(candidate, lock);
+  const expected = sdkLockDigest(candidate);
+  if (installed !== expected) problems.push(`SDK lock digest ${installed} differs from candidate ${expected}`);
+  return problems.map(detail => 'graph_binding_mismatch: ' + detail);
+}
+
 export function checkHealthUnconfigured(health) {
   const problems = [];
   const deps = health?.dependencies ?? {};
@@ -269,10 +306,10 @@ export function checkToolSet(names) {
 }
 
 // Candidate-manifest binding: { files: [{ path: 'chatgpt/...', sha256, bytes }] }.
-export function compareWithCandidateManifest(manifest, sourceFiles) {
+export function compareWithCandidateManifest(manifest, sourceFiles, paths = walletAssetsFor(sourceFiles)) {
   const byPath = new Map((manifest.files ?? []).map((f) => [f.path.replace(/^chatgpt\//, ''), f]));
   const problems = [];
-  for (const path of walletAssetsFor(sourceFiles)) {
+  for (const path of paths) {
     const entry = byPath.get(path);
     const src = sourceFiles.get(path);
     if (!entry) problems.push(`${path} not in candidate manifest`);
@@ -282,23 +319,48 @@ export function compareWithCandidateManifest(manifest, sourceFiles) {
   return problems;
 }
 
-export function readSourceFiles(root) {
+const declaredPaths = () => [...new Set(ASSETS.map(d => d.packedPath))];
+
+export function writeFrozenRoot(files, dir) {
+  for (const path of files.keys()) checkPath(path);
+  for (const [path, body] of files) {
+    const file = join(dir, path);
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(file, body, { mode: 0o444, flag: 'wx' });
+  }
+  return dir;
+}
+
+export function readSourceFiles(root, paths = declaredPaths()) {
   const files = new Map();
+  const base = realpathSync(root);
+  for (const path of paths) {
+    checkPath(path);
+    let file = base;
+    for (const part of path.split('/')) {
+      file = join(file, part);
+      const stat = lstatSync(file, { throwIfNoEntry: false });
+      if (!stat) throw Object.assign(new Error('asset_missing: ' + path), { code: 'asset_missing', asset: path });
+      if (stat.isSymbolicLink() && !realpathSync(file).startsWith(base + sep)) {
+        throw Object.assign(new Error('asset_path_escape: ' + path), { code: 'asset_path_escape', asset: path });
+      }
+    }
+    files.set(path, readFileSync(file));
+  }
   const walk = (rel) => {
     for (const entry of readdirSync(join(root, rel), { withFileTypes: true })) {
       const child = `${rel}/${entry.name}`;
       if (entry.isDirectory()) walk(child);
-      else if (entry.isFile()) files.set(child, readFileSync(join(root, child)));
+      else if (entry.isFile() && !files.has(child)) files.set(child, readFileSync(join(root, child)));
     }
   };
   walk(WALLET_DIR);
-  for (const path of WALLET_ASSETS) if (!files.has(path) && existsSync(join(root, path))) files.set(path, readFileSync(join(root, path)));
   return files;
 }
 
-export async function fetchAsset(origin, path, { timeoutMs = HTTP_TIMEOUT_MS, signal } = {}) {
-  const url = `${origin}/portal/assets/${path.replace(/^public\/portal\//, '')}`;
-  const res = await fetch(url, { redirect: 'manual', signal: boundedSignal(timeoutMs, signal) });
+export async function fetchAsset(origin, path, { timeoutMs = HTTP_TIMEOUT_MS, signal, headers } = {}) {
+  const url = typeof path === 'string' ? `${origin}/portal/assets/${path.replace(/^public\/portal\//, '')}` : origin + path.servedUrl;
+  const res = await fetch(url, { headers, redirect: 'manual', signal: boundedSignal(timeoutMs, signal) });
   return {
     status: res.status,
     contentType: res.headers.get('content-type'),
@@ -309,7 +371,7 @@ export async function fetchAsset(origin, path, { timeoutMs = HTTP_TIMEOUT_MS, si
 
 // Server-side checks shared by the installed-package and container checkers.
 // `signal` is the run's overall deadline; every request is also bounded alone.
-export async function checkRunningServer({ origin, expectedFiles, add, label, signal }) {
+export async function checkRunningServer({ origin, frozenRoot, configuration, add, label, signal, headers }) {
   const health = await fetch(`${origin}/health`, { signal: boundedSignal(10_000, signal) }).then((r) => r.json()).catch(() => null);
   const healthProblems = checkHealthUnconfigured(health);
   add(`${label}: /health ok with directory/chain/external issuer unconfigured`, healthProblems.length === 0, healthProblems.join('; '));
@@ -329,26 +391,16 @@ export async function checkRunningServer({ origin, expectedFiles, add, label, si
     await withTimeout(client.close(), 5_000, 'MCP close').catch(() => {});
   }
 
-  // Every declared asset, lazily loaded runtime chunks included, is downloaded
-  // and hashed; the downloaded runtime graph must then be closed on its own.
-  const downloaded = new Map();
-  for (const path of walletAssetsFor(expectedFiles)) {
-    const expected = expectedFiles.get(path);
-    if (!expected) {
-      add(`${label}: GET ${path}`, false, 'no expected bytes');
-      continue;
-    }
-    try {
-      const response = await fetchAsset(origin, path, { signal });
-      const problems = checkAssetResponse(path, expected, response);
-      if (response.status === 200) downloaded.set(path, response.body);
-      add(`${label}: GET ${path} (MIME ${expectedMime(path)}, nosniff, exact bytes)`, problems.length === 0, problems.join('; ') || `${response.body.length} bytes`);
-    } catch (error) {
-      add(`${label}: GET ${path}`, false, String(error?.message ?? error).slice(0, 200));
-    }
-  }
-  const graph = checkRuntimeGraphFiles(downloaded);
-  add(`${label}: HTTP-downloaded ${RUNTIME_GRAPH_RESULT}`, graph.length === 0, graph.slice(0, 10).join('; '));
+  const findings = await qualifyServedGraph({
+    entryUrl: configuration === 'probe' ? '/portal/wallet-extension-probe/' : '/portal/purchase/package-check',
+    configuration, frozenRoot, signal, descriptors: assetsFor(configuration),
+    fetchAsset: (d, options) => fetchAsset(origin, d, { ...options, headers }),
+  });
+  const runtime = findings.filter(f => f.code === 'runtime_graph');
+  add(`served graph (${configuration}) is closed and equals the artifact`, !findings.length,
+    findings.map(f => `${f.code} ${f.asset} ${f.detail}`).join('; '));
+  add(`${label}: HTTP-downloaded ${RUNTIME_GRAPH_RESULT}`, !runtime.length, runtime.map(f => f.detail).join('; '));
+  return health;
 }
 
 function npmCommand() {
@@ -406,9 +458,14 @@ export async function runPackageCheck({ packageRoot = PACKAGE_ROOT, candidateMan
   const overall = AbortSignal.timeout(overallTimeoutMs);
   const summary = { label: 'embedded-wallet package candidate (source frozen before portal integration edits)', overallTimeoutMs, tarball: null, assets: [] };
 
-  const sourceFiles = readSourceFiles(packageRoot);
+  let sourceFiles;
+  try { sourceFiles = readSourceFiles(packageRoot); }
+  catch (error) {
+    add('source assets', false, error.message);
+    return { status: 'fail', results, summary };
+  }
   if (candidateManifest) {
-    const problems = compareWithCandidateManifest(JSON.parse(readFileSync(candidateManifest, 'utf8')), sourceFiles);
+    const problems = compareWithCandidateManifest(JSON.parse(readFileSync(candidateManifest, 'utf8')), sourceFiles, declaredPaths());
     summary.candidateManifestSha256 = sha256(readFileSync(candidateManifest));
     add('source wallet assets equal the frozen candidate manifest', problems.length === 0, problems.join('; '));
   } else {
@@ -431,7 +488,8 @@ export async function runPackageCheck({ packageRoot = PACKAGE_ROOT, candidateMan
     summary.tarball = { filename: packed.filename, bytes: tgz.length, sha256: sha256(tgz), integrity, entryCount: packed.entryCount };
     add('npm pack (scripts off) tarball matches npm-reported integrity', packed.integrity === integrity, `sha256 ${summary.tarball.sha256}`);
 
-    const tarFiles = parseTarEntries(tgz);
+    const tarFiles = parseTarEntries(tgz, { declaredPaths: declaredPaths() });
+    const frozenRoot = writeFrozenRoot(tarFiles, join(work, 'frozen'));
     const bundledNames = [...(packed.bundled ?? [])].sort();
     summary.tarball.bundledCount = bundledNames.length;
     const shipped = checkShippedFileSet([...tarFiles.keys()], bundledNames);
@@ -468,6 +526,8 @@ export async function runPackageCheck({ packageRoot = PACKAGE_ROOT, candidateMan
         HOST: '127.0.0.1',
         PORT: String(port),
         DACS_PUBLIC_ORIGIN: origin,
+        DACS_PORTAL_AUTO_ADVANCE: 'off',
+        DACS_SHOWCASE_REPORT_VIEW: '0',
         DACS_ALLOW_INSECURE_LOCALHOST: '1',
         DACS_DATA_DIR: join(work, 'data'),
         DACS_OAUTH_COOKIE_KEYS: cookieKeys.join(','),
@@ -490,10 +550,16 @@ export async function runPackageCheck({ packageRoot = PACKAGE_ROOT, candidateMan
       up = await fetch(`${origin}/health`, { signal: boundedSignal(2000, overall) }).then((r) => r.ok).catch(() => false);
     }
     add('installed bin boots on 127.0.0.1 within 30s', up, up ? origin : `exit ${child.exitCode}`);
-    if (up) await checkRunningServer({ origin, expectedFiles: tarFiles, add, label: 'installed server', signal: overall });
+    if (up) {
+      const health = await checkRunningServer({ origin, expectedFiles: tarFiles, frozenRoot, configuration: 'disabled', add, label: 'installed server', signal: overall });
+      const candidate = readCandidate(process.env[CANDIDATE_DIR_ENV], resolve(packageRoot, '..'));
+      const problems = checkRevisionBinding({ health, packageJson: pkg, lock, candidate });
+      summary.sdkLockDigest = sdkLockDigest(candidate, lock);
+      add('graph is bound to the plugin revision and the SDK manifest', !problems.length, problems.join('; ') || summary.sdkLockDigest);
+    }
 
     child.kill('SIGTERM');
-    const stop = await Promise.race([exited, delay(15_000).then(() => null)]);
+    const stop = await withTimeout(exited, 15_000, 'SIGTERM').catch(() => null);
     add('SIGTERM shutdown exits 0 within 15s', stop?.code === 0, JSON.stringify(stop));
     if (stop) child = null;
     add('server output contains no cookie key', !cookieKeys.some((k) => output.includes(k)));

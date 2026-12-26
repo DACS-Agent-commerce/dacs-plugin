@@ -3,14 +3,16 @@
 // the modules it checks.
 //
 // checkThinPlugin(root, config) reads the inventory (dependency roots, entries, forbidden
-// directories, primitive families), resolves each entry's imports through the per-file scanner,
-// and returns a report. Run as a command it prints the report as JSON on stdout and a summary on
-// stderr, and exits 0 (pass), 1 (violation) or 2 (unverifiable); a violation outranks unverifiable.
+// directories, primitive families, registration calls, scan-only roots), resolves the imports of each
+// entry and scan-only root through the per-file scanner, and returns a report. A scan-only root is a
+// module that need not register a tool or reach the client. Run as a command it prints the report as
+// JSON on stdout and a summary on stderr, and exits 0 (pass), 1 (violation) or 2 (unverifiable); a
+// violation outranks unverifiable.
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire, isBuiltin} from 'node:module';
 import {fileURLToPath} from 'node:url';
-import {createModuleScanner} from './thin-plugin-scan.mjs';
+import {createModuleScanner, registrationPositions} from './thin-plugin-scan.mjs';
 // A missing parser must produce a JSON refusal, not a Node stack.
 let ts;
 try { ts = createRequire(import.meta.url)('typescript'); } catch { /* reported as parser-unavailable */ }
@@ -26,19 +28,34 @@ const registrySpec = (name, v) => { if (typeof v !== 'string') return false; con
 const sha512 = i => { const m = typeof i === 'string' && i.match(/^sha512-([A-Za-z0-9+/]{86}==)$/); return !!m && Buffer.from(m[1], 'base64').length === 64 && Buffer.from(m[1], 'base64').toString('base64') === m[1]; };
 const packageName = s => s.startsWith('@') ? s.split('/').slice(0, 2).join('/') : s.split('/')[0];
 const within = (r, p) => p === r || p.startsWith(r + path.sep);
+const plainSegments = segments => segments.every(x => x && x !== '.' && x !== '..' && !x.includes('\\'));
 const statusOf = code => code === 0 ? 'pass' : code === 1 ? 'violation' : 'unverifiable';
+// Absent, or a list of {name, integrity} SDK pins with one entry per name; anything else is a config error, never dropped.
+const validPins = list => list === undefined || (Array.isArray(list) && list.every(p => p && typeof p.name === 'string' && /^@kynesyslabs\/[\w.-]+$/.test(p.name) && sha512(p.integrity))
+  && new Set(list.map(p => p.name)).size === list.length);
 
 export function checkThinPlugin(root, config) {
   root = fs.realpathSync(root);
-  const violations = [], unverifiable = [], waivers = [], edges = [], modules = new Map(), skipped = [];
+  const violations = [], unverifiable = [], waivers = [], edges = [], modules = new Map(), skipped = [], places = new Set();
   const rel = p => within(root, p) ? path.relative(root, p).split(path.sep).join('/') || '.' : '<outside-project>';
   const issue = (list, rule, file, line = 0, detail = '') => list.push({rule, file: rel(file), line, detail});
   const readJson = p => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { issue(unverifiable, 'unreadable-json', p); return null; } };
   const safeFile = p => { try { const real = fs.realpathSync(p); if (!within(root, real)) return null; return fs.statSync(real).isFile() ? real : null; } catch { return null; } };
-  if (!config || !Array.isArray(config.entries) || !config.entries.length || !Array.isArray(config.primitives) || !config.primitives.length || !Array.isArray(config.dependencyRoots) || !config.dependencyRoots.length) {
-    issue(unverifiable, 'invalid-config', path.join(root, 'scripts/thin-plugin.config.json'));
+  const invalidConfig = detail => issue(unverifiable, 'invalid-config', path.join(root, 'scripts/thin-plugin.config.json'), 0, detail);
+  if (!config || !Array.isArray(config.entries) || !config.entries.length || !Array.isArray(config.primitives) || !config.primitives.length || !Array.isArray(config.dependencyRoots) || !config.dependencyRoots.length || !validPins(config.pinnedPackages)) {
+    invalidConfig();
     return finish();
   }
+  if (!registrationPositions(config.registrationCalls)) invalidConfig('registrationCalls');
+  // Scan-only roots by real path, so a symlink cannot name one module twice. Null is not an absent list.
+  const scanOnlyFiles = new Set(), scanOnlyRoots = config.scanOnlyRoots === undefined ? [] : config.scanOnlyRoots;
+  if (!Array.isArray(scanOnlyRoots)) invalidConfig('scanOnlyRoots');
+  else for (const scanOnly of scanOnlyRoots) {
+    const file = typeof scanOnly === 'string' && plainSegments(scanOnly.split('/')) ? safeFile(path.join(root, scanOnly)) : null;
+    if (!file || scanOnlyFiles.has(file)) invalidConfig(`scanOnlyRoots:${JSON.stringify(scanOnly)}`);
+    else scanOnlyFiles.add(file);
+  }
+  if (unverifiable.length) return finish();
   if (!ts) { issue(unverifiable, 'parser-unavailable', root); return finish(); }
 
   // Package boundaries: installed package directories whose lock record is a concrete registry
@@ -54,12 +71,14 @@ export function checkThinPlugin(root, config) {
   const ownerOf = p => rootDirs.filter(d => within(d, p)).sort((a, b) => b.length - a.length)[0];
   const installedKey = key => {
     const s = key.split('/'), i = s.lastIndexOf('node_modules');
-    if (!s.every(x => x && x !== '.' && x !== '..' && !x.includes('\\'))) return false;
+    if (!plainSegments(s)) return false;
     return i >= 0 && ((i === s.length - 2 && !s[i + 1].startsWith('@')) || (i === s.length - 3 && s[i + 1].startsWith('@')));
   };
   // The installed copy must name the package it is installed as, so an alias cannot stand in for it.
   const installedAs = (dir, key, name) => { const m = safeFile(path.join(dir, key, 'package.json')); if (!m) return false; try { return JSON.parse(fs.readFileSync(m, 'utf8')).name === name; } catch { return false; } };
-  const pins = new Map((Array.isArray(config.pinnedPackages) ? config.pinnedPackages : []).filter(p => p && typeof p.name === 'string' && /^@kynesyslabs\/[\w.-]+$/.test(p.name) && sha512(p.integrity)).map(p => [p.name, p.integrity]));
+  const pins = new Map((config.pinnedPackages ?? []).map(p => [p.name, p.integrity]));
+  // A pinned name is trusted only under its pinned integrity, whatever its resolution.
+  const pinDiffers = (name, value) => pins.has(name) && value.integrity !== pins.get(name);
   // A pinned record: the exact pinned integrity, not a link, an exact version, its own name (when it
   // carries one) and a tarball, either a file: archive or the registry URL of that same name.
   const pinnedRecord = (value, name) => pins.has(name) && !value.link && value.integrity === pins.get(name) && (value.name === undefined || value.name === name) && exactVersion.test(value.version ?? '')
@@ -89,7 +108,8 @@ export function checkThinPlugin(root, config) {
       const name = match?.[1] ?? (key && value.name?.startsWith('@kynesyslabs/') ? value.name : null);
       const pinned = !!name && key === `node_modules/${name}` && pinnedHere.has(name);
       const keyName = installedKey(key) ? packageName(key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length)) : null;
-      if (keyName && !value.link && ownerOf(path.resolve(dir, key)) === dir && installedAs(dir, key, keyName)
+      if (name && pinDiffers(name, value)) issue(violations, 'pinned-integrity-mismatch', l, 0, `packages[${JSON.stringify(key)}] (${name})`);
+      if (keyName && !value.link && ownerOf(path.resolve(dir, key)) === dir && installedAs(dir, key, keyName) && !pinDiffers(keyName, value)
         && ((registry(value.resolved, keyName) && typeof value.integrity === 'string') || pinned)) registryPackages.add(path.resolve(dir, key));
       if (name && !pinned && (value.link || !exactVersion.test(value.version ?? '') || (value.name !== undefined && value.name !== (match?.[1] ?? name)) || !registry(value.resolved, match?.[1] ?? name) || typeof value.integrity !== 'string' || !/^sha(?:256|384|512)-/.test(value.integrity))) {
         issue(violations, 'non-registry-lock-resolution', l, 0, `packages[${JSON.stringify(key)}] (${name})`);
@@ -207,14 +227,36 @@ export function checkThinPlugin(root, config) {
     for (const res of stars) { const o = follow({res, name}); if (o !== 'absent') return o; }
     return 'absent';
   }
-  const report = {violation: row => violations.push(row), unverifiable: row => unverifiable.push(row), waiver: row => waivers.push(row), edge: row => edges.push(row)};
+  // The scanner gives one row per place, so its rows about a line of code are counted as they come, also when two are equal.
+  const place = list => row => { if (row.line > 0) places.add(row); list.push(row); };
+  const report = {violation: place(violations), unverifiable: place(unverifiable), waiver: row => waivers.push(row), edge: row => edges.push(row)};
   const scan = createModuleScanner({ts, config, resolve, exportOrigin: originOf, rel, report, modules});
 
-  const entryResults = [];
+  const entryResultsByIndex = new Map(), plainResults = new Map(), plainEntries = [], sameAsEntries = [], sameAsNames = new Set();
   // A module registration serves one entry, so one handler cannot count as covering two.
   const claimed = new Map();
-  for (const entry of config.entries) {
-    if (typeof entry?.name !== 'string' || !Array.isArray(entry.modules) || !entry.modules.length) { issue(unverifiable, 'invalid-entry', root); continue; }
+  // Each module root reaches the client on its own, through runtime (not type-only) imports.
+  const reachesClient = start => {
+    const seen = new Set(); let hit = false;
+    const go = (file, runtime) => {
+      const key = `${file}:${runtime}`; if (seen.has(key)) return; seen.add(key);
+      for (const imp of modules.get(file)?.imports ?? []) {
+        const active = runtime && !imp.typeOnly;
+        if (imp.kind === 'package' && imp.name === CLIENT && active) hit = true;
+        if (imp.kind === 'local') go(imp.file, active);
+      }
+    }; go(start, true); return hit;
+  };
+  for (const [index, entry] of config.entries.entries()) {
+    if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string') { issue(unverifiable, 'invalid-entry', root); continue; }
+    const hasSameAs = Object.hasOwn(entry, 'sameAs'), hasModules = Object.hasOwn(entry, 'modules');
+    if (hasSameAs) {
+      sameAsNames.add(entry.name);
+      if (hasModules || typeof entry.sameAs !== 'string' || !entry.sameAs) { issue(unverifiable, 'invalid-entry', root, 0, entry.name); continue; }
+      sameAsEntries.push({index, entry});
+      continue;
+    }
+    if (!Array.isArray(entry.modules) || !entry.modules.length) { issue(unverifiable, 'invalid-entry', root); continue; }
     const starts = [];
     for (const m of entry.modules) {
       if (typeof m?.file !== 'string' || typeof m.registration !== 'string') { issue(unverifiable, 'invalid-entry-module', root); continue; }
@@ -227,34 +269,32 @@ export function checkThinPlugin(root, config) {
       starts.push(f);
       if (!scan(f).registrations.includes(m.registration)) issue(violations, 'missing-handler-registration', f, 0, `${entry.name}:${m.registration}`);
     }
-    // Each module root reaches the client on its own, through runtime (not type-only) imports.
-    const reachesClient = start => {
-      const seen = new Set(); let hit = false;
-      const go = (file, runtime) => {
-        const key = `${file}:${runtime}`; if (seen.has(key)) return; seen.add(key);
-        for (const imp of modules.get(file)?.imports ?? []) {
-          const active = runtime && !imp.typeOnly;
-          if (imp.kind === 'package' && imp.name === CLIENT && active) hit = true;
-          if (imp.kind === 'local') go(imp.file, active);
-        }
-      }; go(start, true); return hit;
-    };
     const lacking = starts.filter(r => !reachesClient(r)), client = starts.length > 0 && lacking.length === 0;
     if (!starts.length) issue(unverifiable, 'missing-purchase-entry', root, 0, entry.name);
     if (!client) issue(unverifiable.length ? unverifiable : violations, unverifiable.length ? 'entry-client-unverifiable' : 'entry-does-not-reach-client', root, 0, `${entry.name}:${lacking.map(rel).join(',')}`);
-    entryResults.push({name: entry.name, modules: starts.map(rel), reachesClient: client});
+    const row = {name: entry.name, modules: starts.map(rel), reachesClient: client};
+    entryResultsByIndex.set(index, row);
+    plainResults.set(entry.name, row);
+    plainEntries.push(row);
   }
-  return finish(entryResults);
+  for (const {index, entry} of sameAsEntries) {
+    const target = plainResults.get(entry.sameAs);
+    if (!target || sameAsNames.has(entry.sameAs)) { issue(unverifiable, 'invalid-entry', root, 0, `${entry.name}:${entry.sameAs}`); continue; }
+    entryResultsByIndex.set(index, {name: entry.name, modules: [...target.modules], reachesClient: target.reachesClient});
+  }
+  const entryResults = [...entryResultsByIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, row]) => row);
+  for (const file of scanOnlyFiles) scan(file);
+  return finish(entryResults, plainEntries);
 
-  function finish(entries = []) {
+  function finish(entries = [], bfsEntries = entries) {
     const exitCode = violations.length ? 1 : unverifiable.length ? 2 : 0;
-    const dedup = rows => [...new Map(rows.map(r => [JSON.stringify(r), r])).values()];
+    const dedup = rows => [...new Map(rows.map(r => [places.has(r) ? r : JSON.stringify(r), r])).values()];
     // Multi-source breadth-first traversal from the entry modules: one shortest local import chain
     // per finding, starting at the closest configured entry and independent of scan order; a module
     // already reached is never queued again, so a cycle ends the walk.
     const adjacency = new Map(), shortest = new Map(), queue = [];
     for (const edge of edges) if (edge.kind === 'local') adjacency.set(edge.from, [...(adjacency.get(edge.from) ?? []), edge.to]);
-    for (const entry of entries) for (const module of entry.modules) if (!shortest.has(module)) { shortest.set(module, {entry: entry.name, chain: [module], chainKind: 'import'}); queue.push(module); }
+    for (const entry of bfsEntries) for (const module of entry.modules) if (!shortest.has(module)) { shortest.set(module, {entry: entry.name, chain: [module], chainKind: 'import'}); queue.push(module); }
     for (let i = 0; i < queue.length; i++) {
       const previous = shortest.get(queue[i]);
       for (const to of adjacency.get(queue[i]) ?? []) if (!shortest.has(to)) { shortest.set(to, {...previous, chain: [...previous.chain, to]}); queue.push(to); }

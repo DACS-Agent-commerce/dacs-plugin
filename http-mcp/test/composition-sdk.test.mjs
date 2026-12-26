@@ -11,15 +11,24 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_CHAIN_IDENTITIES, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { startHarness } from './helpers/harness.mjs';
-import { linkedUser, seedSellerListing, tool, toolRaw } from './helpers/flows.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { createApp } from '../src/app.mjs';
-import { createLogger } from '../src/util/log.mjs';
-import { composeSdkPurchasesOn, preflightSwitchOn } from '../src/sdk/switch-on.mjs';
-import { FIXTURE_CHAIN, NODE_ORIGIN, clientRefusal, prepareArgs, routedFetch, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
+import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { renderedMessage } = await import('./helpers/model-report.mjs');
+const { evidenceApp, claimEvidence, retirementNodeDouble } = await import('./helpers/create-evidence-world.mjs');
+const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES } = await import('../public/portal/agreement-create-limits.mjs');
+const { startHarness } = await import('./helpers/harness.mjs');
+const { linkedUser, seedSellerListing, tool, toolRaw } = await import('./helpers/flows.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
+const { loadConfig } = await import('../src/config.mjs');
+const { createApp } = await import('../src/app.mjs');
+const { createLogger } = await import('../src/util/log.mjs');
+const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, clientRefusal, postJson, prepareArgs, prepareRefused, routedFetch, seedHandoffPurchase, switchOnHarness, switchedOn, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { STORED_PAYMENT } = await import('./helpers/purchase-hold-world.mjs');
+const { BINDING_PATH, RPC_PATH } = await import('./helpers/relay-world.mjs');
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PURCHASE_ID = 'pur_AAAAAAAAAAAAAAAA';
@@ -61,10 +70,11 @@ test('with DACS_SDK_PURCHASES off the app boots, read-only tools answer, and eve
     assert.ok(!answer.isError, `${name}: ${answer.content[0]?.text}`);
   }
   const verification = await tool(h, null, 'get_listing', { listingId: listing.listingId, version: listing.version, seller: listing.seller });
+  assert.equal(verification.message, renderedMessage('listing verification is off while SDK purchases are off'));
   assert.deepEqual([verification.error, verification.details], ['not_configured', { reason: 'sdk_purchases_off' }]);
 
   const before = databaseRows(h.app.db);
-  const prepared = await tool(h, user, 'prepare_purchase', { listingId: listing.listingId, version: listing.version, seller: listing.seller, idempotencyKey: 'off-composition-1' });
+  const prepared = await tool(h, user, 'prepare_purchase', { listingId: listing.listingId, version: listing.version, seller: listing.seller, idempotencyKey: 'off-composition-1', protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(prepared.error, 'sdk_purchases_off');
   assert.equal((await tool(h, user, 'cancel_wallet_handoff', { operationId: PURCHASE_ID })).error, 'sdk_purchases_off');
   const body = { token: 'handoff-token', address: user.wallet.address, challengeId: 'challenge', signature: 'signature', key: 'lane' };
@@ -77,6 +87,48 @@ test('with DACS_SDK_PURCHASES off the app boots, read-only tools answer, and eve
   assert.equal(h.chain.txs.size, 0, 'no transaction reached the node');
 });
 
+test('as shipped, a saved and approved purchase gets neither its payment nor its Agreement CREATE: the server refuses each before a challenge to sign, an approval page with its terms, a relay call, a node submission or a write', async (t) => {
+  const { h, origins } = await offApp(t);
+  assert.deepEqual([h.config.sdkPurchases, h.config.embeddedWallet?.writes ?? 'off'], ['off', 'off']);
+  const user = await linkedUser(h), address = user.wallet.address, headers = { origin: h.config.publicOrigin };
+  for (const status of ['awaiting_approval', 'approved', 'payment_handoff']) {
+    const { id, token } = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: address, key: status, status, state: { payment: STORED_PAYMENT } });
+    const before = databaseRows(h.app.db), sent = origins.length;
+    const refused = async (path, body, expected) => {
+      const answer = await postJson(h, path, body, headers);
+      assert.deepEqual([answer.status, answer.body.error], expected, `${status}: ${path}`);
+      assert.doesNotMatch(JSON.stringify(answer.body), /stored-unsigned-payment|challengeId|"payload"|"terms"/, `${status}: ${path} hands out nothing to sign or send`);
+    };
+    const purchase = `/portal/api/purchase/${id}`;
+    // The approval page asks for its content here.
+    await refused(`${purchase}/view`, { token }, [503, 'not_configured']);
+    for (const step of ['challenge', 'approve', 'handoff', 'native-payment/lane']) {
+      await refused(`${purchase}/${step}`, { token, address, challengeId: 'challenge', signature: 'signature', key: 'lane' }, [409, 'sdk_purchases_off']);
+    }
+    for (const [step, body] of Object.entries({ challenge: { start: 's', token }, claim: { challengeId: 'c', feeCeilingOs: '1', signature: 's', token }, pass: { hash: 'h', history: [], start: 's', token } })) {
+      await refused(`${purchase}/agreement-create/${step}`, body, [404, 'not_found']);
+    }
+    await refused(`${purchase}/agreement-create/pass`, { hash: 'h', history: [], token }, [404, 'not_found']);
+    for (const path of [BINDING_PATH, RPC_PATH]) await refused(path, { phase: 'bind', address }, [404, 'not_found']);
+    assert.equal(databaseRows(h.app.db), before, `${status}: nothing was written`);
+    assert.equal(origins.length, sent, `${status}: no request left the server`);
+  }
+  assert.equal(h.chain.txs.size, 0, 'no transaction reached the node');
+});
+
+test('control: with purchases switched on, the server reads the same Agreement CREATE requests and refuses each for what it lacks', async (t) => {
+  const { h } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+  const user = await linkedUser(h), address = user.wallet.address, headers = { origin: h.config.publicOrigin };
+  const { id, token } = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: address, key: 'approved', status: 'approved', state: { payment: STORED_PAYMENT } });
+  // This purchase has no started Agreement and no saved delivery. Without a delivery `pass` answers not_found, as it does with purchases off, so a
+  // `pass` without its `start` shows that the server reads it here.
+  for (const [step, body, expected] of [['challenge', { start: 's', token }, [409, 'start_not_live']], ['claim', { challengeId: 'c', feeCeilingOs: '1', signature: 's', token }, [409, 'delivery_missing']],
+    ['pass', { hash: 'h', history: [], start: 's', token }, [404, 'not_found']], ['pass', { hash: 'h', history: [], token }, [400, 'invalid_request']]]) {
+    const answer = await postJson(h, `/portal/api/purchase/${id}/agreement-create/${step}`, body, headers);
+    assert.deepEqual([answer.status, answer.body.error], expected, step);
+  }
+});
+
 test('with DACS_SDK_PURCHASES off, purchase views, status, readback and /report answer 503 not_configured with zero writes when the installed client has no passive reader or recorder, and /health answers 200', async (t) => {
   const { h } = await offApp(t);
   const user = await linkedUser(h);
@@ -87,7 +139,7 @@ test('with DACS_SDK_PURCHASES off, purchase views, status, readback and /report 
   }
   for (const name of ['get_purchase_status', 'verify_deal']) {
     const answer = await tool(h, user, name, { operationId: PURCHASE_ID });
-    assert.deepEqual([answer.error, answer.message], ['not_configured', PASSIVE_READER_MISSING], name);
+    assert.deepEqual([answer.error, answer.message], ['not_configured', renderedMessage(PASSIVE_READER_MISSING)], name);
   }
   const report = await post(h, `/portal/api/purchase/${PURCHASE_ID}/report`, { token: 'handoff-token', txHash: `0x${'ab'.repeat(32)}` });
   assert.deepEqual([report.status, report.error, report.details], [503, 'not_configured', { reason: 'sdk_purchases_off' }]);
@@ -100,13 +152,15 @@ test('with DACS_SDK_PURCHASES off, purchase views, status, readback and /report 
   assert.deepEqual(status.sdkPurchases, { switch: 'off', evidence: 'unavailable' });
 });
 
-test('with DACS_SDK_PURCHASES off, the CREATE evidence routes answer 503 not_configured with zero writes when the installed client has no evidence recorder', async (t) => {
+test('off returns 404 not_found without a delivery and writes nothing', async (t) => {
   const { h } = await offApp(t);
   const before = databaseRows(h.app.db);
-  for (const route of ['journal', 'result']) {
-    const answer = await post(h, `/portal/api/purchase/${PURCHASE_ID}/agreement-create/${route}`, { token: 'handoff-token' });
-    assert.ok(answer.status !== 404, 'the CREATE evidence router is not mounted: src/portal/agreement-create-evidence.mjs is absent');
-    assert.deepEqual([answer.status, answer.error, answer.message], [503, 'not_configured', 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder'], route);
+  assert.equal(h.app.services.clientJournal, null);
+  assert.equal(h.app.services.clientJournalOpens, 0);
+  const token = 'handoff-token';
+  for (const [route, body] of [['journal', { lane: 'empty', op: 'get', token }], ['result', { hash: 'a'.repeat(64), nonce: 1, state: 'unknown', token }]]) {
+    const answer = await post(h, `/portal/api/purchase/${PURCHASE_ID}/agreement-create/${route}`, body);
+    assert.deepEqual([answer.status, answer.error], [404, 'not_found']);
   }
   assert.equal(databaseRows(h.app.db), before);
 });
@@ -188,7 +242,7 @@ test('no configuration key, environment variable or tool argument can supply an 
 // ---- SDK purchases on: the startup binding and each session's binding ----
 
 const healthOf = async (h) => (await (await fetch(`${h.origin}/health`)).json()).sdkPurchases;
-// A record the SDK has not approved: the approved record under another revision.
+// The approved record under an unapproved revision.
 const REVISION_ONE = { ...TP1_APPROVED_IDENTITY_RECORD, recordId: 'dacs-demos-testnet-identity/revision-1', pinVersion: 'dacs-demos-testnet-identity/revision-1' };
 const LOCAL = { endpoint: `${NODE_ORIGIN}/`, transportAuthority: 'tp1-node', connectionId: 'test-connection' };
 // The origins of requests that went neither to the node double nor to the chain and directory fixtures.
@@ -226,69 +280,108 @@ async function boundSession(t) {
   const origins = [];
   const { h, node } = await switchOnHarness(t, { origins });
   const user = await linkedUser(h);
-  await h.app.services.purchases.prepare({ ...prepareArgs(h, user, 'bind-session'), ...ABSENT_LISTING }).catch(() => {});
+  await assert.rejects(h.app.services.purchases.prepare({ ...prepareArgs(h, user, 'bind-session'), ...ABSENT_LISTING }), prepareRefused);
   node.reset();
   return { h, node, user, origins, reads: node.reads.length, rows: databaseRows(h.app.db) };
 }
 
 test('after a successful startup binding, an authority reader naming the revision-1 chain makes prepare_purchase reject profile_not_admitted, with the original refusal as its cause and cause code tp1_connection_unverified, and zero seller requests', async (t) => {
   const { h, node, user, origins } = await boundSession(t);
-  node.chainIdentity = TP1_REFUSED_CHAIN_IDENTITIES[0];
+  const lookup = t.mock.method(h.app.services.ops, 'findByKey');
+  node.chainIdentity = PREVIOUS_CHAIN;
   const error = await clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'tp1_connection_unverified']);
+  assert.equal(lookup.mock.callCount(), 0);
   assert.deepEqual(sellerOrigins(h, origins), []);
 });
 
+test("after a successful startup binding, the first chain identity on the SDK's refused list makes prepare_purchase reject profile_not_admitted with a coded cause, zero seller requests and unchanged rows", async t => {
+  const { h, node, user, origins, rows } = await boundSession(t);
+  node.chainIdentity = TP1_REFUSED_CHAIN_IDENTITIES[0];
+  const error = await clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
+  assert.equal(error.code, 'profile_not_admitted');
+  assert.match(error.cause?.code, /^[a-z][a-z0-9_]+$/);
+  assert.deepEqual(sellerOrigins(h, origins), []);
+  assert.equal(databaseRows(h.app.db), rows);
+});
+
 test('after a successful startup binding, an authority reader that never answers makes prepare_purchase reject profile_not_admitted with cause code tp1_authority_timeout at 10,000 ms and zero action calls, and a late answer changes nothing', async (t) => {
-  const { h, node, user, rows } = await boundSession(t);
+  const { h, node, user, rows, origins } = await boundSession(t);
+  const lookup = t.mock.method(h.app.services.ops, 'findByKey');
   node.mode = 'gated';
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const refusal = clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
-  if (await Promise.race([refusal.then(() => false, () => false), node.requested.then(() => true)])) t.mock.timers.tick(10_000);
+  assert.equal(await Promise.race([refusal.then(() => false, () => false), node.requested.then(() => true)]), true);
+  assert.equal(node.releases.length, 1);
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(9_999);
+  assert.equal(await Promise.race([refusal.then(() => 'settled'), turn().then(() => 'pending')]), 'pending');
+  t.mock.timers.tick(1);
   const error = await refusal;
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'tp1_authority_timeout']);
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.equal(databaseRows(h.app.db), rows);
   node.release();
+  await turn();
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows, 'no action ran, before or after the late answer');
 });
 
-const isHeld = (error) => error.code === 'profile_not_admitted' && error.cause === undefined;
+// The previous testnet chain is absent from the current record's explicit refusal list.
+const PREVIOUS_CHAIN = '83082fbb733d76475a33a9f52fe3700d667a976c2d46bef33a149f47057f7dd4';
 
-/** A switch-on composition built directly over `h`'s parts and its node double; closed after the test. */
+/** A switch-on composition built directly over `h`'s parts, journal and node double; closed after the test. */
 async function composeOver(t, h, node, origins) {
-  const { db, services: { accounts, ops, coordinates, challenges, directory, chain } } = h.app;
+  const { db, services: { accounts, ops, coordinates, challenges, directory, chain, clientJournal } } = h.app;
   const composed = await composeSdkPurchasesOn({ config: h.config, db, accounts, ops, coordinates, challenges, directory, chain,
     fetchImpl: routedFetch(node, origins), now: () => Date.now(), logger: createLogger({ level: 'error', sink: () => {} }), stopped: () => false,
     preflight: await preflightSwitchOn({ config: h.config }) });
+  composed.installRecoveryGate({ beforeAdmittedEffect: composed.reserveEffectIds });
+  // Its buyer sessions build their sources over the harness journal.
+  composed.createSwitchOnEvidencePorts({ journal: clientJournal });
   t.after(() => composed.close());
   return composed;
 }
 
 /**
  * A switch-on composition whose owner connection is closed after the startup binding and after linked user A's
- * session was bound by one held prepare. Linked user B has no session yet.
+ * session was bound by one prepare. Linked user B has no session yet.
  */
 async function closedOwnerSession(t) {
   const origins = [];
   const { h, node } = await switchOnHarness(t, { origins });
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const composed = await composeOver(t, h, node, origins);
-  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a, 'bind-a')), isHeld);
-  composed.close();
+  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a, 'bind-a')), prepareRefused);
+  await composed.close();
   return { h, node, a, b, composed, origins, reads: node.reads.length, rows: databaseRows(h.app.db) };
 }
 
-test('after a successful startup binding and while SDK purchase admission is held, each of the refused-authority setups (an authority reader naming the revision-1 chain, an authority reader that never answers, the owner connection closed after the startup binding) makes prepare_purchase reject profile_not_admitted with no cause at once, before any per-call authority read, with zero seller requests and zero action calls', async (t) => {
-  for (const setup of [(node) => { node.chainIdentity = TP1_REFUSED_CHAIN_IDENTITIES[0]; }, (node) => { node.mode = 'silent'; }]) {
+test('after a successful startup binding and with SDK purchase admission admitted, each refused-authority setup rejects profile_not_admitted with its cause, a bind after the owner closes is refused with transport_closed before any node read, and a bind over an open owner is not refused as held', async (t) => {
+  for (const cause of ['tp1_connection_unverified', 'tp1_authority_timeout']) {
     const { h, node, user, origins, reads, rows } = await boundSession(t);
-    setup(node);
-    await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user)), isHeld);
-    assert.equal(node.reads.length, reads, 'no authority read for the call');
+    if (cause === 'tp1_connection_unverified') node.chainIdentity = PREVIOUS_CHAIN;
+    else {
+      node.mode = 'silent';
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+    }
+    const refusal = assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user)),
+      error => error.code === 'profile_not_admitted' && error.cause?.code === cause);
+    if (node.mode === 'silent') {
+      await Promise.race([node.requested, refusal]);
+      t.mock.timers.tick(10_000);
+    }
+    await refusal;
+    if (node.mode === 'silent') t.mock.timers.reset();
+    assert.deepEqual(node.reads.slice(reads), ['getBlockByNumber']);
     assert.deepEqual(sellerOrigins(h, origins), []);
     assert.equal(databaseRows(h.app.db), rows);
   }
 
   const { h, node, a, b, composed, origins, reads, rows } = await closedOwnerSession(t);
-  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a)), isHeld);
+  // Closing retired A's session, so A's call binds again too and meets the same refusal as B's below.
+  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a)), error => error.code === 'tp1_authority_failed' && error.cause?.code === 'transport_closed');
   // B's session would bind after the close: the closed owner refuses it before any node read, and the client's
   // transport_closed, not a tp1 code, answers as the bare tp1_authority_failed.
   await assert.rejects(composed.purchases.prepare(prepareArgs(h, b, 'bind-b')), (error) => error.code === 'tp1_authority_failed' && error.cause?.code === 'transport_closed');
@@ -296,25 +389,29 @@ test('after a successful startup binding and while SDK purchase admission is hel
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows);
 
-  // With the owner left open, B's first bind reads the node and its call reaches the held client.
+  // A fresh owner lets B bind and reach the client.
   const open = await composeOver(t, h, node, origins);
   const opened = node.reads.length;
-  await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), isHeld);
-  assert.ok(node.reads.length > opened, 'B bound over the open owner');
+  await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), prepareRefused);
+  assert.equal(node.reads.length - opened, 7, 'B binds, its source reads the authority, its admission checks it, its token and its evidence source do, and so do the purchase and its Listing check');
+  assert.deepEqual(sellerOrigins(h, origins), []);
+  assert.equal(databaseRows(h.app.db), rows);
 });
 
 test('after a successful startup binding, a closed owner connection makes prepare_purchase reject profile_not_admitted with cause code transport_closed and zero seller requests and zero action calls', async (t) => {
   const { h, a, composed, origins, rows } = await closedOwnerSession(t);
+  const lookup = t.mock.method(h.app.services.ops, 'findByKey');
   const error = await clientRefusal(() => composed.purchases.prepare(prepareArgs(h, a)));
-  assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'transport_closed']);
+  // Closing retired A's session, so this call binds again and answers the code of a refused bind.
+  assert.deepEqual([error.code, error.cause?.code], ['tp1_authority_failed', 'transport_closed']);
+  assert.equal(lookup.mock.callCount(), 0);
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows, 'no action ran');
 });
 
 // ---- SDK purchases on: the chain reads of the Listing verifier and the purchase service ----
 
-// The client's admission hold keeps the verifier and the purchase service from reading the chain, so these tests read
-// through the reader the app hands them (services.chain), as the verifier reads an anchor and a payment handoff its nonce.
+// Exercise the shared chain reader directly for anchor, transfer and nonce reads.
 const SDK_READS = ['readStorageProgram', 'networkIdentity', 'getAddressNonce', 'observeTransfer'];
 const PINNED = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
 const BUYER_NONCE = 7;
@@ -385,4 +482,215 @@ test('with SDK purchases on, the app\'s chain reader refuses a storage read and 
   await assert.rejects(chain.readStorageProgram(ANCHOR), isMismatch);
   await assert.rejects(chain.getAddressNonce(createEphemeralWallet().address), isMismatch);
   assert.deepEqual(node.reads.slice(before), ['getBlockByNumber', 'getBlockByNumber']);
+});
+
+test('the app opens one bounded journal and serves retained evidence after an off restart', async t => {
+  const app = await evidenceApp(t), { h } = app;
+  const w = await claimEvidence(app), other = await claimEvidence(app, { nonce: 2 });
+  assert.equal((await w.put(w.first)).stored, true);
+  await app.restart(false);
+  const { clientJournal: journal, clientJournalOpens } = h.app.services;
+  assert.equal(clientJournalOpens, 1);
+  const budget = AGREEMENT_CREATE_JOURNAL_MAX_BYTES + AGREEMENT_CREATE_FINISH_HEADROOM_BYTES;
+  await journal.put('exact', 'a'.repeat(budget - 2));
+  assert.equal(await journal.get('exact'), 'a'.repeat(budget - 2));
+  await assert.rejects(journal.put('large', 'a'.repeat(budget - 1)), { code: 'journal-capacity' });
+  assert.equal(await journal.get('large'), undefined);
+  const body = { op: 'get', lane: w.lane };
+  assert.equal((await w.send('journal', body, '')).status, 404);
+  assert.equal((await w.send('journal', { ...body, token: 'wrong' })).status, 404);
+  assert.deepEqual(await w.get(), { status: 200, record: w.first });
+  assert.equal((await w.put(w.accepted)).stored, true);
+  assert.deepEqual(await journal.get(w.key), w.pending);
+  assert.equal((await w.result()).count, 1);
+  assert.equal((await other.put(other.first)).error, 'sdk_purchases_off');
+  assert.deepEqual(other.events(), []);
+  assert.equal((await fetch(h.origin + '/portal/assets/agreement-create-limits.mjs')).status, 200);
+  h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(w.address);
+  assert.equal((await w.get()).status, 404);
+  const config = h.config;
+  journal.close();
+  rmSync(journal.path);
+  await assert.rejects(createApp({ config }), { code: 'journal-absent' });
+  assert.ok(!readdirSync(config.dataDir).includes('wallet-journal.sqlite'));
+});
+
+test('the evidence router uses the seven switch-on ports and the passive reader without refreshing expiry', async t => {
+  const calls = [];
+  const namespace = { createPurchaseEvidenceRecorder(options) { calls.push(options); return createPurchaseEvidenceRecorder(options); } };
+  for (const recorder of [namespace, null]) {
+    const app = await evidenceApp(t, recorder), { h, ports } = app;
+    const { switchOn, purchases, chain, clientJournal: journal, clientJournalOpens, ops } = h.app.services;
+    assert.equal(clientJournalOpens, 1);
+    assert.equal(switchOn.createSwitchOnEvidencePorts({ journal }), ports);
+    assert.deepEqual(Object.keys(ports).sort(), ['chain', 'delivery', 'journal', 'purchases', 'readPurchase', 'recorder', 'starts']);
+    for (const [name, value] of Object.entries({ journal, purchases, chain, delivery: switchOn.delivery, starts: switchOn.starts })) assert.equal(ports[name], value);
+    assert.equal(calls.length, 1);
+    if (recorder) assert.equal(calls[0].journal, journal);
+    else assert.equal(ports.recorder, null);
+    const w = await claimEvidence(app);
+    assert.equal((await w.put(w.first)).stored, true);
+    h.app.db.prepare("UPDATE operations SET handoff_expires_at = 'expired' WHERE id = ?").run(w.id);
+    const before = ops.get('buyer', w.id), events = w.events();
+    assert.deepEqual(ports.readPurchase(w.id, w.token), before);
+    assert.deepEqual((await w.get()).record, w.first);
+    assert.deepEqual(await journal.get(w.key), w.first);
+    if (recorder) {
+      assert.equal((await w.result()).count, 1);
+      assert.equal((await ports.recorder.resultHistory(w.jobId)).length, 1);
+    } else {
+      for (const on of [true, false]) {
+        if (!on) await app.restart(false);
+        assert.equal((await w.send('result', w.report, '')).status, 404);
+        assert.deepEqual(await w.result(), { status: 503, error: 'not_configured', message: 'sdk_part_missing: P19r createPurchaseEvidenceRecorder' });
+      }
+    }
+    assert.deepEqual(h.app.services.ops.get('buyer', w.id), before);
+    assert.deepEqual(w.events(), events);
+  }
+});
+
+test("the off app's retire route has no reader of the whole proof: every authenticated never-signed request stays pending whatever the account nonce is, and the node is not asked", async t => {
+  const identity = 'c1'.repeat(32), node = retirementNodeDouble({ identity, nonce: 8 });
+  const config = { chain: { rpcUrl: 'https://node.test/', network: 'testnet', timeoutMs: 1000 } };
+  const app = await evidenceApp(t, undefined, { config, fetchImpl: node });
+  const options = { network: 'testnet', chainIdentity: identity, nonce: 7 };
+  const first = await claimEvidence(app, options);
+  const second = await claimEvidence(app, { ...options, nonce: 6 });
+  const devnet = await claimEvidence(app, { ...options, network: 'devnet', nonce: 5 });
+  const failures = [{ identity: 'de'.repeat(32) }, { simulated: true }, { throws: true }, { status500: true },
+    { nonce: -1 }, { nonce: '8' }, { nonce: 7 }];
+  const cases = [];
+  for (const [index, fault] of failures.entries()) {
+    const jobId = String(index + 10).padStart(26, '0');
+    cases.push({ fault, w: await claimEvidence(app, { ...options, jobId }) });
+  }
+  await app.restart(false);
+  assert.deepEqual(node.calls, []);
+  const body = { hash: null, history: [] };
+  const retire = w => w.send('retire', body);
+  assert.equal((await first.send('retire', { ...body, token: 'wrong' })).status, 404);
+  assert.equal((await first.send('retire', body, second.capability)).status, 404);
+  const db = app.h.app.db;
+  db.exec('SAVEPOINT owner');
+  db.prepare('DELETE FROM wallets WHERE address = ?').run(first.address);
+  assert.equal((await retire(first)).status, 404);
+  db.exec('ROLLBACK TO owner; RELEASE owner');
+  assert.deepEqual(node.calls, []);
+  assert.deepEqual(first.events(), []);
+  async function checkPending(w) {
+    assert.deepEqual(await retire(w), { status: 200, retirement: { state: 'pending-retirement' } });
+    assert.deepEqual(w.events().map(({ kind, state }) => [kind, state]), [['retirement', 'pending']]);
+  }
+  for (const w of [first, second]) await checkPending(w);
+  for (const { fault, w } of cases) {
+    Object.assign(node, { identity, nonce: 8, simulated: false, throws: false, status500: false }, fault);
+    await checkPending(w);
+    assert.deepEqual(node.calls, []);
+  }
+  node.nonce = 8;
+  await checkPending(devnet);
+  config.chain = null;
+  await app.restart(false);
+  await checkPending(cases[0].w);
+  assert.deepEqual(node.calls, []);
+});
+
+test("the off app's retire route refuses a request whose signed relay lane is signed and writes nothing, and keeps it pending on a lane that is not", async t => {
+  const identity = 'c1'.repeat(32), node = retirementNodeDouble({ identity, nonce: 8 });
+  const app = await evidenceApp(t, undefined, { config: { chain: { rpcUrl: 'https://node.test/', network: 'testnet', timeoutMs: 1000 } }, fetchImpl: node });
+  const w = await claimEvidence(app, { network: 'testnet', chainIdentity: identity, nonce: 7 }), retire = () => w.send('retire', { hash: null, history: [] });
+  await app.restart(false);
+  const { db } = app.h.app, at = app.clock.now();
+  db.prepare(`INSERT INTO signed_relay_grants (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at, lane_stage, first_signed_phase, signed_at)
+    VALUES ('TEST-capability', ?, 'buyer', ?, 'create', ?, 'claim', ?, 'signed', 'bind', ?)`).run(w.id, w.address, 'a'.repeat(64), at + 60_000, at);
+  const { status, error } = await retire();
+  assert.deepEqual([status, error, w.events()], [409, 'signed_relay_recovery_unavailable', []]);
+  db.prepare("UPDATE signed_relay_grants SET lane_stage='unsigned', first_signed_phase=NULL, signed_at=NULL").run();
+  assert.deepEqual(await retire(), { status: 200, retirement: { state: 'pending-retirement' } });
+});
+
+/** Boots a switch-on app with the evidence recorder over `config` and `node`, optionally timing out the startup binding. */
+async function bootEvidenceApp(t, { config, node, clock, timeout = false }) {
+  if (timeout) t.mock.timers.enable({ apis: ['setTimeout'] });
+  const starting = createApp({ config, fetchImpl: routedFetch(node), logger: createLogger({ level: 'error', sink: () => {} }),
+    recorderNamespace: { createPurchaseEvidenceRecorder }, now: clock.now });
+  if (timeout) {
+    try {
+      if (await Promise.race([starting.then(() => false, () => false), node.requested.then(() => true)])) t.mock.timers.tick(10_000);
+      await starting;
+    } finally {
+      t.mock.timers.reset();
+    }
+  }
+  const app = await starting;
+  const server = http.createServer(app.app);
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    if (server.listening) await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+    await app.close();
+  };
+  t.after(close);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { app, origin: `http://127.0.0.1:${server.address().port}`, close };
+}
+
+test('with SDK purchases on and the startup binding refused or timed out, the CREATE journal and result routes still record retained evidence, and the journal route refuses a first dispatch record', async (t) => {
+  const cases = [
+    ['refused', () => tp1Node({ chainIdentity: FIXTURE_CHAIN }), false, 'tp1_connection_unverified'],
+    ['timed out', () => tp1Node({ mode: 'gated' }), true, 'tp1_authority_timeout'],
+  ];
+  for (const [label, makeNode, timeout, code] of cases) {
+    const dataDir = mkdtempSync(join(tmpdir(), 'switch-on-evidence-'));
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+    const env = { DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:9', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
+      DACS_DATA_DIR: dataDir, DACS_INTENT_APPROVAL: 'on' };
+    const config = switchedOn({ chain: { rpcUrl: NODE_ORIGIN, network: 'demos-testnet', timeoutMs: 1000 } })(loadConfig(env));
+    const at = Date.now(), clock = { now: () => at };
+
+    const first = await bootEvidenceApp(t, { config, node: tp1Node(), clock });
+    const firstPorts = first.app.services.switchOn.createSwitchOnEvidencePorts({ journal: first.app.services.clientJournal });
+    const h = { app: first.app, origin: first.origin };
+    const w = await claimEvidence({ h, clock, ports: firstPorts });
+    const other = await claimEvidence({ h, clock, ports: firstPorts }, { nonce: 2 });
+    assert.deepEqual(await w.put(w.first), { status: 200, record: w.first, stored: true }, label);
+    await first.close();
+
+    const node = makeNode();
+    const second = await bootEvidenceApp(t, { config, node, clock, timeout });
+    h.app = second.app;
+    h.origin = second.origin;
+    const { switchOn, clientJournal: journal, clientJournalOpens } = h.app.services;
+    assert.deepEqual(switchOn.startupResult, { ok: false, binding: null, failureCode: code }, label);
+    assert.deepEqual((await healthOf(h)).binding, { state: 'refused', code }, label);
+    assert.equal(clientJournalOpens, 1, label);
+    const readsAfterStartup = node.reads.length;
+
+    assert.equal((await w.send('journal', { op: 'get', lane: w.lane }, '')).status, 404, label);
+    assert.equal((await w.send('result', w.report, '')).status, 404, label);
+    assert.deepEqual(await w.get(), { status: 200, record: w.first }, label);
+    assert.deepEqual(await w.put(w.first), { status: 200, record: w.first, stored: false }, label);
+    assert.deepEqual(await w.put(w.accepted), { status: 200, record: w.pending, stored: true }, label);
+    assert.deepEqual(await w.current(), w.pending, label);
+    assert.deepEqual(w.events().map((event) => event.record), [w.first, w.accepted], label);
+
+    assert.deepEqual(await w.result(), { status: 200, recorded: true, count: 1 }, label);
+    assert.deepEqual(await w.result(), { status: 200, recorded: true, count: 1 }, label);
+    const ports = switchOn.createSwitchOnEvidencePorts({ journal });
+    assert.deepEqual(await ports.recorder.resultHistory(w.jobId), [{ deliveryId: w.jobId, ...w.report, seq: 1, verified: false }], label);
+
+    assert.deepEqual(await other.put(other.first), { status: 409, error: code, message: code }, label);
+    assert.deepEqual(other.events(), [], label);
+    assert.equal(node.reads.length, readsAfterStartup, label);
+
+    if (timeout) {
+      node.release();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(await w.result({ state: 'unknown' }), { status: 200, recorded: true, count: 2 }, label);
+      assert.deepEqual(await other.put(other.first), { status: 409, error: code, message: code }, label);
+    }
+    await second.close();
+  }
 });

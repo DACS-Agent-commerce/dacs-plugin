@@ -29,7 +29,42 @@ const legacy = {
   // constant. Buyer and identity flows keep their existing write holds.
   // Plus pay() throwing, for a handoff refused before signing, the server's explanation of the refusal
   // code (view.refusal.message) in place of the fixed text.
-  'portal.js': '85d87beb8db0de6469364b64d092902919b7395e58297931d561692d9b36f36f',
+  // The pinned testnet transport, payment checks and relay access replace the two broker branches.
+  // Embedded payments carry the purchase operation ID to the wallet.
+  // An approval signature comes back as the signature and the submitted answer only.
+  // The embedded wallet opens only after a readable, recognized profile answer and can be chosen again after a failure.
+  // A payment that may have been sent is noted in the browser and shown as a warning in place of the payment actions.
+  // The texts for a payment with an unknown outcome show the order number and name no cancellation.
+  // A browser that cannot note a payment is told so before the server hands the payment out.
+  // The purchase page says when its link expires.
+  // Each payment is compared with the purchase the buyer approved before the wallet is asked.
+  // The Agreement page offers "No, end this purchase", and an unproven payment is told as unknown in place of its code.
+  // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
+  // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
+  // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
+  // The wallet link page asks for the link's separate code, and a wallet call the relay refuses names the browser to use.
+  // Before a payment or delayed purchase signature, the page compares the wallet object, address and payment network with the ones it checked, and keeps an unasked handed-over payment in memory so the buyer can continue with the right wallet.
+  // Fence-wait timeouts never prove nothing was sent, and an unknown-outcome view ends any unsent proof.
+  // A payment_recovery_uncertain refusal on Re-check ends any live unsent proof and redraws the last view.
+  // Shared endProof helper also covers /auto/recheck; pending wallet-error reports keep checking and stop refusals read /view once.
+  // Log unknown-outcome wallet error before follow-up, end unsent proof on refused /report, draw Re-check at deadline and after stop refusal, and keep non-DACS pending poll.
+  // A payment handed out while the wallet changed is kept for the right wallet, a retry reads the purchase first, and each request of the Agreement broker compares the wallet.
+  // A repeated payment shows the purchase as it was just read, and a settled purchase drops the kept payment.
+  // A click on a kept payment goes on only while the purchase it just read and drew still keeps that payment.
+  // The default page offers Re-check DACS steps for open native payments, shows pause/limit wait times, and directs buyers to the click.
+  // Its texts name that button only while the page shows it, and a click refused by a stop or a saved pause draws the saved state.
+  // A payment that no wallet was asked for offers no Re-check unless it is paused, a check that ran out of time draws its view before it logs, and a page that goes on checking by itself names no button.
+  // A payment the server refuses because it may already be out, or was already given to a wallet, draws the saved purchase again.
+  // One text for a payment that the server's saved facts prove was not sent, and a line beside the Re-check button that says what a press may do.
+  // The wallet link code field submits once on Enter while Continue is idle.
+  // The last DACS step shows its bounded cause code and says of a saved reason only that it is not shown.
+  // The link code field leaves an Enter that an input method still composes with (key code 229) alone.
+  // Only final refusal codes of the report route count as answered for a reported hash; passing refusals, timeouts and unknown codes leave it to be given again.
+  // Omit the wallet check button and display CHECK_STATUS when a payment note has no nonce.
+  // A hash is reported in its bare form, and a full record of reports leaves it to be given again.
+  // A click that meets a changed purchase draws it again once, and a wallet that was busy before it was asked to sign is named as the reason.
+  // A fetched Agreement request hides the sign button and shows its server state and how to move on.
+  'portal.js': '2464eb54cd64c70d029d3ac0b11733946a9f5b1953fbb6885d5f38beedf02c17',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
@@ -161,13 +196,14 @@ test('the probe\'s owner-only GET /network runs the same six signature-form case
     const read = async (answer) => { h.chain.faults.networkInfo = answer; const res = await fetch(url, { headers }); return [res.status, await res.json()]; };
     const verdicts = (networkInfo) => ['bare', 'domain'].map((form) => verifyDemosTransactionSignature({ networkInfo, hash: txHash, publicKey: wallet.address, activatedChains,
       signature: wallet.signHex(form === 'domain' ? `demos-tx:v1:${networkInfo.chainId}:${txHash}` : txHash) }));
-    const active = { chainId: 7, forks: { signatureDomain: { activated: true } } };
+    const osDenomination = { activated: false };
+    const active = { chainId: 7, forks: { osDenomination, signatureDomain: { activated: true } } };
     for (const [label, answer, expected] of [
-      ['inactive', { chainId: 7, forks: { signatureDomain: { activated: false } } }, ['valid', 'invalid']],
-      ['missing member', { chainId: 8, forks: {} }, ['valid', 'invalid']],
-      ['non-boolean', { chainId: 9, forks: { signatureDomain: { activated: 'true' } } }, ['unavailable', 'unavailable']],
+      ['inactive', { chainId: 7, forks: { osDenomination, signatureDomain: { activated: false } } }, ['valid', 'invalid']],
+      ['missing member', { chainId: 8, forks: { osDenomination } }, ['valid', 'invalid']],
+      ['non-boolean', { chainId: 9, forks: { osDenomination, signatureDomain: { activated: 'true' } } }, ['unavailable', 'unavailable']],
       ['active', active, ['invalid', 'valid']],
-      ['downgrade after active', { chainId: 7, forks: {} }, ['unavailable', 'unavailable']],
+      ['downgrade after active', { chainId: 7, forks: { osDenomination } }, ['unavailable', 'unavailable']],
     ]) {
       const [status, body] = await read(answer);
       assert.equal(status, 200, label);
