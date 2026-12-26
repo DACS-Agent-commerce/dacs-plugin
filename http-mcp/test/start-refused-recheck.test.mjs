@@ -48,6 +48,14 @@ test('seller_suspended from start-intent directs to Re-check DACS steps while ot
   );
 });
 
+test('the sign step that needs a check first directs to Re-check DACS steps', async () => {
+  const text = await refuseAt('This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase”. Do not sign again.', 'intent_refused');
+  assert.equal(
+    text,
+    'The server refused this step (intent_refused): This purchase needs a check before it can go on. Your wallet already made a signature in this start, and it does not sign or send it again in this start. Nothing was paid. Open the saved purchase and use “Re-check DACS steps”.',
+  );
+});
+
 test('other refusals after a signature keep end-and-prepare wording unchanged', async () => {
   const text = await refuseAt('The seller rejected this draft.');
   assert.equal(

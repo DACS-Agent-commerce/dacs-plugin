@@ -116,7 +116,10 @@ function refusedAfterSignature(status, json, sellerTextLine, keptSent) {
   const recheck = json.error === 'seller_suspended' || DIRECTS_TO_RECHECK.test(clean);
   const reason = clean.split(/(?<=[.;])\s+/).filter((part) => !OVERTAKEN.test(part) && !DIRECTS_TO_RECHECK.test(part)).join(' ').replace(/[\s.;]+$/, '');
   const shown = json.error === 'seller_refused' && /^[a-z0-9_]{1,64}$/.test(json.cause ?? '') ? json.cause : json.error;
+  // A Start that ran out and a step that waited too long behind another one end nothing.
+  const stands = json.error === 'purchase_busy' || (json.error === 'intent_refused' && clean.startsWith('this purchase start expired'));
   const nextStep = PAUSES.has(json.error) ? 'This purchase is paused, and it goes on from its saved steps after the stop.'
+    : stands ? 'Open the saved purchase to see where it stands.'
     : recheck ? 'Open the saved purchase and use “Re-check DACS steps”.' : 'End this purchase and prepare a new one.';
   return Object.assign(new Error(`The server refused this step (${shown})${reason && `: ${reason}`}. ${KEPT_SENT[keptSent] ?? 'Your wallet already made a signature in this start, and it does not sign or send it again in this start'}. Nothing was paid. ${nextStep}`),
     { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });

@@ -430,28 +430,26 @@ test('3b: a purchase whose outcome is unknown is never offered a new Start on th
 
 test('3c: a Start page left open over a server restart signs nothing a second time', async (t) => {
   // Part A: Start pauses at step 2 dialog after step 1 signed, server restarts while page stays open,
-  // approving step 2 fails 409 intent_refused at /delegation with no identity/agreement signature,
-  // and clicking Start again on the same open page refuses 409 intent_refused with zero new dialogs or signatures.
+  // approving step 2 fails 409 intent_refused at /delegation with no identity/agreement signature.
+  // The page then reads the purchase, says that the plugin was restarted and has no Start button left,
+  // and a click of the button from before it refuses 409 intent_refused with zero new dialogs or signatures.
   {
     const w = await makeLiveRestartWorld(t);
     const step2Reached = later(), releaseStep2 = later();
-    const b = attachBrowserToLiveWorld(w, {
+    const page = await loadPage(w, {
       dialog: async (_req, n) => {
         if (n === 1) return true;
         if (n === 2) { step2Reached.resolve(); await releaseStep2.promise; return true; }
         throw new Error(`unexpected dialog #${n}`);
       },
     });
-    const h = mountOpenStartPage(w, b);
-    await h.start();
-
-    const btn = () => h.document.getElementById('flow').querySelector('button[id="dacs-sign-agreement"]');
-    const firstClick = btn().fire('click');
+    const { b } = page, btn = page.start();
+    const firstClick = btn.fire('click');
     const reached = await Promise.race([
       step2Reached.promise.then(() => true),
       firstClick.then(() => false),
     ]);
-    assert.equal(reached, true, `step 2 dialog never opened: ${h.document.getElementById('log').text}`);
+    assert.equal(reached, true, `step 2 dialog never opened: ${page.log()}`);
     assert.equal(b.signed.length, 1, 'step 1 proof signed once before restart');
 
     await w.restart();
@@ -464,15 +462,18 @@ test('3c: a Start page left open over a server restart signs nothing a second ti
     assert.equal(afterFirst, 2, 'only begin proof and one delegation attempt before 409 refusal');
     assert.equal(b.signed.filter((s) => s.purpose === 'identity-presentation').length, 0);
     assert.equal(b.signed.filter((s) => s.purpose === 'agreement').length, 0);
-    assert.match(h.document.getElementById('log').text, /unknown or was replaced/i);
+    assert.match(page.log(), /unknown or was replaced/i);
+    assert.doesNotMatch(page.log(), /restarted during this purchase/i);
+    assert.match(page.text(), /restarted during this purchase, so it cannot be started again here, and nothing was paid/i);
+    assert.equal(page.start(), null, 'the page that read the purchase again has no Start button');
 
-    // Click Start again on the exact same open page after restart: server refuses before any dialog or signature.
-    await btn().fire('click');
+    // Click the Start button from before the restart: server refuses before any dialog or signature.
+    await btn.fire('click');
     await flush();
     assert.equal(b.dialogs.length, 2, 'no new dialog opened after restart');
     assert.equal(b.signed.length, afterFirst, 'nothing signed a second time on open page after restart');
-    assert.match(h.document.getElementById('log').text, /restarted during this purchase/i);
-    h.destroy?.();
+    assert.match(page.log(), /restarted during this purchase/i);
+    page.close();
   }
 
   // Part B: Open page completes a full Start (4 signatures, delivery issued), server restarts while page stays open,

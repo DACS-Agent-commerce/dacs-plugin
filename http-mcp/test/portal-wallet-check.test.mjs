@@ -9,7 +9,7 @@ import { portalHarness, tabStorage } from './helpers/portal-auto-harness.mjs';
 const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: 'b'.repeat(64), methods: ['sendTransaction'] };
 const DOMAIN = { mode: 'public-chain-read', network: PINNED.network, chainIdentity: PINNED.chainIdentity };
 const SEND = 'Send payment from wallet', APPROVE = 'Approve exact terms', SIGN = 'dacs-sign-agreement', DECLINE = 'dacs-decline';
-const PAUSED = 'This purchase is paused, so your wallet was not asked for the payment; the payment stays ready, and you can send it after';
+const PAUSED = 'This purchase is paused, so your wallet was not asked for the payment; keep this page open: the payment stays ready here, and you can send it after';
 const NO_WORD = 'The server did not confirm that this purchase still waits for its payment, so your wallet was not asked for it; you can try again.';
 const AGREEMENT_PAUSED = 'This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on';
 const refusal = (error, status = 409) => ({ ok: false, status, data: { error, message: `TEST ${error}` } });
@@ -63,8 +63,11 @@ for (const page of ['plain', 'hooked', 'auto-advance']) for (const native of [tr
       let handoffs = 0;
       for (const [name, [answer, text]] of Object.entries(CHECKS)) {
         const checks = h.checks.length, views = h.steps().filter(step => step === 'view').length;
+        const sellerPaused = name === 'the seller steps are paused';
         server.check = answer;
+        server.view.sellerSuspension = sellerPaused ? { id: 'TEST-suspension' } : null;
         await h.click(h.named(SEND));
+        assert.equal(Boolean(h.named('Re-check DACS steps')), sellerPaused, `${name}: ${h.text()}`);
         handoffs += native && handoffs ? 0 : 1;
         assert.equal(h.checks.length, checks + 1, `${name}: one check`);
         assert.deepEqual([h.asked('sendTransaction'), h.shared.notes(), server.reports, h.storage.getItem('dacs:auto:TEST:payment')], [0, [], [], null], `${name}: nothing asked, noted or reported`);

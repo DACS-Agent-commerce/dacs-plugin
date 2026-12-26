@@ -1068,10 +1068,16 @@ async function purchaseFlow(id) {
     if (!provider || !address) throw new Error(kept.reason);
     return checkedPayment(kept.view, () => sendKept(kept))();
   };
+  // An answer that a waiting payment needs. After 10 seconds without one the page goes on, and a later one counts for nothing.
+  const answerSoon = (step) => {
+    let timer;
+    const late = new Promise((_, refuse) => { timer = setTimeout(() => refuse(new Error('The server did not answer in time, so your wallet was not asked for the payment; you can try again.')), 10_000); });
+    return Promise.race([api(`/portal/api/purchase/${id}/${step}`, { token }), late]).finally(() => clearTimeout(timer));
+  };
   const sendKept = async (kept) => {
     if (keptPayment !== kept) return;
     // The purchase may have ended elsewhere: render drops the kept payment unless the server still waits for it.
-    const now = await api(`/portal/api/purchase/${id}/view`, { token });
+    const now = await answerSoon('view');
     render(now);
     if (keptPayment !== kept) return;
     try { const record = approvedRecord(); matchTerms(record, kept.view.terms); matchApproved(record, kept.view.payload, address); }
@@ -1087,8 +1093,10 @@ async function purchaseFlow(id) {
   const confirmPayment = async (view) => {
     const checked = provider, checkedAddress = address, native = Boolean(view.evidence?.protocol?.nativePayment);
     let failure = null;
+    // Kept before the server is asked, so that no answer leaves the page without the payment.
+    keptPayment = { view, reason: 'The server has not confirmed yet that this purchase still waits for its payment, so your wallet was not asked for it.', again: !native };
     try {
-      const answer = await api(`/portal/api/purchase/${id}/wallet-check`, { token });
+      const answer = await answerSoon('wallet-check');
       if (answer?.ready !== true || answer.id !== id) failure = new Error('no confirmation');
     } catch (error) { failure = error; }
     if (!failure && provider === checked && address === checkedAddress) { keptPayment = null; return; }
@@ -1096,9 +1104,10 @@ async function purchaseFlow(id) {
     // The re-check lifts a saved pause of a native payment. The request that hands any other payment out lifts it itself.
     const byRecheck = code === 'seller_suspended' || (native && code === 'writes_suspended');
     const error = !failure ? walletChanged(checkedAddress) : Object.assign(new Error(paused
-      ? `This purchase is paused, so your wallet was not asked for the payment; the payment stays ready, and you can send it ${byRecheck ? 'after “Re-check DACS steps”' : 'after the pause'}.`
+      ? `This purchase is paused, so your wallet was not asked for the payment; keep this page open: the payment stays ready here, and you can send it ${byRecheck ? 'after “Re-check DACS steps”' : 'after the pause'}.`
+      : code === 'recovery_held' ? 'This purchase is on hold, so your wallet was not asked for the payment. Do not pay again. Check the purchase status in ChatGPT.'
       : 'The server did not confirm that this purchase still waits for its payment, so your wallet was not asked for it; you can try again.'), { code, notAsked: true, viewRead: true });
-    const saved = failure ? await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null) : null;
+    const saved = failure ? await answerSoon('view').catch(() => null) : null;
     keptPayment = { view, reason: error.message, again: !native && failure !== null };
     render(saved ?? view);
     throw error;
@@ -1248,7 +1257,7 @@ async function purchaseFlow(id) {
     const canSignAgreement = !noStart && !ev.protocol?.notSaved && !claimed && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage));
     if (asked === 'agreement_pending') heading = agreementWaiting ? sim("Waiting for the seller's answer")
       : agreementCreateIssued && issuedCanAct ? sim('Agreement signed — record your order')
-      : agreementSignedAnswered && canContinueSigned && view.writesSuspended !== true && view.writesStopped !== true ? sim('Agreement signed — continue your order')
+      : agreementSignedAnswered && canContinueSigned && !view.sellerSuspension && view.writesSuspended !== true && view.writesStopped !== true ? sim('Agreement signed — continue your order')
       : agreementWaitUnknown || agreementSignedSigning || view.agreementSignatureSaved === true ? sim('DACS Agreement status')
       : canSignAgreement ? sim('Review and sign the DACS Agreement')
       : sim('DACS Agreement status');
@@ -1374,7 +1383,7 @@ async function purchaseFlow(id) {
         nodes.push(el('p', { role: 'status' }, `${view.agreementSignatureSaved === true ? `Your Agreement signature is saved${agreementCreateIssued ? ' and the order request is ready' : ''}, but the` : 'The'} plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. ${view.canDecline && view.writesStopped !== true ? 'Use “No, end this purchase” to end it, or “Re-check DACS steps” to check its saved status.' : 'Use “Re-check DACS steps” to check its saved status.'}`));
       } else if (agreementCreateIssued && !issuedCanAct) {
         nodes.push(el('p', { role: 'status' }, (view.writesSuspended === true || view.sellerSuspension) && !startOnly
-          ? 'Your Agreement signature is saved and the order request is ready, but this purchase is paused and nothing was paid. Nothing needs to be signed again; use “Re-check DACS steps” to resume or check its saved status.'
+          ? `Your Agreement signature is saved and the order request is ready, but this purchase is paused and nothing was paid. Nothing needs to be signed again; use “Re-check DACS steps” to ${view.sellerSuspension ? 'resume or ' : ''}check its saved status.`
           : view.writesStopped === true
             ? 'Your Agreement signature is saved and the order request is ready, but writes are stopped and nothing was paid. Nothing needs to be signed again; use “Re-check DACS steps” to check its saved status.'
             : createAsked
@@ -1386,8 +1395,8 @@ async function purchaseFlow(id) {
               : startContinue && !view.autoAdvance && !startContinue.open
                 ? 'Your Agreement signature is saved and the order request is ready. Nothing needs to be signed again, and nothing was paid; open the embedded wallet to record the order, or use “Re-check DACS steps” to check its saved status.'
                 : 'Your Agreement signature is saved and the order request is ready. Nothing needs to be signed again, and nothing was paid. This page cannot record the order; use “Re-check DACS steps” to check its saved status.'));
-      } else if (agreementSignedAnswered && (!canContinueSigned || view.writesSuspended === true || view.writesStopped === true)) {
-        nodes.push(el('p', { role: 'status' }, view.writesSuspended === true
+      } else if (agreementSignedAnswered && (!canContinueSigned || view.sellerSuspension || view.writesSuspended === true || view.writesStopped === true)) {
+        nodes.push(el('p', { role: 'status' }, view.writesSuspended === true || view.sellerSuspension
           ? 'Your Agreement signature is saved and the seller has answered, but this purchase is paused and nothing was paid. Nothing needs to be signed again; use “Re-check DACS steps” to resume or check its saved status.'
           : view.writesStopped === true
             ? 'Your Agreement signature is saved and the seller has answered, but writes are stopped and nothing was paid. Nothing needs to be signed again; use “Re-check DACS steps” to check its saved status.'
@@ -1469,6 +1478,7 @@ async function purchaseFlow(id) {
         const next = await askPayment('handoff');
         await payHanded(next, checked, checkedAddress);
       })));
+      if (view.sellerSuspension && !resumable) nodes.push(recheckAction());
     } else {
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ['Payment evidence', modeText(ev.paymentMode)]]));
       nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
