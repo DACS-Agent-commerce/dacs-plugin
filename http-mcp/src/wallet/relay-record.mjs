@@ -24,7 +24,7 @@ function parse(value) {
   return JSON.parse(value);
 }
 
-/** Returns the purchase events in sequence, or null for unreadable data or a gap. Store errors throw. */
+/** Returns ordered events, null for a broken history or undefined for invalid JSON. Store errors throw. */
 export function paymentHistory(db, id) {
   const events = db.prepare('SELECT seq,type,data FROM operation_events WHERE operation_id=? ORDER BY seq').all(id);
   for (const [index, event] of events.entries()) {
@@ -106,6 +106,7 @@ function checkPayment(db, operation, terms, wallet, events, grant, close) {
       && !events.some(event => event.type === 'payment_handout_ungranted' || event.type === 'payment_close_checked'));
     return null;
   }
+  need(operation.status !== 'agreement_pending', 'purchase_state');
   const approval = db.prepare('SELECT * FROM approvals WHERE operation_id=?').get(id);
   need(paymentAgrees(operation, row, approval, wallet) && row.network === terms.network
     && Number.isSafeInteger(row.nonce_fence) && row.nonce_fence >= 0 && row.expected_nonce === row.nonce_fence + 1

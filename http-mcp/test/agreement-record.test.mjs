@@ -63,6 +63,20 @@ test('the installed client releases an issued plan only on a complete delivery r
   assert.equal((await p.plan()).stage, 'denied-unsigned');
 });
 
+test('a client claim saved before the request holds the plan through release and preparation', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), { db } = w.h.app;
+  const p = await strandedAgreement(w, buyer, { read: null, beforeRequest: purchase => {
+    claim(db, purchase.operationId);
+    w.end(buyer, purchase, 'cancelled');
+  } });
+  assert.equal(w.delivered(p), undefined);
+  assert.deepEqual(await w.nextPrepare(buyer), { purchaseId: p.operationId, state: 'record-unreadable' });
+  await assert.rejects(w.retire(buyer, p), { code: 'agreement_delivery_unproven' });
+  assert.equal((await p.plan()).stage, 'handoff-issued');
+  db.prepare("UPDATE operations SET state=json_remove(state,'$.protocol.walletAnchorClaimed') WHERE id=?").run(p.operationId);
+  assert.deepEqual(await w.retire(buyer, p), { retired: true });
+});
+
 test('cancellation under a new link requires the complete request history', async t => {
   const w = await startToDeliveryWorld(t), { operation: { id } } = await w.prepare('order'), expected = await newLink(w);
   const { db } = w.h.app;
@@ -86,6 +100,10 @@ test('a fetched CREATE requires its own grant and consecutive delivery events', 
   db.prepare("UPDATE signed_relay_grants SET lane_stage='signed',first_signed_phase='bind',signed_at=1 WHERE operation_id=?").run(id);
   db.prepare("INSERT INTO signed_relay_auth SELECT ?,capability_hash,approved_hash,'bind',signed_at FROM signed_relay_grants WHERE operation_id=?").run(hash, id);
   assert.equal(delivery.onlyBound(id), true);
+  db.exec('SAVEPOINT bound');
+  db.prepare("INSERT INTO signed_relay_auth SELECT approved_hash,capability_hash,approved_hash,'confirmTx',signed_at FROM signed_relay_grants WHERE operation_id=?").run(id);
+  assert.equal(delivery.onlyBound(id), false);
+  db.exec('ROLLBACK TO bound; RELEASE bound');
   db.prepare('UPDATE signed_relay_grants SET confirmed_hash=? WHERE operation_id=?').run(hash, id);
   assert.equal(delivery.onlyBound(id), false);
   db.exec('ROLLBACK TO fetched; RELEASE fetched');

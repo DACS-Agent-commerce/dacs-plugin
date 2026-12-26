@@ -65,6 +65,11 @@ An issued request also has no claim time or journal capability. A fetched reques
 has one grant for its saved bytes. The grant's signing time, lease and confirmed
 hashes must agree with the admissions in order. A record that cannot establish
 the outcome permits no release, new signature or send. Check it again by readback.
+
+When readback cannot establish the outcome, keep the wallet held and ask the operator
+to compare the original purchase events, delivery, relay admissions and wallet journal
+with the verified chain record. Keep the original files together for review. A missing
+record alone never authorizes a retry or a manual release.
 The host supplies mounting and the admission, binding and stop inputs.
 
 ## Journal and results

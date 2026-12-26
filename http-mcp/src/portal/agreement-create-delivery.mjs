@@ -358,7 +358,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   function releaseRecord({ accountId, operationId }) {
     const record = createRecord(operationId), row = record.delivery;
     if (record.lane === 'unknown' || record.accountId !== accountId) return { operationId, complete: false, delivery: null };
-    return { operationId, complete: true, delivery: row && { state: isSpent(row) ? 'retired' : row.state, requestHash: row.request_hash } };
+    const delivery = row && { state: isSpent(row) ? 'retired' : row.state, requestHash: row.request_hash };
+    if (delivery?.state !== 'claimed' && signedLane({ operationId, kind: 'pay' }) !== 'unsigned') {
+      return { operationId, complete: false, delivery: null };
+    }
+    return { operationId, complete: true, delivery };
   }
   /**
    * Whether the purchase only waits for its wallet to fetch the one saved request. The purchase, the claim the client saved for
@@ -448,8 +452,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     const operation = purchase.get(operationId);
     if (!operation || !['cancelled', 'expired', 'agreement_rejected'].includes(operation.status)) return false;
     const { complete, delivery } = releaseRecord({ accountId: operation.account_id, operationId });
-    return complete && (delivery === null || delivery.state !== 'claimed')
-      && signedLane({ operationId, kind: 'pay' }) === 'unsigned';
+    return complete && (delivery === null || delivery.state !== 'claimed');
   }
 
   /**

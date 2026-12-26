@@ -274,7 +274,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   function grant(operationId, relay, kind, issuer, proof) {
-    const lane = kind === 'create' && delivery.claiming?.(operationId)
+    if (kind === 'create') requireRelay(delivery.claiming?.(operationId) === true, 'signed_relay_recovery_unavailable');
+    const lane = kind === 'create'
       ? relayRecord(db, operationId, kind, { at: now(), issuing: true }).lane : signedLane({ operationId, kind });
     requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
     let record = null;
