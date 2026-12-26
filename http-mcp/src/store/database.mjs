@@ -4,7 +4,7 @@
 // PurchaseStore owns every transaction, and the client's PURCHASE_STATE_SCHEMA is the only DDL for the
 // purchase tables: a new file is created from it, and an existing file must match it exactly before
 // anything is written.
-import { AUTH_LIMIT, AUTH_RETENTION_MS } from '../wallet/relay-record.mjs';
+import { AUTH_LIMIT, AUTH_RETENTION_MS, relayRecord, spentProofMatches } from '../wallet/relay-record.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -29,9 +29,10 @@ export const { isUniqueViolation } = purchaseStore;
  * v3: the purchase tables are the client's schema (operations gains handoff_expires_at and job_id).
  * v4: also a fee limit with each CREATE delivery, the recovery table, the signed relay confirmation hash, the withdrawal and
  * delivery triggers, and those that keep a signed payment's grant, refuse one for a closed handout and prove a native cancellation.
+ * v5: also when a grant was given back and when its lease ended, their order, and the whole cancel rule on every connection.
  * Pre-release: older files are refused rather than migrated.
  */
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 const BUSY_TIMEOUT_MS = 5000;
 const IN_MEMORY = ':memory:';
 // Persistent settings come after busy_timeout so a concurrent first open waits instead of failing.
@@ -46,6 +47,8 @@ const CLOSED_PAYMENT = `${HELD_PAYMENT} AND expires_at = 0`;
 const differs = (columns) => columns.map((column) => `NEW.${column} IS NOT OLD.${column}`).join(' OR ');
 const latestEventIs = (type) => `(SELECT type FROM operation_events WHERE operation_id = OLD.id ORDER BY seq DESC LIMIT 1) = '${type}'`;
 const NEVER_LEASED = ['lease_hash', 'confirmed_hash', 'confirmed_canonical_hash'].map((column) => `g.${column} IS NULL`).join(' AND ');
+// The wallet gave the lease back without a confirmation, and after that the client ended it (wallet/lease-return.mjs).
+const LEASE_RETURNED = "g.lane_stage = 'signed' AND g.lease_hash IS NOT NULL AND g.confirmed_hash IS NULL AND g.confirmed_canonical_hash IS NULL AND g.given_back_at <= g.lease_ended_at";
 
 // How a payment was handed out, by the first and last place of each event (wallet/payment-handout-mark.mjs). 0: there is none.
 const eventSeq = (pick, type, id) => `COALESCE((SELECT ${pick}(seq) FROM operation_events WHERE operation_id = ${id} AND type = '${type}'), 0)`;
@@ -59,8 +62,9 @@ const UNREPORTED = 'c.reported_tx_hash IS NULL AND c.observation IS NULL AND c.v
 
 // What a native purchase needs before it may end as cancelled after its payment was handed over: the saved payment, and either
 // the proof that it never got a grant, or its own pay grant and one of three proofs. Either no wallet request signed, or the
-// signed grant is closed and its close was checked in this same transaction, or the reported transaction was read back as failed
-// and is the one that the signed grant confirmed: `confirmed_hash` is saved once, for the transaction that was checked for this payment.
+// signed grant, whose lease was never given or is returned, is closed and its close was checked in this same transaction, or the
+// reported transaction was read back as failed and is the one that the signed grant confirmed: `confirmed_hash` is saved once, for
+// the transaction that was checked for this payment.
 const SAVED_PAYMENT = `c.operation_id = OLD.id AND c.kind = 'dem-transfer'
          AND lower(c.from_address) = lower(json_extract(OLD.terms, '$.buyer.wallet'))
          AND lower(c.target) = lower(json_extract(OLD.terms, '$.seller.payee'))
@@ -69,12 +73,17 @@ const CANCEL_PROVEN = `(EXISTS (SELECT 1 FROM write_coordinates c WHERE ${SAVED_
        OR EXISTS (SELECT 1 FROM write_coordinates c JOIN signed_relay_grants g ON g.operation_id = c.operation_id
        WHERE ${SAVED_PAYMENT} AND g.kind = 'pay' AND g.account_id = OLD.account_id
          AND g.approved_hash = c.payload_hash AND lower(g.wallet) = lower(c.from_address)
-         AND ((${UNREPORTED} AND ${NEVER_LEASED}
+         AND ((${UNREPORTED} AND ((${NEVER_LEASED}) OR (${LEASE_RETURNED}))
              AND (NOT EXISTS (${HELD_PAYMENT} AND operation_id = OLD.id)
                OR (g.lane_stage = 'signed' AND g.expires_at = 0 AND ${latestEventIs('payment_close_checked')}
                  AND NOT EXISTS (SELECT 1 FROM relay_capabilities WHERE capability_hash = g.capability_hash))))
            OR (json_extract(c.observation, '$.txHash') = c.reported_tx_hash AND json_extract(c.observation, '$.txStatus') = 'failed'
              AND c.verified_at IS NULL AND g.lane_stage = 'signed' AND g.confirmed_hash = c.reported_tx_hash))))`;
+
+// What the relay writes into a grant when it issues it and when a wallet request uses it.
+const GRANT_FIELDS = ['capability_hash', 'operation_id', 'account_id', 'wallet', 'kind', 'approved_hash', 'issuer', 'lane_stage', 'first_signed_phase', 'signed_at',
+  'lease_hash', 'confirmed_hash', 'confirmed_canonical_hash'];
+const GIVEN_BACK_LANE = `given_back_at IS NOT NULL AND (capability_hash = NEW.capability_hash OR (operation_id = NEW.operation_id AND kind = NEW.kind))`;
 
 // The plugin's own tables, and its triggers on the client's; the purchase tables come from PURCHASE_STATE_SCHEMA.
 const PLUGIN_SCHEMA = [
@@ -153,6 +162,8 @@ const PLUGIN_SCHEMA = [
     lease_hash TEXT,
     confirmed_hash TEXT,
     confirmed_canonical_hash TEXT,
+    given_back_at INTEGER,
+    lease_ended_at INTEGER,
     CHECK ((lane_stage = 'signed') = (first_signed_phase IS NOT NULL))
   )`,
   `CREATE TABLE IF NOT EXISTS signed_relay_auth (
@@ -251,11 +262,33 @@ const PLUGIN_SCHEMA = [
        OR ${differs(['capability_hash', 'operation_id', 'account_id', 'wallet', 'kind', 'approved_hash', 'issuer', 'lane_stage', 'first_signed_phase', 'signed_at'])}
        OR ${['lease_hash', 'confirmed_hash', 'confirmed_canonical_hash'].map((column) => `(OLD.${column} IS NOT NULL AND ${differs([column])})`).join(' OR ')})
      BEGIN SELECT RAISE(ABORT, 'signed payment holder is fixed'); END`,
-  // Only a signed grant without a lease or a confirmation can close.
+  // Only a signed grant without a confirmation, and without a lease or with a returned one, can close.
   `CREATE TRIGGER IF NOT EXISTS signed_payment_close_unleased BEFORE UPDATE ON signed_relay_grants
      WHEN NEW.kind = 'pay' AND NEW.expires_at = 0 AND (OLD.lane_stage IS NOT 'signed' OR NEW.lane_stage IS NOT 'signed'
-       OR NEW.lease_hash IS NOT NULL OR NEW.confirmed_hash IS NOT NULL OR NEW.confirmed_canonical_hash IS NOT NULL)
+       OR (NEW.lease_hash IS NOT NULL AND (OLD.given_back_at IS NULL OR OLD.lease_ended_at IS NULL)) OR NEW.confirmed_hash IS NOT NULL OR NEW.confirmed_canonical_hash IS NOT NULL)
      BEGIN SELECT RAISE(ABORT, 'signed payment holder cannot close'); END`,
+  // A grant is given back once, with its expiry, while no confirmation and no send is saved. After that nothing uses it. Its lease
+  // ends once, later. Then only the close of a payment changes the row.
+  `CREATE TRIGGER IF NOT EXISTS given_back_grant_order BEFORE UPDATE ON signed_relay_grants
+     WHEN COALESCE(OLD.given_back_at, OLD.lease_ended_at, NEW.given_back_at, NEW.lease_ended_at) IS NOT NULL AND (${differs(GRANT_FIELDS)} OR NOT COALESCE(
+       (OLD.given_back_at IS NULL AND OLD.lease_ended_at IS NULL AND NEW.lease_ended_at IS NULL
+         AND typeof(NEW.given_back_at) = 'integer' AND NEW.expires_at BETWEEN 1 AND min(OLD.expires_at, NEW.given_back_at)
+         AND OLD.confirmed_hash IS NULL AND OLD.confirmed_canonical_hash IS NULL
+         AND NOT EXISTS (SELECT 1 FROM signed_relay_auth WHERE capability_hash = OLD.capability_hash AND phase NOT IN ('bind','signature')))
+       OR (OLD.lease_ended_at IS NULL AND NEW.given_back_at = OLD.given_back_at AND NEW.expires_at = OLD.expires_at
+         AND typeof(NEW.lease_ended_at) = 'integer' AND NEW.lease_ended_at >= OLD.given_back_at
+         AND length(OLD.lease_hash) = 64 AND OLD.lease_hash NOT GLOB '*[^0-9a-f]*')
+       OR (NEW.given_back_at = OLD.given_back_at AND NEW.lease_ended_at IS OLD.lease_ended_at AND NEW.expires_at IN (OLD.expires_at, 0)), 0))
+     BEGIN SELECT RAISE(ABORT, 'lease_return_refused'); END`,
+  ...[['INSERT', 'NEW.given_back_at IS NOT NULL OR NEW.lease_ended_at IS NOT NULL OR ', ''], ['UPDATE', '', 'capability_hash IS NOT OLD.capability_hash AND ']].map(([event, own, other]) => `CREATE TRIGGER IF NOT EXISTS given_back_grant_${event.toLowerCase()} BEFORE ${event} ON signed_relay_grants
+     WHEN ${own}EXISTS (SELECT 1 FROM signed_relay_grants WHERE ${other}${GIVEN_BACK_LANE})
+     BEGIN SELECT RAISE(ABORT, 'lease_given_back'); END`),
+  `CREATE TRIGGER IF NOT EXISTS given_back_grant_kept BEFORE DELETE ON signed_relay_grants WHEN OLD.given_back_at IS NOT NULL
+     BEGIN SELECT RAISE(ABORT, 'lease_given_back'); END`,
+  // Every signed relay request saves its admission before it is sent, so this ends the later ones of a grant that was given back.
+  `CREATE TRIGGER IF NOT EXISTS given_back_admission BEFORE INSERT ON signed_relay_auth
+     WHEN EXISTS (SELECT 1 FROM signed_relay_grants WHERE capability_hash = NEW.capability_hash AND given_back_at IS NOT NULL)
+     BEGIN SELECT RAISE(ABORT, 'lease_given_back'); END`,
   `CREATE TRIGGER IF NOT EXISTS native_payment_cancel_proven BEFORE UPDATE ON operations
      WHEN NEW.status = 'cancelled' AND OLD.status IS NOT 'cancelled'
        AND ((OLD.status IN ('payment_handoff','payment_uncertain') AND json_extract(OLD.terms, '$.protocol.profile') IS '${NATIVE_PROFILE}')
@@ -274,26 +307,30 @@ class PurchaseStateSchemaError extends Error {
   }
 }
 
-// Thrown when an existing app database stores a schema version other than this build's.
+const keepAll = () => `Keep the whole data directory${process.env.DACS_DATABASE_PATH ? ' and the files at DACS_DATABASE_PATH' : ''}: ` +
+  'the wallet journal in it (wallet-journal.sqlite) records what each wallet has already signed and sent, and without it an unfinished purchase can be neither checked nor finished.';
+
+// Thrown when an existing app database stores a schema version other than this build's. `unfinished` is how many unfinished
+// purchases the file holds, or null when that is not known. Only a short decimal version from the file is shown.
 class UnsupportedStateSchemaVersionError extends Error {
-  constructor(version, openPurchase) {
+  constructor(version, unfinished) {
     const label = typeof version === 'string' && /^[0-9]{1,10}$/.test(version) ? version : '(unreadable)';
-    const override = process.env.DACS_DATABASE_PATH;
-    const keep = override ? ' and the files at DACS_DATABASE_PATH' : '';
-    const reason = `unsupported state schema version ${label}. Keep the whole data directory${keep}`;
-    if (openPurchase === null) {
-      super(`${reason}. It may hold an open purchase. Use the version that made this store.`);
-    } else {
-      const finish = openPurchase ? ' Finish open purchases with the version that made this store.' : '';
-      const extra = override ? ' and unset or update DACS_DATABASE_PATH' : '';
-      super(`${reason}.${finish} Start with a new data directory${extra}.`);
-    }
+    const earlier = isEarlierVersion(version), maker = earlier ? 'An earlier' : /^[1-9]/.test(label) ? 'A later' : 'Another';
+    const held = unfinished === null ? `${earlier ? 'Its purchases could not be read' : 'This version cannot read its purchases'}, so treat it as holding an unfinished one.`
+      : unfinished === 0 ? 'It holds no unfinished purchase.' : `It holds ${unfinished} unfinished ${unfinished === 1 ? 'purchase' : 'purchases'}.`;
+    const start = `tart this version with a new data directory${process.env.DACS_DATABASE_PATH ? ' and unset or update DACS_DATABASE_PATH' : ''}.`;
+    const next = unfinished === 0 ? `S${start}`
+      : `First finish every open purchase with the version that made the file. If one cannot be finished, keep ${earlier ? 'the old folder and the old version' : 'the folder and the version that made it'} for it, ` +
+        `and do not buy with that wallet in the new one. Then s${start}`;
+    super(`unsupported state schema version ${label}; expected ${SCHEMA_VERSION}. ${maker} version made this app database, so this version cannot open it. ` +
+      `Nothing in the file was changed. ${held} ${keepAll()} ${next}`);
     this.code = 'unsupported_state_schema_version';
   }
 }
 
-// The stored version is the exact text this build writes; "4.0", " 4" or "0x4" are other versions.
+// The stored version is the exact text this build writes; "5.0", " 5" or "0x5" are other versions.
 const isCurrentVersion = (stored) => stored === String(SCHEMA_VERSION);
+const isEarlierVersion = (stored) => typeof stored === 'string' && /^[1-9][0-9]*$/.test(stored) && Number(stored) < SCHEMA_VERSION;
 // Settings stored in the file header that a new file leaves at SQLite's defaults.
 const HEADER_PRAGMAS = ['user_version', 'application_id'];
 
@@ -315,6 +352,11 @@ const FAILED_PAYMENT = `(${validHash('g.lease_hash')} AND ${validHash('g.confirm
         OR (a.phase='broadcastTx' AND NOT EXISTS (SELECT 1 FROM signed_relay_auth b
           WHERE b.capability_hash=g.capability_hash AND b.phase='broadcast' AND b.rowid<a.rowid))))
       AND (SELECT count(*) ${auth} AND a.phase='broadcastTx') <= 1)))`;
+// The admissions of a leased grant are removed together after a while, so a returned lease has its signature or none of them. The
+// client's answer and the order of the two times prove the return. The present time says nothing about it.
+const RETURNED_ADMISSIONS = `(${LEASE_RETURNED} AND ${validHash('g.lease_hash')} AND g.signed_at <= g.given_back_at
+  AND NOT EXISTS (SELECT 1 ${auth} AND a.phase NOT IN ('bind','signature'))
+  AND (EXISTS (SELECT 1 ${auth} AND a.phase='signature') OR (g.signed_at < ${NOW_MS} - ${AUTH_RETENTION_MS} AND NOT EXISTS (SELECT 1 ${auth}))))`;
 const ADMISSIONS_PROVEN = `(g.issuer='handoff' AND ${validHash('g.capability_hash')} AND (
   (g.lane_stage='unsigned' AND g.expires_at>0 AND g.signed_at IS NULL AND NOT EXISTS (SELECT 1 ${auth}))
   OR (g.lane_stage='signed' AND g.first_signed_phase='bind' AND typeof(g.signed_at)='integer'
@@ -326,12 +368,27 @@ const ADMISSIONS_PROVEN = `(g.issuer='handoff' AND ${validHash('g.capability_has
         AND p.rowid<a.rowid AND p.admitted_at>a.admitted_at)))
     AND (${SWEPT} OR (SELECT a.phase='bind' AND a.admitted_at=g.signed_at ${auth} ORDER BY a.rowid LIMIT 1))
     AND ((${NEVER_LEASED} AND EXISTS (SELECT 1 ${auth}) AND NOT EXISTS (SELECT 1 ${auth} AND a.phase NOT IN ('bind','signature')))
-      OR ${FAILED_PAYMENT}))))`;
+      OR ${RETURNED_ADMISSIONS} OR ${FAILED_PAYMENT}))))`;
 
-// The stored rule still requires the close, mark or failed transaction. Each writer also reads
+// The rule above still requires the close, mark or failed transaction. This one also reads
 // the grant's admissions and the purchase events in the transaction changing the status.
 // SQL checks event counts and evidence types. The application also checks the event bodies,
 // terms and approval hashes, transfer bytes, nonce use and report times before authorizing a close.
+PLUGIN_SCHEMA.push(`CREATE TRIGGER IF NOT EXISTS native_payment_record BEFORE UPDATE ON operations
+      WHEN NEW.status = 'cancelled' AND OLD.status IS NOT 'cancelled'
+        AND ((OLD.status IN ('payment_handoff','payment_uncertain') AND json_extract(OLD.terms, '$.protocol.profile') IS '${NATIVE_PROFILE}')
+          OR EXISTS (${HELD_PAYMENT} AND operation_id = OLD.id))
+        AND (NOT EXISTS (SELECT 1 FROM operation_events WHERE operation_id=OLD.id
+               GROUP BY operation_id HAVING min(seq)=1 AND max(seq)=count(*) AND sum(type='payment_handoff')=1)
+          OR (SELECT count(*) FROM signed_relay_grants WHERE operation_id=OLD.id AND kind='pay') > 1
+          OR (NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE kind='pay' AND operation_id=OLD.id AND lease_hash IS NOT NULL AND lease_ended_at IS NULL) AND (
+            EXISTS (SELECT 1 FROM operation_events WHERE operation_id=OLD.id AND type='payment_signed_copy_saved')
+            OR EXISTS (SELECT 1 FROM purchase_wallet_reports WHERE operation_id=OLD.id AND
+              (tx_hash IS NOT NULL OR NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE operation_id=OLD.id AND kind='pay')))))
+          OR EXISTS (SELECT 1 FROM signed_relay_grants g WHERE g.operation_id=OLD.id AND g.kind='pay'
+            AND NOT COALESCE(${ADMISSIONS_PROVEN}, 0)))
+      BEGIN SELECT RAISE(ABORT, 'native_payment_cancel_unproven'); END`);
+
 function connect(path, initialize) {
   const db = new DatabaseSync(path);
   try {
@@ -340,20 +397,6 @@ function connect(path, initialize) {
       db.close();
       return null;
     }
-    db.exec(`CREATE TEMP TRIGGER native_payment_record BEFORE UPDATE ON main.operations
-      WHEN NEW.status = 'cancelled' AND OLD.status IS NOT 'cancelled'
-        AND ((OLD.status IN ('payment_handoff','payment_uncertain') AND json_extract(OLD.terms, '$.protocol.profile') IS '${NATIVE_PROFILE}')
-          OR EXISTS (${HELD_PAYMENT} AND operation_id = OLD.id))
-        AND (NOT EXISTS (SELECT 1 FROM operation_events WHERE operation_id=OLD.id
-               GROUP BY operation_id HAVING min(seq)=1 AND max(seq)=count(*) AND sum(type='payment_handoff')=1)
-          OR (SELECT count(*) FROM signed_relay_grants WHERE operation_id=OLD.id AND kind='pay') > 1
-          OR (NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE kind='pay' AND operation_id=OLD.id AND lease_hash IS NOT NULL) AND (
-            EXISTS (SELECT 1 FROM operation_events WHERE operation_id=OLD.id AND type='payment_signed_copy_saved')
-            OR EXISTS (SELECT 1 FROM purchase_wallet_reports WHERE operation_id=OLD.id AND
-              (tx_hash IS NOT NULL OR NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE operation_id=OLD.id AND kind='pay')))))
-          OR EXISTS (SELECT 1 FROM signed_relay_grants g WHERE g.operation_id=OLD.id AND g.kind='pay'
-            AND NOT COALESCE(${ADMISSIONS_PROVEN}, 0)))
-      BEGIN SELECT RAISE(ABORT, 'native_payment_cancel_unproven'); END`);
   } catch (error) {
     db.close();
     throw error;
@@ -411,34 +454,68 @@ function schemaDifference(actual, expected) {
 // a completed buyer copy with readback or a final bundle rejection.
 const FINISHED = new Set(['payment_failed', 'payment_mismatch', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-function hasOpenPurchase(db) {
-  try {
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'operations' COLLATE NOCASE").get()) return false;
-    if (!db.prepare('SELECT 1 FROM operations LIMIT 1').get()) return false;
-    for (const { status, terms: rawTerms, state: rawState } of db.prepare("SELECT status, terms, state FROM operations WHERE kind = 'purchase'").iterate()) {
-      const terms = JSON.parse(rawTerms), state = JSON.parse(rawState);
-      if (!isRecord(terms) || !isRecord(state)) return true;
-      if (FINISHED.has(status)) continue;
-      if (state.protocol !== undefined && !isRecord(state.protocol)) return true;
-      if (status === 'expired' && !state.protocol?.agreement && !state.protocol?.walletAnchorClaimed) continue;
-      if (status === 'settled_verified') {
-        if (terms.protocol === undefined && state.protocol === undefined) continue;
-        if (!isRecord(terms.protocol)) return true;
-        if (state.protocol?.stage === 'bundle-rejected') continue;
-        if (state.protocol?.stage === 'completed' && state.protocol.bundle?.buyerCopyReadBack === true) continue;
-      }
-      return true;
-    }
-    return false;
-  } catch {
-    return true;
+function isOpen({ status, terms: rawTerms, state: rawState }) {
+  const terms = JSON.parse(rawTerms), state = JSON.parse(rawState);
+  if (!isRecord(terms) || !isRecord(state)) return true;
+  if (FINISHED.has(status)) return false;
+  if (state.protocol !== undefined && !isRecord(state.protocol)) return true;
+  if (status === 'expired' && !state.protocol?.agreement && !state.protocol?.walletAnchorClaimed) return false;
+  if (status === 'settled_verified') {
+    if (terms.protocol === undefined && state.protocol === undefined) return false;
+    if (!isRecord(terms.protocol)) return true;
+    if (state.protocol?.stage === 'bundle-rejected') return false;
+    if (state.protocol?.stage === 'completed' && state.protocol.bundle?.buyerCopyReadBack === true) return false;
   }
+  return true;
+}
+
+// A purchase is finished when its own record is not open (isOpen) and, with a final status, no wallet request for its Agreement is still in doubt.
+const PURCHASES = `SELECT o.id, o.status, o.terms, o.state,
+  COALESCE(json_type(o.state, '$.protocol.walletAnchorReceipt') = 'object', 0) OR COALESCE(json_type(o.state, '$.protocol.agreement') = 'object', 0) AS recorded,
+  COALESCE(json_extract(o.state, '$.protocol.walletAnchorClaimed'), 0) <> 0
+    OR EXISTS (SELECT 1 FROM operation_events WHERE operation_id = o.id AND type = 'protocol_wallet_anchor_claimed') AS claimed,
+  EXISTS (SELECT 1 FROM operation_events WHERE operation_id = o.id AND type = 'protocol_wallet_anchor_intent') AS planned,
+  EXISTS (SELECT 1 FROM agreement_create_deliveries WHERE operation_id = o.id) AS requested
+  FROM operations o WHERE o.kind = 'purchase'`;
+
+// Whether a fetched request can never be included any more: its last mark names the whole proof, which portal/agreement-create-delivery.mjs
+// asks for too. The caller has checked the request and its events.
+function isSpent(db, { delivery_id: id, request_bytes: bytes }) {
+  const mark = JSON.parse(db.prepare("SELECT body FROM agreement_create_events WHERE delivery_id = ? AND kind = 'retirement' ORDER BY seq DESC LIMIT 1").get(id)?.body ?? 'null');
+  return mark?.state === 'retired' && spentProofMatches(mark.proofs, JSON.parse(Buffer.from(bytes).toString('utf8')).transaction.content);
+}
+
+// A claim that was saved without its request, and a record that the service's own reader does not accept, are in doubt.
+function isFinished(db, { id, recorded, claimed, planned, requested, ...purchase }) {
+  if (isOpen(purchase)) return false;
+  if (purchase.status === 'settled_verified') return true;
+  if (claimed && !requested) return false;
+  if (recorded || !(planned || requested)) return true;
+  const { lane, delivery } = relayRecord(db, id, 'create', { spent: request => isSpent(db, request) });
+  if (lane === 'unknown' || relayRecord(db, id, 'pay').lane !== 'unsigned') return false;
+  return delivery?.state !== 'claimed' || isSpent(db, delivery);
+}
+
+// How many unfinished purchases an earlier version's file holds, or null when it cannot be read. It only reads: the view, which gives
+// the grants of version 4 the two columns that the reader expects, belongs to this connection alone.
+function countUnfinished(db) {
+  try {
+    if (!db.prepare('SELECT 1 FROM operations LIMIT 1').get()) return 0;
+    // A file from before the delivery tables holds no request, so only the purchase's own record can say that a wallet claimed one.
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'agreement_create_deliveries'").get()) {
+      return db.prepare("SELECT status, terms, state FROM operations WHERE kind = 'purchase'").all()
+        .filter(purchase => isOpen(purchase) || JSON.parse(purchase.state).protocol?.walletAnchorClaimed).length;
+    }
+    db.exec('CREATE TEMP VIEW signed_relay_grants AS SELECT *, NULL AS given_back_at, NULL AS lease_ended_at FROM main.signed_relay_grants');
+    return db.prepare(PURCHASES).all().filter(purchase => !isFinished(db, purchase)).length;
+  } catch { return null; }
 }
 
 // Reads an existing file through a read-only connection: closing a read-write one checkpoints a crashed
 // WAL file into the database, so a refused file's bytes must never meet one. Returns the number of schema
-// objects, the stored version (null when there is no version row) and, for a stored current version,
-// the first schema difference. Throws an error carrying the cause when the file cannot be read.
+// objects, the stored version (null when there is no version row), for a stored current version the first
+// schema difference and for an earlier one its number of unfinished purchases. Throws an error carrying the cause
+// when the file cannot be read.
 function readState(path) {
   let db;
   try {
@@ -455,11 +532,9 @@ function readState(path) {
     const versionRow = hasMeta ? db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() : undefined;
     const version = versionRow?.value ?? null;
     const difference = version !== null && isCurrentVersion(version) ? schemaDifference(describeSchema(db), referenceSchema()) : null;
-    const older = typeof version === 'string' && /^[1-9]\d*$/.test(version) && Number(version) < SCHEMA_VERSION;
-    const openPurchase = older ? hasOpenPurchase(db) : null;
-    return { objects, version, difference, openPurchase };
+    return { objects, version, difference, unfinished: isEarlierVersion(version) ? countUnfinished(db) : null };
   } catch (error) {
-    throw new Error(`cannot read the state database ${path}: ${error.message}`, { cause: error });
+    throw new Error(`cannot read the state database ${path}: ${error.message}. Nothing in the file was changed. It may hold an unfinished purchase. ${keepAll()}`, { cause: error });
   } finally {
     if (db?.isOpen) db.close();
   }
@@ -564,10 +639,11 @@ function prepareFile(path) {
 /**
  * Opens the app database at `path` (or ':memory:') for read and write: WAL, synchronous FULL, foreign keys on.
  * An absent, empty or schema-less file is created from the client's schema and the plugin's tables. Any other
- * file is read through a read-only connection first and opened only if its stored version text is exactly "4" and
+ * file is read through a read-only connection first and opened only if its stored version text is exactly "5" and
  * its schema (SQL text, columns, indexes, PRAGMA user_version and application_id) equals the one a new file gets;
  * permissions are set before inspection. Only the shared index of an existing WAL may change on refusal.
- * Throws an error with code `unsupported_state_schema_version` for another version (no migration), an error with
+ * Throws an error with code `unsupported_state_schema_version` for another version (no migration), whose message says whether an
+ * earlier version's file holds an unfinished purchase and what to do, an error with
  * code `purchase_state_schema_mismatch` for a schema that differs, and an error carrying the cause when the
  * file cannot be read.
  */
@@ -580,7 +656,7 @@ export function openDatabase(path) {
     state = readState(path);
   }
   if (state.version === null) throw new PurchaseStateSchemaError('the schema has no version row');
-  if (!isCurrentVersion(state.version)) throw new UnsupportedStateSchemaVersionError(state.version, state.openPurchase);
+  if (!isCurrentVersion(state.version)) throw new UnsupportedStateSchemaVersionError(state.version, state.unfinished);
   if (state.difference) throw new PurchaseStateSchemaError(state.difference);
   return connect(path);
 }

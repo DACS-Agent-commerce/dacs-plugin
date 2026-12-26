@@ -104,7 +104,10 @@ requires its original `wallet-journal.sqlite` on startup.
 
 ## Upgrade
 
-Schema version 4 requires the two delivery tables with the delivery's fee limit,
+Schema version 5 requires the two times of a signed relay grant (`given_back_at` and
+`lease_ended_at`) with the triggers that fix their order and refuse every later use of the
+grant, and the trigger that compares a payment's whole record before a cancellation
+(`native_payment_record`). As version 4 did, it also requires the two delivery tables with the delivery's fee limit,
 `purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, the
 triggers that keep a withdrawn purchase from an approval (`withdrawn_before_approval`),
 a payment handoff (`withdrawn_before_handoff`), a delivery insert (`withdrawn_before_delivery`), or
@@ -118,25 +121,32 @@ The app refuses a different schema at startup with
 `unsupported_state_schema_version`. The app reads committed state in place.
 It preserves the database and WAL bytes. SQLite may create or update the shared
 `-shm` index, and the server sets private file permissions before inspection.
+Startup names the stored version when it can display it.
 
-Keep the whole data directory, including `wallet-journal.sqlite`. Keep the app
-database and its side files even when `DACS_DATABASE_PATH` points elsewhere.
-Startup names the stored version when it can display it. For a newer or
-unreadable version, the store may hold an open purchase. Use the version
-that made it to check.
+For an earlier version the message says how many unfinished purchases the file holds:
+those that are not final, those that are paid but not completed, and those whose Agreement
+CREATE is still in doubt by the records that decide whether the server frees a wallet. A
+stored wallet result is no outcome, a `retired` counts only with its whole proof, and a
+saved claim without its delivery row is in doubt. An expired purchase with a saved
+Agreement or anchor claim still counts as unfinished. A paid protocol purchase can still
+need work after a delivery rejection. With protocol terms, a bundle rejection or a
+completed stage with buyer copy readback counts as finished. If the purchases cannot be
+read, or a later version made the file, the message says so; treat the file as holding an
+unfinished one.
 
-For an older store, startup directs you to finish open or uncertain purchases
-with the version that made the store. An expired purchase with a saved
-Agreement or anchor claim still counts as open. A paid protocol purchase
-can still need work after a delivery rejection. With protocol terms, a
-bundle rejection or a completed stage with buyer copy readback counts as
-finished.
+What to do:
 
-First settle every open payment and Agreement CREATE with the old build, because
-the new directory does not know what the wallets already sent. Even with no
-open purchases, this version cannot open the older store. Start it with a new
-data directory and a fresh database. Unset or update `DACS_DATABASE_PATH` and
-copy only `participant-enrollment.json` into the new directory.
+1. Keep the old directory whole, with its database and `wallet-journal.sqlite` together,
+   and the app database with its side files when `DACS_DATABASE_PATH` points elsewhere.
+   The journal records what each wallet has already signed and sent. Without it an open
+   purchase can be neither checked nor finished.
+2. Start the old build with that directory and finish every open payment, delivery and
+   Agreement CREATE, because the new directory does not know what the wallets already sent.
+   If one cannot be finished, keep the old folder and the old version for it, and do not
+   buy with that wallet in the new one.
+3. Stop the old build. Even with no unfinished purchase the new one needs a fresh data
+   directory: start it with one, unset or update `DACS_DATABASE_PATH`, and copy only
+   `participant-enrollment.json` to it.
 
 ## Retirement
 

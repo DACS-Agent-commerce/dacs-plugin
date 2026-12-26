@@ -5,6 +5,8 @@ import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
 import { CONFIRMED_PAYMENT_COPY_EVENT } from './confirmed-payment-copy.mjs';
 import { sameWallet } from './signed-relay-request.mjs';
 
+// Both numbers are part of the stored schema text (native_payment_record in store/database.mjs), which an existing file must match
+// exactly. A change to either one needs a new store version.
 export const AUTH_LIMIT = 16;
 export const AUTH_RETENTION_MS = 720000;
 const hash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -12,7 +14,7 @@ const text = value => typeof value === 'string' && value.length > 0;
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const exact = (row, keys) => Object.keys(row).length === keys.length && keys.every(key => Object.hasOwn(row, key));
 const GRANT = ['capability_hash', 'operation_id', 'account_id', 'wallet', 'kind', 'approved_hash', 'issuer', 'expires_at',
-  'lane_stage', 'first_signed_phase', 'signed_at', 'lease_hash', 'confirmed_hash', 'confirmed_canonical_hash'];
+  'lane_stage', 'first_signed_phase', 'signed_at', 'lease_hash', 'confirmed_hash', 'confirmed_canonical_hash', 'given_back_at', 'lease_ended_at'];
 const AUTH = ['auth_hash', 'capability_hash', 'request_hash', 'phase', 'admitted_at'];
 const BEFORE_HANDOFF = ['agreement_pending', 'awaiting_approval', 'approved', 'agreement_rejected', 'terms_changed', 'superseded', 'expired', 'cancelled'];
 
@@ -54,6 +56,9 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
     && hash(approved) && grant.approved_hash === approved && Number.isSafeInteger(grant.expires_at) && grant.expires_at >= 0, 'grant_differs');
   const rows = db.prepare('SELECT * FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid').all(grant.capability_hash);
   const leased = grant.lease_hash !== null, confirmed = grant.confirmed_hash !== null;
+  const { given_back_at: givenBack, lease_ended_at: ended } = grant, returned = leased && givenBack !== null && ended !== null;
+  need((givenBack === null ? ended === null : Number.isSafeInteger(givenBack) && givenBack > 0 && !confirmed && grant.confirmed_canonical_hash === null)
+    && (ended === null || (leased && Number.isSafeInteger(ended) && ended >= givenBack)), 'grant_differs');
   if (grant.lane_stage === 'unsigned') {
     need(!close, 'lane_unsigned');
     need(grant.expires_at > 0 && grant.first_signed_phase === null && grant.signed_at === null && !leased && !confirmed
@@ -62,7 +67,7 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
   }
   need(grant.lane_stage === 'signed' && grant.first_signed_phase === 'bind'
     && Number.isSafeInteger(grant.signed_at) && grant.signed_at > 0 && grant.signed_at <= at, 'grant_differs');
-  if (close) need(!leased && !confirmed && grant.confirmed_canonical_hash === null, 'grant_leased');
+  if (close) need((!leased || returned) && !confirmed && grant.confirmed_canonical_hash === null, 'grant_leased');
   const aged = grant.expires_at <= at && grant.signed_at < at - AUTH_RETENTION_MS;
   // A retained lease still proves signing activity after the admissions expire. Only the one admitted broadcast outlives them.
   const swept = aged && leased && (!rows.length || (rows.length === 1 && rows[0].phase === 'broadcastTx' && confirmed));

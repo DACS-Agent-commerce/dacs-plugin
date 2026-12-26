@@ -14,44 +14,43 @@ import { openDatabase, transaction } from '../src/store/database.mjs';
 import { seedPurchase } from './helpers/relay-world.mjs';
 
 const schema = db => db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name').all();
-const installed = db => db.prepare("SELECT count(*) AS n FROM sqlite_temp_schema WHERE name='native_payment_record'").get().n;
+const installed = db => db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE type='trigger' AND name='native_payment_record'").get().n;
 const file = t => {
   const dir = mkdtempSync(join(tmpdir(), 'purchase-record-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return join(dir, 'purchases.sqlite');
 };
 
-test('a saved database opens on every connection with the same stored schema and a local rule', t => {
-  // Lossless copy of a closed database made by the writer before the connection rule was added.
+test('a saved database of the version before is refused unchanged, and every connection to a new one has the same stored rule', t => {
+  // Lossless copy of a closed database made by the writer of version 4.
   const fixture = JSON.parse(readFileSync(new URL('./fixtures/purchase-store.json', import.meta.url), 'utf8'));
   const bytes = inflateSync(Buffer.from(fixture.deflate.join(''), 'base64')), path = file(t);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), fixture.sha256);
   writeFileSync(path, bytes, { mode: 0o600 });
-  const original = new DatabaseSync(path, { readOnly: true }), saved = schema(original);
-  assert.equal(installed(original), 0);
-  original.close();
-  const first = openDatabase(path), second = openDatabase(path);
+  assert.throws(() => openDatabase(path), { code: 'unsupported_state_schema_version' });
+  assert.deepEqual(readFileSync(path), bytes);
+
+  const created = file(t), first = openDatabase(created), saved = schema(first), second = openDatabase(created);
   try {
     assert.equal(installed(first), 1);
     assert.equal(installed(second), 1);
-    assert.deepEqual(first.prepare('SELECT status FROM operations ORDER BY status').all().map(row => row.status),
-      ['agreement_pending', 'approved', 'cancelled', 'expired']);
+    seedPurchase(first, { operationId: 'approved', wallet: '0x' + '9'.repeat(64) });
+    first.exec("UPDATE operations SET status='approved'");
     transaction(first, () => first.prepare("UPDATE operations SET status='cancelled' WHERE status='approved'").run());
-    assert.equal(second.prepare("SELECT count(*) AS n FROM operations WHERE status='cancelled'").get().n, 2);
+    assert.equal(second.prepare("SELECT count(*) AS n FROM operations WHERE status='cancelled'").get().n, 1);
     assert.deepEqual(schema(second), saved);
   } finally { second.close(); first.close(); }
-  const after = new DatabaseSync(path, { readOnly: true });
+  const after = new DatabaseSync(created, { readOnly: true });
   assert.deepEqual(schema(after), saved);
-  assert.equal(installed(after), 0);
+  assert.equal(installed(after), 1);
   after.close();
 });
 
-test('a connection closes when its local cancellation rule cannot be installed', t => {
+test('a connection closes when the stored cancellation rule cannot be created, and nothing of the schema stays', t => {
   const path = file(t), exec = DatabaseSync.prototype.exec;
-  openDatabase(path).close();
   let attempted;
-  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
-    if (/CREATE TEMP TRIGGER native_payment_record/.test(sql)) {
+  const fault = t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
+    if (/CREATE TRIGGER IF NOT EXISTS native_payment_record/.test(sql)) {
       attempted = this;
       throw new Error('test installation failure');
     }
@@ -62,6 +61,10 @@ test('a connection closes when its local cancellation rule cannot be installed',
     assert.throws(() => openDatabase(name), /test installation failure/);
     assert.equal(attempted.isOpen, false);
   }
+  fault.mock.restore();
+  const left = new DatabaseSync(path, { readOnly: true });
+  assert.deepEqual(schema(left), []);
+  left.close();
 });
 
 test('the writable purchase database opens through the store', () => {

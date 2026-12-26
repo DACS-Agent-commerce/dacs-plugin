@@ -416,7 +416,7 @@ test('the auth sweep keeps replay protection and every signed grant proof', t =>
   const idle = () => w.db.prepare('SELECT * FROM signed_relay_auth WHERE capability_hash<>?').all(p.access.capabilityHash);
   function group(id, time, size) {
     const key = digest(id);
-    w.run(`INSERT INTO signed_relay_grants SELECT ?,?,account_id,wallet,kind,approved_hash,issuer,?,'signed','bind',?,?,NULL,NULL
+    w.run(`INSERT INTO signed_relay_grants SELECT ?,?,account_id,wallet,kind,approved_hash,issuer,?,'signed','bind',?,?,NULL,NULL,NULL,NULL
       FROM signed_relay_grants WHERE capability_hash=?`, key, id, time + 100, time, digest('lease-' + id), p.access.capabilityHash);
     for (let i = 0; i < size; i++) w.run('INSERT INTO signed_relay_auth VALUES (?,?,?,?,?)',
       i ? digest(id + '-' + i) : key, key, digest('request-' + id), i === 1 ? 'signature' : 'bind', time);
