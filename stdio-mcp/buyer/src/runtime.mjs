@@ -534,6 +534,7 @@ export function createPurchaseFactory(config, seams = {}) {
         return Object.freeze({ operation, history, approval1: Object.freeze({ purchaseId, operationId: operation.id, closed: true, revision: rec.closedRevision }) });
       };
       const { journal, ledger, guards: walletGuards, lane, settlementEvidence } = await createKeystoreWalletActions({ config: { ...config, dailyCapOs: capOs }, stateDir: config.stateDir,
+        stopSignal: AbortSignal.any([closeSignal, seams.disconnect.signal]),
         settlementEvidence: ({ journal, ledger }) => createSettlementEvidence({ readers: forwardingReaders, journal, ledger }),
         readUnsentStart, purchaseStore: forwardingStore, now: () => new Date(clock.now()), admitTestnet, bindTestnet: () => nodeAdmission.bind(), fences: nodeAdmission.fences });
       const clientGone = () => seams.disconnect.signal.aborted;
