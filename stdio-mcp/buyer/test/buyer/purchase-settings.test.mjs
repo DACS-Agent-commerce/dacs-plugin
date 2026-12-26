@@ -363,7 +363,6 @@ test('standaloneSettings parses active settings, allowlist inputs, raw buyer var
   for (const badEnv of [
     validEnv(dir, {DEMOS_NETWORK: 'unknown'}),
     validEnv(dir, {DEMOS_NETWORK: 'mainnet', DEMOS_ALLOW_MAINNET: undefined}),
-    validEnv(dir, {DEMOS_DAILY_CAP_DEM: 'not-a-number'}),
     validEnv(dir, {DEMOS_RECIPIENT_ALLOWLIST: 'not-an-address'}),
     validEnv(dir, {DEMOS_WALLET_MODE: 'full'}),
     validEnv(dir, {DEMOS_RPC_URL: 'ftp://bad.invalid'}),
@@ -373,6 +372,8 @@ test('standaloneSettings parses active settings, allowlist inputs, raw buyer var
     assert.equal(actual.message, expected.message);
     assert.notEqual(actual.code, 'purchase_configuration_refused');
   }
+  // An invalid DEMOS_DAILY_CAP_DEM does not stop parsing; dailyCapOs is omitted so spending refuses purchase_limit_invalid.
+  assert.equal(Object.hasOwn(standaloneSettings(validEnv(dir, {DEMOS_DAILY_CAP_DEM: 'not-a-number'})), 'dailyCapOs'), false);
 
   // Purchase-only and keystore fences.
   assert.equal(thrown(() => standaloneSettings(validEnv(dir, {DEMOS_WALLET_MODE: undefined}))).code, 'purchase_only_mode_required');

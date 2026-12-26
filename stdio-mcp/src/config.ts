@@ -32,7 +32,7 @@ export interface Config {
   keystorePassphrase?: string;
   keystorePassphraseFile?: string;
   mnemonicFile?: string;
-  dailyCapOs: bigint;
+  dailyCapOs: bigint | null;
   recipientAllowlist: string[] | null;
   confirmChannels: ConfirmChannelName[];
   confirmWebhookUrl?: string;
@@ -142,7 +142,12 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   const rpcIsKnownTestnet = KNOWN_TESTNET_HOSTS.has(host);
 
   const capDem = env(e, 'DEMOS_DAILY_CAP_DEM');
-  const dailyCapOs = demToOs(capDem ?? '10');
+  let dailyCapOs: bigint | null;
+  try {
+    dailyCapOs = demToOs(capDem ?? '10');
+  } catch {
+    dailyCapOs = null;
+  }
 
   const allowRaw = env(e, 'DEMOS_RECIPIENT_ALLOWLIST');
   const recipientAllowlist = allowRaw

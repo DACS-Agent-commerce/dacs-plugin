@@ -19,7 +19,8 @@ import {archiveProblems, lockedArchives} from './scripted-node-purchase.mjs';
 
 const REPO = fileURLToPath(new URL('../../../..', import.meta.url)), STDIO = join(REPO, 'stdio-mcp');
 const HOOK = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
-const DAILY_CAP_DEM = '40', MAX_PRICE_OS = 1_000_000_000n, STOP_MS = 10_000;
+// Allow both drains, all part limits and the final wait for a wallet lock. Record closing has no fixed limit.
+const DAILY_CAP_DEM = '40', MAX_PRICE_OS = 1_000_000_000n, STOP_MS = 120_000;
 
 const isText = value => typeof value === 'string' && value.length > 0;
 const matches = pattern => value => typeof value === 'string' && pattern.test(value);

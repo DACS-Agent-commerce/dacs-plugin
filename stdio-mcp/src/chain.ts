@@ -49,6 +49,8 @@ export interface TxInfo {
   executed?: boolean;
   /** Bounded cause when the node reports inclusion but execution is not established. */
   detail?: string;
+  /** True for OS, false for DEM, or null when the network did not state its amount unit. */
+  osDenominationActive?: boolean | null;
   content?: {
     type?: string;
     from?: string;
@@ -74,6 +76,7 @@ export interface StorageRecord {
 export interface ChainReader {
   readonly rpcUrl: string;
   networkInfo(): Promise<NetworkInfo>;
+  osDenominationActive?(): Promise<boolean>;
   addressInfo(address: string): Promise<AddressInfo>;
   getTx(hash: string): Promise<TxInfo>;
   identities(address: string): Promise<unknown>;
@@ -177,6 +180,14 @@ function amountToOs(v: unknown, osActive: boolean): bigint {
   if (typeof v === 'string' && /^[0-9]+$/.test(v)) return BigInt(v);
   if (typeof v === 'number' && Number.isFinite(v)) return osActive ? BigInt(Math.round(v)) : BigInt(Math.round(v * 1e9));
   return 0n;
+}
+
+function readTxAmount(v: unknown, osActive: boolean | null): string {
+  if (osActive === null) return 'unit unknown';
+  if (typeof v === 'bigint') return v.toString();
+  if (typeof v === 'string' && /^[0-9]+$/.test(v)) return v;
+  if (typeof v === 'number' && Number.isFinite(v)) return osActive ? String(v) : String(BigInt(Math.round(v * 1e9)));
+  return 'unit unknown';
 }
 
 function sanitizeError(e: unknown, guard: SecretGuard): Error {
@@ -411,19 +422,28 @@ export class DemosChain implements ChainReader {
         detail = ex.state === 'failed' ? 'included, but its execution failed' : `included; execution not established (${ex.cause})`;
       }
     }
+    let osActive: boolean | null | undefined;
+    if (content || state === 'included') {
+      try {
+        osActive = (await boundedRead(() => this.osDenominationActive(), deadlineAt)) as boolean;
+      } catch {
+        osActive = null;
+      }
+    }
     return {
       hash,
       found: !!found,
       state,
       executed,
       ...(detail ? { detail } : {}),
+      ...(osActive !== undefined ? { osDenominationActive: osActive } : {}),
       blockNumber: typeof status?.blockNumber === 'number' ? status.blockNumber : tx?.blockNumber,
       content: content
         ? {
             type: content.type,
             from: content.from,
             to: content.to,
-            amount: content.amount !== undefined ? String(content.amount) : undefined,
+            amount: content.amount !== undefined ? readTxAmount(content.amount, osActive ?? null) : undefined,
             nonce: content.nonce !== undefined ? String(content.nonce) : undefined,
             timestamp: content.timestamp !== undefined ? String(content.timestamp) : undefined,
             fee: content.transaction_fee,

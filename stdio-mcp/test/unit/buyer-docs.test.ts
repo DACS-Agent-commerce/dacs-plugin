@@ -119,6 +119,25 @@ test('buyer guide says how the wallet lock, a second name and a mounted keystore
   assert.doesNotMatch(guide, /says so when it starts/);
 });
 
+test('buyer guide says when a wrong password shows, how long a close waits and what to look up before old files are moved', () => {
+  const guide = read(GUIDE).replace(/\s+/g, ' ');
+  for (const sentence of [
+    'A wrong keystore password shows only after your first approval, with the code `keystore_unlock_failed`.',
+    'The purchase then ends. Nothing is signed, sent or paid, and its amounts are free again.',
+    'The ended purchase still counts toward the number of purchases allowed that UTC day.',
+    'Correct the password, and start a new purchase with `new_purchase: true`.',
+    'Damaged encrypted data can also give `keystore_unlock_failed`.',
+    'On systems with Unix permissions, a keystore that others can read is refused after the first approval with `keystore_unreadable`.',
+    'Use `chmod 600` on the keystore file so only you can read and write it.',
+    'Nothing opens the keystore before your first approval.',
+    'It waits up to 17 seconds for a step that still runs, up to 17 seconds for a wallet that is still opening, and up to 5 seconds for each other part.',
+    'The host program may stop the server sooner, leaving the wallet lock in place.',
+    'If something did not close, the error output includes `purchase_close_incomplete` and may have more than one line. The exit code is 1.',
+    'Before you move any file, look on the chain whether the last payment went out. Do not buy the same thing again until you know.',
+  ]) assert.ok(guide.includes(sentence), sentence);
+  assert.doesNotMatch(guide, /password is refused before the first approval/);
+});
+
 test('buyer signing seam is present in the checker document and design note and linked files are packed', () => {
   assert.ok(headings(read(CHECKER_GUIDE)).includes(SEAM_HEADING));
   assert.ok(headings(read(DESIGN_NOTE)).includes(SEAM_HEADING));
@@ -279,7 +298,7 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   const secondBullet = bullets.get('Starting a second purchase.');
   assert.equal(
     secondBullet,
-    "Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), its `status` is `settled_verified` with a rejected `stage` (`agreement-rejected`, `claim-rejected`, `evidence-rejected`, `delivery-rejected` or `bundle-rejected`), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Every call with `new_purchase: true` starts one more purchase. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.",
+    "Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), its `status` is `settled_verified` with a rejected `stage` (`agreement-rejected` or `delivery-rejected`, or `claim-rejected`, `evidence-rejected` or `bundle-rejected`, which are returned wrapped as seller data; see [Seller text in tool results](#seller-text-in-tool-results)), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Every call with `new_purchase: true` starts one more purchase. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.",
   );
 
   const statusBullet = bullets.get('Reading versus continuing.');

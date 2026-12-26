@@ -694,12 +694,24 @@ async function verifyOwnReceipt(doc: Record<string, any>, chain: ChainReader | n
   }
   try {
     const tx = await chain.getTx(txHash);
+    let unitActive: boolean | null | undefined = tx.osDenominationActive;
+    if (unitActive === undefined && typeof chain.osDenominationActive === 'function') {
+      try {
+        unitActive = await chain.osDenominationActive();
+      } catch {
+        unitActive = null;
+      }
+    }
     if (tx.state === 'included' && tx.executed !== true) {
       checks.push({ check: 'chain-tx', decision: 'indeterminate', detail: 'included, but execution is not established' });
     } else if (tx.state === 'included') {
       const c = tx.content;
-      if (!c?.from || !c?.to) {
+      if (typeof unitActive !== 'boolean') {
+        checks.push({ check: 'chain-tx', decision: 'indeterminate', detail: 'amount unit unknown: the network did not state its amount unit' });
+      } else if (!c?.from || !c?.to) {
         checks.push({ check: 'chain-tx', decision: 'indeterminate', detail: 'included, but the node returned no content to compare' });
+      } else if (c.amount === undefined || c.amount === 'unit unknown') {
+        checks.push({ check: 'chain-tx', decision: 'indeterminate', detail: 'amount unknown: the on-chain amount could not be read' });
       } else {
         const eq = (a: unknown, b: unknown) => String(a).toLowerCase() === String(b).toLowerCase();
         const amountOk = typeof c.amount === 'string' && /^[0-9]+$/.test(c.amount) && c.amount === String(doc.chain.amount_os);

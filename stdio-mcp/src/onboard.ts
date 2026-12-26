@@ -257,7 +257,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
                 balance_dem: balanceOs !== null ? osToDem(balanceOs) : null,
                 linked_identity: identities,
                 daily_limit_dem: limitOs !== null ? osToDem(limitOs) : null,
-                cap_left_today_dem: osToDem(ledger.remainingToday()),
+                cap_left_today_dem: (() => { try { return osToDem(ledger.remainingToday()); } catch (e) { return `unavailable: ${(e as Error).message}`; } })(),
                 every_write: 'prepared unsigned, approved by you on the local page, then signed',
               },
             }
