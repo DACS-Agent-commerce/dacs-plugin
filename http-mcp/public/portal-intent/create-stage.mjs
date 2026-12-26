@@ -4,7 +4,7 @@ import { approvalRevision } from './effect-context.mjs';
 import { IntentMismatch, canonicalJson, createClaimMessage, sha256Hex } from './intent.mjs';
 
 const inBrowser = !import.meta.url.startsWith('file:');
-const [{ BOUNDED_DEADLINE_MS, withDeadline }, { canonicalValue }, { deriveDispatchHistory }] = await Promise.all([
+const [{ BOUNDED_DEADLINE_MS, withDeadline }, { canonicalValue }, { deriveDispatchHistory, stageKinds }] = await Promise.all([
   inBrowser ? import('/portal/assets/embedded-wallet/bounded-http.mjs') : import('../portal/embedded-wallet/bounded-http.mjs'),
   inBrowser ? import('/portal/assets/embedded-wallet/canonical-value.mjs') : import('../portal/embedded-wallet/canonical-value.mjs'),
   inBrowser ? import('/portal/assets/embedded-wallet/dispatch-history.mjs') : import('../portal/embedded-wallet/dispatch-history.mjs'),
@@ -21,6 +21,7 @@ const defaultSetTimer = (fn, ms) => {
 };
 const SAFE_CODE = /^[a-z][a-z0-9_-]{0,63}$/, HEX64 = /^[0-9a-f]{64}$/;
 const RECORD_KEYS = new Set(['seq', 'kind', 'stage', 'passId', 'cause']);
+const STAGE_KINDS = stageKinds();
 const nonEmpty = (v) => typeof v === 'string' && v.length > 0;
 const plain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const exactly = (v, keys) => plain(v) && Object.keys(v).length === keys.length && keys.every((key) => Object.hasOwn(v, key));
@@ -43,7 +44,7 @@ function validHistoryRecord(record) {
   if (!plain(record)) return false;
   for (const key of Object.keys(record)) if (!RECORD_KEYS.has(key)) return false;
   if (!Number.isSafeInteger(record.seq) || typeof record.kind !== 'string' || typeof record.passId !== 'string') return false;
-  if (record.stage !== undefined && typeof record.stage !== 'string') return false;
+  if ((STAGE_KINDS.has(record.kind) || record.stage !== undefined) && typeof record.stage !== 'string') return false;
   if (record.cause !== undefined && (!exactly(record.cause, ['code']) || typeof record.cause.code !== 'string')) return false;
   return true;
 }

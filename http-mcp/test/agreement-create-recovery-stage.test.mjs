@@ -328,6 +328,24 @@ test('a history record whose cause, stage or pass id has another shape makes the
   }
 });
 
+test('recovery requires stage text on stage records and accepts a signed record without it', async (t) => {
+  for (const kind of ['signed', 'dispatch-started', 'confirm-acknowledged', 'broadcast-withheld']) {
+    const data = signedHistory();
+    if (kind !== 'signed') data.records.push({ seq: 2, kind, passId: 'pass-1' });
+    const w = await directWorld(t, { historyResponse: async () => ({ success: true, data, error: null }) });
+    const sign = t.mock.method(w.wrappedGate, 'signCreateClaim');
+    const expected = kind === 'signed'
+      ? { kind: 'recovery', answer: 'signed-held', code: null, scope: SCOPE, recheck: false }
+      : { kind: 'recovery', answer: 'readback_only', code: 'history_malformed', scope: SCOPE, recheck: false };
+    assert.deepStrictEqual(await w.run(), expected, kind);
+    assert.deepStrictEqual(w.openedEnvelopes[0].answer, expected, kind);
+    assert.equal(w.dialogs[0].message, describeRecovery(expected), kind);
+    assert.deepEqual(w.events, ['descriptor.read', 'session.readEffectHistory', 'openReadbackOnly', 'dialog'], kind);
+    assert.equal(sign.mock.callCount(), 0, kind);
+    assert.deepEqual(await w.realStore.read(PURCHASE), makeDescriptor(), kind);
+  }
+});
+
 test('createEffectLane builds the create effect lane tuple', () => {
   assert.equal(typeof createStageModule.createEffectLane, 'function');
   assert.equal(createStageModule.createEffectLane('pur_abc'), '["create","pur_abc"]');
