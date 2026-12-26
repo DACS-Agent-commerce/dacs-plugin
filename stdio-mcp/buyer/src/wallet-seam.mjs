@@ -82,7 +82,7 @@ async function requireSavedPurchase(store, owner, entries, id, {priceOs, feeOs, 
  * `settlementEvidence({journal, ledger})` is called once and returns the lane's two evidence readers.
  * `readUnsentStart` goes to the lane as it is. `purchaseStore` becomes `store`, which the lane reads too. Rejects invalid settings or state. Start and purchase always refuse. */
 export async function createKeystoreWalletActions({stateDir, config, admitTestnet, bindTestnet, fences={}, now=()=>new Date(),
-  settlementEvidence, readUnsentStart, purchaseStore}={}) {
+  settlementEvidence, readUnsentStart, purchaseStore, stopSignal}={}) {
   if(typeof stateDir!=='string' || !isAbsolute(stateDir)) throw refusal('wallet_state_dir_required');
   if([settlementEvidence,readUnsentStart].some(option=>option!==undefined && typeof option!=='function')) throw refusal(EVIDENCE_INVALID);
   const store=requireStore(purchaseStore);
@@ -104,7 +104,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
     ledger=new SpendLedger(`${keyPath}.purchase-budget`,config.dailyCapOs,now,stateDir);
     guards=createGuards({stateDir,keystorePath:config.keystorePath,startedPath:keyPath});
     if(settlementEvidence) evidence=readEvidence(settlementEvidence,{journal,ledger});
-    lane=createReservationLane({ledger, journal, clock:now, stopCheck:guards.stopCheck, purchaseStore:store, ...(readUnsentStart && {readUnsentStart}),
+    lane=createReservationLane({ledger, journal, clock:now, stopCheck:()=>stopSignal?.aborted || guards.stopCheck(), purchaseStore:store, ...(readUnsentStart && {readUnsentStart}),
       ...(evidence && {isVerifiedEvidence:evidence.isVerifiedEvidence, currentHistorySeq:evidence.currentHistorySeq})});
     // Removing the marker or copying a key is an operator reconciliation action.
     writeMarker(keyPath);

@@ -90,7 +90,7 @@ test('one stop callback outlives a failed attempt and closes every open approval
     assert.deepEqual([w.links, w.effects()], [[], NOTHING]);
   });
 
-  for (const [name, answer] of Object.entries(BAD_ANSWERS)) await t.test(`a stop check of the attempt that ${name} counts as stopped`, async t => {
+  for (const [name, answer] of Object.entries({ ...BAD_ANSWERS, 'returns nothing': () => {} })) await t.test(`a stop check of the attempt that ${name} counts as stopped`, async t => {
     const answers = [], asked = watchWallets(answers), w = await createFactoryWorld(t), stopped = w.factory.stoppedCallback();
     await w.factory.get();
     assert.equal(stopped(), false);
@@ -146,7 +146,10 @@ test('one stop callback outlives a failed attempt and closes every open approval
     const met = {};
     const w = await createFactoryWorld(t, { async answer({ html, world }) {
       Object.assign(met, { html, before: world.factory.stoppedCallback()() });
+      const { stopSignal } = observed.calls.createKeystoreWalletActions[0].args[0];
+      assert.equal(stopSignal.aborted, false);
       const done = stop({ world });
+      assert.equal(stopSignal.aborted, !world.factory.built() || world.disconnect.signal.aborted);
       met.after = world.factory.stoppedCallback()();
       await done;
       return 'approve';
