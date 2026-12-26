@@ -110,7 +110,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
     writeMarker(keyPath);
   }
   try { await journal.open({whileLocked}); } catch(error) {
-    if(error.earlierVersion) error.message=`This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${keyPath}.purchases.json and ${keyPath}.purchase-initialized aside together, with ${keyPath}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${keyPath}.purchase-only in place: it stops the other server from signing with this keystore.`;
+    if(error.earlierVersion) error.message=`This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, check the last payment on the chain and leave ${keyPath}.purchase-budget in place, then move ${keyPath}.purchases.json and ${keyPath}.purchase-initialized aside together, with ${keyPath}.purchase-approvals.json if it exists and any of the following files that are present (${keyPath}.purchases.sqlite, ${keyPath}.purchases.sqlite-wal, ${keyPath}.purchases.sqlite-shm and ${keyPath}.wallet-journal.sqlite). Keep them, and start this server again. Leave ${keyPath}.purchase-only in place: it stops the other server from signing with this keystore.`;
     if(error.code==='journal_locked') error.message=walletInUse(error.cause.path);
     if(error.code==='keystore_hard_linked') error.message=keystoreLinked(keyPath);
     if(error.code==='journal_folder_not_writable') error.message='The folder of the keystore must be writable for the wallet lock; check DEMOS_KEYSTORE.';

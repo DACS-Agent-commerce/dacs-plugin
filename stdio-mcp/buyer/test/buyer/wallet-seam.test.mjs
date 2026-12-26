@@ -464,7 +464,7 @@ test('two seam wallets on one keystore share one journal lock', {timeout: 60_000
 });
 
 test('a failed or rejected journal open rejects the seam factory before any payload is built', async t => {
-  const earlier = key => `This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${key}.purchases.json and ${key}.purchase-initialized aside together, with ${key}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${key}.purchase-only in place: it stops the other server from signing with this keystore.`;
+  const earlier = key => `This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, check the last payment on the chain and leave ${key}.purchase-budget in place, then move ${key}.purchases.json and ${key}.purchase-initialized aside together, with ${key}.purchase-approvals.json if it exists and any of the following files that are present (${key}.purchases.sqlite, ${key}.purchases.sqlite-wal, ${key}.purchases.sqlite-shm and ${key}.wallet-journal.sqlite). Keep them, and start this server again. Leave ${key}.purchase-only in place: it stops the other server from signing with this keystore.`;
   const code = 'purchase_journal_unreadable';
   for (const [content, {earlier: text, ...error}] of [['{', {code}], ['{"version":1}', {code, earlier}], ['{"version":2}', {code, earlier}], [null, {code: 'journal_locked'}]]) {
     const {open, key, bytes, file, journal, budget} = await fixture(t);

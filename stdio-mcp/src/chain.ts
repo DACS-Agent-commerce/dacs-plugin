@@ -13,7 +13,7 @@
 import { Demos } from '@kynesyslabs/demosdk/websdk';
 import { Identities } from '@kynesyslabs/demosdk/abstraction';
 import { StorageProgram } from '@kynesyslabs/demosdk/storage';
-import { OS_PER_DEM } from './amount.js';
+import { demToOs, OS_PER_DEM } from './amount.js';
 import { maybeParseJson } from './json.js';
 import { denomination } from '@kynesyslabs/demosdk';
 import { createHash } from 'node:crypto';
@@ -175,18 +175,23 @@ export function feeFromValidity(validity: unknown, osActive: boolean): bigint {
   );
 }
 
-function amountToOs(v: unknown, osActive: boolean): bigint {
-  if (typeof v === 'bigint' || (typeof v === 'string' && /^[0-9]+$/.test(v))) return BigInt(v) * (osActive ? 1n : OS_PER_DEM);
-  if (typeof v === 'number' && Number.isFinite(v)) return osActive ? BigInt(Math.round(v)) : BigInt(Math.round(v * 1e9));
-  return 0n;
+function amountToOs(v: unknown, osActive: boolean): bigint | null {
+  try {
+    if (!osActive && typeof v === 'number' && !Number.isInteger(v)) {
+      // Small DEM fractions can stringify in exponential notation. Require an exact round trip.
+      const decimal = v < 1e-6 ? v.toFixed(9) : String(v);
+      return Number(decimal) === v ? demToOs(decimal) : null;
+    }
+    const whole = typeof v === 'bigint' && v >= 0n ? v : osInteger(v);
+    return osActive ? whole : whole * OS_PER_DEM;
+  } catch {
+    return null;
+  }
 }
 
 function readTxAmount(v: unknown, osActive: boolean | null): string {
   if (osActive === null) return 'unit unknown';
-  if (typeof v === 'bigint' || (typeof v === 'string' && /^[0-9]+$/.test(v)) || (typeof v === 'number' && Number.isFinite(v))) {
-    return osActive ? String(v) : amountToOs(v, false).toString();
-  }
-  return 'unit unknown';
+  return amountToOs(v, osActive)?.toString() ?? 'unit unknown';
 }
 
 function sanitizeError(e: unknown, guard: SecretGuard): Error {
@@ -229,22 +234,18 @@ function judgeExecution(tx: any, hash: string, blockNumber: unknown, approved?: 
   if (!tx || typeof tx !== 'object') return no('execution not readable: no stored transaction');
   if (typeof tx.hash !== 'string' || bare(tx.hash) !== bare(hash)) return no('execution read answered a different transaction');
   if (typeof blockNumber !== 'number' || tx.blockNumber !== blockNumber) return no('stored block differs from the inclusion block');
-  if (tx.status === 'failed') return { state: 'failed' };
-  if (tx.status !== 'confirmed') return no(`stored status is ${typeof tx.status === 'string' ? tx.status.slice(0, 32) : 'absent'}, not confirmed`);
-  if (!approved) return { state: 'executed' };
+  if (tx.status !== 'confirmed' && tx.status !== 'failed') return no(`stored status is ${typeof tx.status === 'string' ? tx.status.slice(0, 32) : 'absent'}, not confirmed`);
+  if (!approved) return tx.status === 'failed' ? { state: 'failed' } : { state: 'executed' };
   const raw = tx.content;
   const c = typeof raw === 'string' ? (maybeParseJson(raw) as any) : raw;
   if (!c || typeof c !== 'object') return no('execution not readable: stored transaction has no content');
   if ((Array.isArray(c.gcr_edits) && c.gcr_edits.length > READ_MAX_ITEMS) || (Array.isArray(c.data) && c.data.length > READ_MAX_ITEMS)) return no('stored transaction content over the collection limit');
   const a = approved.content;
   const lc = (v: unknown) => String(v).toLowerCase();
-  let amount = -1n;
+  const amount = amountToOs(c.amount, osActive);
+  if (amount === null) return no('stored amount differs from the expected format and could not be read exactly');
+  if (tx.status === 'failed') return amount === a.amountOs ? { state: 'failed' } : no('stored amount differs from the approved transaction');
   let nonce: string | null = null;
-  try {
-    amount = osActive ? osInteger(c.amount) : typeof c.amount === 'string' && /^[0-9]+$/.test(c.amount) ? BigInt(c.amount) : typeof c.amount === 'number' && Number.isFinite(c.amount) ? amountToOs(c.amount, false) : -1n;
-  } catch {
-    /* unreadable amount stays -1 and mismatches */
-  }
   try {
     nonce = osActive ? osInteger(c.nonce).toString() : String(c.nonce);
   } catch {
@@ -334,13 +335,16 @@ export class DemosChain implements ChainReader {
   async addressInfo(address: string): Promise<AddressInfo> {
     try {
       const d = await this.client();
-      const info = (await d.getAddressInfo(address)) as any;
+      // Read the original balance before the SDK's getAddressInfo converts it to bigint.
+      const info = await d.nodeCall<{ balance?: unknown; nonce?: unknown; identities?: unknown } | null>('getAddressInfo', { address });
       const osActive = await this.osDenominationActive(); // first: without a unit not even an empty balance is shown
-      if (!info) return { address, exists: false, balanceOs: 0n, nonce: 0 };
+      if (info === null) return { address, exists: false, balanceOs: 0n, nonce: 0 };
+      const balanceOs = amountToOs(info?.balance, osActive);
+      if (balanceOs === null) throw new Error('balance could not be read exactly');
       return {
         address,
         exists: true,
-        balanceOs: amountToOs(info.balance, osActive),
+        balanceOs,
         nonce: Number(info.nonce ?? 0),
         identities: info.identities,
       };

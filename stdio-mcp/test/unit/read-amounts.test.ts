@@ -16,10 +16,11 @@ function reader(activated: boolean | undefined, amount: bigint | string | number
       calls++;
       return { forks: { osDenomination: { activated } } };
     },
-    getAddressInfo: async () => ({ balance: amount, nonce: 1 }),
-    nodeCall: async (method: string) => method === 'getTransactionStatus'
-      ? { state: 'included', blockNumber: 7 }
-      : { hash, blockNumber: 7, status: 'confirmed', content: { type: 'native', from, to, amount } },
+    nodeCall: async (method: string) => {
+      if (method === 'getAddressInfo') return { balance: amount, nonce: 1 };
+      if (method === 'getTransactionStatus') return { state: 'included', blockNumber: 7 };
+      return { hash, blockNumber: 7, status: 'confirmed', content: { type: 'native', from, to, amount } };
+    },
   };
   const chain = new DemosChain('http://127.0.0.1:1', new SecretGuard());
   Object.assign(chain, { client: async () => sdk });
