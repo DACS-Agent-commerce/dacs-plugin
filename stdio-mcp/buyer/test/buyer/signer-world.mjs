@@ -546,8 +546,12 @@ export async function startRows(file, activation) {
     async run(index) {
       const reply = next();
       child.send(index);
-      const {error} = await Promise.race([reply, exited]);
-      if (error) throw new Error(error);
+      const {error, message} = await Promise.race([reply, exited]);
+      if (error) {
+        const failure = new Error(message ?? error);
+        if (message) failure.stack += '\n' + error;
+        throw failure;
+      }
     },
     async stop() {
       child.kill();
@@ -563,9 +567,12 @@ export function serveRows(rows) {
     const cleanups = [];
     // Deep enough to show the last cause of a failed node read.
     const describe = failure => inspect(failure, {depth: 8});
-    let error = null;
-    try { await rows[index].run({after: cleanup => cleanups.push(cleanup)}); } catch (failure) { error = describe(failure); }
+    let error = null, message;
+    try { await rows[index].run({after: cleanup => cleanups.push(cleanup)}); } catch (failure) {
+      error = describe(failure);
+      if (failure?.code === 'ERR_ASSERTION') message = failure.message;
+    }
     for (const cleanup of cleanups.reverse()) try { await cleanup(); } catch (failure) { error ??= describe(failure); }
-    process.send({error});
+    process.send({error, message});
   });
 }
