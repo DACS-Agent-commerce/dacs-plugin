@@ -567,7 +567,7 @@ const roles = {
       otherSteps[step] = { aSame: JSON.stringify(map(world.readers.operation(idA))) === JSON.stringify(stripError(preA.answer)),
         cSame: JSON.stringify(map(world.readers.operation(idC))) === JSON.stringify(stripError(preC.answer)),
         dSame: JSON.stringify(map(world.readers.operation(idD))) === JSON.stringify(stripError(preD.answer)),
-        eSame: JSON.stringify(map(world.readers.operation(idE))) === JSON.stringify(stripError(preE.answer)) };
+        eView: map(world.readers.operation(idE)) };
     }
 
     // Construction and unbound port refusals.

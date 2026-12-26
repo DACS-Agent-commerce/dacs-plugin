@@ -589,7 +589,7 @@ test('once a request may have left, buy answers a view and never a refusal', asy
 
 test('the status of a held purchase says that it is held and changes nothing', async t => {
   const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. '
-    + 'Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.';
+    + 'Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. Keep the records and see "Limits and cost" in the buyer guide. Do not buy it again.';
   const heldOutcome = { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null };
   const { run } = await open(t), { idA, idB, idC, idD, idE, requestA, requestC, requestD, requestE } = await run('setupHeld');
   const got = await run('heldStatus', { idA, idB, idC, idD, idE, requestA, requestC, requestD, requestE });
@@ -619,7 +619,10 @@ test('the status of a held purchase says that it is held and changes nothing', a
   for (const view of [got.directB, withoutError(got.regB)]) assert.deepEqual(view, preB);
   for (const view of [got.directC, withoutError(got.regC)]) checkHeld(view, idC, preC);
   for (const view of [got.directD, withoutError(got.regD)]) checkHeld(view, idD, preD);
-  for (const view of [got.directE, withoutError(got.regE)]) checkHeld(view, idE, preE);
+  assert.equal(preE.labels.status, 'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.');
+  const savedE = { ...preE, labels: { ...preE.labels, status: PURCHASE_STATUS_HELP.payment_uncertain } };
+  checkHeld(got.directE, idE, savedE);
+  checkHeld(withoutError(got.regE), idE, preE);
 
   // Status did not start "serving", so a second full run directly after it is still accepted.
   assert.equal(got.secondRunCode, null);
@@ -629,7 +632,7 @@ test('the status of a held purchase says that it is held and changes nothing', a
   assert.deepEqual(got.postMeta, { heldCalls: [idA, idA, idA, idB, idB, idC, idC, idD, idD, idE, idE], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
 
   // Activated, unstopped default buy of A, C, D and E replays saved state with the held answer and zero new work.
-  for (const [repeat, pid, unheld] of [[got.repeatA, idA, preA], [got.repeatC, idC, preC], [got.repeatD, idD, preD], [got.repeatE, idE, preE]]) {
+  for (const [repeat, pid, unheld] of [[got.repeatA, idA, preA], [got.repeatC, idC, preC], [got.repeatD, idD, preD], [got.repeatE, idE, savedE]]) {
     assert.equal(repeat.code, null);
     checkHeld(repeat.value, pid, unheld);
     assert.deepEqual(repeat.touched, { byKey: 1 });
@@ -637,7 +640,7 @@ test('the status of a held purchase says that it is held and changes nothing', a
   assert.deepEqual(got.repeatMeta, { operationsDelta: 0, effects: 0, cards: 0 });
 
   // Other held steps leave the durable views alone.
-  for (const [step, same] of Object.entries(got.otherSteps)) assert.deepEqual(same, { aSame: true, cSame: true, dSame: true, eSame: true }, step);
+  for (const [step, same] of Object.entries(got.otherSteps)) assert.deepEqual(same, { aSame: true, cSame: true, dSame: true, eView: savedE }, step);
 
   // Missing or non-function heldStep refuses construction; unbound port throws purchase_store_unavailable.
   assert.deepEqual(got.mapperRefusals, Array(5).fill(HELD));

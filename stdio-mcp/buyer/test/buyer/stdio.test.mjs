@@ -1008,7 +1008,7 @@ test('verified purchase, status, diagnostic and delivery outputs envelope nested
     assert.equal(res.structuredContent.outcome.code, recCode);
     assert.ok(!res.content[0].text.includes(link));
   }
-  // Listed seller collision keeps literal scalar and class unchanged while enveloping hostile message/cause.
+  // A seller refusal uses the general code and keeps the message and cause in seller envelopes.
   nextView = {
     purchaseId: pid,
     outcome: { class: 'refused', code: 'terms_changed', cause: hostile, retry: 'none', transportInvoked: true },
@@ -1016,7 +1016,7 @@ test('verified purchase, status, diagnostic and delivery outputs envelope nested
     labels: { network, status: 'Open' }, next: 'none', message: hostile,
   };
   const colRes = await call('dacs_purchase_status', { purchaseId: pid });
-  assert.deepEqual([colRes.structuredContent.outcome.class, colRes.structuredContent.outcome.code], ['refused', 'terms_changed']);
+  assert.deepEqual([colRes.structuredContent.outcome.class, colRes.structuredContent.outcome.code], ['refused', 'buyer_operation_refused']);
   assert.ok(isEnvelope(colRes.structuredContent.outcome.cause, SELLER_DATA_LABEL, SELLER_DATA_BEGIN, SELLER_DATA_END));
   assert.ok(isEnvelope(colRes.structuredContent.message, SELLER_DATA_LABEL, SELLER_DATA_BEGIN, SELLER_DATA_END));
   // Unlisted seller code is enveloped.

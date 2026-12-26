@@ -6,6 +6,7 @@ import {once} from 'node:events';
 import fs from 'node:fs';
 import {isBuiltin, syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
+import {fileURLToPath} from 'node:url';
 import {dirname, join} from 'node:path';
 import ts from 'typescript';
 import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
@@ -412,21 +413,14 @@ test('the wallet checks every retained field before asking the ledger for credit
   assert.deepEqual(bytes(), before);
 });
 
-test('two seam wallets on one keystore share one journal lock', async t => {
+test('two seam wallets on one keystore share one journal lock', {timeout: 60_000}, async t => {
   const {openStored, key, link, bytes} = await fixture(t);
   const a = await openStored(), b = await openStored(link), before = bytes(), id = purchase('one');
-  const child = spawn(process.execPath, ['--input-type=module', '--eval', `
-    import {createPurchaseJournal} from '${new URL('./journal.mjs', runtime)}';
-    const journal = createPurchaseJournal({keystorePath: process.argv[1]});
-    await journal.open();
-    await journal.withLock(() => new Promise(resolve => {
-      process.once('message', resolve);
-      process.send('locked');
-    }));
-  `, key], {stdio: ['ignore', 'ignore', 'inherit', 'ipc']});
-  const exit = once(child, 'exit');
+  const child = spawn(process.execPath, [fileURLToPath(new URL('./journal-lock-child.mjs', import.meta.url)), key],
+    {stdio: ['ignore', 'ignore', 'inherit', 'ipc']});
+  const exit = once(child, 'exit', {signal: t.signal});
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
-  const [message] = await Promise.race([once(child, 'message'), exit]);
+  const [message] = await Promise.race([once(child, 'message', {signal: t.signal}), exit]);
   assert.equal(message, 'locked');
   assert.ok(fs.existsSync(key + '.purchase-lock'));
   await assert.rejects(b.store.savePurchase(id, record), {code: 'journal_locked'});
@@ -435,15 +429,17 @@ test('two seam wallets on one keystore share one journal lock', async t => {
   assert.deepEqual(await exit, [0, null]);
   assert.equal(await b.store.savePurchase(id, record), 1);
   assert.deepEqual(await a.store.getPurchase(id), record);
-  const ids = [purchase('two'), purchase('three')];
-  const results = await Promise.allSettled([a.store.savePurchase(ids[0], record), b.store.savePurchase(ids[1], record)]);
+  const second = purchase('two'), third = purchase('three');
+  const results = await Promise.allSettled([a.store.savePurchase(second, record), b.store.savePurchase(second, record)]);
   const loser = results.findIndex(result => result.status === 'rejected');
   assert.notEqual(loser, -1);
   assert.equal(results[loser].reason.code, 'purchase_journal_conflict');
   assert.deepEqual(results[1 - loser], {status: 'fulfilled', value: 2});
-  assert.deepEqual(await a.store.listPurchases(), [id, ids[1 - loser]].map(purchaseId => ({purchaseId, record})));
-  assert.equal(await [a, b][loser].store.savePurchase(ids[loser], record), 3);
-  assert.equal((await a.store.listPurchases()).length, 3);
+  assert.deepEqual(await a.store.listPurchases(), [id, second].map(purchaseId => ({purchaseId, record})));
+  assert.equal(await [a, b][loser].store.savePurchase(second, record), 3);
+  assert.deepEqual(await Promise.all([a.store.savePurchase(id, {status: 'started'}), b.store.savePurchase(third, record)]), [4, 5]);
+  assert.deepEqual(await a.store.listPurchases(), [{purchaseId: id, record: {status: 'started'}},
+    {purchaseId: second, record}, {purchaseId: third, record}]);
   assert.deepEqual(bytes(), before);
 });
 

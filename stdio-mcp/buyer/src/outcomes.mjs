@@ -54,7 +54,7 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const answer = isClientAnswer(given) ? ANSWERS[given.answerClass] : null;
   // The client's own refusal, without a class, was raised on this computer.
   const isUnsent = given instanceof OperationError && given.answerClass === undefined && !hasEarlier;
-  const code = codeOf(answer ? { code: given.code } : given), transportInvoked = answer ? answer[2] : isUnsent ? false : null;
+  const code = answer?.[0] === 'refused' ? REFUSED : codeOf(answer ? { code: given.code } : given), transportInvoked = answer ? answer[2] : isUnsent ? false : null;
   const outcome = (cls, itsCode, retry, more) => Object.freeze({ class: cls, code: itsCode, ...more, retry, transportInvoked });
 
   if (heldStep === 'unmatched-reservation' || isHeldUnmatched(given)) return Object.freeze({ class: 'held', code: HELD_UNMATCHED, retry: 'none', transportInvoked: null });
@@ -113,11 +113,11 @@ export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the
   keystore_unlock_failed: 'The keystore password did not open the wallet, so this purchase has ended. Its order record was not sent to the network. Nothing was paid.' });
 export const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** Every fixed text about an amount that stays reserved, for one purchase ID and outcome code. The sentences of a Start are in `startOwnTexts`. */
-export const keptTexts = (id, code) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_OPEN_TEXT, fixedRefusalText(code, null)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
+export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_OPEN_TEXT, fixedRefusalText(code, source)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
 /** Whether a message names the reserved amount itself: the fixed text of a held purchase, and an ending text of a payment page that was not approved. */
 const namesAmount = message => message === plainRefusal(HELD_UNMATCHED) || message.endsWith(` ${KEPT_AMOUNT_TEXT}`);
 /** A view whose message says last that an amount stays reserved, once. */
-export const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : namesAmount(view.message) ? view.message : `${view.message} ${KEPT}` });
+export const withKept = view => carryRefusalProof(Object.freeze({ ...view, message: !view.message ? KEPT : namesAmount(view.message) ? view.message : `${view.message} ${KEPT}` }), view);
 /** The same view while `isReserved`. The amount of a paid purchase is spent and not reserved. */
 export const nameKept = (view, isReserved) => isReserved && view.status !== 'settled_verified' ? withKept(view) : view;
 /** How a cancelled or expired purchase ended, `{code, text}`, or null without proof that no payment was signed or sent. */
@@ -186,15 +186,13 @@ export function nameOpenStart(refusal, { operation, history, snapshot }) {
 /** The fixed text of an outward refusal, or null. */
 export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(OUTWARD_REFUSALS, code) ? OUTWARD_REFUSALS[code] : null;
 
-/**
- * The closed code for a refusal of the wallet's spending ledger. The ledger gives a missing, a damaged and a used-up limit the same code.
- * Only the end of its own words tells them apart, and what it cannot tell apart counts as used up. Those words name files and go no further.
- */
+/** Only the local ledger distinguishes missing and damaged limits from an exhausted budget. */
 export function limitRefusal(error) {
   if (isSellerAnswer(error)) return REFUSED;
-  const code = codeOf(error), words = String(error?.message);
-  if (code !== 'purchase_budget_cap_exceeded' || !words.endsWith('; purchases are blocked')) return code;
-  return words.endsWith(' does not exist; purchases are blocked') ? 'purchase_limit_missing' : 'purchase_limit_damaged';
+  const code = codeOf(error);
+  if (code !== 'purchase_budget_cap_exceeded') return code;
+  const { limitCode } = error;
+  return limitCode === 'purchase_limit_missing' || limitCode === 'purchase_limit_damaged' ? limitCode : code;
 }
 
 const isOutward = code => Object.hasOwn(OUTWARD_REFUSALS, code);

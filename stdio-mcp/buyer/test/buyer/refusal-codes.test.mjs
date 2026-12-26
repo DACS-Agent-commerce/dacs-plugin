@@ -626,8 +626,8 @@ test('the sentences about the setup, the payee, the Agreement mode and a blocked
   const call = await connectTools(t, createBuyerServer({ buyer: { buy: fail, resume: fail, status: fail }, directoryClient: { search: fail }, getListing: fail, projectListing: async r => r }));
   const sentences = {
     runtime_unsupported: `This server runs on Node ${process.version}. Purchases need a supported Node version, listed in BUYER.md. This call sent nothing.`,
-    rpc_endpoint_mismatch: 'DACS_CHAIN_RPC_URL is missing or is not a plain node origin. Purchases need an HTTPS origin with no path, query or login. This call sent nothing.',
-    purchase_https_required: 'Purchases need an HTTPS node. DACS_CHAIN_RPC_URL uses plain HTTP, which is for reading only. This call sent nothing.',
+    rpc_endpoint_mismatch: 'DEMOS_RPC_URL is missing or is not a plain node origin. Purchases need an HTTPS origin with no path, query or login. This call sent nothing.',
+    purchase_https_required: 'Purchases need an HTTPS node. DEMOS_RPC_URL uses plain HTTP, which is for reading only. This call sent nothing.',
     purchase_limit_invalid: "The daily purchase limit is missing, unreadable or malformed, so no purchase can start. Check DEMOS_DAILY_CAP_DEM and the plugin's and the buyer's spend files. This call sent nothing.",
     purchase_payee_not_allowed: "The seller's payment address is not on your allowed list (DEMOS_RECIPIENT_ALLOWLIST). The refused step sent nothing.",
     agreement_mode_required: 'This saved purchase has no Agreement, so it cannot continue. This call sent nothing.',

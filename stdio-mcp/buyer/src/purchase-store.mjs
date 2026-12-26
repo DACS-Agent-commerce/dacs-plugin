@@ -70,8 +70,18 @@ function requireOptions(checks) {
   if (option) throw Object.assign(new TypeError(code), {code, option});
 }
 const isText = value => typeof value === 'string' && value.length > 0;
-/** Runs client or SQLite work. The client's own refusal passes; any other failure means the store needs a person. */
-function readable(work) { try { return work(); } catch (cause) { throw String(cause?.code).startsWith('purchase_store_') ? cause : refusal(MISSING, cause); } }
+// SQLite extended result codes carry the primary result in the low byte.
+const busy = error => error?.code === 'ERR_SQLITE_ERROR' && (error.errcode & 255) === 5;
+function readable(work) {
+  try { return work(); } catch (cause) {
+    if (busy(cause)) throw refusal('purchase_store_busy', cause);
+    throw String(cause?.code).startsWith('purchase_store_') ? cause : refusal(MISSING, cause);
+  }
+}
+function checkIdentity(db, identity) {
+  const rows = db.prepare('SELECT identity FROM stdio_store_identity').all();
+  if (rows.length !== 1 || rows[0].identity !== identity) throw refusal(MISSING);
+}
 /** Creates the tables under a new identity, or checks that the file carries the one the journal `named`. */
 function settleIdentity(db, store, named) {
   const {identity} = named ?? {identity: randomBytes(16).toString('hex')};
@@ -81,8 +91,7 @@ function settleIdentity(db, store, named) {
     db.exec(HOST_TABLES + PURCHASE_STATE_SCHEMA);
     db.prepare('INSERT INTO stdio_store_identity VALUES (?, ?)').run(identity, randomBytes(32).toString('hex'));
   });
-  const rows = db.prepare('SELECT identity FROM stdio_store_identity').all();
-  if (rows.length !== 1 || rows[0].identity !== identity) throw refusal(MISSING);
+  checkIdentity(db, identity);
   return identity;
 }
 function isCharge(value) { try { return parseOs(value) > 0n && String(parseOs(value)) === value; } catch { return false; } }
@@ -92,6 +101,7 @@ function createSavedPurchases({db, store, journal}) {
   const table = (name, column) => ({
     row: db.prepare(`SELECT ${column} AS value FROM ${name} WHERE purchase_id = ?`), count: db.prepare(`SELECT COUNT(*) AS n FROM ${name}`)});
   const records = table('stdio_saved_purchases', 'record'), charges = table('stdio_purchase_charges', 'charged_os');
+  const version = db.prepare('SELECT revision FROM stdio_saved_purchases WHERE purchase_id = ?');
   const highest = db.prepare('SELECT COALESCE(MAX(revision), 0) AS n FROM stdio_saved_purchases');
   const all = db.prepare('SELECT purchase_id AS purchaseId, record AS value FROM stdio_saved_purchases ORDER BY rowid');
   const putRecord = db.prepare('INSERT INTO stdio_saved_purchases VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET revision = excluded.revision, record = excluded.record');
@@ -114,9 +124,10 @@ function createSavedPurchases({db, store, journal}) {
   return Object.freeze({
     async savePurchase(id, record, options) {
       admit(id, options);
-      const given = checkPurchaseRecord(record), revision = highest.get().n + 1, save = () => write(records, id, stored => {
+      const given = checkPurchaseRecord(record), before = version.get(id)?.revision, save = () => write(records, id, stored => {
         const kept = stored ? parse(stored) : {};
-        if (highest.get().n >= revision) throw refusal('purchase_journal_conflict');
+        if (version.get(id)?.revision !== before) throw refusal('purchase_journal_conflict');
+        const revision = highest.get().n + 1;
         // The eight fields Pay compares come together, so a record without them keeps the stored ones.
         putRecord.run(id, revision, JSON.stringify(Object.hasOwn(given, 'payment') ? given : {...kept, ...given}));
         return revision;
@@ -162,7 +173,11 @@ export async function openPurchaseStore({owner, journal, keystoreRealPath, clock
   const {revision, store: named} = journal.liveView(), path = storeFile(keystoreRealPath);
   if (existsSync(path) !== !!named) throw refusal(MISSING);
   if (!named) closeSync(openSync(path, 'wx', 0o600));
-  const db = new DatabaseSync(path);
+  else readable(() => {
+    const view = new DatabaseSync(path, {readOnly: true, timeout: 5_000});
+    try { checkIdentity(view, named.identity); } finally { view.close(); }
+  });
+  const db = readable(() => new DatabaseSync(path));
   try {
     const store = readable(() => {
       for (const pragma of ['busy_timeout = 5000', 'journal_mode = WAL', 'synchronous = FULL', 'foreign_keys = ON']) db.exec(`PRAGMA ${pragma}`);
@@ -177,7 +192,9 @@ export async function openPurchaseStore({owner, journal, keystoreRealPath, clock
 }
 
 /** Runs one read of the saved view. No cause is kept: a parser's error quotes the text it read. */
-function readSaved(work) { try { return work(); } catch { throw refusal('purchase_store_unavailable'); } }
+function readSaved(work) {
+  try { return work(); } catch (error) { throw refusal(busy(error) ? 'purchase_store_busy' : 'purchase_store_unavailable'); }
+}
 /** A saved JSON object. Any other JSON value is not a purchase. */
 function savedObject(text) {
   const value = JSON.parse(text);
@@ -193,7 +210,7 @@ const SAVED_ID = "SELECT id FROM operations WHERE account_id = ? AND kind = 'pur
  * It creates no file except SQLite's own `-wal` and `-shm`. Resolves `{operation(accountId, purchaseId), history(purchaseId), idOf(accountId, purchaseId, key), close()}`, or null when neither the journal nor the
  * directory has a store. The caller ends a non-null handle with `close()`. Refuses runtime_unsupported first, then
  * purchase_store_option_invalid with the `option`, then with the journal's own refusal, then like openPurchaseStore for a file and a journal
- * that do not belong together, and purchase_store_unavailable for a failed read. */
+ * that do not belong together, purchase_store_busy while the store is in use, and purchase_store_unavailable for other read errors. */
 export async function openSavedPurchases({journal, keystoreRealPath} = {}) {
   assertPurchaseRuntime();
   requireOptions({journal: typeof journal?.read === 'function', keystoreRealPath: isText(keystoreRealPath) && isAbsolute(keystoreRealPath)});
