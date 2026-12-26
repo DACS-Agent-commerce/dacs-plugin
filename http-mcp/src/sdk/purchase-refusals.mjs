@@ -12,11 +12,16 @@ const NUMBER_USED = canReleaseRetired
   ? 'If the request was never recorded, any other transaction from this wallet uses up the account number of that request. Once that happens, check'
   : 'If the request was never recorded, this version cannot free the wallet yet. Do not pay a fee to try to free it. Any other transaction from this wallet uses up the account number of that request. A check only records that the request can no longer be used and leaves the wallet locked. Check';
 // The outcome of a purchase that keeps its wallet locked is unknown, so none of these sentences sends the buyer to another wallet.
+// `provable`: a check of the purchase tries to prove that its request is spent, so another transaction is a way out too.
+const reserved = provable => `The wallet stays reserved for this purchase until the order is found on the network${provable ? ' or another transaction from this wallet is confirmed with the same account number' : ''}.`;
+const requestUnknown = (provable = false) => `This status cannot tell you whether a wallet received this order request. ${reserved(provable)}`;
+const checkAgain = (chat = false) => (chat ? 'Check it again on its page.' : 'Check again later.');
 const RELEASES = Object.freeze({
   'may-have-been-sent': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again. ${NUMBER_USED} that purchase again on its page.`,
   'stays-locked': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again.`,
   'fetched-not-freed': id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`,
-  'record-unreadable': id => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. It is not known whether anything was signed or sent. Do not approve ${id}. Ask again later.`,
+  'claim-not-freed': id => `The saved claim of purchase ${id} can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`,
+  'record-unreadable': id => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. It is not known whether anything was signed or sent. Do not approve ${id}. ${requestUnknown()} ${checkAgain()}`,
   'cannot-be-proven': id => `It cannot be proven that purchase ${id} was never handed out. This wallet stays locked. The owner can still move the DEM with a wallet app.`,
   'held-by-another': id => `Purchase ${id} cannot be freed, because another open purchase also holds this wallet.`,
   'try-again': id => `Freeing the wallet from purchase ${id} was not started. Ask again shortly.`,
@@ -83,8 +88,12 @@ export function paymentStatusText({ status, outcome, held = false }) {
 /** Returns the text of a cancel that leaves the payment open: the client's own sentence for a payment that it keeps held. */
 export const paymentKeptText = id => `Not cancelled: nothing shows that this payment was never sent. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
 
-/** Returns the text of a purchase whose time to approve is over while a wallet may have its request. */
-export const outcomeUnknownText = (id) => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}.`;
+/** Describes an unknown outcome, naming the deadline only when it has passed and stating what the saved record shows. A recorded order has its own text. */
+export const outcomeUnknownText = (id, elapsed = true, { request = 'unreadable', chat = false, provable = false } = {}) => {
+  if (request === 'anchored') return `The order of this purchase is recorded on the network, but its payment was not approved in time. Do not pay for it. Keep your order number: ${id}. ${checkAgain(chat)}`;
+  const detail = `${request === 'fetched' ? `A wallet fetched this order request. ${reserved(provable)}` : requestUnknown(provable)} ${checkAgain(chat)}`;
+  return `${elapsed ? 'The time to approve this purchase is over. ' : ''}It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}. ${detail}`;
+};
 
 /** Returns the text of a purchase whose payment lane is unknown. */
 export const paymentOutcomeUnknownText = (id) => `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}.`;
@@ -100,6 +109,8 @@ export const deliveryOpenText = (id, { place = 'on this page', held = false, sto
 
 /** Fixed sentence when a withdrawal follows the signature lease of an Agreement transaction, or when the relay's lane cannot be read. */
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';
+/** The text when the saved record cannot tell what a withdrawn purchase's wallet did. It names no way to free the wallet, because none works without that record. */
+export const WITHDRAWN_UNKNOWN_TEXT = 'It is not known whether your wallet signed or sent this request. Do not approve it again. If it was sent, the order record may still be written and cost its storage and network fees. This purchase cannot go on, and its wallet stays locked. Check it again later.';
 /**
  * The text when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. `recordMayCome`: its order
  * record can still be found by a check. `provable`: a check can still prove the request spent.
@@ -110,11 +121,13 @@ export const withdrawnUnfetchedText = ({ pathHeld, held }) => `This purchase can
   : ' Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.'}`;
 
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
-export function purchaseEndedText({ state, page, retired = false, provable = false }) {
+export function purchaseEndedText({ state, page, retired = false, missingClaim = false, provable = false, paymentSigned = false }) {
   // A wallet had the request, so this says what the chain shows and nothing about a signature.
+  if (state === 'ended' && retired && missingClaim) return 'This purchase has ended and nothing was paid. Its saved claim can no longer be recorded: another transaction from that wallet used its account number.';
   if (state === 'ended' && retired) return 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
   if (state === 'ended') return 'No transaction was signed and nothing was paid. This purchase has ended.';
-  if (state === 'record-unreadable') return `It is not known whether your wallet signed or sent anything. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.`;
+  if (state === 'record-unreadable' && paymentSigned) return 'The wallet started signing the payment. Nothing was ended, and this wallet stays locked. Do not approve it again.';
+  if (state === 'record-unreadable') return `It is not known whether your wallet signed or sent anything. Nothing was ended, and this wallet stays locked. Do not approve it. ${requestUnknown(provable)} ${checkAgain()}`;
   if (state !== 'already-started') return null;
   return page === 'start' ? 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.'
     : `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again.${provable ? ` ${NUMBER_USED} this page again.` : ''}`;

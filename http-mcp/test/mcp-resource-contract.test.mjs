@@ -21,7 +21,7 @@ test('the current listing view has the same bytes across status views and the ca
       const { html } = await publicationBaseSurface({ ...options, identityGithubSignals });
       const digest = name => createHash('sha256').update(html.find(view => view.uri === name).html).digest('hex');
       assert.equal(digest(uri), expected);
-      assert.equal(digest(CURRENT_LISTINGS_RESOURCE_URI), 'c083611862ddc57b70f3a24e8d4e18f201a77a517980e927606f72f5f257c1e6');
+      assert.equal(digest(CURRENT_LISTINGS_RESOURCE_URI), '4fa44a7d738e38e178c5c1bacb5a35ec2022eb3ca51c96d8725fa9ade5746f78');
     }
   }
 });

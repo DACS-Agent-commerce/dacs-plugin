@@ -95,7 +95,7 @@ function openClientJournal({ config, db }) {
 
 function passiveEvidencePorts({ db, starts, ops, journal, recorderNamespace, now }) {
   const gates = { purchasesOn: () => false, stopped: () => true, bindingCause: () => 'sdk_purchases_off' };
-  const signedLane = createSignedLaneReader({ db });
+  const signedLane = createSignedLaneReader({ db, now });
   const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane, now });
   const readPurchase = (id, token) => {
     const operation = ops.getByHandoff(id, token);

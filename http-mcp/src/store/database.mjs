@@ -301,16 +301,22 @@ const HEADER_PRAGMAS = ['user_version', 'application_id'];
 const NOW_MS = "round(unixepoch('subsec') * 1000)";
 const auth = 'FROM signed_relay_auth a WHERE a.capability_hash=g.capability_hash';
 const validHash = name => `(typeof(${name})='text' AND length(${name})=64 AND ${name} NOT GLOB '*[^0-9a-f]*')`;
-// Leased grants can outlive their admissions. Only the stored rule's read-back failure proof
-// can cancel one then. No unleased payment ever qualifies for this case.
-// The relay keeps the one admitted broadcast of a grant for good, so that row can be left alone.
-const CLEARED = `(NOT EXISTS (SELECT 1 ${auth} AND a.phase<>'broadcastTx') AND (SELECT count(*) ${auth}) <= 1)`;
+// Leased grants can outlive their admissions, of which only the one admitted broadcast stays. Only the stored rule's
+// read-back failure proof can cancel one then. No unleased payment ever qualifies for this case.
+const SWEPT = `(g.expires_at <= ${NOW_MS} AND g.signed_at < ${NOW_MS} - ${AUTH_RETENTION_MS}
+  AND NOT EXISTS (SELECT 1 ${auth} AND a.phase<>'broadcastTx') AND (SELECT count(*) ${auth}) <= 1)`;
 const FAILED_PAYMENT = `(${validHash('g.lease_hash')} AND ${validHash('g.confirmed_hash')} AND ${validHash('g.confirmed_canonical_hash')}
-  AND ((g.expires_at <= ${NOW_MS} AND g.signed_at < ${NOW_MS} - ${AUTH_RETENTION_MS} AND ${CLEARED})
-    OR EXISTS (SELECT 1 ${auth} AND a.phase='confirmTx' AND EXISTS (SELECT 1 FROM signed_relay_auth s
-      WHERE s.capability_hash=g.capability_hash AND s.phase='signature' AND s.rowid<a.rowid))))`;
+  AND (${SWEPT}
+    OR (EXISTS (SELECT 1 ${auth} AND a.phase='confirmTx')
+      AND NOT EXISTS (SELECT 1 ${auth} AND (
+        (a.phase='confirmTx' AND NOT EXISTS (SELECT 1 FROM signed_relay_auth s
+          WHERE s.capability_hash=g.capability_hash AND s.phase='signature' AND s.rowid<a.rowid))
+        OR (a.phase='broadcast' AND a.rowid < (SELECT max(a.rowid) ${auth} AND a.phase='confirmTx'))
+        OR (a.phase='broadcastTx' AND NOT EXISTS (SELECT 1 FROM signed_relay_auth b
+          WHERE b.capability_hash=g.capability_hash AND b.phase='broadcast' AND b.rowid<a.rowid))))
+      AND (SELECT count(*) ${auth} AND a.phase='broadcastTx') <= 1)))`;
 const ADMISSIONS_PROVEN = `(g.issuer='handoff' AND ${validHash('g.capability_hash')} AND (
-  (g.lane_stage='unsigned' AND g.signed_at IS NULL AND NOT EXISTS (SELECT 1 ${auth}))
+  (g.lane_stage='unsigned' AND g.expires_at>0 AND g.signed_at IS NULL AND NOT EXISTS (SELECT 1 ${auth}))
   OR (g.lane_stage='signed' AND g.first_signed_phase='bind' AND typeof(g.signed_at)='integer'
     AND g.signed_at BETWEEN 1 AND ${NOW_MS}
     AND (SELECT count(*) ${auth}) <= ${AUTH_LIMIT}
@@ -318,12 +324,14 @@ const ADMISSIONS_PROVEN = `(g.issuer='handoff' AND ${validHash('g.capability_has
       OR typeof(a.admitted_at)<>'integer' OR a.admitted_at NOT BETWEEN g.signed_at AND ${NOW_MS}
       OR EXISTS (SELECT 1 FROM signed_relay_auth p WHERE p.capability_hash=g.capability_hash
         AND p.rowid<a.rowid AND p.admitted_at>a.admitted_at)))
-    AND (${CLEARED} OR (SELECT a.phase='bind' AND a.admitted_at=g.signed_at ${auth} ORDER BY a.rowid LIMIT 1))
+    AND (${SWEPT} OR (SELECT a.phase='bind' AND a.admitted_at=g.signed_at ${auth} ORDER BY a.rowid LIMIT 1))
     AND ((${NEVER_LEASED} AND EXISTS (SELECT 1 ${auth}) AND NOT EXISTS (SELECT 1 ${auth} AND a.phase NOT IN ('bind','signature')))
       OR ${FAILED_PAYMENT}))))`;
 
 // The stored rule still requires the close, mark or failed transaction. Each writer also reads
 // the grant's admissions and the purchase events in the transaction changing the status.
+// SQL checks event counts and evidence types. The application also checks the event bodies,
+// terms and approval hashes, transfer bytes, nonce use and report times before authorizing a close.
 function connect(path, initialize) {
   const db = new DatabaseSync(path);
   try {
@@ -339,7 +347,7 @@ function connect(path, initialize) {
         AND (NOT EXISTS (SELECT 1 FROM operation_events WHERE operation_id=OLD.id
                GROUP BY operation_id HAVING min(seq)=1 AND max(seq)=count(*) AND sum(type='payment_handoff')=1)
           OR (SELECT count(*) FROM signed_relay_grants WHERE operation_id=OLD.id AND kind='pay') > 1
-          OR (NOT EXISTS (${HELD_PAYMENT} AND operation_id=OLD.id) AND (
+          OR (NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE kind='pay' AND operation_id=OLD.id AND lease_hash IS NOT NULL) AND (
             EXISTS (SELECT 1 FROM operation_events WHERE operation_id=OLD.id AND type='payment_signed_copy_saved')
             OR EXISTS (SELECT 1 FROM purchase_wallet_reports WHERE operation_id=OLD.id AND
               (tx_hash IS NOT NULL OR NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE operation_id=OLD.id AND kind='pay')))))

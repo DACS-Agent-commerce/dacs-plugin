@@ -6,6 +6,7 @@
 import { transaction } from '../store/database.mjs';
 
 const ANCHOR_INTENT = 'protocol_wallet_anchor_intent', ANCHOR_NOT_ISSUED = 'protocol_wallet_anchor_not_issued', FENCED = 'wallet-fenced';
+const retiringClaims = new WeakMap();
 const NOTHING_HELD = 'agreement_plan_missing';
 const ENDED = new Set(['cancelled', 'expired', 'agreement_rejected']);
 const PAYMENT_OPEN = new Set(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
@@ -63,8 +64,8 @@ function fetchState(delivery, args) {
   } catch { return 'unreadable'; }
 }
 
-// Whether a check of the purchase can still read the proof that its fetched request is spent: the delivery's own rule for a try.
-const canBeProven = (delivery, operationId) => Boolean(delivery.unsignedRequest?.(operationId));
+// Whether a check of the purchase can still read the proof that its fetched or claimed request is spent: the delivery's own rules for a try.
+const canBeProven = (delivery, operationId) => Boolean(delivery.unsignedRequest?.(operationId) || delivery.provableClaim?.(operationId));
 
 function payLaneState(signedLane, operationId) {
   if (!signedLane) return null;
@@ -76,11 +77,12 @@ function payLaneState(signedLane, operationId) {
  * Returns how a purchase read as `status` is shown: `{ status }`, or `{ status, outcomeUnknown: true }` with the status it waited in
  * when its time to approve is over and nothing proves that its request was not fetched or is spent, or with `paymentUnknown: true` when the
  * signed lane reader answers `unknown` (or cannot be read) for an open payment. The client reads and saves every elapsed
- * purchase as expired; some answers still carry the saved row, so the time is checked here too. A paid purchase whose delivery is
- * not verified yet is `{ status, deliveryOpen: true }`. Writes nothing.
+ * purchase as expired; some answers still carry the saved row, so the time is checked here too. `provable: true` says that a check
+ * tries to prove the request spent. A paid purchase whose delivery is not verified yet is `{ status, deliveryOpen: true }`. Writes nothing.
  */
 export function shownPurchase({ ops, delivery, signedLane = null, accountId, operationId, status, now }) {
   const operation = ops.get(accountId, operationId), { status: saved, state: { protocol } } = operation;
+  const provable = () => (canBeProven(delivery, operationId) ? { provable: true } : {});
   if (deliveryOpen(operation)) return { status, deliveryOpen: true };
   if (signedLane && !TERMINAL.has(status)) {
     const lane = payLaneState(signedLane, operationId);
@@ -89,25 +91,28 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
     }
   }
   if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) {
-    if (status === 'agreement_pending' && !isAnchored(operation) && fetchState(delivery, { accountId, operationId }) === 'unreadable') {
-      return { status, outcomeUnknown: true };
+    if ((status === 'agreement_pending' || (ENDED.has(status) && protocol?.walletAnchorClaimed && !protocol.walletAnchorReceipt))
+      && !isAnchored(operation) && fetchState(delivery, { accountId, operationId }) === 'unreadable') {
+      return { status, outcomeUnknown: true, request: 'unreadable', timeOver: false, ...provable() };
     }
     return { status };
   }
   // The client asks for the payment approval of an Agreement purchase only after the Agreement was found on the chain.
-  if (!isAnchored(operation) && !(saved === 'awaiting_approval' && operation.terms.protocol)) {
+  const anchored = isAnchored(operation) || (saved === 'awaiting_approval' && Boolean(operation.terms.protocol));
+  let request = 'anchored';
+  if (!anchored) {
     // The client sets its mark before it gives the request to the server. The stored request then says whether a wallet fetched it;
     // with the mark but no stored request nothing says so.
-    const request = fetchState(delivery, { accountId, operationId });
+    request = fetchState(delivery, { accountId, operationId });
     if (request === 'waiting' || request === 'retired' || (request === 'absent' && !protocol?.walletAnchorClaimed)) return { status: 'expired' };
   }
-  return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true };
+  return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true, request, timeOver: true, ...provable() };
 }
 
 /**
  * Ends one purchase whose request no wallet fetched, in one write transaction, so a signature, a stored request or a fetch of the
  * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, `expired`, or
- * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. For a fetched request
+ * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. For a fetched or claimed request
  * `provable` says whether a check can still prove it spent. Throws only what the purchase's own store throws.
  */
 export function endAgreement({ db, ops, delivery, signedLane = null, accountId, operationId, why, now }) {
@@ -119,8 +124,8 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
     if (payLaneState(signedLane, operationId) !== 'unsigned') return answer('record-unreadable', 'agreement');
     const fetched = fetchState(delivery, { accountId, operationId });
     if (fetched === 'fetched') return { ...answer('already-started', 'agreement'), provable: canBeProven(delivery, operationId) };
-    if (fetched === 'unreadable') return answer('record-unreadable', 'agreement');
-    if (!pending) return fetched === 'retired' ? { ...answer('ended', 'agreement'), retired: true } : answer('ended');
+    if (fetched === 'unreadable') return { ...answer('record-unreadable', 'agreement'), ...(canBeProven(delivery, operationId) ? { provable: true } : {}) };
+    if (!pending) return fetched === 'retired' ? { ...answer('ended', 'agreement'), retired: true, ...(delivery.forOperation?.(operationId) === null ? { missingClaim: true } : {}) } : answer('ended');
     if (why === 'start' && protocol?.signatures) return answer('already-started');
     if (why === 'fetched' || (why === 'expired' && !elapsed(operation, now))) return answer('not-pending');
     ops.transition(operationId, 'agreement_pending', why === 'expired' ? 'expired' : 'cancelled',
@@ -133,12 +138,13 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
  * Ends an open purchase whose fetched request is proven spent, inside the caller's own write transaction. Returns whether the purchase
  * is over unpaid; one with an Agreement, a payment lane or any other status stays as it is.
  */
-export function endRetired({ ops, signedLane, accountId, operationId, now }) {
+export function endRetired({ ops, signedLane, accountId, operationId, now, missingClaim = false }) {
   const operation = ops.get(accountId, operationId);
   if (!operation || isAnchored(operation) || payLaneState(signedLane, operationId) !== 'unsigned') return false;
   if (operation.status === 'agreement_pending') {
     ops.transition(operationId, 'agreement_pending', elapsed(operation, now) ? 'expired' : 'cancelled',
-      { data: { reason: 'a wallet fetched the Agreement request; another transaction of that wallet used its account number, and no Agreement stands at its address' } });
+      { data: { reason: missingClaim ? 'another transaction of this wallet used the account number of the claimed request and its Agreement address is empty'
+        : 'a wallet fetched the Agreement request; another transaction of that wallet used its account number, and no Agreement stands at its address' } });
     return true;
   }
   return ENDED.has(operation.status);
@@ -157,7 +163,7 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
   let unread = null, purchaseId = null;
   const tell = state => Object.freeze({ state: state === 'may-have-been-sent' && !canBeProven(delivery, purchaseId) ? 'stays-locked' : state, purchaseId });
   try {
-    for (const { operation } of plannedPurchases({ ops, accountId, wallet })) {
+    for (const { operation, event } of plannedPurchases({ ops, accountId, wallet })) {
       if (isAnchored(operation)) return unread;
       const args = { accountId, operationId: operation.id };
       let ended = ENDED.has(operation.status), fetched = fetchState(delivery, args);
@@ -174,13 +180,23 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
         if (state === 'record-unreadable') unread ??= tell(state);
         if (state !== 'ended') continue;
       }
+      const missing = fetched === 'retired' && delivery.forOperation?.(operation.id) === null;
+      if (missing && !anchorStands(event) && operation.state.protocol?.walletAnchor === null) continue;
+      if (missing) {
+        if (!retiringClaims.has(ops)) retiringClaims.set(ops, new Set());
+        const pending = retiringClaims.get(ops);
+        if (pending.has(operation.id)) return tell('try-again');
+        pending.add(operation.id);
+      }
       try {
         const { retired } = await act('retireUnsentAgreementPlan', args);
         const answer = tell(retired === true ? 'free' : 'uncertain');
         return answer.state === 'free' && unread ? unread : answer;
       } catch (error) {
         // A client that does not know `retired` takes the record of a spent request for an unproven one.
-        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && error?.code === 'agreement_delivery_unproven' ? 'fetched-not-freed' : REFUSED.get(error?.code) ?? 'uncertain');
+        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && error?.code === 'agreement_delivery_unproven' ? (missing ? 'claim-not-freed' : 'fetched-not-freed') : REFUSED.get(error?.code) ?? 'uncertain');
+      } finally {
+        if (missing) retiringClaims.get(ops).delete(operation.id);
       }
     }
     return unread;

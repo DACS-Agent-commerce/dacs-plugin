@@ -20,8 +20,8 @@ import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.m
 import { createStopGuard, createStopOwner } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { endAgreement, shownPurchase } from '../src/sdk/unsent-agreement.mjs';
-import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc.mjs';
 import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
+import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { startHarness } from './helpers/harness.mjs';
@@ -918,7 +918,8 @@ test('a No lifts a pause only when the purchase is saved as ended with a known o
     ['the delivery record cannot be read', 'agreement_pending', signing, { complete: false }, 'record-unreadable', 'agreement_pending', true],
     ['the payment is with the wallet', 'payment_handoff', { stage: 'agreement-anchored', agreement: {} }, stored('claimed'), undefined, 'payment_handoff', true],
     ['the payment is verified and the delivery is open', 'settled_verified', { stage: 'delivery-waiting', agreement: {} }, stored('claimed'), undefined, 'settled_verified', true],
-    ['it ran out with an unknown outcome', 'expired', { ...signing, walletAnchorClaimed: true }, stored(null), undefined, 'expired', true],
+    // The client's claim mark without a saved request is no complete record (saved-record-answers.test.mjs reads it from the database).
+    ['it ran out with an unknown outcome', 'expired', { ...signing, walletAnchorClaimed: true }, { complete: false, delivery: null }, 'record-unreadable', 'expired', true],
   ]) {
     const p = world.seed(label, { status, state: { protocol } });
     record = kept;

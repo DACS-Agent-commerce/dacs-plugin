@@ -69,8 +69,8 @@ function payGrant(db, operationId) {
 export const hasPayGrant = (db, operationId) => Boolean(db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind='pay'").get(operationId));
 
 /**
- * Returns the durable signed state reader. A payment handed out without a grant is 'unsigned' when its saved history shows
- * that no page got it (payment-handout-mark.mjs), else 'unknown'. Invalid lane arguments and database errors throw.
+ * Reads the purchase, request, grant and admissions together through relayRecord.
+ * Returns 'unsigned', 'signed' or 'unknown'. Invalid lane arguments and database errors throw.
  */
 export function createSignedLaneReader({ db, now = Date.now }) {
   return ({ operationId, kind }) => {
@@ -264,10 +264,9 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     return { row, hash: row.payload_hash, expiry };
   }
 
+  // `finishSigned` says that the caller found the lane's signed grant. For a withdrawn purchase effectAuthority below needs a lane that reads as signed.
   function createRows(operation, wallet, at, finishSigned = false) {
-    if (isWithdrawn(operation)) {
-      requireRelay(finishSigned && signedLane({ operationId: operation.id, kind: 'create' }) === 'signed', APPROVAL_WITHDRAWN);
-    }
+    if (isWithdrawn(operation)) requireRelay(finishSigned, APPROVAL_WITHDRAWN);
     const row = deliveries.get(operation.id);
     requireRelay(row?.state === 'claimed', 'signed_relay_not_claimed');
     const expiry = claimExpiry(row.claim_expires_at);
@@ -321,9 +320,13 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   function grant(operationId, relay, kind, issuer, proof) {
-    const lane = kind === 'create' && delivery.claiming?.(operationId)
+    // A CREATE is granted only inside its open claim. Outside it a withdrawn purchase whose record says unsigned is refused as withdrawn.
+    if (kind === 'create' && delivery.claiming?.(operationId) !== true) {
+      throw refusal(isWithdrawn(purchase.get(operationId)) && signedLane({ operationId, kind }) === 'unsigned' ? APPROVAL_WITHDRAWN : 'signed_relay_recovery_unavailable');
+    }
+    const lane = kind === 'create'
       ? relayRecord(db, operationId, kind, { at: now(), issuing: true }).lane : signedLane({ operationId, kind });
-    requireRelay(lane === 'unsigned' || (kind === 'pay' && lane !== 'signed'), 'signed_relay_recovery_unavailable');
+    requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
     let record = null;
     if (kind === 'pay') {
       record = object(proof) ? paymentProofs.get(proof) : null;
@@ -332,8 +335,6 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       requireRelay(!hasPayGrant(db, operationId) && marks.grantable(operationId, record.markId), 'signed_relay_recovery_unavailable');
     }
     const at = now(), retained = authority(operationId, kind, at);
-    // An unknown payment gets no grant. The checks above name their own cause first.
-    requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
     const minted = capability.get(relay.capabilityHash);
     requireRelay(minted?.operation_id === operationId && minted.account_id === retained.accountId
       && sameWallet(minted.wallet, retained.wallet) && minted.expires_at === relay.expiresAt
@@ -369,7 +370,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       }
       throw refusal('signed_relay_refused');
     }
-    requireRelay(relayRecord(db, grant.operation_id, grant.kind, { at, own: grant.capability_hash }).lane === grant.lane_stage);
+    requireRelay(signedLane({ operationId: grant.operation_id, kind: grant.kind }) === grant.lane_stage);
     const winner = holder(db, grant.operation_id, grant.kind);
     requireRelay(winner ? winner.capability_hash === grant.capability_hash : !signed && grant.lane_stage === 'unsigned');
     const retained = authority(grant.operation_id, grant.kind, at, finishSigned && grant.kind === 'create' && Boolean(winner));
@@ -477,11 +478,15 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       advance(grant, read);
       if (at < nextSweep) return null;
       // An unleased grant keeps its admissions for close or retirement. At most AUTH_LIMIT rows each.
-      // The one admitted broadcast of a grant stays too: it says for good that the transaction may be out.
-      db.prepare(`DELETE FROM signed_relay_auth WHERE auth_hash IN
-        (SELECT a.auth_hash FROM signed_relay_auth a WHERE a.admitted_at < ? AND a.phase <> 'broadcastTx' AND NOT EXISTS (SELECT 1 FROM signed_relay_grants g
-          WHERE g.capability_hash = a.capability_hash AND g.lane_stage = 'signed' AND g.lease_hash IS NULL)
-          ORDER BY a.admitted_at LIMIT ?)`)
+      // Count whole groups in order of their newest row. A group crossing the budget waits for the next sweep.
+      // The one admitted broadcast of a grant stays: it says for good that the transaction may be out. A group with only that row is left out.
+      db.prepare(`DELETE FROM signed_relay_auth WHERE phase <> 'broadcastTx' AND capability_hash IN (
+        SELECT capability_hash FROM (
+          SELECT a.capability_hash, sum(count(*)) OVER (ORDER BY max(a.admitted_at), a.capability_hash) AS total
+          FROM signed_relay_auth a JOIN signed_relay_grants g USING (capability_hash)
+          WHERE g.lease_hash IS NOT NULL
+          GROUP BY a.capability_hash HAVING max(a.admitted_at) < ? AND sum(a.phase <> 'broadcastTx') > 0
+        ) WHERE total <= ?)`)
         .run(at - AUTH_RETENTION_MS, SWEEP_LIMIT);
       return at;
     });

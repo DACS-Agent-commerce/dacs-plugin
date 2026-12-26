@@ -214,9 +214,8 @@ test('a fee or nonce change during approval reaches no signed relay phase, leave
     assert.deepEqual([p.names(), p.grant().lane_stage, p.rows(kind), p.effects()], [[], 'unsigned', [], before], `${kind} ${name}`);
     p.onApprove = null;
     restore(p);
-    // A payment is granted once, so its page goes on with the relay access it has. A CREATE gets a new one.
-    if (kind === 'pay') assert.throws(() => p.handoff(kind), { causeCode: 'signed_relay_recovery_unavailable' }, `${kind} ${name}`);
-    else p.handoff(kind);
+    // Each lane is granted once, so the page goes on with the relay access it has.
+    assert.throws(() => p.handoff(kind), { causeCode: 'signed_relay_recovery_unavailable' }, `${kind} ${name}`);
     const sent = await p.again();
     assert.equal(sent.success, true, `${kind} ${name}: ${JSON.stringify(sent)}`);
     assert.deepEqual([p.names(), p.grant().lane_stage], [PHASES, 'signed'], `${kind} ${name}`);

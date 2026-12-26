@@ -2,6 +2,7 @@
 // freed. After the fetch, or without a readable record, nothing ends. Over the enabled app, its routes and the installed client.
 import { numberUsed } from './helpers/fetched-guidance.mjs';
 import { test } from 'node:test';
+import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -10,6 +11,8 @@ import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import './helpers/lift-purchase-hold.mjs';
+
+separateConnections();
 
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
 const { bindStart, fetchRequest, openPurchase, releaseWorld, storeRequest, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
@@ -32,12 +35,12 @@ const PAST = -1;
 const NO_TRANSACTION = 'No transaction was signed and nothing was paid. This purchase has ended.';
 const STARTED = 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.';
 const FETCHED = `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. ${numberUsed} this page again.`;
-const UNREADABLE = 'It is not known whether your wallet signed or sent anything. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.';
+const UNREADABLE = 'It is not known whether your wallet signed or sent anything. Nothing was ended, and this wallet stays locked. Do not approve it. This status cannot tell you whether a wallet received this order request. The wallet stays reserved for this purchase until the order is found on the network. Check again later.';
 const released = (state, { operationId }) => ({ state, purchaseId: operationId });
 const stageOf = async purchase => (await purchase.plan())?.stage;
 
 async function post(w, { operationId, token }, action, body = {}) {
-  const response = await fetch(`${w.h.origin}/portal/api/purchase/${operationId}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, ...body }) });
+  const response = await fetch(`${w.h.origin}/portal/api/purchase/${operationId}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json', connection: 'close' }, body: JSON.stringify({ token, ...body }) });
   return { http: response.status, ...await response.json() };
 }
 const decline = (w, purchase, page) => post(w, purchase, 'decline', { page });
@@ -159,7 +162,7 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
       const [{ ended, walletRelease }, fetched] = await Promise.all([ending, answer]);
       const won = fetched.state === 'claimed';
       assert.deepEqual([fetched.bytes, ended.state, w.stored(buyer, purchase).status, w.delivered(purchase).state],
-        won ? [true, 'record-unreadable', 'agreement_pending', 'claimed'] : [false, 'ended', 'cancelled', 'issued']);
+        won ? [true, 'already-started', 'agreement_pending', 'claimed'] : [false, 'ended', 'cancelled', 'issued']);
       return { won, walletRelease };
     }
     const wins = [], rounds = 40;
@@ -172,7 +175,7 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
       }
       assert.deepEqual([wins[0], wins.at(-1)], [false, true]);
       const planned = await strandedAgreement(w, buyer, { read: null }), { won, walletRelease } = await race(planned, 0);
-      if (won) assert.deepEqual([(await decline(w, planned, 'agreement')).ended, await stageOf(planned)], [{ state: 'record-unreadable', text: UNREADABLE }, 'handoff-issued']);
+      if (won) assert.deepEqual([(await decline(w, planned, 'agreement')).ended, await stageOf(planned)], [{ state: 'already-started', text: FETCHED }, 'handoff-issued']);
       else assert.deepEqual([walletRelease, await stageOf(planned)], [released('free', planned), 'denied-unsigned']);
     } finally {
       stopRaceChild(child);
@@ -312,6 +315,7 @@ test('a fetched or unreadable delivery record ends nothing, frees nothing and sa
   const w = await releaseWorld(t), buyer = await w.linkBuyer(), { delivery } = w.h.app.services.switchOn;
   const change = sql => ({ operationId }) => w.h.app.db.prepare(`UPDATE agreement_create_deliveries SET ${sql} WHERE operation_id = ?`).run(operationId);
   const records = { 'a fetched request': [FETCHED, 'already-started', purchase => fetchWithGrant(w, buyer, purchase)],
+    'a claimed request without its grant': [UNREADABLE, 'record-unreadable', purchase => fetchRequest(w, buyer, purchase)],
     'bytes that do not match their hash': [UNREADABLE, 'record-unreadable', change(`request_hash = '${'ab'.repeat(32)}'`)],
     'the row of another account': [UNREADABLE, 'record-unreadable', change("account_id = 'acct-other'")],
     'a read that throws': [UNREADABLE, 'record-unreadable', () => t.mock.method(delivery, 'releaseRecord', () => { throw new Error('TEST read failed'); })] };

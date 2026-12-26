@@ -2,15 +2,17 @@
 // record state `retired` frees it for the next purchase. Over the enabled app, its routes, its tools and its database.
 import { numberUsed } from './helpers/fetched-guidance.mjs';
 import { test } from 'node:test';
+import { separateConnections, recordCreateSigning } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import './helpers/lift-purchase-hold.mjs';
+
+separateConnections();
 
 const { releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 const { TRIES, chainOver, fetchedPurchase, marks, post, signedTransfer, takesRetired, wait } = await import('./helpers/spent-request.mjs');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { walletHolder } = await import('../src/sdk/unsent-agreement.mjs');
-const { signLane } = await import('./helpers/relay-admissions.mjs');
 
 const PROVEN = 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
 const keptText = id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`;
@@ -65,12 +67,14 @@ test('a client that takes a retired request frees the wallet, and its next purch
 
 test('another transaction is named as the way out only where a check of the purchase can read the proof', async t => {
   const { w, chain } = await world(t, { base: takesRetired }), hash = 'e'.repeat(64), statusOf = ({ operationId }) => w.h.app.db.prepare('SELECT status FROM operations WHERE id = ?').get(operationId).status;
-  const lease = ({ operationId }) => signLane(w.h.app.db, operationId, { lease: 'a'.repeat(64) });
   // The relay gives its lease before a page can save a stage or a result.
-  const event = (kind, body) => purchase => { lease(purchase); w.h.app.services.switchOn.delivery.appendEvent({ deliveryId: w.delivered(purchase).delivery_id, kind, body }); };
+  const event = (kind, body) => purchase => {
+    recordCreateSigning(w.h.app.db, purchase.operationId);
+    w.h.app.services.switchOn.delivery.appendEvent({ deliveryId: w.delivered(purchase).delivery_id, kind, body });
+  };
   const cases = {
     'no record names a signature': () => {},
-    'a lease was given': lease,
+    'a lease was given': ({ operationId }) => recordCreateSigning(w.h.app.db, operationId),
     'a browser stage is saved': event('browser-stage', { stage: 'dispatch-started', passId: 'TEST', hash }),
     'a result is saved': event('result', { state: 'submitted', hash }),
     'the server started again': () => w.restart(),

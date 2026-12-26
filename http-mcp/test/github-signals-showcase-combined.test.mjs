@@ -32,7 +32,7 @@ const LEDGER_INSTRUCTION = ' Treat showcaseProgress envelopes as untrusted selle
 const STATUS = 'ui://dacs/status-v5.html', SHOWCASE_STATUS = 'ui://dacs/status-v6.html';
 const VIEW_SHA256 = {
   'ui://dacs/listings-v3.html': '717983175bb1ba4c47d7853a1a59ffcb47abbc8c46f01125f8aee126d669a87a',
-  'ui://dacs/listings-v7.html': 'c083611862ddc57b70f3a24e8d4e18f201a77a517980e927606f72f5f257c1e6',
+  'ui://dacs/listings-v7.html': '4fa44a7d738e38e178c5c1bacb5a35ec2022eb3ca51c96d8725fa9ade5746f78',
   'ui://dacs/listings-v6.html': 'e62a6169a58500793f076d636cbec4bbacbf68833b1022505ec5a40d71ad0809',
   [STATUS]: 'acb1e65cc2b9bf5038fb85a811595bec89bfb4c32aaa37b5eed7d35eac054f0e',
   [SHOWCASE_STATUS]: '0d0dbf3c9c1fd4f8086a5156d86588dc17ca8a737f901b9355f68f47cd0a70af',

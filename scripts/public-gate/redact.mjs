@@ -144,11 +144,36 @@ export function buildOutputs({ scope, target, scanner, rules, unscannable, findi
   return { report: `${JSON.stringify(report, null, 2)}\n`, evidence: `${JSON.stringify(Object.fromEntries(mapping), null, 2)}\n` };
 }
 
-function refuseExisting(file, subject) {
+/** Throws GateInputError(<subject>-unwritable) unless the folder `file` would be created in is a directory itself, not a symlink. */
+function refuseMissingFolder(file, subject) {
+  let folder;
+  try {
+    // dirname can leave separators that make lstat follow a directory symlink.
+    // Keep the root and every unresolved component, including "..".
+    const parent = path.dirname(file);
+    const rootLength = path.parse(parent).root.length;
+    let end = parent.length;
+    while (end > rootLength && (parent[end - 1] === path.sep || parent[end - 1] === '/')) end--;
+    folder = lstatSync(parent.slice(0, end));
+  } catch (error) {
+    throw new GateInputError(`${subject}-unwritable`, `the ${subject} folder cannot be checked (${error.code ?? error.name})`);
+  }
+  if (!folder.isDirectory()) throw new GateInputError(`${subject}-unwritable`, `the ${subject} folder is not a directory`);
+}
+
+/**
+ * Returns when `file` does not exist and its folder is a directory (not a symlink), so the file can be created there.
+ * Throws GateInputError(<subject>-exists) when it exists, GateInputError(<subject>-unwritable) when it or its folder
+ * cannot be checked or the folder is not a directory. `subject` is 'output' or 'evidence'.
+ */
+export function refuseExisting(file, subject) {
+  if (file.endsWith(path.sep) || (process.platform === 'win32' && file.endsWith('/'))) {
+    throw new GateInputError(`${subject}-unwritable`, `the ${subject} path ends in a separator`);
+  }
   try {
     lstatSync(file);
   } catch (error) {
-    if (error.code === 'ENOENT') return;
+    if (error.code === 'ENOENT') return refuseMissingFolder(file, subject);
     throw new GateInputError(`${subject}-unwritable`, `the ${subject} file cannot be checked (${error.code ?? error.name})`);
   }
   throw new GateInputError(`${subject}-exists`, `the ${subject} file cannot be created (EEXIST)`);
@@ -156,9 +181,11 @@ function refuseExisting(file, subject) {
 
 /**
  * Writes `report` to stdout or to the new file `out`; only once that succeeded, writes `evidence` to the new owner-only
- * (0600) file `evidenceFile` when one is given. Both destination files are checked to be free before anything is written,
- * so a refused run leaves no report behind. The two writes are not atomic together: a crash between them leaves a
- * report without evidence. Throws GateInputError(output-exists, output-unwritable, evidence-exists or evidence-unwritable).
+ * (0600) file `evidenceFile` when one is given. Before anything is written, both destination files are checked to be free
+ * and their folders to be directories, so a destination refused by these checks leaves no report behind; a write can
+ * still fail after them (for example on permissions or a full disk). The two writes are not atomic together: a failure
+ * or crash between them leaves a report without evidence. Throws GateInputError(output-exists, output-unwritable,
+ * evidence-exists or evidence-unwritable).
  */
 export async function publish({ report, evidence }, { out, evidenceFile }) {
   if (out) refuseExisting(out, 'output');

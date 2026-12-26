@@ -1,16 +1,20 @@
 // Freeing a wallet whose planned Agreement CREATE never reached it: the release behind the buyer's own cancel and prepare,
 // over the enabled app, the installed client and its real wallet journal.
 import { test } from 'node:test';
+import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import './helpers/lift-purchase-hold.mjs';
 import { WALLET_RELEASE_STATES, outcomeUnknownText, purchaseEndedText, walletReleaseText } from '../src/sdk/purchase-refusals.mjs';
 
+separateConnections();
+
+const { fetchedPurchase } = await import('./helpers/spent-request.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { PURCHASE_LIMITS } = await import('../src/config.mjs');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
 const { walletHolder } = await import('../src/sdk/unsent-agreement.mjs');
-const { ANCHOR_NOT_ISSUED, fetchRequest, openPurchase, releaseWorld, storeRequest, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
+const { ANCHOR_NOT_ISSUED, openPurchase, releaseWorld, storeRequest, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
 const { saveRow } = await import('./helpers/switch-on-world.mjs');
 
 const PAST = -1;
@@ -72,13 +76,19 @@ test('a purchase that expired while nobody looked and a rejected one are freed b
 
 test('no sentence about a wallet that stays locked sends the buyer to another wallet', () => {
   const ended = ['already-started', 'record-unreadable'].flatMap(state => ['start', 'agreement'].map(page => purchaseEndedText({ state, page })));
-  const kept = WALLET_RELEASE_STATES.filter(state => state !== 'free').map(state => walletReleaseText({ state, purchaseId: 'pur_TEST' }));
-  assert.equal(kept.length, 8);
+  const keptStates = WALLET_RELEASE_STATES.filter(state => state !== 'free');
+  const kept = keptStates.map(state => walletReleaseText({ state, purchaseId: 'pur_TEST' }));
+  assert.deepEqual(keptStates, [
+    'may-have-been-sent', 'stays-locked', 'fetched-not-freed', 'claim-not-freed',
+    'record-unreadable', 'cannot-be-proven', 'held-by-another', 'try-again', 'uncertain',
+  ]);
+  assert.equal(walletReleaseText({ state: 'claim-not-freed', purchaseId: 'pur_TEST' }),
+    'The saved claim of purchase pur_TEST can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.');
   for (const text of [...ended, purchaseEndedText({ state: 'already-started', page: 'agreement', provable: true }), ...kept]) assert.doesNotMatch(text, /(?:new|another|different) wallet/i);
 });
 
 test('a cancel from the chat of a purchase that ran out says what is not known only when a wallet fetched its request', async t => {
-  const w = await releaseWorld(t), buyer = await w.linkBuyer(), runOut = ({ operationId }) => w.h.app.db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() + PAST).toISOString(), operationId);
+  const w = await releaseWorld(t, { settings: { intentApproval: 'on' } }), buyer = await w.linkBuyer(), runOut = ({ operationId }) => w.h.app.db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() + PAST).toISOString(), operationId);
   const cancel = async ({ operationId }) => {
     const { isError, content, structuredContent } = await toolRaw(w.h, buyer.user, 'cancel_wallet_handoff', { operationId });
     return { isError: isError === true, text: content.map(part => part.text).join('\n'), answer: structuredContent };
@@ -89,11 +99,11 @@ test('a cancel from the chat of a purchase that ran out says what is not known o
   assert.equal(refused.isError, true);
   assert.doesNotMatch(refused.text, /It is not known whether/);
 
-  const fetched = await strandedAgreement(w, buyer, { read: null });
-  assert.equal(fetchRequest(w, buyer, fetched).delivery.state, 'claimed');
+  const fetched = await fetchedPurchase(w, buyer);
+  assert.equal(fetched.claim.delivery.state, 'claimed');
   runOut(fetched);
   const before = wireCounts(w);
-  assert.deepEqual(await cancel(fetched), { isError: false, text: `Not cancelled: ${outcomeUnknownText(fetched.operationId)}`,
+  assert.deepEqual(await cancel(fetched), { isError: false, text: `Not cancelled: ${outcomeUnknownText(fetched.operationId, true, { request: 'fetched', chat: true, provable: true })}`,
     answer: { operationId: fetched.operationId, status: 'agreement_pending', cancelled: false } });
   assert.deepEqual(wireCounts(w), before);
   assert.equal(w.stored(buyer, fetched).status, 'expired');
@@ -101,7 +111,7 @@ test('a cancel from the chat of a purchase that ran out says what is not known o
 });
 
 test('an Agreement that was handed to the wallet stays locked, and cancel and prepare name that purchase', async t => {
-  const w = await releaseWorld(t), buyer = await w.linkBuyer(), fetched = await strandedAgreement(w, buyer, { read: null });
+  const w = await releaseWorld(t, { settings: { intentApproval: 'on' } }), buyer = await w.linkBuyer(), fetched = await fetchedPurchase(w, buyer);
   const named = ({ release, text }, state, purchase, sentence) => {
     assert.deepEqual(release, released(state, purchase));
     assert.ok(text.includes(sentence(purchase.operationId)), text);
@@ -109,7 +119,7 @@ test('an Agreement that was handed to the wallet stays locked, and cancel and pr
     assert.doesNotMatch(text, /new wallet/i);
   };
   const maySent = id => `Purchase ${id} may already have reached the wallet`;
-  assert.equal(fetchRequest(w, buyer, fetched).delivery.state, 'claimed');
+  assert.equal(fetched.claim.delivery.state, 'claimed');
   const asked = w.asked.length;
   named(await w.cancelTool(buyer, fetched), 'may-have-been-sent', fetched, maySent);
   named(await w.prepareTool(buyer), 'may-have-been-sent', fetched, maySent);
