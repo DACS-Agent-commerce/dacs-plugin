@@ -868,7 +868,7 @@ Files: 1609 (verbatim 336, edited 240, changed here 157, added 876).
 | `http-mcp/test/claude-native-delivery-closure.test.mjs` | `bb2e9e2249c6cddac993868294e149939811afa4` | edited: comments: references to internal records not carried removed |
 | `http-mcp/test/claude-native-delivery-coverage.test.mjs` | `663ae47336b218cbce1a19bfa2fe6186bba11a4e` | edited: comments: references to internal records not carried removed |
 | `http-mcp/test/claude-native-payment-coverage.test.mjs` | `5e16292b07c1b577336460c984395fd1dc5d8351` | verbatim |
-| `http-mcp/test/client-lane-reader.test.mjs` | `aad98d5591b089ed21ca8103f39ded961eac3546` | added: check the lane reader of a session's protocol and that the server builds one reader; then changed here: list the app's own reader with purchases off; then changed here: Include journal capacity accounting in the exact grant query inventory and describe its use of the two hashes |
+| `http-mcp/test/client-lane-reader.test.mjs` | `8628264977ea3bd8f0c0bd4ad54dce0867b78130` | added: check the lane reader of a session's protocol and that the server builds one reader; then changed here: list the app's own reader with purchases off; then changed here: Include journal capacity accounting in the exact grant query inventory and describe its use of the two hashes |
 | `http-mcp/test/closed-access-bootstrap-lane-proofs.test.mjs` | `e7dc778630e7a24369c2eac77aab32b20dd8b0cb` | verbatim |
 | `http-mcp/test/closed-access-boundaries.test.mjs` | `6b195a0b96924aba3c8990b955b0eb758dceb5f0` | verbatim |
 | `http-mcp/test/closed-access-driver-resend.test.mjs` | `d8166e315897d9b09b813432e81b45ae4be1ce4e` | edited: comments and test names: internal review and process references removed; no behaviour change |
