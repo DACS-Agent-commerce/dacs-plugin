@@ -385,9 +385,9 @@ const ENDED = new Set(['settled_verified', 'payment_failed', 'payment_mismatch',
 
 // Stops an attempt before the wallet is asked for the payment. This page cannot know whether another tab or an earlier
 // attempt already asked for one, so every refusal sends the buyer to the purchase status.
-function refuse(reason) {
+function refuse(reason, code) {
   const firstBrowser = reason === NO_APPROVAL ? ' You can also open this purchase in the browser where you approved it.' : '';
-  throw new Error(`${reason} ${CHECK_STATUS}${firstBrowser}`);
+  throw Object.assign(new Error(`${reason} ${CHECK_STATUS}${firstBrowser}`), code ? { code } : {});
 }
 
 async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {}) {
@@ -725,6 +725,14 @@ async function purchaseFlow(id) {
   const needBoundWallet = (t) => {
     if (address !== t.buyer.wallet) throw new Error('connect the wallet bound to this purchase');
   };
+  const agreementCurrent = (view) => {
+    const agreement = view.evidence?.protocol?.agreement;
+    if (!agreement && view.terms?.protocol?.wireProfile === undefined) return true;
+    return Number.isSafeInteger(agreement?.deadline) && Date.now() < agreement.deadline;
+  };
+  const needAgreementTime = (view) => {
+    if (!agreementCurrent(view)) throw Object.assign(new Error('The Agreement deadline has passed or cannot be verified. Check the purchase status.'), { code: 'approval_consumed' });
+  };
   const sameSigner = (t, network = false) => {
     const checked = provider, checkedAddress = address;
     let asked = false;
@@ -1021,8 +1029,9 @@ async function purchaseFlow(id) {
   };
   // When the wallet changed during the request that hands an approved payment out, it is kept for the right one. pay() refuses any other payment.
   const payHanded = async (next, checked = provider, checkedAddress = address) => {
-    if (provider === checked && address === checkedAddress) provider.setRelayAccess?.(next.relayAccess?.capability);
-    else if (next.payload && matchesApproval(next, checkedAddress)) {
+    if (provider === checked && address === checkedAddress) {
+      if (agreementCurrent(next)) provider.setRelayAccess?.(next.relayAccess?.capability);
+    } else if (next.payload && matchesApproval(next, checkedAddress)) {
       const error = walletChanged(checkedAddress);
       keptPayment = { view: next, reason: error.message };
       render(next);
@@ -1208,6 +1217,7 @@ async function purchaseFlow(id) {
         if (notesPayments()) await paymentNotes.requireNotes(id);
         let challenge;
         try {
+          needAgreementTime(view);
           challenge = await api(`/portal/api/purchase/${id}/challenge`, { token, address });
         } catch (error) {
           // The pre-signature listing or network re-check found different
@@ -1224,19 +1234,21 @@ async function purchaseFlow(id) {
         log('Sign the exact purchase terms in your wallet.');
         if (t.domain?.mode !== 'simulated-fixture' && typeof provider.setRelayAccess !== 'function') throw new Error('The embedded wallet cannot accept payment access.');
         let current = true;
-        const approval = () => (current && Date.parse(challenge.expiresAt) > Date.now()) || 'approval_consumed';
+        const approval = () => (current && Date.parse(challenge.expiresAt) > Date.now() && agreementCurrent(view)) || 'approval_consumed';
         const approvalRefresh = async () => {
           const fresh = await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null);
-          current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !fresh.evidence?.outcomeUnknown && !!view.termsHash && fresh.termsHash === view.termsHash;
+          current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !fresh.evidence?.outcomeUnknown && !!view.termsHash && fresh.termsHash === view.termsHash && agreementCurrent(fresh);
           return approval();
         };
         const post = async (signature) => {
+          needAgreementTime(view);
           approvedPayments.save(id, approved);
           const next = await askPayment('approve', { challengeId: challenge.challengeId, signature });
           current = false;
           return next;
         };
         const checked = provider, checkedAddress = address;
+        needAgreementTime(view);
         const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post });
         const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
         log('Approval recorded.', 'ok');
@@ -1253,6 +1265,7 @@ async function purchaseFlow(id) {
         // A handoff gives a native payment out only once, so the approval and the wallet's network are checked before it.
         try { approvedRecord(); } catch (error) { refuse(error.message); }
         const checked = provider, checkedAddress = address;
+        needAgreementTime(view);
         const next = await askPayment('handoff');
         await payHanded(next, checked, checkedAddress);
       }));
@@ -1320,12 +1333,13 @@ async function purchaseFlow(id) {
     // Right before the wallet is asked, the wallet's network and the exact handoff are compared with the approval. A
     // refusal is not a wallet error: nothing is reported or noted.
     try {
+      needAgreementTime(view);
       const record = approvedRecord();
       matchTerms(record, view.terms);
       matchApproved(record, view.payload, address);
     } catch (error) {
       try { render(view); } catch { /* An answer without terms cannot be drawn. The refusal is still shown. */ }
-      refuse(error.message);
+      refuse(error.message, error.code);
     }
     log('Confirm the transfer in your wallet.');
     unsent = null;
@@ -1334,7 +1348,7 @@ async function purchaseFlow(id) {
     let txHash = null;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload, { effect: { operationId: id } });
+      txHash = await walletSend(view.payload, { effect: { operationId: id }, beforeAsk() { needAgreementTime(view); } });
     } catch (error) {
       const reported = await reportWalletError(view, error);
       if (error.code === 'wallet_changed' && error.notAsked && !proof?.asked && !paymentNotes.read(id)) {
