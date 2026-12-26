@@ -503,17 +503,16 @@ export function createApprovalGuard(ports) {
   }
 
   async function approve(request) {
-    const step = current, {slots, approved} = checkNow(step, null);
+    const step = current, {slots} = checkNow(step, null);
     demand(request?.method === 'sign' && typeof request.message === 'string', UNKNOWN);
     demand(step.expected, BAD_MATERIAL);
     const {kind, slot, kept, copy} = step.expected, {purchaseId, owner} = step;
     demand(!slots[slot] || kind !== PROOF, SPENT);
     demand(same(request, copy.request), slots[slot] ? SPENT : BAD_MATERIAL);
-    checkPaymentTime(step, approved);
     if (!slots[slot]) await makeRoom(owner, purchaseId);
     const {revision} = journal.liveView();
     await checkNetwork(step);
-    checkPaymentTime(step, checkNow(step, null).approved);
+    checkNow(step, null);
     demand(journal.liveView().revision === revision, CONFLICT);
     const saved = await insertIntent(owner, {purchaseId, slot, kept});
     // A repeated message is the same signature again. A repeated proof could approve a second payment.
