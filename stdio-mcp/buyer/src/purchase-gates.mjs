@@ -2,7 +2,7 @@
 import { CREATE_STORAGE_RESERVE_OS, isOfflineWalletAgreement, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { claimIdentity, LISTING_ID, normalizeVersion } from './directory.mjs';
 import { isUnsentOnly } from './approval-records.mjs';
-import { archivableStages, purchaseRoom } from './journal.mjs';
+import { archivableStages, purchaseRoom, withheldOrder } from './journal.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 import { markRefusalProof } from './seller-output.mjs';
@@ -87,7 +87,8 @@ const MARKS = { payment: 'payment', anchor: 'agreementAnchor' };
 
 /** The purchase and stage whose paid write may have left and is not settled yet, or null. `except` is left out. Only the saved journal
  * decides: a closed approval, elapsed time and a refused settlement prove nothing. */
-function blockingWrite({ entries, useIntents = {}, settlementIntents = [] }, except) {
+function blockingWrite(snapshot, except) {
+  const { entries, useIntents = {}, settlementIntents = [] } = snapshot;
   const ids = [...new Set([...Object.keys(entries), ...Object.keys(useIntents)])].filter(id => id !== except).sort();
   const settled = (id, stage) => (stage === 'anchor' && entries[id]?.agreementAnchor === 'done')
     || settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done');
@@ -96,7 +97,8 @@ function blockingWrite({ entries, useIntents = {}, settlementIntents = [] }, exc
       const slot = useIntents[each]?.[name];
       // Only a slot saved as approved is not claimed yet. One without a state, or with another one, counts as claimed. An unsent order record
       // is closed last, once its purchase has ended and the client gave the wallet back.
-      const isFree = slot?.writeState === 'approved' || (slot?.writeState === 'unsent' && slot.closed);
+      const isFree = slot?.writeState === 'approved' || (slot?.writeState === 'unsent' && slot.closed)
+        || (stage === 'anchor' && withheldOrder(snapshot, each, slot)?.contested === false);
       return entries[each]?.[MARKS[stage]] === 'issued' || (slot && !isFree && !settled(each, stage));
     });
     if (id) return { id, stage };
