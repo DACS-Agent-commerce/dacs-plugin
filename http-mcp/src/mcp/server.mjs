@@ -583,7 +583,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       if (!shown.told && (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage)))) {
         out.next = HELD_PAYMENT_TEXT;
       }
-      out.next += lockedText(r.operation) + nodeNotice(shown, out.verification.outcome);
+      const observed = out.verification.observation?.status;
+      const notice = observed && observed !== 'unavailable' ? { ...shown, chainUnproven: false } : shown;
+      out.next += lockedText(r.operation) + nodeNotice(notice, out.verification.outcome);
       const payment = paymentStatusText({ status: out.status, outcome: out.verification.outcome, held: shown.held === true });
       const outcome = out.verification.outcome == null ? 'no change' : VERIFY_OUTCOMES.has(out.verification.outcome) ? out.verification.outcome : 'see verification.outcome';
       const verification = out.verification;

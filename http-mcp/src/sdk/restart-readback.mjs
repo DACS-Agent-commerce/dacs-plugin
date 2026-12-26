@@ -102,8 +102,9 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   // Whether the node behind this server proves now that it is on the server's chain.
   async function chainProven(operationId, signal) {
     const proven = await observeChain(signal);
+    if (stopMet(operationId)) return { proven: false, outcome: 'readback_only' };
     noteChainProof?.(operationId, proven);
-    return proven;
+    return proven ? { proven } : { proven, outcome: 'chain_unproven' };
   }
 
   async function observeChain(signal) {
@@ -182,7 +183,8 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     if (!verifiedAt && coordinates.unresolvedForSender(wallet, operationId, UNVERIFIED).length > 0) return 'another_payment_open';
     if (bindingChanged) {
       if (stopMet(operationId)) return 'readback_only';
-      if (!await chainProven(operationId, signal)) return 'chain_unproven';
+      const proof = await chainProven(operationId, signal);
+      if (!proof.proven) return proof.outcome;
     }
     const reader = readerOf(signal, { operationId, wallet, allowUnretained: Boolean(!verifiedAt && !hasJournalCopy && savedCopy) });
     const request = { accountId, operationId, txHash, attachOnly: true }, copy = copyOf(db, operationId);
@@ -233,7 +235,8 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       || walletRecord.signedTransaction.hash !== walletRecord.hash) return 'no_signed_copy';
     if (held.get(operationId) === 'recovery_binding_changed') {
       if (blockedByStop(operationId, resume)) return 'readback_only';
-      if (!await chainProven(operationId, signal)) return 'chain_unproven';
+      const proof = await chainProven(operationId, signal);
+      if (!proof.proven) return proof.outcome;
     }
     if (walletRecord.stage === 'broadcast-accepted' && walletRecord.anchorReceipt && walletRecord.observation === 'native-read-visible') return 'verified';
     const plan = entries.find(([key, value]) => key.startsWith('sr2/adapter/') && value?.logicalAddress === request.logicalAddress
@@ -297,7 +300,8 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
         await activeDeliveries.get(operationId);
         return { outcome: 'verified', retryAfterMs: null };
       }
-      if (!await chainProven(operationId, signal)) return { outcome: 'chain_unproven', retryAfterMs: null };
+      const proof = await chainProven(operationId, signal);
+      if (!proof.proven) return { outcome: proof.outcome, retryAfterMs: null };
       if (!inFlight.has(operationId) && !activeDeliveries.has(operationId)) return null;
     }
   }

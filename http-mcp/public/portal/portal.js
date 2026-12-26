@@ -1123,6 +1123,7 @@ async function purchaseFlow(id) {
           ['Verified at', new Date(r.verifiedAt).toLocaleString()],
           ['Terms hash', view.termsHash],
         ]),
+        view.verification?.outcome === 'chain_unproven' && view.paymentStatus ? el('p', { role: 'status' }, view.paymentStatus) : null,
         el('p', { id: 'payment-observation-limits', class: 'warn', role: 'note' }, 'This is one RPC node’s view of a transfer that matches your approved payer, payee, amount and reserved nonce slot. It is not finality, it is not a purchase-specific receipt (a DEM transfer carries no purchase commitment), and it does not start or confirm delivery of the service.'),
         renderShowcaseProgress(view.showcaseProgress, el),
         ...protocolNodes(ev.protocol, true, t.protocol?.transportBinding),
