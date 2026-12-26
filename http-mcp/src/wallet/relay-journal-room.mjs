@@ -10,7 +10,7 @@ import { handoffExpiry } from './relay-access.mjs';
 
 export const JOURNAL_FULL_CODE = 'journal_capacity';
 export const JOURNAL_FULL_RELAY_CAUSE = 'signed_relay_journal_full';
-export const JOURNAL_FULL_MESSAGE = "This server can't take new purchases or payments right now because its wallet journal is full or unreadable. No payment was signed or sent. Cancel this purchase, or try again later.";
+export const JOURNAL_FULL_MESSAGE = "This server can't take new purchases or payments right now because its wallet journal is full or unreadable. Nothing was signed or paid in this step. Try again later.";
 export const JOURNAL_WARN_PERCENT = 80;
 // Eight open purchases per account before the Agreement begins, out of 348 full reservations.
 const PREPARED_PER_ACCOUNT = 8;

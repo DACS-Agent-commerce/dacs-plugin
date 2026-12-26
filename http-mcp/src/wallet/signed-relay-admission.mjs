@@ -276,8 +276,13 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   // One confirmation and one broadcast for each grant. Only a confirmation that this process knows was never let go may be
   // asked for again. After a restart, and for a broadcast, an earlier admission always counts as forwarded.
   function requireFirst({ capability_hash: key }, phase) {
-    if (phase !== 'confirmTx' && phase !== 'broadcastTx') return;
-    requireRelay(newestFirst.all(key, phase).every(row => phase === 'confirmTx' && released.get(row.auth_hash) === false), ALREADY_FORWARDED);
+    if (phase === 'bind') return;
+    // The broadcast outlives the other admissions. Only this process can recognize a claim for a confirmation it let through.
+    if (phaseRow.get(key, 'broadcastTx')) {
+      if (phase === 'broadcast') requireRelay(released.get(newestFirst.get(key, 'confirmTx')?.auth_hash) === true);
+      throw refusal(ALREADY_FORWARDED);
+    }
+    if (phase === 'confirmTx') requireRelay(newestFirst.all(key, phase).every(row => released.get(row.auth_hash) === false), ALREADY_FORWARDED);
   }
 
   function paymentWindowEnd(operation) {
@@ -333,8 +338,11 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   // A payment whose broadcast was admitted may be out. No answer refuses it for its time, the room or a busy connection: this is named instead.
-  function refuseAfterBroadcast({ capabilityHash }) {
-    requireRelay(!phaseRow.get(capabilityHash, 'broadcastTx'), ALREADY_FORWARDED);
+  function refuseAfterBroadcast({ capabilityHash }, waiting) {
+    if (!phaseRow.get(capabilityHash, 'broadcastTx')) return;
+    // A waiting bind or signature has not reached admission. Check it without consuming its authentication.
+    if (waiting) readRequest(waiting, false);
+    throw refusal(ALREADY_FORWARDED);
   }
 
   function preparePaymentGrant({ operationId }) {
@@ -450,6 +458,10 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     } else requireRelay(transfer === null, 'signed_relay_body_invalid');
   }
 
+  function checkClaim(grant, hash, leaseId) {
+    requireRelay(grant.lease_hash === sha256Hex(leaseId) && grant.confirmed_hash === hash);
+  }
+
   function advance(grant, { phase, hash, leaseId, transaction }) {
     if (phase === 'bind') return;
     if (phase === 'signature') {
@@ -458,7 +470,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     }
     requireRelay(isHash(grant.lease_hash));
     if (phase === 'broadcast') {
-      requireRelay(grant.lease_hash === sha256Hex(leaseId) && grant.confirmed_hash === hash);
+      checkClaim(grant, hash, leaseId);
       return;
     }
     // The hash covers the content only. The canonical digest covers the signature and every other field too.
@@ -538,7 +550,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   const paymentGrant = db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind='pay' AND issuer='handoff' LIMIT 1");
   const hasPaymentGrant = operationId => Boolean(paymentGrant.get(operationId));
 
-  function admit({ access, rawBody, body, headers }, execute) {
+  function readRequest({ access, rawBody, body, headers }, execute) {
     const initial = grantByHash.get(access.capabilityHash);
     const rawBodyLimit = execute && initial?.kind === 'create' ? CREATE_RPC_MAX_BYTES : undefined;
     checked(checkSizes({ rawBody, rawBodyLimit }));
@@ -546,10 +558,19 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     const read = checked(execute ? readSignedTransaction({ body }) : readBindingBody({ body }));
     requireRelay(initial?.operation_id === access.operationId && access.recheck() === true);
     if (!execute) checkBinding(read, initial);
-    const { grant, row } = live(access, false, FINISH_SIGNED_PHASES.has(read.phase));
     const address = execute ? read.transaction.content.from : read.address;
+    const { authHash } = checked(authenticateWallet({ headers, address, wallet: initial.wallet, now: now() }));
+    if (read.phase === 'broadcast') checkClaim(initial, read.hash, read.leaseId);
+    if (execute && hasPhase(initial, 'broadcastTx')) {
+      requireRelay(initial.confirmed_hash === read.hash && initial.confirmed_canonical_hash === digest(read.transaction), 'signed_relay_request_mismatch');
+    }
+    return { read, authHash };
+  }
+
+  function admit(input, execute) {
+    const { access, rawBody } = input, { read, authHash } = readRequest(input, execute);
+    const { grant, row } = live(access, false, FINISH_SIGNED_PHASES.has(read.phase));
     const { wallet, kind } = grant;
-    const { authHash } = checked(authenticateWallet({ headers, address, wallet, now: now() }));
     if (execute) compare(read, grant, row);
     if (!execute && read.phase === 'bind') unlessForwarded(access, () => requireRoom(access.operationId, kind));
     const requestHash = sha256Hex(rawBody);

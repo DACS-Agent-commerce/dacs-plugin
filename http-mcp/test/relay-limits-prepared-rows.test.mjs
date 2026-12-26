@@ -109,7 +109,7 @@ test('a bind keeps the room of the purchases that have begun, and of no other', 
   await w.journal.put('eb/another/p1/signed', { v: 'x' });
   const refused = await second.bind();
   assert.deepEqual([refused.status, refused.body.error, second.grant().lane_stage, second.admissions()], [409, 'journal_capacity', 'unsigned', 0]);
-  assert.equal(refused.body.message, "This server can't take new purchases or payments right now because its wallet journal is full or unreadable. No payment was signed or sent. Cancel this purchase, or try again later.");
+  assert.equal(refused.body.message, "This server can't take new purchases or payments right now because its wallet journal is full or unreadable. Nothing was signed or paid in this step. Try again later.");
   w.db.prepare("UPDATE operations SET status='cancelled' WHERE id='third'").run();
   assert.equal((await second.bind()).status, 200);
 });
