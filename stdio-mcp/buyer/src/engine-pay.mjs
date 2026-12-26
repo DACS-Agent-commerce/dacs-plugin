@@ -24,7 +24,21 @@ const demand = (condition, code, message, details) => { if (!condition) refuse(c
 const isAmount = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
 const isHex128 = value => typeof value === 'string' && /^[0-9a-fA-F]{128}$/.test(value);
 const isTxHash = value => typeof value === 'string' && /^(?:0x)?[0-9a-fA-F]{64}$/.test(value.trim());
-const codeOf = error => typeof error?.code === 'string' ? error.code : 'buyer_operation_refused';
+const PAY_REASONS = new Set([
+  'approval_binding_invalid', 'approval_binding_missing', 'approval_card_invalid', 'approval_declined', 'approval_expired',
+  'approval_intent_invalid', 'approval_material_invalid', 'approval_prompt_mismatch', 'approval_step_active',
+  'approval_write_issued', 'approval_write_spent', 'approval_write_unclaimed', 'bad_signature', 'funded_purchase_unavailable',
+  'paid_approval_mismatch', 'paid_approval_stale', 'payment_terms_cancelled', 'purchase_authority_refused',
+  'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'purchase_composition_invalid', 'purchase_journal_commit_uncertain',
+  'purchase_journal_conflict', 'purchase_journal_write_refused', 'purchase_lane_owner_required', 'purchase_payee_not_allowed',
+  'purchase_reconciliation_incomplete', 'purchase_reservation_day_changed', 'purchase_reservation_invalid',
+  'purchase_reservation_unbound', 'rpc_unavailable', 'seller_delegation_expired', 'terms_changed', 'wallet_fenced',
+  'wallet_unavailable', 'writes_stopped',
+]);
+const codeOf = error => {
+  const code = error?.code;
+  return PAY_REASONS.has(code) ? code : 'buyer_operation_refused';
+};
 const historyLength = (readers, id) => { try { const h = readers.history(id); return Array.isArray(h) ? h.length : null; } catch { return null; } };
 const deepFreeze = value => {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) { Object.freeze(value); for (const m of Object.values(value)) deepFreeze(m); }
@@ -41,7 +55,7 @@ function onlyHeightMoved(approved, fresh) {
 
 function agreementDeadlineMs(operation) {
   const p = operation?.state?.protocol;
-  const d = p?.agreement?.artifact?.terms?.deadline ?? p?.planned?.draft?.terms?.deadline;
+  const d = p?.agreement ? p.agreement.artifact?.terms?.deadline : p?.planned?.draft?.terms?.deadline;
   return Number.isSafeInteger(d) && d > 0 ? d : NaN;
 }
 
@@ -49,8 +63,9 @@ function payPreflight({ operation, deadlineAt, now }, repairingMove = false) {
   const expiresAt = operation?.state?.protocol?.sessionDelegation?.payload?.expiresAt;
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0 || (!repairingMove && now >= expiresAt)) refuse('seller_delegation_expired');
   const termsDeadline = agreementDeadlineMs(operation);
-  if (Number.isSafeInteger(termsDeadline) && now >= termsDeadline) refuse('approval_expired');
-  return { deadlineAt: Math.min(deadlineAt, expiresAt, Number.isSafeInteger(termsDeadline) ? termsDeadline : Infinity) };
+  if (!Number.isSafeInteger(termsDeadline) || (!repairingMove && now >= termsDeadline)) refuse('approval_expired');
+  if (repairingMove) return;
+  return { deadlineAt: Math.min(deadlineAt, expiresAt, termsDeadline) };
 }
 
 function readPaymentLimit(operation) {
@@ -86,12 +101,21 @@ function parseChallenge(raw) {
   return { challenge, message: raw.message, challengeId: raw.challengeId };
 }
 
-/**
- * Whether the wallet's own journal shows no signed order write of this purchase that is not read back yet. Without a wallet source there is
- * no such proof. A read that fails throws, and the caller holds the purchase.
- */
-export async function noUnreadCreate({ protocol, operation }) {
-  return protocol?.supportsMode?.(OFFLINE_AGREEMENT_MODE) === true && await protocol.readIssued(operation) === null;
+// Cleanup requires an empty read. Pay can also see its own finalized order still listed by the wallet.
+export async function noUnreadCreate({ protocol, operation, payingFor }) {
+  if (protocol?.supportsMode?.(OFFLINE_AGREEMENT_MODE) !== true) return false;
+  const issued = await protocol.readIssued(operation);
+  if (issued === null) return true;
+  if (!payingFor || operation.id !== payingFor || issued?.status !== 'readback-only' || issued.noResend !== true
+    || !Array.isArray(issued.records) || issued.records.length !== 1) return false;
+  const [record] = issued.records, { agreement, sellerReceipt } = operation.state.protocol;
+  const receipt = agreement?.anchorReceipt, hash = receipt?.transactionRef?.value, signed = agreement?.signedProjection;
+  return receipt?.state === 'finalized' && receipt.observationDisposition === 'established' && isTxHash(hash)
+    && signed?.hash === hash && signed.content?.from === operation.terms.buyer.wallet
+    && signed.content.data?.[1]?.data?.jobId === operation.terms.protocol.jobId
+    && receipt.contentHash === agreement.hash && sellerReceipt?.agreementHash === agreement.hash
+    && record?.hash === hash && (record.operationId === undefined || record.operationId === payingFor)
+    && (record.purchaseId === undefined || record.purchaseId === payingFor);
 }
 
 /** What a person reads when a given approval cannot be used any more, because nothing proves its age after a restart. */
@@ -274,6 +298,9 @@ export function createPayDriver({
           if (verifyPrice) await verifyPrice(op);
           requireLive(owner, purchaseId, capped, isStopped);
           await gates.freeFor(purchaseId, { paying: true });
+          op = requireLive(owner, purchaseId, capped, isStopped);
+          const payingFor = journal.liveView().entries[purchaseId]?.agreementAnchor === 'done' ? purchaseId : undefined;
+          demand(await noUnreadCreate({ protocol, operation: op, payingFor }).catch(() => false), 'purchase_reconciliation_incomplete');
           op = requireLive(owner, purchaseId, capped, isStopped);
           // The question is never asked again. A later call uses the yes that was saved, under every check of this one.
           const isKept = asked.has(purchaseId);
@@ -580,16 +607,21 @@ export function createPayDriver({
     const saved = savedState(owner, purchaseId);
     if (saved.isOut || saved.isFinished || !resuming.hasOpenMove(purchaseId)) return saved;
     const { operation } = saved;
-    gates.agreement(operation);
-    gates.payee(operation);
-    try { reconciliation.requireReconciled(purchaseId); } catch (error) {
-      if (error?.code !== 'purchase_reconciliation_incomplete' || error.step !== 'unmatched-reservation') return { held: true };
+    const ended = PROVEN_ENDINGS.includes(operation.status);
+    try {
+      gates.payee(operation);
+      try { reconciliation.requireReconciled(purchaseId); } catch (error) {
+        if (error?.code !== 'purchase_reconciliation_incomplete' || error.step !== 'unmatched-reservation') return ended ? saved : { held: true };
+      }
+      // Only the local move may finish after the delegation or Agreement ends. No payment step inherits that permission.
+      payPreflight({ operation, now: clock.now() }, true);
+      requireRunning();
+      await resuming.finishMove(owner, purchaseId);
+    } catch (error) {
+      if (ended && !isStopped()) return saved;
+      throw error;
     }
-    // Only the local move may finish after the delegation ends. No payment step inherits that permission.
-    payPreflight({ operation, deadlineAt: Date.parse(operation.expiresAt), now: clock.now() }, true);
-    requireRunning();
-    await resuming.finishMove(owner, purchaseId);
-    await reconciliation.run(owner, { purchaseId });
+    if (!isStopped()) await reconciliation.run(owner, { purchaseId });
     return { held: true };
   }
 

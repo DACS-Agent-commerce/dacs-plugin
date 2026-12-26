@@ -106,7 +106,7 @@ export const ORDER_RECORDED = 'The order is recorded on the network. Nothing is 
 /** The same while the seller has not confirmed the recorded order, by a refusal or without an answer. */
 export const ORDER_UNCONFIRMED = 'The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. Nothing is paid.';
 export const PAGE_ENDED = `The page ended without an answer. The order record was not sent. Nothing was paid.${CAN_CONTINUE ? '' : ' Resuming this purchase is not available yet.'}`;
-export const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
+export const KEPT = 'The reserved amount still counts toward a daily limit.';
 /** How a Start that sent nothing ended, by the code of the refusal on this computer that ended it, and for every other reason. */
 export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
   approval_expired: 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.',

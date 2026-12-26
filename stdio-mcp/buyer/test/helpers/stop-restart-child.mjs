@@ -104,7 +104,7 @@ try {
       assert.equal(view.outcome.class, 'unknown');
       if (cut === 'approval') {
         assert.equal(view.outcome.code, 'unavailable');
-        assert.equal(view.message, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. This version cannot end the purchase yet. The reserved amount still counts toward the daily limit of the day it was reserved.");
+        assert.equal(view.message, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. This version cannot end the purchase yet. The reserved amount still counts toward a daily limit.");
       } else assert.equal(view.outcome.code, 'purchase_release_unproven');
       retained();
     }
