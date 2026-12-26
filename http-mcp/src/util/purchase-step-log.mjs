@@ -26,7 +26,10 @@ export function createPurchaseStepLog({ logger, flushMs = PURCHASE_STEP_FLUSH_MS
   }
   function record(input) {
     const fields = {};
-    for (const key of PURCHASE_STEP_FIELDS) if (input && Object.hasOwn(input, key)) fields[key] = input[key];
+    for (const key of PURCHASE_STEP_FIELDS) {
+      const found = input && Object.getOwnPropertyDescriptor(input, key);
+      if (found) fields[key] = found.value;
+    }
     const { purchaseId, jobId = null, ...step } = fields;
     if (typeof purchaseId !== 'string') return;
     logger?.debug('purchase_step', fields);

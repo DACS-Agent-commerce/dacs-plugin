@@ -66,12 +66,12 @@ function loopbackRedirectAllowed(uri) {
   return redirectAllowed(uri, [URL.parse(uri)?.origin]);
 }
 
-const HTML = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
+const HTML = new Map([['&', '&amp;'], ['<', '&lt;'], ['>', '&gt;'], ['"', '&quot;'], ["'", '&apos;']]);
 // The page after a sign-out. The library passes the client only when the person signed out of that app alone. Its name
 // comes from its open registration, so it is shown as bounded text.
 function signedOutPage(ctx) {
   const { clientName, clientId } = ctx.oidc.client ?? {};
-  const label = displayText(clientName || clientId).replace(/[&<>"']/g, (c) => HTML[c]);
+  const label = displayText(clientName || clientId).replace(/[&<>"']/g, (c) => HTML.get(c));
   const description = clientName ? 'calls itself:' : 'has the id';
   ctx.type = 'html';
   ctx.body = `<!doctype html><meta charset="utf-8"><title>Signed out</title><h1>Signed out</h1><p>Your sign-out was successful.</p>${label ? `<p>The app you signed out of ${description} ${label}</p>` : ''}`;

@@ -75,6 +75,8 @@ export const LOG_NESTED_FIELDS = Object.freeze({
 /** A purchase held at startup is logged under its refusal code, with the purchase's id. */
 export const LOG_CODE_EVENTS = Object.freeze({ codes: /^(?:not_found|invalid_request|(?:recovery|tp1)_[a-z0-9_]{1,59})$/, keys: ['operationId'] });
 
+const EVENT_KEYS = new Map(Object.entries(LOG_EVENT_FIELDS)), NESTED_KEYS = new Map(Object.entries(LOG_NESTED_FIELDS));
+
 // `room.left` is how many values this line may still read.
 function clean(value, keys, depth, room) {
   if (typeof value === 'string') return displayText(value, LOG_STRING_MAX);
@@ -113,8 +115,8 @@ function pick(owner, keys, nested, depth, room) {
 /** Returns the listed fields of `event`, cleaned and bounded. No key of `fields` is enumerated. An event that is no text has none. */
 export function scrubFields(fields, event) {
   if (typeof event !== 'string') return { fields: LOG_NOT_LOGGED };
-  const keys = Object.hasOwn(LOG_EVENT_FIELDS, event) ? LOG_EVENT_FIELDS[event] : LOG_CODE_EVENTS.codes.test(event) ? LOG_CODE_EVENTS.keys : null;
+  const keys = EVENT_KEYS.get(event) ?? (LOG_CODE_EVENTS.codes.test(event) ? LOG_CODE_EVENTS.keys : null);
   if (!keys) return { fields: LOG_NOT_LOGGED };
   if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) return {};
-  return pick(fields, keys, (key) => LOG_NESTED_FIELDS[`${event}.${key}`], 0, { left: LOG_VALUES_MAX });
+  return pick(fields, keys, (key) => NESTED_KEYS.get(`${event}.${key}`), 0, { left: LOG_VALUES_MAX });
 }

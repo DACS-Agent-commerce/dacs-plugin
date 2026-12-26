@@ -42,7 +42,7 @@ table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:4px;bord
 `;
 
 // HTML escaping shared by the views (exported so tests evaluate the real code).
-function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>new Map([['&','&amp;'],['<','&lt;'],['>','&gt;'],['"','&quot;'],["'",'&#39;']]).get(c));}
 const functions = (...items) => '\n' + items.join('\n') + '\n';
 export const ESC_HELPER = functions(esc);
 
