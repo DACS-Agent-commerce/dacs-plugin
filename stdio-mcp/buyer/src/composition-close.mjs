@@ -3,6 +3,7 @@
 import {setTimeout as sleep} from 'node:timers/promises';
 import {types} from 'node:util';
 import {hasWalletLock} from './journal.mjs';
+import {noteRefusal} from './seller-output.mjs';
 
 /** The longest `close()` waits for the passes that are running. */
 export const PURCHASE_CLOSE_DRAIN_MS = 17_000;
@@ -12,21 +13,28 @@ const EXIT_MS = 1_000, wait = (ms, signal) => sleep(ms, undefined, {signal});
 /** Check once a second. A wallet lock gets one drain interval from the report, including the first second.
  * Neither timer keeps the program running. A factory in the middle of closing still finishes in its own time. */
 export function scheduleStuckExit(isStuck, exit, closing = () => false) {
+  function startDeadline(ms) {
+    return setTimeout(() => {
+      deadline = null;
+      clearTimeout(timer);
+      check();
+    }, ms).unref();
+  }
   function check() {
     if (!isStuck()) return clearTimeout(deadline);
-    if (closing() || (deadline && hasWalletLock())) {
-      timer = setTimeout(check, EXIT_MS).unref();
+    if (closing()) {
+      // The factory can report at any time up to the next check.
+      clearTimeout(deadline);
+      deadline = startDeadline(EXIT_MS + PURCHASE_CLOSE_DRAIN_MS);
+    } else if (!deadline || !hasWalletLock()) {
+      clearTimeout(deadline);
+      exit(Number(process.exitCode) || 1);
       return;
     }
-    clearTimeout(deadline);
-    exit(Number(process.exitCode) || 1);
+    timer = setTimeout(check, EXIT_MS).unref();
   }
   let timer = setTimeout(check, EXIT_MS).unref();
-  let deadline = setTimeout(() => {
-    deadline = null;
-    clearTimeout(timer);
-    check();
-  }, PURCHASE_CLOSE_DRAIN_MS).unref();
+  let deadline = startDeadline(PURCHASE_CLOSE_DRAIN_MS);
 }
 
 const FIRST = ['guard', 'page'], TRANSPORT = 'transportOwner', JOURNALS = ['durableJournal', 'purchaseJournal'], LAST = [...JOURNALS, 'store'];
@@ -109,8 +117,14 @@ export function createCloser({delay = wait, partDelay = wait, exit, onStuck} = {
       if (!failures.length) return;
       const errors = failures.map(({error}) => error), failed = failures.map(({name}) => name);
       const failure = refusal('purchase_close_incomplete', {failed}, errors.length > 1 ? new AggregateError(errors) : errors[0]);
-      if (onStuck && stuck.size) onStuck(failure, Promise.allSettled(stuck));
-      else if (allowExit && !onStuck) scheduleStuckExit(() => stuck.size || passes.size, exit);
+      if (onStuck) {
+        if (stuck.size) onStuck(failure, Promise.allSettled(stuck));
+        // Each pending close accounts for one timeout. Report other unwind failures before a retry.
+        if (!allowExit && failures.length > stuck.size) {
+          noteRefusal('close', failure);
+          process.exitCode = 1;
+        }
+      } else if (allowExit) scheduleStuckExit(() => stuck.size, exit);
       throw failure;
     }));
     return ending;

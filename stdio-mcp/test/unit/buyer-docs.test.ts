@@ -127,12 +127,15 @@ test('buyer guide says when a wrong password shows, how long a close waits and w
     'The ended purchase still counts toward the number of purchases allowed that UTC day.',
     'Correct the password, and start a new purchase with `new_purchase: true`.',
     'Damaged encrypted data can also give `keystore_unlock_failed`.',
+    'If the password is right or you see `invalid_mnemonic`, check the keystore against your backup before trying again.',
     'On systems with Unix permissions, a keystore that others can read is refused after the first approval with `keystore_unreadable`.',
     'Use `chmod 600` on the keystore file so only you can read and write it.',
     'Nothing opens the keystore before your first approval.',
     'It waits up to 17 seconds for a step that still runs, up to 17 seconds for a wallet that is still opening, and up to 5 seconds for each other part.',
     'The host program may stop the server sooner, leaving the wallet lock in place.',
     'If something did not close, the error output includes `purchase_close_incomplete` and may have more than one line. The exit code is 1.',
+    'If a part still hangs a second after a report, the server waits until all purchase parts have finished closing.',
+    'It allows up to 17 seconds from the last report for a wallet lock to be released.',
     'Before you move any file, look on the chain whether the last payment went out. Do not buy the same thing again until you know.',
   ]) assert.ok(guide.includes(sentence), sentence);
   assert.doesNotMatch(guide, /password is refused before the first approval/);

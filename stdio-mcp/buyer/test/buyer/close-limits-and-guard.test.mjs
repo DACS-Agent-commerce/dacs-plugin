@@ -9,6 +9,7 @@ import { setImmediate as turn } from 'node:timers/promises';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { SpendLedger } from '../../dist/spend.js';
 import { PURCHASE_CLOSE_DRAIN_MS, PURCHASE_CLOSE_PART_MS } from '../../src/composition-close.mjs';
+import { createPurchaseJournal, hasWalletLock } from '../../src/journal.mjs';
 import { createDisplayListingVerifier, createPurchaseFactory } from '../../src/runtime.mjs';
 import { stepFeeCeilings } from '../../src/fee-ceilings.mjs';
 import { trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
@@ -112,6 +113,49 @@ test('factory close() stops waiting for an in-flight construction at PURCHASE_CL
   t.mock.timers.tick(1_000);
   await turn();
   assert.deepEqual(exits, []);
+});
+
+test('a Listing waits through a factory close and for the wallet lock after the last report', async t => {
+  const config = makeConfig(t), listing = makeDelay(), purchase = makeDelay(), exits = [];
+  const held = Promise.withResolvers(), requested = Promise.withResolvers();
+  const port = createDisplayListingVerifier(config, {
+    fetchImpl: () => held.promise, partDelay: listing.partDelay, exit: code => exits.push(['listing', code]),
+  });
+  const factory = createPurchaseFactory(config, {
+    fetchImpl() { requested.resolve(); return held.promise; },
+    partDelay: purchase.partDelay, stepFeeCeilings, disconnect: new AbortController(), stopWithClient,
+    exit: code => exits.push(['factory', code]),
+  });
+  const ready = assert.rejects(port.ready()), opening = assert.rejects(factory.get());
+  await Promise.race([requested.promise, opening.then(() => assert.fail('expected a pending opening'))]);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const listed = assert.rejects(port.close(), { code: 'purchase_close_incomplete', details: { failed: ['listingPort'] } });
+    (await listing.waitForTimer()).end();
+    await listed;
+    await createPurchaseJournal(config).open({ whileLocked: async () => {
+      const closed = assert.rejects(factory.close(), { code: 'purchase_close_incomplete', details: { failed: ['factory'] } });
+      const timer = await purchase.waitForTimer();
+      assert.equal(timer.ms, PURCHASE_CLOSE_DRAIN_MS);
+      for (let ms = 0; ms <= timer.ms; ms += 1_000) t.mock.timers.tick(1_000);
+      assert.deepEqual(exits, [], 'factory still closing');
+      t.mock.timers.tick(500);
+      timer.end();
+      await closed;
+      for (let ms = 500; ms < PURCHASE_CLOSE_DRAIN_MS; ms += 500) t.mock.timers.tick(500);
+      t.mock.timers.tick(499);
+      assert.equal(hasWalletLock(), true);
+      assert.deepEqual(exits, [], 'lock still held after the factory report');
+    } });
+    assert.equal(hasWalletLock(), false);
+    t.mock.timers.tick(1);
+    assert.deepEqual(exits, [['factory', 1]]);
+    t.mock.timers.tick(500);
+    assert.deepEqual(exits, [['factory', 1], ['listing', 1]]);
+  } finally {
+    held.resolve(Response.json({ result: 500, response: 'late' }, { status: 500 }));
+    await Promise.all([ready, opening]);
+  }
 });
 
 test('a malformed answer from walletGuards.effectsStopped() counts as stopped', async t => {
