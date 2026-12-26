@@ -197,14 +197,18 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   // Whether the request in `row` has a retirement event that names its whole proof. An event that cannot be read proves nothing.
   function isSpent(row) { try { return provesSpent(latestRetirement(events(row.delivery_id))?.proofs, row); } catch { return false; } }
   function signedCreate(operationId) {
-    try { const state = signedLane({ operationId, kind: 'create' }); if (state === 'signed' || state === 'unsigned') return { provenSigned: state === 'signed', mayBeSigned: state === 'signed' }; } catch {}
+    try {
+      const state = signedLane({ operationId, kind: 'create' });
+      if (state === 'unsigned') return { provenSigned: false, mayBeSigned: false };
+      if (state === 'signed') return { provenSigned: !createRecord(operationId).passSigned, mayBeSigned: true };
+    } catch {}
     return { provenSigned: false, mayBeSigned: true };
   }
   // Whether the signed CREATE lane has no signature lease: after a withdrawal the relay refuses its every later step. False when unreadable.
   function onlyBound(operationId) {
     try {
-      const { lane, grant } = createRecord(operationId);
-      return lane === 'signed' && grant.lease_hash === null;
+      const { lane, grant, passSigned } = createRecord(operationId);
+      return lane === 'signed' && !passSigned && grant?.lane_stage === 'signed' && grant.lease_hash === null;
     } catch { return false; }
   }
   // Whether the relay admitted only the bind of the CREATE lane and can give no lease any more: the purchase is withdrawn, closed or
@@ -581,7 +585,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
       requireUnsuspended(operation);
       // A lane that signed through the relay is read back only: no pass, no capability.
-      if (signedLane({ operationId, kind: 'create' }) !== 'unsigned') fail('signed_relay_recovery_unavailable');
+      const lane = signedLane({ operationId, kind: 'create' });
+      const record = lane === 'signed' ? createRecord(operationId) : null;
+      const passOnly = record?.lane === 'signed' && record.passSigned === true
+        && record.grant?.lane_stage === 'unsigned' && record.grant.lease_hash === null;
+      if (lane !== 'unsigned' && !passOnly) fail('signed_relay_recovery_unavailable');
       if (row?.state !== 'claimed') fail('not_claimed');
       if (closed(operation)) fail('closed');
       if (!live(operation, start)) fail('start_not_live');

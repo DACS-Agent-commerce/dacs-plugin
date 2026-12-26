@@ -200,17 +200,25 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
   need(protocol.walletAnchorClaimed ? claims.length === 1 && claims[0].data.requestHash === delivery.request_hash : !claims.length);
   const started = text(delivery.start_record_id) && text(delivery.claim_expires_at) && /^[1-9][0-9]*$/.test(delivery.claim_expires_at)
     && Number.isSafeInteger(Number(delivery.claim_expires_at));
+  let passHash;
   if (delivery.state === 'issued') {
     need(!grant && !stages.length && !protocol.walletAnchorReceipt && !protocol.agreement && delivery.claimed_at === null && delivery.journal_capability_hash === null
       && (started || (delivery.start_record_id === null && delivery.claim_expires_at === null)));
   } else {
     need(delivery.state === 'claimed' && started && text(delivery.claimed_at) && Number.isFinite(Date.parse(delivery.claimed_at))
       && hash(delivery.journal_capability_hash) && (issuing ? !grant && !stages.length : grant));
-    if (stages.some(({ kind, body }) => !['retirement', 'pass'].includes(kind) || parse(body).hash != null)) {
+    if (stages.some(({ kind, body }) => !['retirement', 'pass'].includes(kind) || (kind === 'retirement' && parse(body).hash != null))) {
       need(grant?.lane_stage === 'signed' && hash(grant.lease_hash));
+    } else if (grant?.lane_stage === 'unsigned') {
+      const passes = stages.filter(({ kind }) => kind === 'pass').map(({ body }) => parse(body).hash);
+      if (passes.some(value => value != null)) {
+        need(grant.lease_hash === null && !stages.some(({ kind }) => kind === 'retirement')
+          && passes.every(value => hash(value) && value === passes[0]));
+        passHash = passes[0];
+      }
     }
   }
-  return { approved: delivery.request_hash, delivery };
+  return { approved: delivery.request_hash, delivery, ...(passHash ? { passSigned: true, passHash } : {}) };
 }
 
 /** Returns the lane and its checked rows. Only the close also requires an unleased signed grant. */
@@ -231,7 +239,7 @@ export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = fa
       : checkCreate(db, operation, terms, state.protocol, events, grant, issuing);
     if (grant) checkGrant(db, operation, kind, wallet, record?.approved, grant, at, close);
     if (close) need(!record.copy, 'payment_evidence');
-    return { lane: grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };
+    return { lane: record.passSigned ? 'signed' : grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };
   } catch (error) {
     if (error?.code?.startsWith('ERR_SQLITE')) throw error;
     if (error.closeCause || error instanceof SyntaxError || error instanceof TypeError || error instanceof RangeError || error.code === 'ERR_OUT_OF_RANGE') {
