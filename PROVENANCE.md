@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1445 (verbatim 362, edited 242, changed here 136, added 705).
+Files: 1446 (verbatim 362, edited 242, changed here 136, added 706).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -239,6 +239,7 @@ Files: 1445 (verbatim 362, edited 242, changed here 136, added 705).
 | `http-mcp/test/confirmed-payment-copy.test.mjs` | `97fba616a2186a0a266237c8632c8717124e744d` | added: checks saving, restart persistence, cut rollback, repeat/mismatch handling, cross-purchase/damaged/duplicate rejection, finality/body checks and settlement over a failed hash of another transaction; then changed here: each title says what its test proves, the world comes from a shared helper, and the case of another purchase uses two purchases of one wallet in one database; then changed here: the log names a failed save by its own cause code |
 | `http-mcp/test/create-mount-integration.test.mjs` | `32b4ec6fe74c28a67af17ff42f39ef3f8db87993` | added: checks which CREATE, Start and native relay routes each switch position mounts, what they share and what they answer with purchases off; then changed here: give the second delivery store its lane reader; then changed here: the portal reads the one wallet journal; then changed here: whose CREATE request saves a pause with purchases off; then changed here: count each path's own route in the three switch positions that start; then changed here: compares the inputs of the evidence router with the app's shared services, also after a restart with purchases off |
 | `http-mcp/test/create-stage-intent-mismatch.test.mjs` | `0e6d0e4efc1e59f71488a5b76149e1d389bc220a` | added: tests of an intent mismatch before and after the wallet was asked for the Agreement CREATE |
+| `http-mcp/test/deferred-removal-audit.test.mjs` | `3fa55707414978274a57c81c7fa9a204610152ce` | added: checks when a deferred row may be removed, against the committed fixture and revisions, with temporary registries and results per file |
 | `http-mcp/test/delivery-open-stop-text.test.mjs` | `5dacf3d7b1a4e0c3f05ac3a850ae406794b726e8` | added: tests deliveryOpenText under stop-file and saved-pause states on portal view and chat |
 | `http-mcp/test/embedded-wallet-portal-auth-shape.test.mjs` | `821dd94751eb5ba90dde6b9dc52b9e15961636dd` | added: tests of full portal login and link challenge shape checks (including renamed login labels) and the raw signing option on hosts with and without `dacs-` |
 | `http-mcp/test/embedded-wallet-two-tabs.test.mjs` | `07d7f912412a1e42dfd47721895eefbbc9b3b0f4` | added: checks atomic vault create() and concurrent two-tab create, import and restore plus deliberate replacement after Forget wallet on this device; then changed here: checks Forget in a tab that shows an earlier wallet, of the shown wallet, after another tab's Forget and of a record that cannot be read |
