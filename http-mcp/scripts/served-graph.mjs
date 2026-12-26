@@ -2,6 +2,7 @@
 // the expected reachability of each page are separate release assertions.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import * as sourceHooks from '../src/portal/intent-hooks.mjs';
 import { HTTP_TIMEOUT_MS, boundedSignal, checkAssetResponse, checkRuntimeGraphFiles, withTimeout } from './check-embedded-wallet-package.mjs';
 import { parseRuntimeManifest, runtimeManifestPaths } from './embedded-wallet-runtime.mjs';
 
@@ -123,9 +124,19 @@ export function importsOf(source, servedUrl, type) {
   return edges;
 }
 
-export function expectedBytes(d, { frozenRoot, configuration }) {
+function requireHooks(hooks) {
+  if (typeof hooks?.applyIntentHooks !== 'function') throw new TypeError('enabled configuration requires hooks.applyIntentHooks');
+  return hooks;
+}
+
+function hookedBytes(d, frozenRoot, hooks) {
+  const portal = 'public/portal/';
+  return hooks.applyIntentHooks(join(frozenRoot, portal)).get(d.packedPath.slice(portal.length)).body;
+}
+
+export function expectedBytes(d, { frozenRoot, configuration, hooks }) {
   checkPath(d.packedPath);
-  if (effectiveTransform(d, configuration) !== 'none') throw new Error('expected raw asset');
+  if (effectiveTransform(d, configuration) === 'intent-hook') return hookedBytes(d, frozenRoot, requireHooks(hooks));
   return readFileSync(join(frozenRoot, d.packedPath));
 }
 
@@ -136,7 +147,7 @@ async function request(fetchAsset, d, timeoutMs, signal) {
   return withTimeout(Promise.race([fetchAsset(d, { signal: bound, timeoutMs }), stopped]), timeoutMs, d.servedUrl);
 }
 
-export async function walkGraph({ entryUrl, descriptors, fetchAsset, signal, timeoutMs = HTTP_TIMEOUT_MS, inspect, complete = false }) {
+export async function walkGraph({ entryUrl, descriptors, fetchAsset, signal, timeoutMs = HTTP_TIMEOUT_MS, inspect, complete = false, configuration, hooks }) {
   const table = new Map(descriptors.map(d => [d.servedUrl, d]));
   const findings = [], visited = [], cache = new Map();
   const report = (code, asset, detail = code) => {
@@ -164,11 +175,13 @@ export async function walkGraph({ entryUrl, descriptors, fetchAsset, signal, tim
     for (const d of descriptors) { checkPath(d.packedPath); checkUrl(d.servedUrl); }
     for (const d of descriptors) if (route(d) !== d.servedUrl) report('asset_route_mismatch', d.servedUrl, d.packedPath);
     if (findings.length) return { visited, findings };
+    if (configuration === 'enabled') requireHooks(hooks);
     const pending = new Set([entryUrl]);
     for (const url of pending) {
       visited.push(url);
       const body = await load(url);
       if (signal?.aborted) break;
+      if (findings.some(f => f.asset === url && f.code === 'asset_transform_unexpected')) continue;
       if (!body || url.startsWith(wallet + 'runtime-chunks/')) continue;
       const type = url === page || url === probe || url.endsWith('.html') ? 'html' : url.endsWith('.css') ? 'css' : 'js';
       const edges = importsOf(body.toString(), url, type);
@@ -206,7 +219,22 @@ export async function qualifyServedGraph(options) {
     const problems = checkAssetResponse(d.packedPath, bytes, response);
     if (response.status !== 200 || !response.body) return;
     downloaded.set(d.packedPath, response.body);
-    if (problems.length) report(bytes.equals(response.body) ? 'asset_response_invalid' : 'asset_bytes_differ', url, problems.join('; '));
+    if (!problems.length) return;
+    let code = bytes.equals(response.body) ? 'asset_response_invalid' : 'asset_bytes_differ';
+    if (code === 'asset_bytes_differ' && d.transform === 'intent-hook') {
+      if (configuration === 'enabled') {
+        const raw = readFileSync(join(options.frozenRoot, d.packedPath));
+        code = raw.equals(response.body) ? 'asset_transform_unexpected' : 'asset_hook_mismatch';
+      } else {
+        try {
+          const transformed = hookedBytes(d, options.frozenRoot, options.hooks ?? sourceHooks);
+          if (transformed.equals(response.body)) code = 'asset_transform_unexpected';
+        } catch {
+          // Raw bytes remain authoritative when the optional hook comparison is unavailable.
+        }
+      }
+    }
+    report(code, url, problems.join('; '));
   }
   const { findings, visited } = await walkGraph({ ...options, descriptors, inspect, complete: true });
   if (findings.some(f => ['asset_route_mismatch', 'asset_path_escape', 'overall_timeout'].includes(f.code))) return findings;
