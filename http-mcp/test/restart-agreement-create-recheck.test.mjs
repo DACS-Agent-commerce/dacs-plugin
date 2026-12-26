@@ -142,7 +142,7 @@ async function claimedCreateWorld(t, { withLane = true, olderLane = false, withd
 test('a changed node proves its chain before a claimed Agreement CREATE is read back', async (t) => {
   const c = await claimedCreateWorld(t);
   c.node.storage.include(c.signedCreate);
-  for (const proof of ['other chain', 'no answer', 'same chain']) await t.test(proof, async (t) => {
+  for (const proof of ['paused', 'stopped on resume', 'other chain', 'no answer', 'same chain']) await t.test(proof, async (t) => {
     const base = c.services().switchOn.restartParts, calls = [];
     const pins = { network: NETWORK, chainIdentity: CHAIN };
     const observed = { ...pins, chainIdentity: proof === 'other chain' ? 'f'.repeat(64) : CHAIN };
@@ -155,13 +155,19 @@ test('a changed node proves its chain before a claimed Agreement CREATE is read 
       openCreateSource: async (copy) => { calls.push('CREATE'); return base.openCreateSource(copy); },
     };
     const writes = [];
-    const { rc, holds, real, op, walletKey } = checkOver(t, c, { parts, journal: {
+    const resume = proof === 'stopped on resume';
+    const { rc, holds, real, op, walletKey } = checkOver(t, c, { parts, paused: () => proof === 'paused', stopped: () => resume, journal: {
       put(key, value) { writes.push(key); return c.services().clientJournal.put(key, value); },
     } });
     holds.set(op.id, 'recovery_binding_changed');
     const before = await real.entries();
-    const result = await rc.recheck(op);
-    if (proof === 'same chain') {
+    const result = await rc.recheck(op, { resume });
+    if (proof === 'paused' || resume) {
+      assert.equal(result.outcome, 'readback_only');
+      assert.deepEqual(calls, []);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(await real.entries(), before);
+    } else if (proof === 'same chain') {
       assert.equal(result.outcome, 'verified');
       assert.deepEqual(calls, ['proof', 'CREATE']);
       assert.equal((await real.get(walletKey)).observation, 'native-read-visible');

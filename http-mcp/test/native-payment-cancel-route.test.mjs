@@ -14,6 +14,7 @@ const { PURPOSES } = await import('../src/wallet/challenges.mjs');
 const { SELLER, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { admissionOver, payGrant } = await import('./helpers/payment-close-world.mjs');
+const { saveSessionEnd } = await import('./helpers/session-end.mjs');
 const { postJson, saveRow } = await import('./helpers/switch-on-world.mjs');
 
 // The two members that make a saved Agreement purchase one with a native payment.
@@ -24,6 +25,7 @@ async function handedOutPurchase(world, { user, accountId, wallet }) {
   const { db, services: { ops, coordinates, challenges, accounts } } = world.h.app, now = Date.now;
   const { operationId, handoffToken } = await world.seedPurchase({ accountId, wallet, status: 'approved' });
   saveRow(world.h, { operationId, accountId, wallet });
+  saveSessionEnd(db, operationId);
   const admission = admissionOver(db, { accounts, now }), proof = admission.preparePaymentGrant({ operationId });
   const { terms } = ops.get(accountId, operationId);
   assert.equal(terms.domain, undefined, 'the saved terms name no chain');

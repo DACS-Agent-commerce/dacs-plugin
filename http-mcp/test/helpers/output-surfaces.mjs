@@ -8,7 +8,7 @@ import express from 'express';
 import { auth } from '@modelcontextprotocol/client';
 import { contentHash } from '@kynesyslabs/dacs';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NotConfiguredError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
-import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
+import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, CURRENT_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
 import { createMcpServerFactory } from '../../src/mcp/server.mjs';
 import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
@@ -52,7 +52,7 @@ const probe = '/portal/wallet-extension-probe', rpc = '/portal/api/wallet-rpc';
 const authorize = '/portal/authorize/:uid/api/', link = '/portal/api/link/', identityPath = '/portal/api/identity/:id/';
 const purchase = purchasePath + '/';
 const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt sellerSuspension writesSuspended evidence';
-const optional = 'nodeChanged planRunning canDecline autoAdvance sellerName sellerIdentity showcaseProgress';
+const optional = 'nodeChanged planRunning canDecline writesStopped purchaseHeld walletHeld autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
 const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
 const sometimes = { view: [...endings, 'paymentNotSent'], decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll', 'paymentNotSent'], 'protocol/recheck': ['paymentStatus', 'verification', 'paymentNotSent'], 'auto/recheck': ['paymentNotSent'] };
@@ -129,7 +129,7 @@ extras.handoff = extras.approve;
 // The purchase as the Start routes answer it, and the members every other purchase route adds.
 const answerFields = ['id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs delivery.retirement delivery.canProveUnused expiresAt sellerName', ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms)];
 const stagedTerms = expand('terms.', 'profile buyer.accountId protocol.wireProfile.id protocol.wireProfile.revision protocol.wireProfile.base protocol.wireProfile.chainIdentity protocol.wireProfile.pinVersion protocol.sellerTransport.profile protocol.sellerTransport.delegation');
-const purchaseFields = [...answerFields, ...ledger, 'linkExpiresAt nodeChanged sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended planRunning canDecline autoAdvance.requiresSignature evidence.paymentMode evidence.outcomeUnknown evidence.next', ...expand('evidence.protocol.', protocol),
+const purchaseFields = [...answerFields, ...ledger, 'linkExpiresAt nodeChanged sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended planRunning canDecline writesStopped purchaseHeld walletHeld autoAdvance.requiresSignature evidence.paymentMode evidence.outcomeUnknown evidence.next', ...expand('evidence.protocol.', protocol),
   'evidence.protocol.next evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 // Purchase routes that answer without the purchase itself: with what the client returned, or, for the withdrawal, with a member of their own.
 const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval', 'native-payment/readback', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context'];
@@ -140,6 +140,10 @@ const createRecord = expand('answer.record.', 'lane stage nonce hash signedTrans
 const held = expand('answer.testnet.', 'profile executable network reason gates[]'), simulated = expand('answer.', 'evidenceMode githubLookup label capabilities.payment capabilities.identity capabilities.publication');
 const healthFields = expand('answer.', `status writes suspension.acknowledged suspension.since server.name server.version server.title server.websiteUrl server.description mcp authMode authorizationServer dependencies.database
   dependencies.directory.configured dependencies.directory.origin dependencies.chain.configured dependencies.chain.rpcOrigin dependencies.chain.network dependencies.externalIssuer.configured
+  dependencies.walletJournal.status dependencies.walletJournal.warning dependencies.walletJournal.warnAtPercent dependencies.walletJournal.error
+  dependencies.walletJournal.maxRecords dependencies.walletJournal.maxTotalBytes dependencies.walletJournal.percent
+  dependencies.walletJournal.history.rows dependencies.walletJournal.history.bytes dependencies.walletJournal.history.freeRows dependencies.walletJournal.history.freeBytes dependencies.walletJournal.history.percent
+  dependencies.walletJournal.native.rows dependencies.walletJournal.native.bytes dependencies.walletJournal.native.freeRows dependencies.walletJournal.native.freeBytes dependencies.walletJournal.native.percent
   sdkPurchases.switch sdkPurchases.evidence sdkPurchases.binding.state sdkPurchases.binding.recordId sdkPurchases.binding.code sdk.package sdk.version sdk.source sdk.standardPin liveness`.replaceAll('\n', ' '));
 const healthKeys = 'authMode,authorizationServer,dependencies,liveness,mcp,sdk,sdkPurchases,server,status,suspension,writes';
 /**
@@ -193,13 +197,14 @@ function route(method, path, type) {
 async function recoveryAnswer() {
   const unexpected = () => assert.fail('unexpected recovery request');
   const stage = createStage5({ now: () => 10, session: new Proxy({}, { get: unexpected }), makeJournal: unexpected,
-    descriptors: { read: async () => null }, boundedJson: unexpected });
-  const calls = [];
+    descriptors: { read(id) { reads.push(id); throw new Error('unreadable'); } }, boundedJson: unexpected });
+  const calls = [], reads = [];
   const gate = { checkedClaimContext: unexpected, signCreateClaim: unexpected, expectAgreementCreate: unexpected,
     coverCreate: unexpected, openReadbackOnly: request => calls.push(request) };
   const start = { intent: { id: 'start', expiresAt: new Date(5000).toISOString() },
     resume: { kind: 'create-recovery', delivery: { id: 'delivery', state: 'claimed' } } };
   const answer = await stage({ id: 'purchase', token: 'test', address: 'buyer', origin: 'https://example.invalid', gate, api: unexpected, start, recovery: true });
+  assert.deepEqual(reads, ['purchase']);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].answer, answer);
   assert.ok(Object.isFrozen(answer));
@@ -209,7 +214,7 @@ async function recoveryAnswer() {
 /** Inventory of the plugin's model and portal outputs. */
 export const SURFACES = [
   row('page:recovery-answer', 'page', words('kind answer code scope recheck'), recoveryAnswer),
-  ...[LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI]
+  ...[LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, CURRENT_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI]
     .map(uri => row('app:' + uri, 'app', [], world => world.resources[uri].readCallback(new URL(uri), {}))),
   ...Object.entries(tools).map(([name, paths]) => row('mcp:' + name, 'mcp',
     ['content[0]', ...words([...paths, ...(purchaseTools.includes(name) ? purchaseModel : [])].join(' '))], world => world.call(name))),
@@ -243,7 +248,7 @@ const middleware = [
 ];
 /** What each view writes, in the order of its script. */
 const statusWrites = words('no-data agent purchase account other');
-const appWrites = { [LISTINGS_RESOURCE_URI]: words('no-data results listing'), [SIGNALS_LISTINGS_RESOURCE_URI]: words('no-data results listing'), [STATUS_RESOURCE_URI]: statusWrites,
+const appWrites = { [CURRENT_LISTINGS_RESOURCE_URI]: words('no-data results listing'), [LISTINGS_RESOURCE_URI]: words('no-data results listing'), [SIGNALS_LISTINGS_RESOURCE_URI]: words('no-data results listing'), [STATUS_RESOURCE_URI]: statusWrites,
   [SHOWCASE_STATUS_RESOURCE_URI]: statusWrites, [REPORT_STATUS_RESOURCE_URI]: [...statusWrites, 'failed', 'report', 'unavailable'] };
 for (const item of SURFACES) if (item.kind === 'app') Object.assign(item, { branches: appWrites[item.id.slice(4)], unreachable: [] });
 
@@ -319,7 +324,7 @@ function shapeScanner(files) {
         const env = new Map(bindings);
         producer.parameters.forEach((parameter, i) => {
           const given = parameter.name.text;
-          if (given === 'extra' || (given === 'answer' && name === 'advance')) env.set(given, shapes(node.arguments[i] ?? parameter.initializer, bindings));
+          if (given === 'extra' || (given === 'answer' && (name === 'advance' || name === 'purchaseView'))) env.set(given, shapes(node.arguments[i] ?? parameter.initializer, bindings));
         });
         return returns(producer, env);
       }
@@ -568,7 +573,8 @@ function branches(path) {
   const sellers = [[], ['sellerName'], ['sellerName', 'sellerIdentity']];
   if (START_ROUTES.includes(action)) return all(combine([[...keys].filter(key => !words(optional).includes(key))], sellers).map(answer => branch(answer)));
   let answers = [words(purchaseKeys)];
-  for (const option of words('nodeChanged planRunning canDecline autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
+  for (const option of words('nodeChanged planRunning autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
+  answers = combine(answers, [[], ['canDecline'], words('canDecline writesStopped purchaseHeld walletHeld')]);
   answers = combine(answers, sellers);
   const some = sometimes[action] ?? [];
   answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !some.includes(key))]);
@@ -589,7 +595,7 @@ const checkedNumbers = { 'answer.delivery.feeCeilingOs': /^[1-9][0-9]{0,18}$/, '
 export function classify(discovered, id, body, prefix) {
   const row = SURFACES.find(item => item.id === id);
   for (const [field, value] of leaves(body, prefix)) {
-    if (field === 'answer.delivery.canProveUnused') assert.equal(typeof value, 'boolean', 'expected a boolean: ' + id + '#' + field);
+    if (['answer.delivery.canProveUnused', 'answer.writesStopped', 'answer.purchaseHeld', 'answer.walletHeld'].includes(field)) assert.equal(typeof value, 'boolean', 'expected a boolean: ' + id + '#' + field);
     if (checkedNumbers[field]) assert.ok(typeof value === 'string' && checkedNumbers[field].test(value), 'not a checked number: ' + id + '#' + field);
     discovered.push({ id, field });
     const fixed = !String(value).includes(canary) && row.fixed.includes(field);
@@ -757,7 +763,7 @@ async function drive(world, services, wallet, harness) {
     const recovery = SURFACES.find(item => item.id === 'page:recovery-answer');
     const answer = await recovery.drive();
     classify(discovered, recovery.id, answer);
-    assert.deepEqual(answer, { kind: 'recovery', answer: 'readback_only', code: 'descriptor_missing', scope: null, recheck: false });
+    assert.deepEqual(answer, { kind: 'recovery', answer: 'readback_only', code: 'descriptor_unreadable', scope: null, recheck: false });
   }
   operation.handoffExpiresAt = world.ops.get(operation.accountId, operation.id).handoffExpiresAt;
   for (const uri of Object.keys(world.resources)) {
@@ -876,6 +882,7 @@ async function drive(world, services, wallet, harness) {
 /** Request every purchase route once in each combination of the optional answer members that its composition allows. */
 async function driveShapes(world) {
   const { fixture, identity, delivery, discovered } = world;
+  const pauses = new Map();
   const rows = SURFACES.filter(row => json[row.route?.path] && row.route.path.startsWith(purchase) && !isStart(row.route.path) && !standalone.includes(row.route.path.slice(purchase.length)));
   const { operation, result, db } = world, saved = { status: operation.status, expiresAt: operation.expiresAt }, { verification } = result;
   // A purchase that is held after a restart: a check answers what it read back, and a wallet's report is kept beside the purchase.
@@ -904,11 +911,29 @@ async function driveShapes(world) {
             const body = await (action === 'report' && variant?.restart ? world.request(surface.route.path, { token: world.token, txHash: 'a'.repeat(64), walletError: HOSTILE.instruction, walletErrorCode: 'payment_uncertain' }) : surface.drive(world));
             classify(discovered, surface.id, body, 'answer');
             reach(world, surface.id, fixture.answer);
+            if (canDecline) {
+              const { router, handoff, ending, restart } = fixture;
+              pauses.set(surface.id + '#' + branch(fixture.answer.keys), { surface, router, handoff, ending, restart, nodeChanged, planRunning, identity: cached });
+            }
           }
         }
       }
     }
   } finally { fixture.reset(); Object.assign(operation, saved); result.verification = verification; row.run(stored, operation.id); }
+  // Replay one fixture per distinct pending answer. A pause can also be observed during the end action.
+  return async function expiredPauses() {
+    try {
+      for (const { surface, ...scenario } of pauses.values()) {
+        Object.assign(fixture, scenario, { delivery, paused: !scenario.ending });
+        row.run(scenario.restart ? 'payment_handoff' : stored, operation.id);
+        Object.assign(operation, { status: 'expired', expiresAt: scenario.ending ? new Date(0).toISOString() : saved.expiresAt });
+        const body = await surface.drive(world);
+        classify(discovered, surface.id, body, 'answer');
+        reach(world, surface.id, fixture.answer);
+      }
+      return pauses.size;
+    } finally { fixture.reset(); Object.assign(operation, saved); row.run(stored, operation.id); }
+  };
 }
 
 const envs = { default: {}, intent: { DACS_INTENT_APPROVAL: 'on' }, auto: { DACS_PORTAL_AUTO_ADVANCE: 'on' },
@@ -924,7 +949,7 @@ async function compose(env, mounted, kind) {
     evidence: { mode: 'simulated-fixture', network: null, rpcOrigin: null, observedAt: 'fixture', note: 'fixture', readLimits: IDENTITY_READ_LIMITS },
     identities: { github: [{ value: text, url, signals }], x: [], domains: [] } };
   const delivery = { id: 'delivery', state: 'claimed', feeCeilingOs: '1', retirement: 'pending-retirement' };
-  const unused = { nodeChanged: false, planRunning: false, identity, handoff: null, ending: null, router: null, delivery: null, signedCreate: false, shown: null, restart: null }, fixture = { ...unused, reset: () => Object.assign(fixture, unused) };
+  const unused = { paused: false, nodeChanged: false, planRunning: false, identity, handoff: null, ending: null, router: null, delivery: null, signedCreate: false, shown: null, restart: null }, fixture = { ...unused, reset: () => Object.assign(fixture, unused) };
   const sellerIdentities = { read: () => fixture.identity, cached: () => fixture.identity, search: rows => rows.map(item => ({ ...item, sellerIdentity: identity })) };
   const report = { kind: 'dacs-chatgpt-plugin/fixture-test-report', title: text, body: [text] };
   const protocol = { ...operation.state.protocol, next: 'fixture', lastAttempt: { at: new Date(0).toISOString(), step: 'native-evidence', outcome: 'held', reason: text }, layers: { service: 'test-report-delivered-and-verified' } };
@@ -964,7 +989,11 @@ async function compose(env, mounted, kind) {
     // The same router with other switches; relayAccess is present when a server has the payment relay.
     fixture.useRouter = (switches, relay) => {
       built.push(fixture.router = build({ config: { ...options.config, ...switches }, relayAccess: relay ? { mint: () => ({ capability: 'fixture', expiresAt: 'fixture' }) } : null,
-        endPurchase: async () => fixture.ending }));
+        stopGuard: { ...options.stopGuard, isSuspended: id => fixture.paused || options.stopGuard.isSuspended(id) },
+        endPurchase: async () => {
+          if (operation.status === 'expired') fixture.paused = true;
+          return fixture.ending;
+        } }));
     };
     router.drainPurchasePolls = async drain => { for (const routes of built) await routes.drainPurchasePolls(drain); };
     return router.use(built[0]);

@@ -3,6 +3,7 @@
 // Six ordered POSTs (start -> begin -> delegation -> presentation -> context -> sign), each with
 // a per-route validator, bounded size/deadline, at most one signature, live-gate checks and stage5 handoff.
 import { IntentMismatch, buildIntent, canonicalJson } from './intent.mjs';
+import { pendingClaim } from './create-stage.mjs';
 
 const MAX_BYTES = 65_536;
 const DEADLINE_SIGNED_MS = 35_000;
@@ -223,6 +224,25 @@ export async function runStart({
     return answer;
   }
 
+  async function runCreate(view, start, recovery = false) {
+    const result = await stage5({ id, token, address, gate, api, origin, view, start, ...(recovery && { recovery }) });
+    const current = result?.view;
+    const pending = recovery ? view.status === 'agreement_pending' && result?.answer !== 'retired'
+      : pendingClaim(current) || (result?.kind === 'create' && current === null);
+    if (recovery && result?.code === 'start_superseded') log('Another Start is active. The recovery dialog was not opened.');
+    else if (pending) {
+      const outcome = recovery ? result?.answer : result?.outcome;
+      const message = outcome === 'submitted' ? 'The Agreement request was submitted and is waiting for confirmation.'
+        : outcome === 'refused' ? 'The Agreement request was refused.'
+        : outcome === 'rejected' ? 'Your wallet signed the Agreement request but did not send it.'
+        : outcome === 'signed-held' ? 'The signed Agreement request is held. No broadcast is recorded.'
+        : outcome === 'pending-retirement' ? 'Withdrawal of the Agreement request is pending.'
+        : 'The Agreement outcome is unknown.';
+      log(`${message} This purchase stays on hold. Check its status again.`, 'warn');
+    }
+    return result;
+  }
+
   const started = await postOk('start', { token, address, buyerClick: true }, acceptStartFor, DEADLINE_SIGNED_MS);
   const resume = started.start.resume;
   if (resume?.kind === 'failed') {
@@ -235,9 +255,7 @@ export async function runStart({
   if (resume?.kind === 'create-recovery') {
     if (!stage5) return recheck ? await recheck() : started;
     log('This can take up to about 40 seconds.');
-    const result = await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true });
-    if (result?.code === 'start_superseded') log('Another Start is active. The recovery dialog was not opened.');
-    return result;
+    return await runCreate(started, started.start, true);
   }
   if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
   if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
@@ -306,7 +324,7 @@ export async function runStart({
         (agreementSignature) => postOk('sign', { token, intent: recordId, agreementSignature }, acceptSignFor, DEADLINE_SIGNED_MS),
       );
       stillLive();
-      return stage5 ? await stage5({ id, token, address, gate, api, origin, view: sigRes.submitted, start: startData }) : (recheck ? await recheck() : sigRes.submitted);
+      return stage5 ? await runCreate(sigRes.submitted, startData) : (recheck ? await recheck() : sigRes.submitted);
     }
 
     async function runContextAndSign(expectedBundle, expectedTime) {
@@ -354,7 +372,7 @@ export async function runStart({
       stillLive();
       const view = await postOk('sign', { token, intent: recordId }, acceptSignFor, DEADLINE_SIGNED_MS);
       stillLive();
-      return stage5 ? await stage5({ id, token, address, gate, api, origin, view, start: startData }) : (recheck ? await recheck() : view);
+      return stage5 ? await runCreate(view, startData) : (recheck ? await recheck() : view);
     }
 
     let delAnswer;

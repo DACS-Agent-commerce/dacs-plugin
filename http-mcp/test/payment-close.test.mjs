@@ -189,9 +189,16 @@ test('a close between the admission of a signature request and its lease refuses
   await held.reached;
   assert.deepEqual([phases(), parts().grant(id).lease_hash], [['bind', 'signature'], null], 'the request is admitted and has no lease yet');
   await closes();
+  const record = t.mock.method(s.w.admission, 'recordLease'), writes = t.mock.method(s.w.journal, 'put');
   held.open();
   assert.deepEqual(await asked, denied, 'the page gets no signature answer');
-  assert.deepEqual([parts().grant(id).lease_hash, parts().grant(id).expires_at, transport.calls.slice(before)], [null, 0, ['signature']]);
+  assert.equal(record.mock.callCount(), 1);
+  const { leaseId } = record.mock.calls[0].arguments[0];
+  assert.match(leaseId, /^[a-f0-9]{32}$/);
+  const claims = writes.mock.calls.map(call => call.arguments[1].claims).filter(Boolean);
+  assert.deepEqual(claims.map(list => list.map(claim => claim.leaseId)), [[leaseId], []], 'the transport removes the claim for the refused lease');
+  // The relay gives the lease back when it cannot save it for the closed payment.
+  assert.deepEqual([parts().grant(id).lease_hash, parts().grant(id).expires_at, transport.calls.slice(before)], [null, 0, ['signature', 'release']]);
   assert.equal(s.node.broadcasts.length, 1, 'the CREATE alone was sent');
 });
 

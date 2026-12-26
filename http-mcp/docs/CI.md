@@ -235,7 +235,12 @@ archives it lists with their sha512, and one `name-version.tgz` archive (`@` dro
 4. compares the installed lockfile's integrity with the manifest and the frozen lockfile.
 
 `test/candidate-pin.test.mjs` and `test/candidate-install-checks.test.mjs` use the same
-directory; the cases that need the real archives are skipped without it.
+directory. Export `DACS_SDK_CANDIDATE_DIR` before running them locally to include
+the archive cases and the package replay in `test/kept-module-imports-complete.test.mjs`.
+These conditional cases skip when the variable is unset. The installed package
+check requires the complete directory, including the manifest and all locked
+production archives. A package copy linked to local dependencies can exercise
+the bin lifecycle alone.
 
 ## The baseline
 

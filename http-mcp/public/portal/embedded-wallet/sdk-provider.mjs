@@ -474,12 +474,12 @@ async function sourceAuthHeaders(demos, address) {
 
 // The source refuses auth headers stamped more than 2 minutes from its clock;
 // say so plainly rather than as an unavailable binding.
-function sourceRefusal(code, fallback) {
+function sourceRefusal(code, fallback, phase) {
   return Object.assign(new EmbeddedWalletError(code, code === 'wallet_auth_stale'
     ? 'the operator refused this wallet\'s request time: this device\'s clock is more than 2 minutes off. Correct the clock and try again; nothing was signed or sent.'
     : code === 'payment_cancelled' ? 'the operator refused this transfer: it has the terms of a cancelled payment. This attempt was refused and not sent. An earlier attempt may have been sent; the purchase\'s readback shows it.'
     : code === 'relay_access_denied' ? 'Open this purchase in the browser where you signed in. This browser cannot use your wallet for it.'
-    : fallback), { fromRelay: true });
+    : fallback), { fromRelay: true, ...(phase === 'bind' && { atBind: true }) });
 }
 
 // The node's reason from a "[Confirm] ..." refusal, for the confirm_rejected
@@ -1598,7 +1598,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       const auth=!AUTHENTICATED_PHASES[pin ? 'tp1' : 'source'].includes(body.phase) ? null
         : pin ? await authHeaders({ ...rpcAuth, claimCall: body.phase === 'broadcast' }) : await sourceAuthHeaders(demos,address); if(auth) stillCurrent(started);
       const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...auth,...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ address,...body }) }, pin, clock); stillCurrent(started);
-      if(!httpOk) throw sourceRefusal(result.error ?? 'network_binding_unavailable','the independently supplied network binding is unavailable; nothing is retried');
+      if(!httpOk) throw sourceRefusal(result.error ?? 'network_binding_unavailable','the independently supplied network binding is unavailable; nothing is retried', body.phase);
       return result;
     };
     // Under a testnet pin the bind runs in the pass's sign callback, after consent shows the pin's identity.
@@ -1751,7 +1751,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         headers: { 'content-type': 'application/json', ...auth, ...pin?.relayHeaders() },
         body: JSON.stringify({ ...body, address }), credentials: 'same-origin', redirect: 'error' }, pin, clock);
       stillCurrent(started);
-      if (!httpOk || v.error) throw sourceRefusal(v.error ?? 'network_binding_required', 'fresh source network binding is unavailable');
+      if (!httpOk || v.error) throw sourceRefusal(v.error ?? 'network_binding_required', 'fresh source network binding is unavailable', body.phase);
       if (pin && body.phase !== 'release' && !sameBinding(pin.check(v.binding), { ...expected, connectionId: (binding ?? v.binding).connectionId })) {
         throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed.');
       }

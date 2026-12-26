@@ -19,7 +19,7 @@ import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
-import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
+import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, CURRENT_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
 import { MODEL_COPY_ENTRIES_MAX, sellerContentForModel, sellerData, escapeJson, SELLER_DATA_INSTRUCTIONS, VERIFY_OUTCOMES, modelErrorMessage, modelBuyerFunding, modelSellerIdentity, priceForSummary, priceForAccount } from './seller-content.mjs';
 import { purchasedReportNarration, purchasedReportView } from '../../public/portal/purchased-report.mjs';
@@ -131,7 +131,7 @@ function failure({ code, message, details, cause, fixed, buyerFunding }, purchas
 export function createMcpServerFactory({ config, services, logger, showcaseLivePurchase = false }) {
   const signalsOn = config.identityGithubSignals === 'on';
   const sellerIdentity = sellerIdentitySchema(signalsOn);
-  const listingsUri = signalsOn ? SIGNALS_LISTINGS_RESOURCE_URI : LISTINGS_RESOURCE_URI;
+  const listingsUri = CURRENT_LISTINGS_RESOURCE_URI;
   // The ledger and the report view are refused together by loadConfig, createApp and, for a factory built directly, uiResources.
   const resources = uiResources({ ledger: Boolean(config.showcaseLedger), reportView: config.showcaseReportView === true, signalsOn });
   const statusResourceUri = config.showcaseLedger ? SHOWCASE_STATUS_RESOURCE_URI : config.showcaseReportView === true ? REPORT_STATUS_RESOURCE_URI : STATUS_RESOURCE_URI;
@@ -435,8 +435,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
     const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => {
       const held = purchasePathHeld(), stopNow = () => !held && Boolean(services.stopGuard?.stoppedNow());
-      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id)}` }
-        : shown?.earlierVersion ? { next: earlierVersionText({ held }) }
+      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held, canDecline: false })} ` : ''}${(shown.paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(id)}` }
+        : shown?.earlierVersion ? { next: earlierVersionText({ held, canDecline: shown.status === 'agreement_pending' }) }
         : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held,
             stopped: stopNow(),
             paused: !held && Boolean(services.stopGuard?.isSuspended(id)) }) }
@@ -583,7 +583,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       if (!shown.told && (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage)))) {
         out.next = HELD_PAYMENT_TEXT;
       }
-      out.next += lockedText(r.operation) + nodeNotice(shown, out.verification.outcome);
+      const observed = out.verification.observation?.status;
+      const notice = observed && observed !== 'unavailable' ? { ...shown, chainUnproven: false } : shown;
+      out.next += lockedText(r.operation) + nodeNotice(notice, out.verification.outcome);
       const payment = paymentStatusText({ status: out.status, outcome: out.verification.outcome, held: shown.held === true });
       const outcome = out.verification.outcome == null ? 'no change' : VERIFY_OUTCOMES.has(out.verification.outcome) ? out.verification.outcome : 'see verification.outcome';
       const verification = out.verification;

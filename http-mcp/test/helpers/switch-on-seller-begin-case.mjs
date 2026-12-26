@@ -367,22 +367,23 @@ test('each buyer uses only its own verified seller and approval reader for begin
       ['missing read', ({ realAnswer }) => (realAnswer ? { endpoint: realAnswer.endpoint, approval: { readBeginState: realAnswer.approval.readBeginState } } : realAnswer)],
       ['non-callable read', ({ realAnswer }) => (realAnswer ? { endpoint: realAnswer.endpoint, approval: { readBeginState: realAnswer.approval.readBeginState, read: 42 } } : realAnswer)],
     ];
+    // The second buyer's purchases: an account may keep only a few prepared purchases open.
     for (const [label, fault] of readerFaults) {
-      const fresh = await prepareFor(buyer1, `seller-begin-fault-${label}`);
-      const savedReq = await dispatchStep(buyer1, rec1, 'agreementBeginRequest', fresh.prepared, () => (
-        rec1.service.agreementBeginRequest({ operationId: fresh.prepared.id, token: fresh.token, address: buyer1.wallet })
+      const fresh = await prepareFor(buyer2, `seller-begin-fault-${label}`);
+      const savedReq = await dispatchStep(buyer2, rec2, 'agreementBeginRequest', fresh.prepared, () => (
+        rec2.service.agreementBeginRequest({ operationId: fresh.prepared.id, token: fresh.token, address: buyer2.wallet })
       ));
-      const proofSig = await buyer1.signBuyerMessage(savedReq.message);
+      const proofSig = await buyer2.signBuyerMessage(savedReq.message);
       observed.resolverFault = fault;
       try {
-        const err = await refusalOf(dispatchStep(buyer1, rec1, 'agreementBeginAccept', savedReq.operation, () => (
-          rec1.service.agreementBeginAccept({ operationId: fresh.prepared.id, token: fresh.token, buyerProofSignature: proofSig })
+        const err = await refusalOf(dispatchStep(buyer2, rec2, 'agreementBeginAccept', savedReq.operation, () => (
+          rec2.service.agreementBeginAccept({ operationId: fresh.prepared.id, token: fresh.token, buyerProofSignature: proofSig })
         )));
         assert.equal(err.code, 'seller_agent_unavailable', `${label} refuses public seller_agent_unavailable`);
       } finally {
         observed.resolverFault = null;
       }
-      const row = worldOffer.h.app.services.ops.get(buyer1.accountId, fresh.prepared.id);
+      const row = worldOffer.h.app.services.ops.get(buyer2.accountId, fresh.prepared.id);
       assert.equal(row.state.protocol.sellerRequests, undefined, `${label} creates zero request records`);
       assert.equal(fixture.counts().firstBytes, 0, `${label} transmits zero seller bytes`);
     }

@@ -28,14 +28,21 @@ let ran;
 function run() {
   ran ??= (async () => {
     const observed = new Set(), reached = new Set(), tools = new Set();
+    const byId = new Map(SURFACES.map(row => [row.id, new Set([...row.fields, ...row.fixed])]));
     const mounted = await worlds(async world => {
       const found = discoverSurfaces(world);
       await world.drive();
-      if (!child && world.name === 'default') await world.shapes();
+      if (!child && world.name === 'default') {
+        const expiredPauses = await world.shapes();
+        const pauses = () => [...world.reached].filter(id => id.includes('walletHeld'));
+        assert.equal(pauses().length, 0, 'expired pauses have their own fixtures');
+        const checked = await expiredPauses();
+        assert.equal(pauses().length, checked, 'one request per distinct expired pause');
+      }
       for (const shape of world.reached) reached.add(shape);
       for (const name of Object.keys(world.tools ?? {})) tools.add(name);
       for (const { id, field } of found) {
-        assert.ok(SURFACES.some(row => row.id === id && (!field || row.fields.includes(field) || row.fixed.includes(field))), id + (field ? '#' + field : ''));
+        assert.ok(byId.has(id) && (!field || byId.get(id).has(field)), id + (field ? '#' + field : ''));
         observed.add(id);
       }
     });
@@ -82,8 +89,10 @@ test('every mounted route has a row, including routes mounted on a list of paths
   }, ['default']);
 });
 
-test('every answer branch has a fixture, including the report and evidence 503 answers', async () => {
+test('every answer branch has a fixture, including the report and evidence 503 answers', async t => {
   const { reached } = await run(), result = 'portal:POST ' + purchasePath + '/agreement-create/result';
+  const purchaseViews = [...reached].filter(id => id.startsWith('portal:POST ' + purchasePath + '/') && id.includes('writesSuspended'));
+  t.diagnostic(`${purchaseViews.length} purchase view shapes, including ${purchaseViews.filter(id => id.includes('walletHeld')).length} expired pauses`);
   for (const { id, branches, unreachable = [] } of SURFACES) if (branches) assert.deepEqual(branches.filter(label => !reached.has(id + '#' + label)), unreachable, 'fixtures: ' + id);
   for (const answer of ['portal:error-body#' + '503-not_configured', 'portal:delivery-error#' + '503-not_configured', result + '#' + '503-error,message', result + '#' + '409-count,error']) assert.ok(reached.has(answer), answer);
   const delegation = 'const { p, plan: reached, result } = await step.call(\'agreementDelegation\', step.given);', answer = 'return advance(step.record, { stage: \'presentation\' }, { ';
@@ -107,7 +116,7 @@ test('an added static mount and an added pathless middleware each fail the inven
 
 test('every App render branch and both operator formatters have rows', async () => {
   const { reached, observed } = await run(), views = SURFACES.filter(row => row.kind === 'app');
-  assert.equal(views.length, 5);
+  assert.equal(views.length, 6);
   for (const { id, branches } of views) for (const label of branches) assert.ok(reached.has(id + '#' + label), id + '#' + label);
   for (const name of ['formatOpsHealth', 'formatTimeline', 'formatTimelineSource']) assert.ok(observed.has('ops:' + name), name);
   assert.equal(edited('src/ops/health.mjs', 'export function formatOpsHealth', 'export function formatOther() {}\nexport function formatOpsHealth'), 'ops:formatOther');

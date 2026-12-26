@@ -14,7 +14,7 @@ const { postJson, recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { NODE_CHANGED_TEXT, paymentOutcomeUnknownText } = await import('../src/sdk/purchase-refusals.mjs');
 
 const PAUSED = 'This purchase is paused and cannot go on by itself; no wallet fetched its Agreement request and no payment was handed out, so ';
-const STOPPED = `${PAUSED}open its page to check where it stands and do not pay again; this server has stopped purchase steps for now.`;
+const STOPPED = `${PAUSED}open its page to check where it stands and do not pay again; this server has stopped purchase steps for now. When writes resume, check the purchase page again.`;
 
 /** Saves the recovery row of `id` with another startup binding, as a start with another node finds it. */
 function otherBinding(h, id) {
@@ -76,6 +76,25 @@ test('the text of a paused purchase offers no step while a stop is on', async (t
   assert.deepEqual(await said(), [STOPPED, STOPPED]);
   kill.remove();
   assert.deepEqual(await said(), [open, open]);
+});
+
+test('a cancelled pause names the next release attempt only when purchases and writes are available', async t => {
+  const p = await prepared(t), kill = stopFile(p.w.h), { ops } = p.w.h.app.services;
+  p.pause();
+  ops.record(p.id, 'protocol_wallet_anchor_intent', {});
+  ops.transition(p.id, 'agreement_pending', 'cancelled');
+  const warning = 'This purchase was cancelled. Its wallet may still be locked. Do not send its request again.';
+  const open = warning + ' Preparing another purchase in ChatGPT tries the release again.';
+  const read = async () => {
+    const { page: { evidence } } = await p.texts();
+    assert.equal(evidence.protocol.next, evidence.next);
+    return evidence.next;
+  };
+  assert.equal(await read(), open);
+  kill.put();
+  assert.equal(await read(), warning);
+  kill.remove();
+  assert.equal(await read(), open);
 });
 
 test('a paused purchase that is shown as expired has the text of an expired one', async (t) => {

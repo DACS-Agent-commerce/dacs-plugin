@@ -1,5 +1,6 @@
-// Finds every log call in src/ and bin/ by following logger bindings from createLogger, whatever their local name.
-// A use that cannot be followed is a problem, never a skip.
+// Follows logger bindings from createLogger in server, command and browser source, whatever their local name.
+// Outside the bundled runtime chunks, also check literal level calls on other receivers.
+// This fallback does not resolve detached methods or computed levels on untracked objects.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -23,6 +24,7 @@ export const DYNAMIC_LOG_CALLS = Object.freeze([
 export const LOGGER_HANDOFFS = Object.freeze([
   { file: 'src/app.mjs', expression: 'routerFactories.portal(routeInputs.portal)', to: ['src/portal/routes.mjs', 'createPortalRouter'] },
   { file: 'src/app.mjs', expression: 'routerFactories.agreementCreate(routeInputs.agreementCreate)', to: ['src/portal/agreement-create-routes.mjs', 'createAgreementCreateRouter'] },
+  { file: 'scripts/off-surface.mjs', expression: "createApp({ config, logger: createLogger({ level: 'error', sink: () => {} }) })", to: ['src/app.mjs', 'createApp'] },
   { file: 'src/sdk/enabled-bin-startup.mjs', expression: 'createApp({ config, preparedOwner, recorderNamespace, logger, fetchImpl, tp1Relay: null })', to: ['src/app.mjs', 'createApp'] },
   { file: 'src/sdk/switch-on.mjs', expression: 'createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs })', package: '@kynesyslabs/dacs-client' },
   { file: 'src/sdk/switch-on.mjs', expression: 'createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs })', package: '@kynesyslabs/dacs-client' },
@@ -39,18 +41,19 @@ export const PACKAGE_EVENTS = Object.freeze({
 /** An OAuth error line carries the provider's event name in place of its own. */
 export const LINE_EVENT_ALIASES = Object.freeze({ 'grant.error': 'oauth_error', 'authorization.error': 'oauth_error', server_error: 'oauth_error' });
 
-const modules = dir => readdirSync(join(root, dir), { recursive: true }).filter(file => file.endsWith('.mjs')).map(file => dir + '/' + file).sort();
+const modules = dir => readdirSync(join(root, dir), { recursive: true }).filter(file => /\.m?js$/.test(file)).map(file => dir + '/' + file).sort();
 
 const parsed = new Map();
-/** Parses src/ and bin/ with `edits` applied in memory. An edit whose text does not occur exactly once is refused. */
+/** Applies edits in memory. An edit whose text does not occur exactly once is refused. */
 function program(edits) {
-  const texts = new Map([...modules('src'), ...modules('bin'), ...modules('public')].map(file => [file, readFileSync(join(root, file), 'utf8')]));
+  const texts = new Map(['src', 'bin', 'scripts', 'public'].flatMap(modules).map(file => [file, readFileSync(join(root, file), 'utf8')]));
   for (const { file, find, replace } of edits) {
     assert.equal(texts.get(file)?.split(find).length, 2, 'edit_not_unique');
     texts.set(file, texts.get(file).replace(find, () => replace));
   }
   const options = { allowJs: true, noLib: true, types: [], target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler };
-  const names = [...texts.keys()].filter(file => !file.startsWith('public/'));
+  // The bundled wallet dependencies are available for import resolution.
+  const names = [...texts.keys()].filter(file => !file.startsWith('public/portal/embedded-wallet/runtime-chunks/'));
   const built = ts.createProgram(names, options, {
     getSourceFile(name, target) {
       if (!texts.has(name)) return undefined;
@@ -61,7 +64,7 @@ function program(edits) {
     // Only relative modules are followed; a package function stays unresolved.
     resolveModuleNames: (specifiers, from) => specifiers.map(specifier => {
       const file = join(dirname(from), specifier);
-      return specifier.startsWith('.') && texts.has(file) ? { resolvedFileName: file, extension: '.mjs' } : undefined;
+      return specifier.startsWith('.') && texts.has(file) ? { resolvedFileName: file, extension: file.endsWith('.js') ? '.js' : '.mjs' } : undefined;
     }),
     fileExists: name => texts.has(name), readFile: name => texts.get(name), writeFile() {}, getCurrentDirectory: () => '',
     getCanonicalFileName: name => name, getDefaultLibFileName: () => 'lib.d.ts', getNewLine: () => '\n', useCaseSensitiveFileNames: () => true,
@@ -98,7 +101,9 @@ export function scanLogCalls({ edits = [], fields = LOG_EVENT_FIELDS, calls = DY
   };
   const exported = ([file, name]) => functionOf(checker.getSymbolAtLocation(files.find(item => item.fileName === file))?.exports.get(name));
 
+  const checked = new Set();
   function callSite(call) {
+    checked.add(call);
     const { fileName } = call.getSourceFile(), [event, body, ...rest] = call.arguments;
     const add = (name, keys) => { const row = found.get(name) ?? new Set(); found.set(name, row); for (const key of keys) row.add(key); };
     const literal = event && ts.isStringLiteralLike(event) ? event.text : null;
@@ -200,13 +205,33 @@ export function scanLogCalls({ edits = [], fields = LOG_EVENT_FIELDS, calls = DY
 
   const factory = checker.getSymbolAtLocation(files.find(file => file.fileName === LOG)).exports;
   assert.deepEqual([...factory.keys()], ['createLogger']);
-  for (const node of uses.get(factory.get('createLogger')) ?? []) {
-    if (ts.isImportSpecifier(node.parent) || ts.isFunctionDeclaration(node.parent)) continue;
+  const factories = [factory.get('createLogger')], factoryNames = new Set();
+  // The offline script loads the selected package's modules relative to its root.
+  visit(files.find(file => file.fileName === 'scripts/off-surface.mjs'), node => {
+    if (!ts.isCallExpression(node) || node.expression.getText() !== 'load' || node.arguments[0]?.text !== LOG) return;
+    const declaration = node.parent.parent;
+    if (!ts.isAwaitExpression(node.parent) || !ts.isVariableDeclaration(declaration) || !ts.isObjectBindingPattern(declaration.name)) return report(node, 'unresolved-binding');
+    for (const entry of declaration.name.elements) {
+      if (keyOf(entry.propertyName ?? entry.name) !== 'createLogger' || !ts.isIdentifier(entry.name)) report(entry, 'unresolved-binding');
+      else {
+        factoryNames.add(entry.name);
+        factories.push(resolved(entry.name));
+      }
+    }
+  });
+  for (const symbol of factories) for (const node of uses.get(symbol) ?? []) {
+    if (ts.isImportSpecifier(node.parent) || ts.isFunctionDeclaration(node.parent) || factoryNames.has(node)) continue;
     if (ts.isCallExpression(node.parent) && node.parent.expression === node) flow(node.parent, []);
     else report(node, 'unresolved-binding');
   }
   for (const file of files) visit(file, node => {
     if (ts.isNamespaceImport(node) && resolved(node.name)?.exports === factory) report(node, 'unresolved-binding');
+    if (ts.isCallExpression(node) && !checked.has(node)) {
+      const method = node.expression;
+      const name = ts.isPropertyAccessExpression(method) ? method.name.text
+        : ts.isElementAccessExpression(method) && ts.isStringLiteralLike(method.argumentExpression) ? method.argumentExpression.text : null;
+      if (LEVELS.includes(name) && method.expression.getText() !== 'console') report(node, 'unresolved-logger');
+    }
     for (const { unread } of handoffs) if (unread && ts.isPropertyAccessExpression(node) && node.name.text === unread) report(node, 'returned-logger-read');
   });
 

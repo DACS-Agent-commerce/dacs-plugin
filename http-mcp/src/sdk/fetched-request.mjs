@@ -1,12 +1,60 @@
 // Whether an Agreement request that a wallet fetched can still reach the chain. `proveRequestSpent` reads that from the chain alone,
 // and `createFetchedRequestCheck` ends the purchase on that proof when the server's own records show no signature either. Nothing
 // here signs or sends. One node answers every read, and anything unread, partial or behind proves nothing.
-import { canonicalize } from '@kynesyslabs/dacs';
+import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { retireRequest } from '../portal/agreement-create-evidence.mjs';
 import { resultRecorded } from '../wallet/confirmed-payment-copy.mjs';
 import { verifyDemosTransactionSignature } from '../wallet/demos-transaction-signature.mjs';
 import { readNode } from './chain-reader.mjs';
 import { RECHECK_BOUNDS } from './restart-readback.mjs';
+
+const asInteger = value => typeof value === 'string' && /^(0|[1-9][0-9]*)$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : value;
+const asDecimal = value => Number.isSafeInteger(value) && value >= 0 && !Object.is(value, -0) ? String(value) : value;
+
+// The SDK hashes the signed wire content in insertion order. Confirmation fields belong to the envelope.
+function signedContentOf(content, hash, pins) {
+  const matches = candidate => sha256Hex(JSON.stringify(candidate)) === hash;
+  if (matches(content)) return content;
+
+  // Execution can fill the edit hashes and render integers in another JSON type. Restore only those carriers in a copy.
+  const wire = structuredClone(content), storage = wire.type === 'storageProgram';
+  wire.nonce = asInteger(wire.nonce);
+  wire.timestamp = asInteger(wire.timestamp);
+  const edits = Array.isArray(wire.gcr_edits) ? wire.gcr_edits : [];
+  for (const edit of edits) {
+    if (edit.txhash === hash) edit.txhash = '';
+    if (storage && edit.type === 'nonce') edit.amount = asInteger(edit.amount);
+  }
+  if (matches(wire)) return wire;
+
+  // Storage CREATEs can carry decimal strings for amounts signed as legacy integers.
+  for (const amount of storage ? [asDecimal, asInteger] : [asDecimal]) {
+    wire.amount = amount(wire.amount);
+    const fee = wire.transaction_fee;
+    if (fee) {
+      fee.network_fee = amount(fee.network_fee);
+      fee.rpc_fee = amount(fee.rpc_fee);
+      fee.additional_fee = amount(fee.additional_fee);
+    }
+    if (storage) for (const edit of edits) if (edit.type === 'balance') edit.amount = amount(edit.amount);
+    if (matches(wire)) return wire;
+
+    // The client appends both pins after the fee. The portal stores the payload in canonical order before signing.
+    if (storage && wire.data?.[1]?.operation === 'CREATE_STORAGE_PROGRAM' && !Object.hasOwn(wire, 'network') && !Object.hasOwn(wire, 'chainIdentity')) {
+      const entries = Object.entries(wire);
+      const network = ['network', pins.network], identity = ['chainIdentity', pins.chainIdentity];
+      if (entries[0][0] === 'amount') {
+        entries.splice(1, 0, identity);
+        entries.splice(entries.findIndex(([key]) => key === 'nonce'), 0, network);
+      } else {
+        entries.splice(entries.findIndex(([key]) => key === 'transaction_fee') + 1, 0, network, identity);
+      }
+      const bound = Object.fromEntries(entries);
+      if (matches(bound)) return bound;
+    }
+  }
+  return null;
+}
 
 /**
  * Resolves the proof that `request` can never be included, or null. `nonce` names an included transaction that `wallet` signed with
@@ -23,9 +71,12 @@ export async function proveRequestSpent({ source, request, wallet, signal }) {
     if (status !== 'found') return null;
     // The status is read first, so that the body below is the one after the result of its block was committed.
     const result = await readNode(source, 'getTransactionStatus', { hash }, signal);
-    const { content, signature, blockNumber, ...body } = await readNode(source, 'getTxByHash', { hash }, signal);
+    const { content: reported, signature, blockNumber, ...body } = await readNode(source, 'getTxByHash', { hash }, signal);
+    if (body.hash !== hash || body.status !== 'confirmed') return null;
+    const content = signedContentOf(reported, hash, pins);
+    if (!content) return null;
     const networkInfo = await readNode(source, 'getNetworkInfo', {}, signal);
-    if (body.hash !== hash || body.status !== 'confirmed' || content.from !== wallet || (content.from_ed25519_address ?? wallet) !== wallet
+    if (content.from !== wallet || (content.from_ed25519_address ?? wallet) !== wallet
       || String(content.nonce) !== String(nonce) || content.to === storageAddress || canonicalize(content.data) === canonicalize(planned.data)
       || signature.type !== 'ed25519' || verifyDemosTransactionSignature({ networkInfo, hash, signature: signature.data, publicKey: wallet }) !== 'valid'
       || resultRecorded(result, blockNumber) !== true || !Object.hasOwn(result, 'resultCommittedInBlock')) return null;
