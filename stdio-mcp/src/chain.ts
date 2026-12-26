@@ -30,7 +30,7 @@ export interface NetworkInfo {
   params?: Record<string, unknown> | null;
 }
 
-export const UNIT_UNKNOWN = 'the network did not state its amount unit; nothing was signed or sent';
+export const UNIT_UNKNOWN = 'amount unit unknown: the network did not state its amount unit; nothing was signed or sent';
 
 export interface AddressInfo {
   address: string;
@@ -176,17 +176,16 @@ export function feeFromValidity(validity: unknown, osActive: boolean): bigint {
 }
 
 function amountToOs(v: unknown, osActive: boolean): bigint {
-  if (typeof v === 'bigint') return v;
-  if (typeof v === 'string' && /^[0-9]+$/.test(v)) return BigInt(v);
+  if (typeof v === 'bigint' || (typeof v === 'string' && /^[0-9]+$/.test(v))) return BigInt(v) * (osActive ? 1n : OS_PER_DEM);
   if (typeof v === 'number' && Number.isFinite(v)) return osActive ? BigInt(Math.round(v)) : BigInt(Math.round(v * 1e9));
   return 0n;
 }
 
 function readTxAmount(v: unknown, osActive: boolean | null): string {
   if (osActive === null) return 'unit unknown';
-  if (typeof v === 'bigint') return v.toString();
-  if (typeof v === 'string' && /^[0-9]+$/.test(v)) return v;
-  if (typeof v === 'number' && Number.isFinite(v)) return osActive ? String(v) : String(BigInt(Math.round(v * 1e9)));
+  if (typeof v === 'bigint' || (typeof v === 'string' && /^[0-9]+$/.test(v)) || (typeof v === 'number' && Number.isFinite(v))) {
+    return osActive ? String(v) : amountToOs(v, false).toString();
+  }
   return 'unit unknown';
 }
 
