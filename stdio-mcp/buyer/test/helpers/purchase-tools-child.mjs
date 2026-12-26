@@ -114,13 +114,11 @@ function checkScans(secret, surfaces, output) {
 
 /** Observe the client and the adapter inputs while keeping the factory's readers intact. */
 function observePurchases(t) {
-  const calls = [], keys = [], scans = [];
+  const calls = [];
   function trace(real, ...names) {
     const wrapped = { ...real };
     for (const name of names) wrapped[name] = (...args) => {
-      if (name === 'findByKey') keys.push(args);
-      if (name === 'purchasesOf') scans.push(args);
-      calls.push(name);
+      calls.push([name, ...args]);
       return real[name](...args);
     };
     return wrapped;
@@ -133,7 +131,7 @@ function observePurchases(t) {
     return real;
   };
   observed.change.createBuyerAdapter = (build, inputs) => build(trace(inputs, 'getListing', 'purchasesOf', 'openStarts'));
-  return { calls, keys, scans };
+  return { calls };
 }
 
 async function purchase(t, scenario) {
@@ -143,7 +141,7 @@ async function purchase(t, scenario) {
   let withheld = scenario === 'resume' || scenario === 'stop', stop = false, checks = 0;
   const nodeCalls = [];
   let directoryReads = 0;
-  let w, secret, id, held, pageError, call, inputs;
+  let w, secret, id, held, pageError, call, inputs, trace;
   // Keep the scripted seller's deadlines independent of the speed of the test machine.
   const elapsed = performance.now.bind(performance), start = elapsed();
   t.mock.method(performance, 'now', () => start + (elapsed() - start) / 100);
@@ -152,6 +150,7 @@ async function purchase(t, scenario) {
     onDirectory() { directoryReads++; },
     chain(message) {
       nodeCalls.push(message);
+      trace?.calls.push(['node', message]);
       if (withheld && isPaymentFeeRead(message, w)) throw new TypeError('no payment quote');
       if (scenario === 'expiry' && w?.node.broadcasts === 2 && ['getTransactionStatus', 'getTxByHash'].includes(message)) {
         throw new TypeError('no payment readback');
@@ -164,8 +163,8 @@ async function purchase(t, scenario) {
           [{ id }] = inputs.purchasesOf(w.request);
           if (trace) {
             assert.ok(listingReads().listing > 0 && directoryReads > 0);
-            assert.ok(trace.calls.includes('prepare'));
-            assert.ok(trace.calls.includes('createIdempotent'));
+            assert.ok(trace.calls.some(([name]) => name === 'prepare'));
+            assert.ok(trace.calls.some(([name]) => name === 'createIdempotent'));
           }
           if (decline) {
             secret = await capturePurchaseSecrets(inputs, id);
@@ -204,32 +203,25 @@ async function purchase(t, scenario) {
     return options.stopped();
   } });
   const counts = () => ({ ...w.effects(), pages: w.links.length });
-  const trace = scenario === 'repeat-reads' ? observePurchases(t) : null, repeats = {};
+  const repeats = {};
+  if (scenario === 'repeat-reads') trace = observePurchases(t);
   const { adapter, readers } = await w.factory.get();
   [inputs] = observed.calls.createBuyerAdapter[0].args;
   const listingReads = () => ({
-    listing: trace.calls.filter(name => name === 'getListing').length, directory: directoryReads,
+    listing: trace.calls.filter(([name]) => name === 'getListing').length, directory: directoryReads,
     storage: nodeCalls.filter(name => name === 'getStorageProgram' || name === 'storage-program').length,
   });
   const unchanged = () => ({
     ...counts(), ...listingReads(), seller: sellerRequests.length, rows: trace.rows.get().n,
     reservations: w.reserved(), reserves: trace.reserve.mock.callCount(),
   });
-  function callCounts(names) {
-    const result = {};
-    for (const name of names) result[name] = (result[name] ?? 0) + 1;
-    return result;
-  }
   async function repeatBuy(phase) {
     if (!trace) return call('buy', w.request);
     const before = unchanged();
-    const start = trace.calls.length, at = trace.keys.length, scans = trace.scans.length, requests = nodeCalls.length;
+    const start = trace.calls.length;
     const view = await call('buy', w.request);
     assert.deepEqual(unchanged(), before, phase);
-    const keys = trace.keys.slice(at);
-    for (const args of keys) assert.deepEqual(args, [inputs.accountId, 'purchase', firstPurchaseKey(w.request)]);
-    for (const args of trace.scans.slice(scans)) assert.deepEqual(args, [w.request]);
-    repeats[phase] = { calls: callCounts(trace.calls.slice(start)), node: callCounts(nodeCalls.slice(requests)) };
+    repeats[phase] = trace.calls.slice(start);
     return view;
   }
   // The seller has the payment but has no delivery ready for the buyer yet.
@@ -356,16 +348,14 @@ async function purchase(t, scenario) {
   }
   checkScans(secret, surfaces, output);
   if (trace) {
-    const reads = {
-      findByKey: 2, // The adapter and the client each look up the same key.
-      purchasesOf: 1, // The adapter checks other purchases of this Listing.
-      prepare: 1, // The client compares the request with the saved purchase.
-      get: 1, // Load the operation by ID for the result.
-      history: 1, // Check earlier attempts when building the view.
-    };
-    const node = { getBlockByNumber: 1 }; // Preparation checks the chain identity.
-    const open = { ...reads, handoffTokenFor: 1 }; // The open approval has a handoff link.
-    assert.deepEqual(repeats, { open: { calls: open, node }, settled: { calls: reads, node } });
+    const { accountId } = inputs, idempotencyKey = firstPurchaseKey(w.request);
+    const lookup = ['findByKey', accountId, 'purchase', idempotencyKey];
+    const reads = [lookup, ['purchasesOf', w.request],
+      ['prepare', { accountId, ...w.request, idempotencyKey, protocol: 'dacs-sr2-wallet-agreement' }],
+      ['node', 'getBlockByNumber'], lookup];
+    const result = [['get', accountId, id], ['history', id]];
+    // For an open approval the client reads the handoff token for the link and the adapter discards the link.
+    assert.deepEqual(repeats, { open: [...reads, ['handoffTokenFor', id], ...result], settled: [...reads, ...result] });
   }
 }
 
