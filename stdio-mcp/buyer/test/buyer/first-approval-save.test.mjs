@@ -50,8 +50,8 @@ for (const saved of [false, true]) {
 }
 
 for (const [saved, message] of [
-  [false, 'Your approval could not be saved in time. Nothing was signed or paid.'],
-  [true, 'Your approval expired as it was saved. Nothing was signed or paid.'],
+  [false, 'could not be saved in time. Nothing was signed or paid.'],
+  [true, 'expired as it was saved. Nothing was signed or paid.'],
 ]) {
   test(`the purchase answer explains expiry ${saved ? 'on readback' : 'before saving'} after a yes`, async t => {
     const run = await expireAtSave(t, { saved });
@@ -70,7 +70,8 @@ for (const [saved, message] of [
       return result.structuredContent;
     }
     const shown = await read();
-    assert.deepEqual([shown.purchaseId, shown.outcome.code, shown.outcome.transportInvoked, shown.message], [run.id, 'approval_expired', false, message]);
+    assert.deepEqual([shown.purchaseId, shown.outcome.code, shown.outcome.transportInvoked, shown.message],
+      [run.id, 'approval_expired', false, `Your approval for purchase ${run.id} ${message}`]);
     answer = { ...answer };
     assert.ok((await read()).message.text.startsWith(SELLER_DATA_BEGIN));
   });
