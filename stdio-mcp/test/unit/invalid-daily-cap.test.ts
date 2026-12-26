@@ -20,6 +20,7 @@ for (const bad of BAD_VALUES) {
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const cfg = loadConfig({ DEMOS_DAILY_CAP_DEM: bad, DEMOS_STATE_DIR: dir });
     assert.equal(cfg.dailyCapOs, null);
+    assert.equal(cfg.purchaseDailyCapOs, undefined);
 
     const h = await harness({ DEMOS_DAILY_CAP_DEM: bad });
     t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));

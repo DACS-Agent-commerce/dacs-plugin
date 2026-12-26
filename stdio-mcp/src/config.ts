@@ -203,7 +203,7 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
     directoryOrigin: buyerOrigin?.trim() ? buyerOrigin : undefined,
     chainRpcUrl: buyerSetting(e.DACS_CHAIN_RPC_URL),
     trustedNodePublicKey: buyerSetting(e.DACS_TRUSTED_NODE_PUBLIC_KEY),
-    purchaseDailyCapOs: capDem === undefined ? undefined : dailyCapOs,
+    purchaseDailyCapOs: capDem === undefined ? undefined : dailyCapOs ?? undefined,
     network,
     rpcUrl,
     rpcIsKnownTestnet,
