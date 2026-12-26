@@ -1,6 +1,7 @@
 // A process that ends between the client's save of an order's receipt and this server's own entry of that order. The purchase runs through the
 // real server, page, keystore signer and client in a process of its own, which is killed there. Then a new server opens the same files.
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { answerOf, entryOf, journalOf, nothingMore, openKilled, purchasesOf, rowOf, sentOf } from '../helpers/order-saved-world.mjs';
@@ -35,7 +36,7 @@ for (const moment of ['receipt', 'entry', 'row']) test(`after an end at the save
   assert.deepEqual([w.sigs.transactions, sentOf(w)], [2, ['order', 'order', 'native']], 'the later purchase signed one order and one payment');
 });
 
-/** Changes of the client's purchase store after which it no longer proves the order. Each gets the open store. */
+/** Changes of the saved files after which they no longer prove the order. Each gets the client's open purchase store and the parsed purchase journal. */
 const inState = change => db => {
   const { id, state } = db.prepare('SELECT id, state FROM operations').get(), saved = JSON.parse(state);
   change(saved.protocol, saved);
@@ -47,8 +48,8 @@ const inClaim = change => db => {
   const { seq, data } = db.prepare(`SELECT seq, data FROM operation_events WHERE ${CLAIMED}`).get();
   db.prepare('UPDATE operation_events SET data = ? WHERE seq = ?').run(JSON.stringify({ ...JSON.parse(data), ...change }), seq);
 };
-const UNREADABLE = 'a state that is no JSON', UNPROVEN = {
-  [UNREADABLE]: db => db.prepare("UPDATE operations SET state = '{\"protocol\":'").run(),
+const UNPROVEN = {
+  'a state that is no JSON': db => db.prepare("UPDATE operations SET state = '{\"protocol\":'").run(),
   'no receipt': inState(({ agreement }) => { delete agreement.anchorReceipt; }),
   'a receipt that is not final': inReceipt(() => ({ state: 'included' })),
   'a receipt of another transaction': inReceipt(({ transactionRef }) => ({ transactionRef: { ...transactionRef, value: OTHER } })),
@@ -60,20 +61,25 @@ const UNREADABLE = 'a state that is no JSON', UNPROVEN = {
   'a claim of another nonce': inClaim({ nonce: 99 }),
   'a claim of another content': inClaim({ agreementHash: OTHER }),
   'no claim': db => db.prepare(`UPDATE operation_events SET type = 'another' WHERE ${CLAIMED}`).run(),
+  'a slot of another program': (_db, { useIntents }) => { Object.values(useIntents)[0]['1:anchor-create'].materialHashes.createPreimage = OTHER; },
   'a trace of a payment': inState(protocol => { protocol.nativePaymentLaneIssued = true; }),
-};
+}, UNREADABLE = ['a state that is no JSON', 'a slot of another program'];
 test('an order whose saved receipt cannot be read or names another order stays held, and nothing is signed or sent', async t => {
   const { w, id } = await openKilled(t, 'entry'), store = `${w.keystorePath}.purchases.sqlite`;
   const inStore = work => { const db = new DatabaseSync(store); try { return work(db); } finally { db.close(); } };
   const kept = inStore(db => ({ operation: db.prepare('SELECT id, state FROM operations').get(), events: db.prepare('SELECT seq, type, data FROM operation_events').all() }));
+  const keptJournal = readFileSync(`${w.keystorePath}.purchases.json`);
   for (const [name, change] of Object.entries(UNPROVEN)) {
-    inStore(change);
+    const journal = journalOf(w);
+    inStore(db => change(db, journal));
+    writeFileSync(`${w.keystorePath}.purchases.json`, JSON.stringify(journal));
     const call = await w.serverTools(), { code, blockingPurchaseId } = answerOf(await call('dacs_buy', { ...w.request, new_purchase: true }));
     await call('dacs_buy', w.request);
     await w.closeServer();
-    assert.deepEqual([code, blockingPurchaseId], name === UNREADABLE ? ['buyer_operation_refused', undefined] : ['purchase_wallet_blocked', id], name);
+    assert.deepEqual([code, blockingPurchaseId], UNREADABLE.includes(name) ? ['buyer_operation_refused', undefined] : ['purchase_wallet_blocked', id], name);
     assert.deepEqual([journalOf(w).entries, stateOf(w, id), rowOf(w, id)], [{}, 'issued', null], name);
     assert.deepEqual([w.effects(), w.links], [nothingMore(w), []], name);
+    writeFileSync(`${w.keystorePath}.purchases.json`, keptJournal);
     inStore(db => {
       db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(kept.operation.state, kept.operation.id);
       for (const { seq, type, data } of kept.events) db.prepare('UPDATE operation_events SET type = ?, data = ? WHERE seq = ?').run(type, data, seq);
