@@ -2000,7 +2000,7 @@ row('The guard records the original transfer before granting a permit', async t 
       (copy, details) => { details.evidence = null; }, (copy, details) => { details.network = 'other'; }, (copy, details) => { details.observedNonce = 2; },
       copy => { copy.content.address = OTHER_PAYEE; }, copy => { copy.content.purpose = 'x'.repeat(300_000); },
       copy => { transactionOf(copy).timestamp = 0; }, (copy, details) => { details.nonce = details.observedNonce = 2; }, paidCopy.network,
-      ...[undefined, null, -1, 1.5, '1'].map(at), (copy, details) => { delete details.referenceBlock; }]);
+      ...[undefined, null, -1, 1.5, '1'].map(at)]);
     if (kind === 'payment') {
       const {operation} = purchase;
       for (const [path, value] of [['termsHash', 'a'.repeat(64)], ['terms.price.amountOs', '2'], ['terms.price.amount', '2'], ['terms.seller.payee', OTHER_PAYEE],
@@ -2046,6 +2046,39 @@ row('The guard records the original transfer before granting a permit', async t 
     await w.claim(owner, shown);
     await sendsOnce(w, {shown, permit});
   });
+  // A preview without a block height is accepted and still compared in every other field.
+  for (const kind of PAID_KINDS) {
+    const w = await createWorld(t);
+    await paidStep(w, kind, async ({owner, purchase, input}) => {
+      const slot = slotOf(input), shown = altered(w.decide(await w.preview(input)), (copy, details) => { delete details.referenceBlock; });
+      const refusedCopies = async (code, changes) => {
+        for (const change of changes) await refuses(w, code, () => w.record(owner, altered(shown, change)));
+      };
+      await refusedCopies(BAD_MATERIAL, [
+        copy => { copy.content.note = 'extra'; }, (copy, details) => { details.note = 'extra'; },
+        (copy, details) => { details.debit.tipDem = '0'; }, (copy, details) => { delete details.debit.note; },
+        (copy, details) => { details.action = 'other'; }, (copy, details) => { details.nonceSource = 'other'; },
+        (copy, details) => { details.network = 'other'; }, (copy, details) => { details.observedNonce = 2; },
+        (copy, details) => { details.nonce = details.observedNonce = 2; }, copy => { copy.content.address = OTHER_PAYEE; },
+        paidCopy.network,
+      ]);
+      await refusedCopies(movesOther(kind), [paidCopy.receiver, paidCopy.amount]);
+      if (kind === 'payment') {
+        const {operation} = purchase;
+        for (const [path, value] of [['termsHash', 'a'.repeat(64)], ['terms.price.amountOs', '2'], ['terms.seller.payee', OTHER_PAYEE], ['terms.buyer.wallet', OTHER_PAYEE]]) {
+          const other = structuredClone(operation);
+          put(other, path, value);
+          w.operations.set(purchase.id, other);
+          await refuses(w, BAD_MATERIAL, () => w.record(owner, shown));
+        }
+        w.operations.set(purchase.id, operation);
+      }
+      const saved = await w.record(owner, shown);
+      const kept = savedSlots(w, input)[slot];
+      assert.equal(saved.revision, savedMarks(w, input).revision);
+      assert.equal(Object.hasOwn(JSON.parse(kept.request).content.content, 'referenceBlock'), false);
+    });
+  }
   // A record that reads back with another body, another original or another owner's binding is no record.
   for (const kind of PAID_KINDS) {
     const w = await createWorld(t);

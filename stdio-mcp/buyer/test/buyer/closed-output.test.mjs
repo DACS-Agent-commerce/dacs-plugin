@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createPurchaseViewMapper } from '../../src/buyer-adapter.mjs';
-import { FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT, outcomeOf } from '../../src/outcomes.mjs';
+import { FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, KEPT, outcomeOf } from '../../src/outcomes.mjs';
 import { PAYMENT_FEES_ROSE_TEXT } from '../../src/page.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
 import { PURCHASE_HANDOFF_TTL_MS } from '../../src/purchase-store.mjs';
@@ -52,6 +52,23 @@ test('each live fee-change message matches the cause and the recorded ending', a
       for (const message of [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, `${FEE_CHANGED_TEXT} ${KEPT}`, `${FEE_CHANGED_OPEN_TEXT} ${KEPT}`, own + '!']) {
         view = { purchaseId, stage: 'seller-committed', status, outcome, message };
         const raw = cause === 'paid_approval_stale' && (message === own || message === `${own} ${KEPT}`);
+        expectResult(await call(name, { purchaseId }), { ...view, message: raw ? message : sellerData(message) });
+      }
+    }
+  }
+});
+
+test('each live height-refusal message matches the cause and the recorded ending', async t => {
+  let view;
+  const call = await connect(t, async () => view);
+  for (const name of views) for (const status of ['order_recorded_never_paid', 'cancelled', 'expired', 'awaiting_approval']) {
+    const ended = status !== 'awaiting_approval';
+    const own = ended ? HEIGHT_REFUSED_TEXT : HEIGHT_REFUSED_OPEN_TEXT;
+    for (const cause of ['paid_approval_height', 'paid_approval_stale', 'purchase_charge_cap', 'network']) {
+      const outcome = { class: ended ? 'readback-only' : 'unknown', code: status, cause, retry: 'none', transportInvoked: null };
+      for (const message of [HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, `${HEIGHT_REFUSED_TEXT} ${KEPT}`, `${HEIGHT_REFUSED_OPEN_TEXT} ${KEPT}`, own + '!']) {
+        view = { purchaseId, stage: 'seller-committed', status, outcome, message };
+        const raw = cause === 'paid_approval_height' && (message === own || message === `${own} ${KEPT}`);
         expectResult(await call(name, { purchaseId }), { ...view, message: raw ? message : sellerData(message) });
       }
     }

@@ -35,7 +35,7 @@ function purchaseEnvelope(value) {
 
 let ownTextsPromise;
 const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs'), import('./engine-pay.mjs')])
-  .then(([{ endingTexts, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, KEPT, keptTexts, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
+  .then(([{ endingTexts, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, KEPT, keptTexts, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
     formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
     ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source, statusLabel } = {}) {
       if (statusLabel) return endingTexts(purchaseId);
@@ -53,11 +53,13 @@ const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.m
         if (view && p) out.push(`${text} ${KEPT}`);
       }
       if (code === 'buy_input_invalid' && fields) { const t = gateRefusalText({ code, details: { fields } }); if (t) out.push(t); }
-      // A live fee-change message names its cause and whether the purchase ended.
+      // A live fee-change or height-refusal message names its cause and whether the purchase ended.
       const ended = view?.ending || view?.status === 'cancelled' || view?.status === 'expired';
       if (view && source.outcome) return out.filter(text => {
         if (text === FEE_CHANGED_TEXT || text === `${FEE_CHANGED_TEXT} ${KEPT}`) return view.cause === 'paid_approval_stale' && Boolean(ended);
         if (text === FEE_CHANGED_OPEN_TEXT || text === `${FEE_CHANGED_OPEN_TEXT} ${KEPT}`) return view.cause === 'paid_approval_stale' && !ended;
+        if (text === HEIGHT_REFUSED_TEXT || text === `${HEIGHT_REFUSED_TEXT} ${KEPT}`) return view.cause === 'paid_approval_height' && Boolean(ended);
+        if (text === HEIGHT_REFUSED_OPEN_TEXT || text === `${HEIGHT_REFUSED_OPEN_TEXT} ${KEPT}`) return view.cause === 'paid_approval_height' && !ended;
         return true;
       });
       return out;

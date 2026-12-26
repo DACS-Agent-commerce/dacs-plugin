@@ -244,6 +244,13 @@ another purchase of it on purpose). It is built around two separate local approv
   record is sent once and checked on the network.
 - **Pay** follows in the same call. It asks for the payment, shows the exact payment
   and its network fee on a page of its own, sends it once and reads it back.
+- **Paid previews** show a block height only when the wallet includes one. If the
+  wallet adds or removes the height before it claims the order record or payment,
+  the buyer asks you to review the new preview. A payment preview with no height
+  must match the one you approved in every field to use that approval. A changed
+  network fee requires a new approval. If the wallet refuses a payment before
+  signing because its block height is too old, the buyer takes the claim back
+  and asks you to review the payment again within the allowed number of pages.
 - A later `dacs_buy` with the `purchaseId` alone continues that purchase, as far as its
   saved records allow. No purchase view offers it.
 - While the daily limit refuses, a `dacs_buy` for a purchase whose payment was handed

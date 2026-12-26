@@ -4,11 +4,12 @@
 import { canonicalize, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs, purchaseApprovalChallengeText } from '@kynesyslabs/dacs-client';
 import { osToDem } from '../dist/amount.js';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
-import { approvalBinding, closeOpenApprovals, operationIsOver, repeatsPreview } from './approval-records.mjs';
-import { endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { approvalBinding, closeOpenApprovals, operationIsOver, paidContentMatches, previewBehind, repeatsPreview } from './approval-records.mjs';
+import { endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs, stoppedDelivery } from './purchase-store.mjs';
+import { isSellerAnswer } from './seller-output.mjs';
 
 /** How many pages may show a changed payment, and how many tries one yes has: the first and the four fresh previews the journal has room for. */
 const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2:payment', PROOF_SLOT = '2:approval-proof', MAX_PAYMENT_PAGES = 3, MAX_PERMIT_TRIES = 5;
@@ -28,7 +29,7 @@ const PAY_REASONS = new Set([
   'approval_binding_invalid', 'approval_binding_missing', 'approval_card_invalid', 'approval_declined', 'approval_expired',
   'approval_intent_invalid', 'approval_material_invalid', 'approval_prompt_mismatch', 'approval_step_active',
   'approval_write_issued', 'approval_write_spent', 'approval_write_unclaimed', 'bad_signature', 'funded_purchase_unavailable',
-  'paid_approval_mismatch', 'paid_approval_stale', 'payment_terms_cancelled', 'purchase_authority_refused',
+  'paid_approval_height', 'paid_approval_mismatch', 'paid_approval_stale', 'payment_terms_cancelled', 'purchase_authority_refused',
   'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'purchase_composition_invalid', 'purchase_journal_commit_uncertain',
   'purchase_journal_conflict', 'purchase_journal_write_refused', 'purchase_lane_owner_required', 'purchase_payee_not_allowed',
   'purchase_reconciliation_incomplete', 'purchase_reservation_day_changed', 'purchase_reservation_invalid',
@@ -46,12 +47,6 @@ const deepFreeze = value => {
 };
 const withCause = (view, cause, message) => Object.freeze({ ...view, outcome: Object.freeze({ ...view.outcome, cause }), ...(message !== undefined ? { message } : {}) });
 class ShortCircuit { constructor(view) { this.view = view; } }
-
-/** Whether a fresh preview is the approved one at the same or a later block height. Every other value must be equal, also each fee and the total. */
-function onlyHeightMoved(approved, fresh) {
-  const [before, after] = [approved, fresh].map(preview => { const { referenceBlock: height, ...content } = preview.content; return { height, rest: canonicalize({ ...preview, content }) }; });
-  return Number.isSafeInteger(before.height) && Number.isSafeInteger(after.height) && after.height >= before.height && after.rest === before.rest;
-}
 
 function agreementDeadlineMs(operation) {
   const p = operation?.state?.protocol;
@@ -220,10 +215,12 @@ export function createPayDriver({
     return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ?? new OperationError(reason, reason) });
   }
 
-  async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory) {
+  async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory, { threeHeights = false } = {}) {
     requireOwner(owner);
     if (paySlot(owner, purchaseId)?.writeState === 'issued') return { view: mapPurchaseView(readers.operation(purchaseId)) };
-    const [staleMsg, openMsg] = reason === 'paid_approval_stale' ? [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT] : [], capMsg = reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : undefined;
+    const [staleMsg, openMsg] = reason === 'paid_approval_stale' ? [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT]
+      : reason === 'paid_approval_height' ? (threeHeights ? [HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT] : [UNSIGNED_PAYMENT_TEXT, UNSIGNED_PAYMENT_TEXT]) : [];
+    const capMsg = reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : undefined;
     // No claim stands here, so nothing was signed, also when the purchase itself could not be ended.
     const ended = (view, text) => withCause(view, reason, text ?? view.message ?? UNSIGNED_PAYMENT_TEXT);
     try { await guard.closeBinding(owner, { purchaseId, approval: 2, reason }); } catch (closeErr) {
@@ -369,7 +366,7 @@ export function createPayDriver({
           const request = deepFreeze({ method: 'sendTransaction', params: [pass1.payload] });
           const chargedOs = await savedPurchases.getCharge(purchaseId, { owner });
           // `yes` is what the buyer last approved, `kept` the text of the saved preview.
-          let permit, laneRes, yes = null, kept = null, tries = 0, changes = 0, isTaken = false;
+          let permit, laneRes, yes = null, kept = null, tries = 0, changes = 0, heightChanges = 0, isTaken = false, withdrawn = false, heightRefused = false;
           const cardOf = content => paymentWriteCard({ purchaseId, operationId, content, feeCeilingOs: limitOs, chargedOs });
           if (saved) { yes = { card: cardOf(saved.content), content: saved.content, termsHash: readers.operation(purchaseId).termsHash }; kept = canonicalize(saved.content); }
           /** Take a permit for the payment the buyer approved, and ask where needed. Resolves nothing, or the view when the payment ends here. */
@@ -380,35 +377,44 @@ export function createPayDriver({
               const preview = await wallet.preparePaidWrite(request, { feeCeilingOs: limitOs }), current = readers.operation(purchaseId), details = preview?.content?.content;
               demand(details?.amountOs === current.terms.price.amountOs && details?.to === current.terms.seller.payee, 'approval_material_invalid');
               // A node that is behind made this one. It costs a try, and nothing of it is shown or saved.
-              if (kept !== null && details.referenceBlock < JSON.parse(kept).content.referenceBlock) { demand(tries++ < MAX_PERMIT_TRIES, 'approval_intent_invalid'); continue; }
-              const isApproved = yes !== null && current.termsHash === yes.termsHash && onlyHeightMoved(yes.content, preview.content);
-              if (!isApproved || tries >= MAX_PERMIT_TRIES) {
-                if (yes && !isApproved) {
+              const numbered = Object.hasOwn(details, 'referenceBlock');
+              if (kept !== null && previewBehind(JSON.parse(kept).content, details)) { demand(tries++ < MAX_PERMIT_TRIES, 'approval_intent_invalid'); continue; }
+              const isApproved = yes !== null && current.termsHash === yes.termsHash && paidContentMatches(yes.content, preview.content);
+              // A stale permit without a preview height requires a changed preview unless the claim was withdrawn for a retry.
+              if (isApproved && !numbered && tries && !withdrawn) refuse('buyer_operation_refused');
+              if (isApproved && !numbered && withdrawn && !heightRefused && tries >= MAX_PERMIT_TRIES) refuse('buyer_operation_refused');
+              if (!isApproved || heightRefused || tries >= MAX_PERMIT_TRIES) {
+                if (yes && (!isApproved || heightRefused)) {
                   let sameWrite = false;
                   try { sameWrite = repeatsPreview('payment', yes.content, preview.content); } catch { sameWrite = false; }
                   demand(sameWrite, 'approval_write_spent');
-                  demand(++changes < MAX_PAYMENT_PAGES, 'paid_approval_stale');
+                  if (heightRefused && isApproved) heightChanges++;
+                  if (++changes >= MAX_PAYMENT_PAGES) {
+                    return boundDecisionRefused(owner, purchaseId, operationId, heightRefused ? 'paid_approval_height' : 'paid_approval_stale', markHistory, { threeHeights: heightRefused && heightChanges >= MAX_PAYMENT_PAGES });
+                  }
                 }
                 // A preview that needs no page differs from this one only in its height.
                 const { buyer, network, domain } = current.terms;
                 if (details.from !== buyer.wallet || details.network !== network || details.networkBinding?.chainIdentity !== domain.chainIdentity)
                   return boundDecisionRefused(owner, purchaseId, operationId, 'wallet_lane_mismatch', markHistory);
-                const card = yes ? renewedApprovalCard(yes.card, cardOf(preview.content)) : cardOf(preview.content);
+                const card = yes ? renewedApprovalCard(yes.card, cardOf(preview.content), heightRefused ? { heightRefused: true } : undefined) : cardOf(preview.content);
                 const answer = await page.showDecisionPage({ card, expiresAt: capped });
                 demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : answer === 'expired' ? 'approval_expired' : 'buyer_operation_refused');
                 assertShownText(card, canonicalize(preview.content));
                 yes = { card, content: preview.content, termsHash: current.termsHash };
                 tries = 0;
+                heightRefused = false;
               }
               requireLive(owner, purchaseId, signBy, isStopped);
               const text = canonicalize(preview.content);
               // This step claims only what it has saved itself, so it saves a payment that it took over also when nothing changed.
-              if (text !== kept || (saved && !isTaken)) {
+              if (text !== kept || (saved && !isTaken) || withdrawn) {
                 const material = { transactionSummary: { from: details.from, to: details.to, amountOs: details.amountOs, network: details.network, networkBinding: details.networkBinding }, feeCeilingOs: limitOs };
                 const writeInput = { purchaseId, ...PAY_WRITE, operationId, content: preview.content, material, originalRequest: request };
                 await (kept === null ? guard.recordPreparedWrite(owner, writeInput) : guard.refreshPreparedWrite(owner, writeInput));
                 kept = text;
                 isTaken = true;
+                withdrawn = false;
               }
               requireLive(owner, purchaseId, signBy, isStopped);
               tries++;
@@ -464,11 +470,16 @@ export function createPayDriver({
             await claimAndSend();
             if (unclaimed) return boundDecisionRefused(owner, purchaseId, operationId, unclaimed, markHistory);
             // The wallet pass is over here, so nothing of this request can reach the key any more.
-            const refused = failure ?? sendError ?? (sendAnswer?.success === true ? null : sendAnswer?.error ?? {}), refusal = codeOf(refused);
+            const refused = failure ?? sendError ?? (sendAnswer?.success === true ? null : sendAnswer?.error ?? {});
+            const refusal = isSellerAnswer(refused) ? 'buyer_operation_refused' : codeOf(refused);
             isOpen = claimDone && refused !== null && await claimWithdrawn(owner, { purchaseId, ...PAY_WRITE, operationId, refusal });
-            if (isOpen && refusal !== 'paid_approval_mismatch') {
+            if (isOpen && (failure || !['paid_approval_mismatch', 'paid_approval_height'].includes(refusal))) {
               const unavailable = !failure && refused?.code === 'unavailable' && guard.lastRefusal(purchaseId)?.code === 'unavailable';
               return boundDecisionRefused(owner, purchaseId, operationId, unavailable ? 'unavailable' : refusal, markHistory);
+            }
+            if (isOpen) {
+              withdrawn = !Object.hasOwn(yes.content.content, 'referenceBlock') || refusal === 'paid_approval_height';
+              heightRefused = refusal === 'paid_approval_height';
             }
           }
           if (preSendView) return { paymentClaimed: claimDone, view: preSendView };
