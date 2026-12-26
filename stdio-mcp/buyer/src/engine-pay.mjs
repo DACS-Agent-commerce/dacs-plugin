@@ -705,6 +705,11 @@ export function createPayDriver({
     if (isFinished || (isJustOpened && isDeliveryHeld)) return mapPurchaseView(readers.operation(purchaseId));
     if (isOut) return readPayment(purchaseId);
     if (!isAnchored) return endUnfinishedStart(purchaseId);
+    // The client records the order check before it issues a challenge. That hold also applies after a restart.
+    if (status === 'awaiting_approval') {
+      const check = saved.history.findLast(row => row.type === 'commitment_recheck_refused' && row.data?.stage === 'pre-approval');
+      if (UNCONFIRMED.includes(check?.data.reason)) return mapPurchaseView(saved.operation, { clientResult: { code: check.data.reason } });
+    }
     return PROVEN_ENDINGS.includes(status) ? finishEnding(purchaseId) : goOnUnpaid(purchaseId);
   }
   return Object.freeze({ pay, endUnclaimed, resume });
