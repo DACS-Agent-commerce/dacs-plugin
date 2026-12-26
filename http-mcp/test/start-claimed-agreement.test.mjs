@@ -61,3 +61,37 @@ test('Start keeps the actions in a refreshed view of an unclaimed Agreement', as
   assert.strictEqual(result.view, saved);
   assert.deepEqual(warnings, []);
 });
+
+test('Start keeps the server actions for a retired claim or a later stage', async () => {
+  for (const [status, retirement] of [['agreement_pending', 'retired'], ['awaiting_approval', null]]) {
+    let saved;
+    const { result, warnings } = await start('signed', ({ baseView, delivery }) => {
+      saved = Object.freeze({ ...baseView, status, evidence: {}, delivery: { ...delivery, state: 'claimed', retirement }, canDecline: true });
+      return saved;
+    });
+    assert.strictEqual(result.view, saved);
+    assert.deepEqual(warnings, []);
+  }
+});
+
+for (const [outcome, message] of [
+  ['submitted', /submitted.*confirmation/i],
+  ['refused', /refused.*on hold/i],
+  ['signed-held', /signed.*held.*broadcast/i],
+  ['pending-retirement', /withdrawal.*pending/i],
+  ['retired', null],
+]) test(`Start describes a ${outcome} Agreement request`, async () => {
+  const recovery = !['submitted', 'refused'].includes(outcome);
+  const fixture = await makeStagedFixture({ resumeKind: recovery ? 'create-recovery' : 'signed' });
+  const w = makeStagedWorld(fixture, { dialog: request => { request.onShown?.(); return true; } });
+  const claimed = { ...fixture.baseView, delivery: { state: 'claimed', retirement: 'pending-retirement' } };
+  const expected = Object.freeze(recovery ? { kind: 'recovery', answer: outcome } : { kind: 'create', outcome, view: claimed });
+  const result = await runStart({ ...w.runArgs(), stage5: async () => expected });
+  assert.strictEqual(result, expected);
+  const warnings = w.logs.filter(entry => entry.cls === 'warn');
+  assert.equal(warnings.length, message ? 1 : 0);
+  if (message) {
+    assert.match(warnings[0].text, message);
+    assert.doesNotMatch(warnings[0].text, /outcome is unknown/i);
+  }
+});

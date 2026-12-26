@@ -481,7 +481,7 @@ function prepareFile(path) {
     const info = lstatSync(name, { throwIfNoEntry: false });
     if (info && !info.isFile()) throw permissionsError('The state database and its side files must be regular files.');
     if (POSIX && info && info.uid !== process.geteuid()) {
-      throw permissionsError('The state database or a side file belongs to another user. Start as its owner. Existing files are set to mode 0600.');
+      throw permissionsError('The state database or a side file belongs to another user. Start as its owner. The server will then set existing files to mode 0600.');
     }
     return { name, info };
   });

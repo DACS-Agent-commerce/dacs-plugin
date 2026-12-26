@@ -303,6 +303,26 @@ test('with purchases on each buyer reads its own purchase and no other', async (
 });
 
 // The stop file is written after the start: a start that finds it keeps a row of its own.
+test('refused purchase actions keep both buyers’ saved pauses and all other rows', async t => {
+  const { h, counters, a, b } = await enabled(t), mine = await prepared(a), yours = await prepared(b);
+  for (const { id } of [mine, yours]) {
+    h.app.services.stopGuard.commitObservation({ operationId: id, route: 'challenge' });
+    assert.equal(h.app.services.stopGuard.isSuspended(id), true);
+  }
+  const actions = actionsOf(ON, ['purchase action']);
+  assert.equal(actions.length, 10);
+  for (const action of actions) {
+    for (const [token, address, status, code] of [
+      [yours.token, b.address, 404, 'not_found'],
+      [mine.token, b.address, 409, 'purchase_path_held'],
+      [mine.token, a.address, 409, 'purchase_path_held'],
+    ]) {
+      const answer = await withoutEffect(h, counters, action, () => act(h, mine.id, action, { token, address }));
+      assert.deepEqual([answer.status, answer.body.error], [status, code], action);
+    }
+  }
+});
+
 test('while writes are stopped only the owner token saves a pause and every answer is identical', async (t) => {
   const { h, counters, a, b } = await enabled(t), mine = await prepared(a), yours = await prepared(b);
   writeFileSync(join(h.dataDir, 'KILL'), '');

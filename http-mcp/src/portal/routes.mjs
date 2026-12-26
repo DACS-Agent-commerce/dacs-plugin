@@ -464,16 +464,18 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...extra,
   });
   const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, paymentUnknown, deliveryOpen, earlierVersion, nodeChanged, suspendedProof } = shown,
-    held = purchasePathHeld(),
+    answer = answerView(operation, {}, sellerIdentity, shown), held = purchasePathHeld(),
     paused = Boolean(stopGuard?.isSuspended(operation.id)),
+    expiredPause = endPurchase && paused && status === 'expired' && !outcomeUnknown && !earlierVersion && hasRunOut(operation, now),
+    holdsWallet = expiredPause && operations && walletHolder({ ops: operations, accountId: operation.accountId, wallet: operation.terms.buyer.wallet }) === operation.id,
     suspended = paused && !CLOSED_PURCHASE_STATUSES.has(status),
-    stopped = Boolean((deliveryOpen || suspended) && !earlierVersion && !held && stopGuard?.stoppedNow()),
+    stopped = Boolean((expiredPause || ((deliveryOpen || suspended) && !earlierVersion && !held)) && stopGuard?.stoppedNow()),
     told = earlierVersion ? earlierVersionText({ held })
       : deliveryOpen ? deliveryOpenText(operation.id, { held, stopped, paused })
       : suspended ? suspendedPurchaseText({ ...suspendedProof, held: held || Boolean(shown.held), stopped }) : null,
     // The sentence about a changed node stands after the text of the state and never in its place.
     evidence = purchases.portalEvidence(operation), said = text => [text, nodeChanged ? NODE_CHANGED_TEXT : null].filter(Boolean).join(' ')) => ({
-    ...answerView(operation, {}, sellerIdentity, shown),
+    ...answer,
     linkExpiresAt: operation.handoffExpiresAt ?? null,
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
     writesSuspended: paused,
@@ -481,13 +483,17 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // Only the report view shows the delivered report, so only then is it sent whole.
     evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told || nodeChanged ? withNext(evidence, said(told ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
       ...(nodeChanged && !outcomeUnknown && !evidence.protocol ? { next: said(told ?? evidence.next) } : {}),
+      ...(expiredPause ? { next: said(holdsWallet ? 'The approval time has passed. This purchase still holds your wallet.' : 'The approval time has passed.') } : {}),
       ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${(paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(operation.id)}`) } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
-    ...(endPurchase && !outcomeUnknown && status === 'agreement_pending' ? { canDecline: true } : {}),
-    ...(endPurchase && !outcomeUnknown && paused && status === 'expired' && hasRunOut(operation, now) ? {
-      canDecline: !held,
-      walletHeld: Boolean(operations) && walletHolder({ ops: operations, accountId: operation.accountId, wallet: operation.terms.buyer.wallet }) === operation.id,
+    ...(endPurchase && !outcomeUnknown && status === 'agreement_pending' ? {
+      canDecline: answer.delivery?.state !== 'claimed' || answer.delivery.retirement === 'retired',
+    } : {}),
+    ...(expiredPause ? {
+      canDecline: !held && !stopped,
+      writesStopped: stopped,
+      walletHeld: Boolean(holdsWallet),
     } : {}),
     ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:!outcomeUnknown&&requiresSignature(operation)}}:{}),
     ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
@@ -539,8 +545,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const clicked = { operationId: operation.id, route: 'decline' }, resume = stopGuard?.beginResume(clicked);
     if (stopGuard) req.clicked = clicked;
     const answer = await endBy(operation, page), after = read();
-    // The saved purchase decides, not the answer: a No that ended nothing or whose outcome is unknown leaves the pause.
-    if (isEnded(after)) resume?.taken();
+    // A pending wallet release keeps its pause through the next read.
+    const release = answer.walletRelease?.state;
+    if (answer.ended?.state === 'ended' && isEnded(after) && release !== 'try-again' && release !== 'uncertain') resume?.taken();
     return purchaseView(after, answer);
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) => {

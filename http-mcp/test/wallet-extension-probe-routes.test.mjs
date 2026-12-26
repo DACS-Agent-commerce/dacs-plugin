@@ -65,7 +65,9 @@ const legacy = {
   // A click that meets a changed purchase draws it again once, and a wallet that was busy before it was asked to sign is named as the reason.
   // A fetched Agreement request hides the sign button and shows its server state and how to move on.
   // The page's load error and each text of the showcase ledger are drawn as one plain line.
-  'portal.js': 'e9868a1974d712ef19cace9071d88d1bebf6ad0fc24514753368ea9d55f4cc6a',
+  // Paused expiries show wallet status and available actions. Pending checks keep the resume click.
+  // Agreement actions follow the latest view and saved retirement.
+  'portal.js': '8dafc8b07f87ddad321aaeccfb6c1b34a41861da6a474eea7ce62d9b873bed78',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

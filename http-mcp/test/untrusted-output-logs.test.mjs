@@ -135,6 +135,8 @@ test('the package scan checks event names and fields on direct and property logg
     opts.logger?.warn('delivery_deadline_purchase_check_failed', { operationId, extra });
     this.logger.warn('delivery_deadline_sweep_failed');
     opts.otherLogger.warn('unrelated');
+    'logger'.warn('literal_receiver');
+    logger.child('child_context');
   `);
   assert.deepEqual(scanLogCalls({ packageRoot }).problems, ['log:delivery_deadline_purchase_check_failed#extra']);
 });

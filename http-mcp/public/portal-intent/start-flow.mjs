@@ -3,6 +3,7 @@
 // Six ordered POSTs (start -> begin -> delegation -> presentation -> context -> sign), each with
 // a per-route validator, bounded size/deadline, at most one signature, live-gate checks and stage5 handoff.
 import { IntentMismatch, buildIntent, canonicalJson } from './intent.mjs';
+import { pendingClaim } from './create-stage.mjs';
 
 const MAX_BYTES = 65_536;
 const DEADLINE_SIGNED_MS = 35_000;
@@ -227,10 +228,17 @@ export async function runStart({
     const result = await stage5({ id, token, address, gate, api, origin, view, start, ...(recovery && { recovery }) });
     const current = result?.view;
     const pending = recovery ? view.status === 'agreement_pending' && result?.answer !== 'retired'
-      : current?.status === 'agreement_pending' && current.delivery?.state === 'claimed' && current.delivery.retirement !== 'retired';
+      : pendingClaim(current) || (result?.kind === 'create' && current === null);
     if (recovery && result?.code === 'start_superseded') log('Another Start is active. The recovery dialog was not opened.');
-    else if (result?.kind === 'create' && current === null) log('The Agreement outcome is unknown. Keep this purchase on hold and check its status again.', 'warn');
-    else if (pending) log('The Agreement outcome is unknown. This purchase stays on hold. Check its status again.', 'warn');
+    else if (pending) {
+      const outcome = recovery ? result?.answer : result?.outcome;
+      const message = outcome === 'submitted' ? 'The Agreement request was submitted and is waiting for confirmation.'
+        : outcome === 'refused' ? 'The Agreement request was refused.'
+        : outcome === 'signed-held' ? 'The signed Agreement request is held. No broadcast is recorded.'
+        : outcome === 'pending-retirement' ? 'Withdrawal of the Agreement request is pending.'
+        : 'The Agreement outcome is unknown.';
+      log(`${message} This purchase stays on hold. Check its status again.`, 'warn');
+    }
     return result;
   }
 
