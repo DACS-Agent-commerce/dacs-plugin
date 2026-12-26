@@ -185,7 +185,9 @@ test('broadcast wait: included whose execution failed is failed', async (t) => {
 });
 
 test('broadcast wait: a failed status without a block stays pending', async (t) => {
-  const { r, calls, rpc } = await broadcastWith(t, async () => ({ state: 'failed' }), answer(stored({ status: 'failed' })));
+  const { r, calls, rpc, elapsedMs } = await broadcastWith(t, async () => ({ state: 'failed' }), answer(stored({ status: 'failed' })));
+  assert.ok(elapsedMs <= 62_000, `ended at ${elapsedMs} ms, the limit is 60 s`);
+  assert.match(r.detail ?? '', /inclusion not observed within 60s/);
   assert.equal(r.state, 'pending');
   assert.match(r.detail ?? '', /do not resubmit/);
   assert.equal(rpc.calls, 0);
