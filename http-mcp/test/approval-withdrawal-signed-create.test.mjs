@@ -231,7 +231,7 @@ test('the withdrawal route and the final send check read the lane inside a write
 
   const readLane = createSignedLaneReader({ db: w.db }), atSend = [];
   const admission = createSignedRelayAdmission({
-    db: w.db, relayAccess: w.relayAccess, accounts: w.accounts, delivery: w.delivery, registeredNativeTransport: w.nativeTransport,
+    db: w.db, relayAccess: w.relayAccess, accounts: w.accounts, delivery: w.delivery, registeredNativeTransport: w.nativeTransport, journalOf: () => w.journal,
     signedLane: (input) => { atSend.push(w.db.isTransaction); return readLane(input); },
     currentBinding: () => ({ current: true, binding: w.binding }), stopped: () => false,
     clientNamespace, feeCeilingOs: clientNamespace.PAID_WRITE_FEE_CEILING_OS, now: s.clock.now,
@@ -417,7 +417,7 @@ test('an unreadable lane state carries the withdrawal note, gives no authority, 
   for (const delivery of [brokenDelivery, s.w.delivery]) {
     const brokenAdmission = createSignedRelayAdmission({
       db: s.w.db, relayAccess: s.w.relayAccess, accounts: s.w.accounts, delivery,
-      signedLane: unreadableLane, registeredNativeTransport: s.w.nativeTransport,
+      signedLane: unreadableLane, registeredNativeTransport: s.w.nativeTransport, journalOf: () => s.w.journal,
       currentBinding: () => ({ current: true, binding: s.w.binding }), stopped: () => false,
       clientNamespace, feeCeilingOs: clientNamespace.PAID_WRITE_FEE_CEILING_OS, now: s.clock.now,
     });
@@ -448,7 +448,7 @@ test('an unreadable lane state carries the withdrawal note, gives no authority, 
   // Mount the wallet RPC router using unreadableLane for signedAdmission while keeping passive readback open.
   const brokenAdmission2 = createSignedRelayAdmission({
     db: s2.w.db, relayAccess: s2.w.relayAccess, accounts: s2.w.accounts, delivery: brokenDelivery2,
-    signedLane: unreadable2, registeredNativeTransport: s2.w.nativeTransport,
+    signedLane: unreadable2, registeredNativeTransport: s2.w.nativeTransport, journalOf: () => s2.w.journal,
     currentBinding: () => ({ current: true, binding: s2.w.binding }), stopped: () => false,
     clientNamespace, feeCeilingOs: clientNamespace.PAID_WRITE_FEE_CEILING_OS, now: s2.clock.now,
   });

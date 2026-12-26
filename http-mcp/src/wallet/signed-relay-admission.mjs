@@ -7,6 +7,7 @@ import { assertSameContext } from '../sdk/purchase-recovery.mjs';
 import { createHandoutMarks, handoutMarked, paymentHandedOut } from './payment-handout-mark.mjs';
 import { CONFIRMED_PAYMENT_COPY_EVENT, osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
 import { ALREADY_FORWARDED, handoffExpiry, RELAY_PHASES, RelayAccessError } from './relay-access.mjs';
+import { checkJournalRoom, JOURNAL_FULL_RELAY_CAUSE } from './relay-journal-room.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
 } from './signed-relay-request.mjs';
@@ -15,12 +16,18 @@ const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYT
 const CREATE_RPC_MAX_BYTES = createLimits.AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES ?? 204800;
 
 const SIGNED_RELAY_MAX_MS = 600000;
+/** Margin reserved for telling the seller after payment, matching SELLER_DELEGATION_SAFETY_MARGIN_MS in dacs-client 0.1.0-alpha.2. */
+export const PAYMENT_REPORT_MARGIN_MS = 5 * 60 * 1000;
+export const PAYMENT_WINDOW_ENDED = 'signed_relay_payment_window_ended';
+export const PAYMENT_WINDOW_ENDED_MESSAGE = 'The time for this payment or the seller session is over. Nothing was paid to the seller. Cancel this purchase and prepare a new one if you still want to buy.';
 const AUTH_RETENTION_MS = SIGNED_RELAY_MAX_MS + 120000;
 const SWEEP_INTERVAL_MS = 60000;
 const SWEEP_LIMIT = 200;
 const AUTH_LIMIT = 16;
 const OS_PER_DEM = 1000000000n;
 const FINISH_SIGNED_PHASES = new Set(['confirmTx', 'broadcast', 'broadcastTx']);
+// The states from which the client's approval and hand-out steps give a payment out.
+const HANDED_OUT_FROM = new Set(['awaiting_approval', 'approved']);
 const isHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const digest = value => sha256Hex(canonicalize(value));
@@ -235,9 +242,9 @@ function validAccess(access) {
 
 /** Creates synchronous grant, admission and final authorization checks. Invalid dependencies throw TypeError. */
 export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport,
-  recoveryHeld = () => false, currentBinding, stopped, clientNamespace, feeCeilingOs, now } = {}) {
+  recoveryHeld = () => false, journalOf, currentBinding, stopped, clientNamespace, feeCeilingOs, now } = {}) {
   const functions = [db?.prepare, relayAccess?.mint, relayAccess?.admit, accounts?.walletOwner, delivery?.effectAuthority,
-    delivery?.events, signedLane, recoveryHeld, currentBinding, stopped, now];
+    delivery?.events, signedLane, recoveryHeld, journalOf, currentBinding, stopped, now];
   if (!functions.every(fn => typeof fn === 'function') || !object(registeredNativeTransport)) {
     throw new TypeError('signed_relay_input_invalid');
   }
@@ -273,11 +280,26 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     requireRelay(newestFirst.all(key, phase).every(row => phase === 'confirmTx' && released.get(row.auth_hash) === false), ALREADY_FORWARDED);
   }
 
+function paymentWindowEnd(operation) {
+  const handoff = handoffExpiry(operation.handoff_expires_at), saved = handoffExpiry(operation.expires_at);
+  requireRelay(Number.isSafeInteger(handoff) && Number.isSafeInteger(saved), PAYMENT_WINDOW_ENDED);
+  let protocol;
+  try { protocol = JSON.parse(operation.state)?.protocol; } catch { throw refusal(PAYMENT_WINDOW_ENDED); }
+  const rawEnds = [
+    protocol?.sessionCommandCapability?.expiresAt,
+    protocol?.sessionDelegation?.payload?.expiresAt,
+    protocol?.sessionBegin?.scope?.expiresAt,
+  ].filter(value => value !== undefined);
+  requireRelay(rawEnds.length > 0 && rawEnds.every(value => Number.isSafeInteger(value) && value > 0), PAYMENT_WINDOW_ENDED);
+  return Math.min(handoff, saved, ...rawEnds) - PAYMENT_REPORT_MARGIN_MS;
+}
+
   // Grant issuance and each subsequent authority check read the same approved rows.
   function paymentRows(operation, wallet, at) {
     requireRelay(!isWithdrawn(operation), APPROVAL_WITHDRAWN);
-    const row = coordinates.get(operation.id), expiry = handoffExpiry(operation.handoff_expires_at);
-    requireRelay(operation.status === 'payment_handoff' && expiry > at && paymentAgrees(operation, row, approval.get(operation.id), wallet));
+    const row = coordinates.get(operation.id), expiry = paymentWindowEnd(operation);
+    requireRelay(expiry > at, PAYMENT_WINDOW_ENDED);
+    requireRelay(operation.status === 'payment_handoff' && paymentAgrees(operation, row, approval.get(operation.id), wallet));
     return { row, hash: row.payload_hash, expiry };
   }
 
@@ -306,9 +328,26 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     return { ...approved, accountId: operation.account_id, wallet };
   }
 
+  function requireRoom(operationId, kind) {
+    requireRelay(checkJournalRoom({ journal: journalOf(), db, operationId, phase: kind, now }).ok, JOURNAL_FULL_RELAY_CAUSE);
+  }
+
+  // A payment whose broadcast was admitted may be out. No answer refuses it for its time, the room or a busy connection: this is named instead.
+  function refuseAfterBroadcast({ capabilityHash }) {
+    requireRelay(!phaseRow.get(capabilityHash, 'broadcastTx'), ALREADY_FORWARDED);
+  }
+
   function preparePaymentGrant({ operationId }) {
     requireRelay(typeof operationId === 'string' && operationId.length > 0);
     requireRelay(signedLane({ operationId, kind: 'pay' }) === 'unsigned', 'signed_relay_recovery_unavailable');
+    // A payment that was handed out already is asked for no time and no room: the client gives nothing out again and says so.
+    if (!paymentHandedOut(db, operationId)) {
+      const operation = purchase.get(operationId);
+      // The time that the grant asks. Here the approval, the wallet's number and the mark are still unused. A held or withdrawn purchase
+      // keeps its own answer.
+      if (HANDED_OUT_FROM.has(operation?.status) && !isWithdrawn(operation) && recoveryHeld(operationId) === false) requireRelay(paymentWindowEnd(operation) > now(), PAYMENT_WINDOW_ENDED);
+      requireRoom(operationId, 'pay');
+    }
     const markId = marks.mark(operationId);
     // A payment that has its grant gets no mark: the client then gives nothing out again, and this proof can never grant.
     requireRelay(markId !== null || payGrant(db, operationId), 'signed_relay_recovery_unavailable');
@@ -342,10 +381,29 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       .run(relay.capabilityHash, operationId, retained.accountId, retained.wallet, kind, retained.hash, issuer, expiry);
   }
 
-  function live(access, signed = false, finishSigned = false) {
+  // `check` of the time or the room of a request. What it refuses after an admitted broadcast is answered as forwarded.
+  function unlessForwarded(access, check) {
+    try { return check(); }
+    catch (error) {
+      if ([PAYMENT_WINDOW_ENDED, JOURNAL_FULL_RELAY_CAUSE].includes(error?.causeCode)) refuseAfterBroadcast(access);
+      throw error;
+    }
+  }
+
+  const live = (access, signed = false, finishSigned = false) => unlessForwarded(access, () => checkLive(access, signed, finishSigned));
+
+  function checkLive(access, signed, finishSigned) {
     requireRelay(stopped() === false && access.recheck() === true);
     const grant = grantByHash.get(access.capabilityHash), at = now();
-    requireRelay(grant?.operation_id === access.operationId && grant.expires_at > at);
+    requireRelay(grant?.operation_id === access.operationId);
+    if (!(grant.expires_at > at)) {
+      refuseAfterBroadcast(access);
+      if (grant.kind === 'pay' && grant.expires_at > 0) {
+        const operation = purchase.get(grant.operation_id);
+        if (operation && paymentWindowEnd(operation) <= at) throw refusal(PAYMENT_WINDOW_ENDED);
+      }
+      throw refusal('signed_relay_refused');
+    }
     const winner = holder(db, grant.operation_id, grant.kind);
     requireRelay(winner ? winner.capability_hash === grant.capability_hash : !signed && grant.lane_stage === 'unsigned');
     const retained = authority(grant.operation_id, grant.kind, at, finishSigned && grant.kind === 'create' && Boolean(winner));
@@ -449,8 +507,9 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       advance(grant, read);
       if (at < nextSweep) return null;
       // A signed payment without a lease keeps its admissions: createPaymentClose needs its first bind. At most AUTH_LIMIT rows each.
+      // The one admitted broadcast of a grant stays too: it says for good that the transaction may be out.
       db.prepare(`DELETE FROM signed_relay_auth WHERE auth_hash IN
-        (SELECT a.auth_hash FROM signed_relay_auth a WHERE a.admitted_at < ? AND NOT EXISTS (SELECT 1 FROM signed_relay_grants g
+        (SELECT a.auth_hash FROM signed_relay_auth a WHERE a.admitted_at < ? AND a.phase <> 'broadcastTx' AND NOT EXISTS (SELECT 1 FROM signed_relay_grants g
           WHERE g.capability_hash = a.capability_hash AND g.kind = 'pay' AND g.lane_stage = 'signed' AND g.lease_hash IS NULL)
           ORDER BY a.admitted_at LIMIT ?)`)
         .run(at - AUTH_RETENTION_MS, SWEEP_LIMIT);
@@ -492,6 +551,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     const { wallet, kind } = grant;
     const { authHash } = checked(authenticateWallet({ headers, address, wallet, now: now() }));
     if (execute) compare(read, grant, row);
+    if (!execute && read.phase === 'bind') unlessForwarded(access, () => requireRoom(access.operationId, kind));
     const requestHash = sha256Hex(rawBody);
     reserve(access, read, requestHash, authHash);
     return { wallet, kind, phase: read.phase, requestHash };
@@ -539,7 +599,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     admitExecute: guarded(input => admit(input, true)),
     recordLease: guarded(recordLease),
     currentAuthorization,
-  }, { hasLiveCreateGrant: { value: hasLiveCreateGrant }, hasPaymentGrant: { value: hasPaymentGrant } });
+  }, { hasLiveCreateGrant: { value: hasLiveCreateGrant }, hasPaymentGrant: { value: hasPaymentGrant }, refuseAfterBroadcast: { value: guarded(refuseAfterBroadcast) } });
 }
 
 /** Returns the read-only function that gives the confirmed hash of a purchase's one signed pay grant, else null. */

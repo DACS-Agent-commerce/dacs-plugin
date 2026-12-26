@@ -33,7 +33,7 @@ Tick each item on the target host before connecting ChatGPT. Nothing here has be
 - [ ] HTTPS only. The proxy forwards `/mcp` without buffering SSE, plus `/oauth`, `/portal`, `/.well-known` and `/health`.
 - [ ] A single replica is recommended. SQLite in WAL mode is multi-process safe on one host, and the rate limiter is per-process, so also rate-limit at the proxy.
 - [ ] Logs show method, path, status and duration only. Confirm that no `Authorization` headers, query strings or bodies are logged by the proxy.
-- [ ] Monitor `/health`, 5xx rates and `mcp_protocol_error` / `tool_error` log events.
+- [ ] Monitor `/health`, 5xx rates and `mcp_protocol_error` / `tool_error` log events. When `dependencies.walletJournal` is present, check `history.percent`, `native.percent`, and `warning`. The value can be seconds old, or a few minutes old on a full journal. The displayed percentages round current usage to whole numbers. `warning` is true (`status: "warning"`) when the journal is unreadable or when used space plus space reserved for open purchases reaches 80 percent of the row or byte limit in either namespace, before rounding. Plan a fresh data directory before new purchases are refused with `journal_capacity`. Finish open payments before switching directories, or keep the old directory until they are finished. A payment that may have been sent can only be read back from that directory.
 - [ ] Backups of `DACS_DATA_DIR`. Losing the database orphans OAuth links and pending operation coordinates. A copy of the database can hold a signed payment, which whoever reads it can send once to its approved seller until its nonce is used, so keep every copy as private as the directory itself.
 
 ## Stop file and suspension recovery

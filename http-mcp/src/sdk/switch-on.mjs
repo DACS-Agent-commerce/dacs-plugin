@@ -64,6 +64,7 @@ import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
 import { createConfirmedCopyReader, createPaymentClose, createSignedLaneReader, createSignedRelayAdmission, hasPayGrant } from '../wallet/signed-relay-admission.mjs';
+import { assertJournalRoom } from '../wallet/relay-journal-room.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, savedChainMatches, validRecoveryId } from './purchase-recovery.mjs';
@@ -1201,7 +1202,11 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
     if (name === 'cancel') closeHandout(args.operationId);
-    return withWalletRelease(name, () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args }), () => release(buyer));
+    // At `prepare` the release runs first, so the room of an ended purchase is free when it is asked.
+    return withWalletRelease(name, () => {
+      if (name === 'prepare' && boundJournal) assertJournalRoom({ journal: boundJournal, db, phase: 'start', now });
+      return sellerGate.dispatchBuyerAction({ ...buyer, action: name, args });
+    }, () => release(buyer));
   }
   /**
    * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`), or whose fetched request is proven spent, and then
@@ -1370,7 +1375,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     try {
       if (relayMissing) throw new TypeError('signed_relay_input_invalid');
       const made = signedAdmission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
-        currentBinding: tp1Relay.currentBinding, stopped, clientNamespace: purchaseClientNamespace, feeCeilingOs, now });
+        currentBinding: tp1Relay.currentBinding, stopped, clientNamespace: purchaseClientNamespace, feeCeilingOs, journalOf: () => boundJournal, now });
       grantMissing = false;
       return made;
     } catch (error) {

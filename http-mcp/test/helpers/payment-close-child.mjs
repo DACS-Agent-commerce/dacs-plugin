@@ -7,6 +7,7 @@ import * as client from '@kynesyslabs/dacs-client';
 import { openDatabase, transaction } from '../../src/store/database.mjs';
 import { createRelayAccess, RELAY_PHASES } from '../../src/wallet/relay-access.mjs';
 import { createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
+import { emptyJournalOf } from './empty-journal.mjs';
 import { closeParts } from './payment-close-world.mjs';
 
 const [, , path, at] = process.argv, time = () => Number(at), db = openDatabase(path);
@@ -48,7 +49,7 @@ db.prepare = (sql) => {
 
 const parts = closeParts(db, { now: time }), { accounts, signedLane, ops, closePayment, status } = parts, relayAccess = createRelayAccess({ db, now: time });
 // The admission asks for the time once in its first live check, then for the request's authentication, and only then opens its transaction.
-const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery: { effectAuthority: () => ({ ok: false }), events: () => [] }, signedLane, registeredNativeTransport: {},
+const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery: { effectAuthority: () => ({ ok: false }), events: () => [] }, signedLane, registeredNativeTransport: {}, journalOf: emptyJournalOf,
   currentBinding: () => ({ current: false }), stopped: () => false, clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now: () => { step('time read'); return time(); } });
 let access;
 const commands = {

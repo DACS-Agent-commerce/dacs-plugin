@@ -14,8 +14,10 @@ const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-acc
 const { createSignedLaneReader, createSignedRelayAdmission } = await import('../src/wallet/signed-relay-admission.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { deliveryWorld } = await import('./helpers/create-delivery-world.mjs');
+const { emptyJournalOf } = await import('./helpers/empty-journal.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { PUBLIC_ORIGIN, recordingLogger, seedPurchase } = await import('./helpers/relay-world.mjs');
+const { saveSessionEnd } = await import('./helpers/session-end.mjs');
 const { approvePayment, routes, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
 const { FREED, HELD, assertPageHeldUnknown, handOutWithoutGrant, handoffInChild, readPage, unresolved } = await import('./helpers/ungranted-handout.mjs');
@@ -126,6 +128,7 @@ test('two parallel /handoff requests before the first handoff both get proofs an
   const s = await signedWorld(t);
   const w = s.w;
   w.db.exec("UPDATE operations SET status='approved' WHERE id='purchase'");
+  saveSessionEnd(w.db, 'purchase');
   const post = await routes(t, s);
   let entered = 0, releaseFirst, firstDone = false;
   const bothEntered = new Promise((resolve) => { releaseFirst = resolve; });
@@ -165,7 +168,7 @@ test('grantPayment rejects missing proof, foreign proof, proof of another purcha
   const { db, accounts, delivery, relayAccess, clock, wallet } = w;
   const signedLane = createSignedLaneReader({ db });
   const ports = {
-    db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: {},
+    db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: {}, journalOf: emptyJournalOf,
     currentBinding: () => ({ current: true, binding: {} }), stopped: () => false,
     clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now: clock.now,
   };
