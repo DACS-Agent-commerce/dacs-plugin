@@ -154,7 +154,7 @@ const isApprovalOver = (record, operation, now) => { const [from, until] = appro
  * handoff the claim of the payment that was saved.
  */
 function isApprovalKept({ operation, records, slots }, now, guard) {
-  const record = records[2], paid = slots[PAY_SLOT];
+  const record = records[2], paid = slots['2:payment'];
   const isNextOpen = operation.status === 'payment_handoff' ? paid?.writeState === 'approved'
     : !paid && (operation.status === 'approved' || (operation.status === 'awaiting_approval' && !slots[PROOF_SLOT]));
   if (!record || record.closed || !isNextOpen) return false;

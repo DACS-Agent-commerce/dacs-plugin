@@ -146,6 +146,8 @@ export function endingOf({ id, status, state }, history) {
 }
 
 const NOT_FINISHED = 'has not finished its start', RECORD_SLOT = '1:anchor-create', PAY_SLOT = '2:payment';
+/** The saved wallet requests of one purchase, by slot. */
+const slotsOf = (useIntents, id) => useIntents[id] ?? {};
 const freeFrom = endsAt => `From ${endsAt} (UTC) on, it does not block a new purchase.`;
 /** The answers that carry a text about one Start, each with exactly that text, and the refusals of the client that name an open Start. */
 const startTexts = new WeakMap(), openStarts = new WeakMap();
@@ -168,7 +170,7 @@ export function sayOpenDecision(view, { id, expiresAt }, declined, now) {
  * record was claimed or recorded, because a record that may have been sent can block the wallet for longer.
  */
 function unfinishedStart({ id, status, expiresAt, state }, history, { entries = {}, approvals = {}, useIntents = {} }) {
-  const { nativePaymentLaneIssued, walletAnchorClaimed, agreement } = state?.protocol ?? { nativePaymentLaneIssued: true }, slots = useIntents[id] ?? {}, record = slots[RECORD_SLOT];
+  const { nativePaymentLaneIssued, walletAnchorClaimed, agreement } = state?.protocol ?? { nativePaymentLaneIssued: true }, slots = slotsOf(useIntents, id), record = slots[RECORD_SLOT];
   if (status !== 'agreement_pending' || nativePaymentLaneIssued === true || approvals[id]?.[2] || slots[PAY_SLOT] || ![undefined, 'approved'].includes(entries[id]?.payment)
     || !Array.isArray(history) || !history.length || history.some(entry => ['payment_handoff', ...PAYMENT_TRACES].includes(entry?.type))) return null;
   const isUnclaimed = !agreement && walletAnchorClaimed !== true && (!record || record.writeState === 'approved') && !isEntryIssued({ entries }, id);
@@ -200,8 +202,8 @@ export async function sayStart(view, read) {
 }
 /** What the saved records prove about a recorded order waiting for its payment approval, `{endsAt}`, or null once payment may have begun. */
 function awaitingApproval({ id, status, expiresAt, state }, history, { entries = {}, approvals = {}, useIntents = {} }) {
-  const { nativePaymentLaneIssued, agreement } = state?.protocol ?? { nativePaymentLaneIssued: true }, slots = useIntents[id] ?? {};
-  if (status !== 'awaiting_approval' || !agreement || nativePaymentLaneIssued === true || approvals[id]?.[2] || slots[PAY_SLOT]
+  const { nativePaymentLaneIssued, agreement } = state?.protocol ?? { nativePaymentLaneIssued: true }, slots = slotsOf(useIntents, id);
+  if (status !== 'awaiting_approval' || !agreement || nativePaymentLaneIssued === true || approvals[id]?.[2] || slots['2:payment']
     || ![undefined, 'approved'].includes(entries[id]?.payment)
     || !Array.isArray(history) || !history.length || history.some(entry => ['payment_handoff', ...PAYMENT_TRACES].includes(entry?.type))) return null;
   const end = Date.parse(expiresAt);

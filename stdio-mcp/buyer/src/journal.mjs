@@ -214,6 +214,7 @@ function hasOpenAmount(document, id) {
     || settlementIntents.some(row => row.purchaseId === id && row.state === 'open')
     || !Array.isArray(resolutionAudit) || resolutionAudit.some(row => row.purchaseId === id && row.state === 'pending');
 }
+const sealedRecord = (sealed, purchaseId) => sealed[purchaseId];
 // Only a slot read from the sealed archive carries its first approval into this journal view.
 const archivedOrders = new WeakMap();
 /** A withheld confirmation belongs only to the exact closed order record and approval saved with it. */
@@ -665,7 +666,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
       try { sealed ??= openArchive(resolvePaths(), document).sealed; } catch {
         return {id};
       }
-      const record = sealed[id];
+      const record = sealedRecord(sealed, id);
       if (proof.contested || matchingProof(document, id, record?.useIntents?.['1:anchor-create'], record?.approvals[1]) !== proof) return {id};
     }
     return null;
@@ -836,7 +837,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   function archivedApproval(owner, purchaseId) {
     const {section, approvalArchive} = requireOwner(owner), {sealed} = openArchive(paths, {...section, approvalArchive});
     if (!Object.hasOwn(sealed, purchaseId)) return null;
-    const record = deepFreeze(sealed[purchaseId]), slot = record.useIntents?.['1:anchor-create'];
+    const record = deepFreeze(sealedRecord(sealed, purchaseId)), slot = record.useIntents?.['1:anchor-create'];
     if (slot) archivedOrders.set(slot, {id: purchaseId, first: record.approvals[1], orders: liveView().withheldOrders});
     return record;
   }
