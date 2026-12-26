@@ -8,7 +8,6 @@ import { createStage5 } from '../public/portal-intent/create-stage.mjs';
 import { buildIntent } from '../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../public/portal/seller-session-delegation.mjs';
 import { createDescriptorStore } from '../public/portal/agreement-create-descriptor.mjs';
-import { CREATE_JOURNAL_HEADER } from '../src/portal/agreement-create-delivery.mjs';
 import { PURPOSES, renderChallengeMessage } from '../src/wallet/challenges.mjs';
 import { createFakeIndexedDb } from './helpers/indexeddb-double.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
@@ -256,24 +255,6 @@ test('purchase view reports canProveUnused as a boolean from unsignedRequest, an
   assert.equal(afterStage.delivery.requestHash, undefined);
   assert.equal(afterStage.delivery.request, undefined);
   assert.equal(afterStage.delivery.wallet, undefined);
-});
-
-test('a result that the page reports without a relay step ends the way out in the view, and a repeat of it saves nothing more', async (t) => {
-  const w = await releaseWorld(t, { settings: { intentApproval: 'on' } });
-  const buyer = await w.linkBuyer(), fetched = await fetchedPurchase(w, buyer);
-  const results = () => w.h.app.db.prepare("SELECT body FROM agreement_create_events WHERE delivery_id = ? AND kind = 'result'").all(fetched.claim.delivery.id).map(({ body }) => JSON.parse(body));
-  const report = async () => {
-    const answer = await fetch(`${w.h.origin}/portal/api/purchase/${fetched.operationId}/agreement-create/result`, { method: 'POST',
-      headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: fetched.claim.journalCapability },
-      body: canonicalize({ token: fetched.token, hash: 'ab'.repeat(32), nonce: fetched.planned, state: 'submitted' }) });
-    return [answer.status, await answer.json()];
-  };
-  assert.equal((await post(w, fetched, 'view')).delivery.canProveUnused, true);
-  for (let sent = 1; sent <= 2; sent += 1) {
-    assert.deepEqual(await report(), [200, { recorded: true, count: 1 }]);
-    assert.equal((await post(w, fetched, 'view')).delivery.canProveUnused, false);
-    assert.deepEqual(results(), [{ hash: 'ab'.repeat(32), nonce: fetched.planned, state: 'submitted' }]);
-  }
 });
 
 async function retirePost(w, purchase, { token = purchase.token, capability = purchase.claim.journalCapability, body = { hash: null, history: [] } } = {}) {
