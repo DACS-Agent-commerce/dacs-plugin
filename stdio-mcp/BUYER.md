@@ -3,8 +3,7 @@
 The buyer (`dacs-stdio-buyer`) is an MCP server that finds a DACS Listing, checks
 it, and is structured around two local human approvals for a purchase. It is
 separate from the `demos_*` server that the [README](README.md) describes. It lives
-in `buyer/` in a clone of this repository; the packed `demos-mcp` archive holds this
-guide and the design note, not the server.
+in `buyer/` in both the checkout and the built plugin archive.
 
 This guide is for the person who runs the purchase server with a keystore. Funded
 purchases are on hold: starting and paying always refuse. `<keystore>` means the
@@ -42,6 +41,30 @@ real path of the keystore file, after any symlink. CI runs `npm run build`,
 
 ## Settings
 
+**Plugin settings.** The plugin checks the two modes, the network and that a
+Directory origin is set. The node and key options have no effect yet. Use the
+separate server for the buyer tools. Funded purchases stay closed.
+
+- `wallet_mode` and `buyer_wallet_mode` default to `off` in the plugin. Empty
+  mode values stop startup. `purchase-only` hides legacy DACS tools and disables
+  legacy signing. Adding `keystore` requires testnet without mainnet opt-in.
+- `directory_origin` is the buyer Directory’s HTTPS origin. Give it without a
+  trailing slash. The separate server uses `DEMOS_RPC_URL` for purchases, which require
+  HTTPS. HTTP is for reads only. A saved status marked unverified gives no new
+  evidence about an unknown payment.
+- `trusted_node_public_key` is the enrollment pin. Obtain it from an independent
+  source before a purchase. The node address and its replies cannot supply it.
+  `directory_origin`, `chain_rpc_url` and `trusted_node_public_key` start empty.
+- A purchase requires `DEMOS_MCP_ENABLE_WRITES=1` and an explicit
+  `DEMOS_DAILY_CAP_DEM`. The plugin supplies 10 DEM by default. An unset
+  purchase limit allows no purchase. The lower amount limit applies, with at
+  most 4,000 DEM and 40 purchases per UTC day. Set `DEMOS_RECIPIENT_ALLOWLIST`
+  to restrict payees and restart after changing it.
+- Restarting never continues a purchase automatically. When buying opens,
+  give `dacs_buy` the saved `purchaseId` alone to continue that purchase.
+
+**Separate server.**
+
 `DACS_DIRECTORY_ORIGIN` is always required. `DACS_BUYER_WALLET_MODE=keystore` is the only buying mode. Without a mode only `dacs_search` works: `dacs_get_listing` refuses, and both purchase tools answer `wallet_mode_required`. The server does not start with any other mode, or while `DACS_BUYER_FIXTURE_ORIGIN` is set, even to an empty value. There is no offline mode, and an approval never goes through the MCP client.
 
 ## Install
@@ -76,12 +99,11 @@ node ../scripts/ci/seed-sdk-cache.mjs buyer "$RUNNER_TEMP/stdio-sdk-candidate" "
 npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-buyer-npm-cache"
 npm --prefix buyer ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-buyer-npm-cache"
 npm run build
-node buyer/scripts/stage-config.mjs
 ```
 
-`node buyer/scripts/stage-config.mjs` copies the built files from `dist/` into
-`buyer/dist/`. Run it again after any `npm run build` when starting
-`buyer/src/server.mjs` directly.
+The build runs `node buyer/scripts/stage-config.mjs` to copy the required files
+into `buyer/dist/`. The launcher needs both local installs in every mode.
+If the launcher says “Install the plugin again”, follow the checkout instructions above.
 
 ## Start the server
 
@@ -303,7 +325,7 @@ When a purchase has a saved delivery at a delivery stage, `dacs_buy` (both forms
 
 ## Terminal
 
-The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, `purchase_id_invalid` and `runtime_unsupported`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint), `listing_mismatch` or `profile_not_admitted` from the Listing check, `seller_not_admitted` or `seller_check_unavailable` from the check of the seller, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), a spend ledger that is missing or older than the journal (`purchase_ledger_outdated`), `purchase_wallet_blocked` (with `blockingPurchaseId`), `keystore_passphrase_unavailable` (the password setting is missing, or its file is missing, empty, unreadable, a link, larger than 4096 bytes, owned by another user or open to others; checked before anyone is asked and before anything is reserved), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). Each error that `dacs_buy` or `dacs_purchase_status` meets also leaves one line in the server's error output: the tool, the code and the step, and nothing else of the error. A code that a seller sent is written as `unrecognized`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
+The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, `purchase_id_invalid` and `runtime_unsupported`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint), `listing_mismatch` or `profile_not_admitted` from the Listing check, `seller_not_admitted` or `seller_check_unavailable` from the check of the seller, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), a spend ledger that is missing or older than the journal (`purchase_ledger_outdated`), `purchase_wallet_blocked` (with `blockingPurchaseId`), `keystore_passphrase_unavailable` (the password setting is missing, or its file is missing, empty, unreadable, a link, larger than 4096 bytes, owned by another user or open to others; checked before anyone is asked and before anything is reserved), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). Each error that `dacs_buy` or `dacs_purchase_status` meets also leaves one line in the server's error output: the tool, the code and the step, and nothing else of the error. A code that a seller sent is written as `unrecognized`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. The build also stages the files for hosts that start `buyer/src/server.mjs` directly.
 
 ## One daily limit for both servers
 

@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createCoordinateStore } from '@kynesyslabs/dacs-client';
+import * as installedClient from '@kynesyslabs/dacs-client';
 
 const { createOperationStore } = await import('../src/operations.mjs');
 const { alreadyCancelledText, createRepeatedCancel } = await import('../src/sdk/repeated-cancel.mjs');
@@ -15,7 +15,10 @@ const { openDatabase } = await import('../src/store/database.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { cancel, newLink, outside } = await import('./helpers/relinked-purchase-world.mjs');
+const { endSession, openForReading, transportHeld } = await import('./helpers/no-transport-world.mjs');
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
+
+const { createCoordinateStore } = installedClient;
 
 const ask = (w, { id }) => toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: id });
 const pausesOf = (w) => w.h.app.db.prepare('SELECT operation_id FROM stop_suspensions ORDER BY operation_id').all().map((row) => row.operation_id);
@@ -47,6 +50,40 @@ test('a purchase that the client cancelled says so when it is asked again', asyn
   });
 });
 
+test('a cancelled purchase says so when it is asked again in a session without a seller transport', async (t) => {
+  let refusal = null;
+  const purchaseClientNamespace = { ...installedClient, createSourceDemoSellerTransport(options) {
+    if (refusal) throw refusal;
+    return installedClient.createSourceDemoSellerTransport(options);
+  } };
+  const w = await startToDeliveryWorld(t, { appOptions: { purchaseClientNamespace } }), order = await w.issued('first'), { db } = w.h.app;
+  // The end of the purchase is not saved in its recovery row at first, as when that one write fails.
+  db.exec("CREATE TRIGGER test_row_stays BEFORE UPDATE ON purchase_session_recovery WHEN NEW.state = 'terminal' BEGIN SELECT RAISE(ABORT, 'TEST'); END");
+  assert.equal((await cancel(w, order)).cancelled, true);
+  db.exec('DROP TRIGGER test_row_stays');
+  const { operation: { id } } = await w.prepare('second'), p = { w, accountId: w.buyer.accountId, wallet: w.buyer.wallet, operationId: id };
+  const rowEnds = () => db.prepare("UPDATE purchase_session_recovery SET state = 'terminal', revision = revision + 1 WHERE operation_id = ?").run(order.id);
+  const report = () => db.prepare('INSERT INTO purchase_wallet_reports (operation_id, seq, report_digest, tx_hash, recorded_at) VALUES (?, 1, ?, ?, ?)').run(order.id, 'd1'.repeat(32), 'e'.repeat(64), new Date().toISOString());
+  const inBoth = async (name) => {
+    for (const [transport, given] of [['with a transport', null], ['without one', transportHeld()]]) {
+      await endSession(p);
+      refusal = given;
+      await openForReading(p);
+      await t.test(`${name}, ${transport}`, () => saysSo(w, order));
+    }
+  };
+  await inBoth('when its end is not saved in the recovery row');
+  rowEnds();
+  await inBoth('when its end is saved there');
+  report();
+  await inBoth('when a hash was reported for it since');
+  await t.test('while the cancel of an open purchase is refused there and changes nothing', async () => {
+    const before = await w.saved(), quiet = outside(w), { isError, content } = await ask(w, { id });
+    assert.deepEqual([isError, JSON.parse(content[0].text).error], [true, 'profile_not_admitted']);
+    assert.deepEqual([await w.saved(), outside(w)], [before, quiet]);
+  });
+});
+
 test('a purchase that was cancelled under a new link of the wallet says so when it is asked again', async (t) => {
   const w = await startToDeliveryWorld(t), order = await w.issued('first');
   await newLink(w);
@@ -72,7 +109,8 @@ test('a purchase that was cancelled after a restart says so when it is asked aga
   await t.test('paused and held, and the hold ends', async () => {
     assert.equal(await heldNow(w, order), true);
     await saysSo(w, order);
-    assert.deepEqual([await heldNow(w, order), pausesOf(w)], [false, ['*', id]]);
+    // The start without the stop removed the general row; the purchase keeps its own.
+    assert.deepEqual([await heldNow(w, order), pausesOf(w)], [false, [id]]);
   });
   await w.relinkBuyer();
   await w.restartApp();

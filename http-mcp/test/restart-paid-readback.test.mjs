@@ -237,7 +237,7 @@ test('a check that is ended after the client decided on its copy saves nothing',
   const p = await paidPurchase(t), { db, services } = p.w.h.app, control = new AbortController(), holds = new Map([[p.operationId, HELD]]), deliver = [];
   const { restartParts } = services.switchOn, rows = databaseRows(db);
   const verifyDealOver = (stores) => { const verifyDeal = restartParts.verifyDealOver(stores); return async (request) => { const result = await verifyDeal(request); control.abort(); return result; }; };
-  const { check, due, close } = createRestartCheck({ parts: { ...restartParts, verifyDealOver }, db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal, held: holds, deliver: (args) => deliver.push(args), now: Date.now });
+  const { check, due, close } = createRestartCheck({ parts: { ...restartParts, verifyDealOver }, db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal, held: holds, deliver: (args) => deliver.push(args), now: Date.now, paused: () => false, stopped: () => false });
   const [purchase] = due();
   assert.deepEqual({ ...purchase }, { operationId: p.operationId, accountId: p.accountId, wallet: p.wallet });
   assert.equal(await check(purchase, control.signal), 'stopped');
@@ -249,7 +249,7 @@ test('a check that is ended after the client decided on its copy saves nothing',
 test('a pause met when a verified payment ends its hold can be saved, and starts no delivery', async (t) => {
   const p = await paidPurchase(t), { db, services } = p.w.h.app, holds = new Map([[p.operationId, HELD]]), deliver = [], asked = [];
   const paused = (id) => { db.exec('BEGIN IMMEDIATE'); db.exec('COMMIT'); asked.push(id); return true; };
-  const { check, due, close } = createRestartCheck({ parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal, held: holds, deliver: (args) => deliver.push(args), now: Date.now, paused });
+  const { check, due, close } = createRestartCheck({ parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal, held: holds, deliver: (args) => deliver.push(args), now: Date.now, paused, stopped: () => false });
   assert.equal(await check(due()[0], new AbortController().signal), 'verified');
   await close();
   assert.deepEqual([asked, [...holds.keys()], deliver, started(p)], [[p.operationId], [], [], 0]);
@@ -304,7 +304,7 @@ test('a refused opening of the readback source is forgotten and the next purchas
     return { chainReader: () => opened.chainReader(), readRpc: (...args) => opened.readRpc(...args), async close() { closed += 1; await opened.close(); } };
   };
   const { check, due, close } = createRestartCheck({ parts: { ...restartParts, openSource }, db, ops: services.ops, coordinates: services.coordinates,
-    journal: services.clientJournal, held: holds, deliver: async () => {}, now: Date.now });
+    journal: services.clientJournal, held: holds, deliver: async () => {}, now: Date.now, paused: () => false, stopped: () => false });
   const [purchase] = due();
   assert.equal(await check(purchase, new AbortController().signal), 'chain_unavailable');
   assert.equal(await check(purchase, new AbortController().signal), 'verified');

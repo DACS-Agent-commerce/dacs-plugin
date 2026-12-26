@@ -10,7 +10,8 @@ import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { hasSignedRelayGrant, openDatabase, transaction } from '../store/database.mjs';
 import { createConfirmedCopyReader, createConfirmedHashReader } from '../wallet/signed-relay-admission.mjs';
 import { createDemosChainReader, readNode } from './chain-reader.mjs';
-import { createRecoveryRows, rowMissing } from './purchase-recovery.mjs';
+import { createRecoveryRows, rowMissing, savedChainMatches } from './purchase-recovery.mjs';
+import { pausedCancelText } from './purchase-refusals.mjs';
 import { createRestartPaymentCancel, PAYMENT_CANCEL_REASON, paymentIsOut } from './restart-payment-cancel.mjs';
 
 /** For one start: how many purchases are read, the pause before each, and the time after which no further one is begun. */
@@ -59,14 +60,31 @@ function memoryJournal(entries) {
  * `check(purchase, signal)` resolves the client's outcome for one of them; after `verified` its hold has ended, and `deliver`
  * was called unless the purchase path is held, `paused(id)` is true (the stop file) or a start already called it. `close()` closes the source, `drain()` waits a
  * bounded time for the started deliveries. `parts` is the composition's `restartParts`, `held` the holds of this process.
+ * `linkCurrent(id)`, whether the wallet still has the link of the purchase, is asked where a click resumes a purchase or ends its
+ * pause, and before records of an Agreement are written. A proven payment is saved under a new link too; the recovery gate then
+ * decides about its delivery. `stopsMet()` counts the stops that this check met by `stopped`.
  */
-export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld, openCreateSource, createPurchaseWalletBridge }, db, ops, coordinates, journal, held, deliver, now, paused = () => false, stopped = () => false }) {
+export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld, openCreateSource, createPurchaseWalletBridge, noteChainProof }, db, ops, coordinates, journal, held, deliver, now, paused, stopped, linkCurrent = () => true }) {
+  if (typeof paused !== 'function' || typeof stopped !== 'function') throw new TypeError('createRestartCheck requires paused and stopped functions');
   const rows = createRecoveryRows({ db, now });
   const paymentOut = db.prepare(`SELECT o.id AS operationId, o.account_id AS accountId, json_extract(o.terms, '$.buyer.wallet') AS wallet
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.kind = 'purchase' AND o.status IN (${PAYMENT_OUT.map(() => '?')})
-    ORDER BY o.updated_at DESC, o.id`);
+    ORDER BY c.verified_at IS NOT NULL, o.updated_at DESC, o.id`);
   const claimedCreate = db.prepare("SELECT account_id, wallet, request_bytes, request_hash FROM agreement_create_deliveries WHERE operation_id = ? AND state = 'claimed'");
+  const savedPause = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
+  const termsRow = db.prepare("SELECT status, terms, terms_hash FROM operations WHERE id = ? AND kind = 'purchase'");
   const confirmedHashOf = createConfirmedHashReader({ db });
+  const sameChainBinding = (operationId) => {
+    try {
+      const row = termsRow.get(operationId);
+      return Boolean(row) && savedChainMatches(JSON.parse(row.terms), row.terms_hash, { network: chain.network, chainIdentity: chain.pinnedIdentity });
+    } catch { return false; }
+  };
+  const isNodeChanged = (operationId) => held.get(operationId) === 'recovery_binding_changed' && sameChainBinding(operationId);
+  // A node-changed purchase whose payment is verified. It keeps its hold, and of all steps only its delivery check is open.
+  const deliversHeld = (operationId) => isNodeChanged(operationId) && termsRow.get(operationId).status === 'settled_verified' && Boolean(coordinates.get(operationId)?.verifiedAt);
+  let stops = 0;
+  const stopMet = (operationId) => { const met = stopped(operationId); if (met) stops += 1; return met; };
   const deliveries = [];
   const inFlight = new Map(), activeDeliveries = new Map(), recheckState = new Map();
   let source = null;
@@ -79,6 +97,23 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       opening.catch(() => { if (source === opening) source = null; });
     }
     return source;
+  }
+
+  // Whether the node behind this server proves now that it is on the server's chain.
+  async function chainProven(operationId, signal) {
+    const proven = await observeChain(signal);
+    noteChainProof?.(operationId, proven);
+    return proven;
+  }
+
+  async function observeChain(signal) {
+    try {
+      const opened = await getSource();
+      if (typeof opened?.observeBinding !== 'function') return false;
+      const proven = await opened.observeBinding({ signal });
+      return opened.pins?.network === chain.network && opened.pins?.chainIdentity === chain.pinnedIdentity
+        && proven?.network === chain.network && proven?.chainIdentity === chain.pinnedIdentity;
+    } catch { return false; }
   }
 
   // One answer for each read, so the saved decision rests on the very answers the copy was decided with.
@@ -113,24 +148,26 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   }
 
   // Ends this hold. True for the one start, of all servers on this database, that is to start the delivery.
-  const release = (operationId) => { const pausedNow = paused(operationId) || stopped(operationId); return transaction(db, () => {
+  const release = (operationId, { keepHeld = false } = {}) => { const pausedNow = paused(operationId) || stopMet(operationId); return transaction(db, () => {
     const { state, revision } = rows.get(operationId);
-    if (!['recovered', 'active'].includes(state)) return null;
-    if (state === 'recovered') rows.advance(operationId, 'active', revision);
-    if (pathHeld() || pausedNow || ops.history(operationId).some(({ type }) => type === DELIVERY_STARTED)) return false;
+    if (!['recovered', 'active'].includes(state) && !(state === 'recovering' && keepHeld && deliversHeld(operationId))) return null;
+    if (!keepHeld && state === 'recovered') rows.advance(operationId, 'active', revision);
+    if (pathHeld() || pausedNow || Boolean(savedPause.get(operationId)) || ops.history(operationId).some(({ type }) => type === DELIVERY_STARTED)) return false;
     ops.record(operationId, DELIVERY_STARTED, {});
     return true;
   }); };
 
-  function check(purchase, signal) {
+  function check(purchase, signal, options) {
     const running = inFlight.get(purchase.operationId);
     if (running) return running;
-    const work = runCheck(purchase, signal).finally(() => { if (inFlight.get(purchase.operationId) === work) inFlight.delete(purchase.operationId); });
+    const work = runCheck(purchase, signal, options).finally(() => { if (inFlight.get(purchase.operationId) === work) inFlight.delete(purchase.operationId); });
     inFlight.set(purchase.operationId, work);
     return work;
   }
 
-  async function runCheck({ operationId, accountId, wallet }, signal) {
+  async function runCheck({ operationId, accountId, wallet }, signal, { resume = false } = {}) {
+    const bindingChanged = held.get(operationId) === 'recovery_binding_changed';
+    if (bindingChanged && !sameChainBinding(operationId)) return 'binding_changed';
     const { reportedTxHash, verifiedAt } = coordinates.get(operationId);
     const confirmedHash = verifiedAt ? null : confirmedHashOf(operationId);
     const wanted = reportedTxHash ?? confirmedHash;
@@ -143,6 +180,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     if (!verifiedAt && !hasJournalCopy && !savedCopy) return 'no_signed_copy';
     // The client's settlement would also close another open payment of this wallet; both stay held instead.
     if (!verifiedAt && coordinates.unresolvedForSender(wallet, operationId, UNVERIFIED).length > 0) return 'another_payment_open';
+    if (bindingChanged && (stopMet(operationId) || !await chainProven(operationId, signal))) return 'chain_unproven';
     const reader = readerOf(signal, { operationId, wallet, allowUnretained: Boolean(!verifiedAt && !hasJournalCopy && savedCopy) });
     const request = { accountId, operationId, txHash, attachOnly: true }, copy = copyOf(db, operationId);
     // The copy hands out no link, so its secret is a placeholder.
@@ -152,11 +190,13 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       if (verification.outcome !== 'verified') return verification.outcome;
     } finally { copy.close(); }
     if (signal.aborted) return 'stopped';
+    if (stopMet(operationId)) return 'readback_only';
+    if (resume && !linkCurrent(operationId)) return 'link_changed';
     const { verification } = await verifyDealOver({ db, ops, coordinates, chain: reader })(request);
     if (verification.outcome !== 'verified') return verification.outcome;
-    const start = release(operationId);
+    const start = release(operationId, { keepHeld: bindingChanged });
     if (start === null) return 'hold_changed';
-    held.delete(operationId);
+    if (!bindingChanged) held.delete(operationId);
     recheckState.delete(operationId);
     if (start) {
       const delivery = Promise.resolve().then(() => deliver({ operationId, accountId }))
@@ -167,9 +207,9 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     return 'verified';
   }
 
-  const isHeld = (operationId) => held.get(operationId) === 'recovery_readback_only';
+  const isHeld = (operationId) => held.get(operationId) === 'recovery_readback_only' || isNodeChanged(operationId);
   // Explicit resume skips a saved pause, never a live stop file.
-  const blockedByStop = (operationId, resume = false) => (resume ? stopped(operationId) : (paused(operationId) || stopped(operationId)));
+  const blockedByStop = (operationId, resume = false) => (resume ? stopMet(operationId) : (paused(operationId) || stopMet(operationId)));
 
   // Read-only check of a claimed Agreement CREATE after a restart: reads it back on a copy once, then writes the records that the
   // read changed into the real journal, under its locks and only if the real ones are unchanged. The lane record is written last:
@@ -188,6 +228,10 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     if (walletRecord.approved?.logicalAddress !== request.logicalAddress || walletRecord.approved?.contentHash !== request.contentHash
       || walletRecord.approved?.envelopeHash !== request.envelopeHash || walletRecord.nonce !== request.transaction.content.nonce
       || walletRecord.signedTransaction.hash !== walletRecord.hash) return 'no_signed_copy';
+    if (held.get(operationId) === 'recovery_binding_changed') {
+      if (blockedByStop(operationId, resume)) return 'readback_only';
+      if (!await chainProven(operationId, signal)) return 'chain_unproven';
+    }
     if (walletRecord.stage === 'broadcast-accepted' && walletRecord.anchorReceipt && walletRecord.observation === 'native-read-visible') return 'verified';
     const plan = entries.find(([key, value]) => key.startsWith('sr2/adapter/') && value?.logicalAddress === request.logicalAddress
       && value?.writer === request.owner && value?.artifactKind === 'Agreement' && value?.hash === request.contentHash
@@ -208,6 +252,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       if (probe.status !== 'native-read-visible') return probe.status;
       if (signal.aborted) return 'stopped';
       if (blockedByStop(operationId, resume)) return 'readback_only';
+      if (!linkCurrent(operationId)) return 'link_changed';
       const initial = new Map(entries);
       const changed = (await copy.entries()).filter(([key, value]) => !initial.has(key) || !isDeepStrictEqual(initial.get(key), value))
         .sort(([a], [b]) => Number(a === walletKey) - Number(b === walletKey));
@@ -218,8 +263,9 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
           const current = await journal.get(key);
           if (initial.has(key) ? !isDeepStrictEqual(current, initial.get(key)) : current !== undefined) return 'journal_changed';
         }
-        // A stop may have come while this check waited for the locks.
+        // A stop or wallet relink may have come while this check waited for the locks.
         if (blockedByStop(operationId, resume)) return 'readback_only';
+        if (!linkCurrent(operationId)) return 'link_changed';
         for (const [key, value] of changed) {
           await journal.put(key, value);
           if (!isDeepStrictEqual(await journal.get(key), value)) return 'journal_unavailable';
@@ -239,15 +285,34 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     return work;
   }
 
+  // A click on a node-changed purchase whose payment is verified. Null sends it on to the delivery check, as often as for a purchase
+  // that is not held, once the node proved the chain and no check or delivery of this server runs for the purchase.
+  async function recheckPaid(operationId, signal) {
+    for (;;) {
+      await inFlight.get(operationId)?.catch(() => {});
+      if (activeDeliveries.has(operationId)) {
+        await activeDeliveries.get(operationId);
+        return { outcome: 'verified', retryAfterMs: null };
+      }
+      if (!await chainProven(operationId, signal)) return { outcome: 'chain_unproven', retryAfterMs: null };
+      if (!inFlight.has(operationId) && !activeDeliveries.has(operationId)) return null;
+    }
+  }
+
   // Read-only page recheck for a held purchase whose payment or Agreement CREATE may be out: bounded per purchase with a growing pause.
   // A CREATE without a matching signed copy answers `nothingToRead`: the try does not count, and the page gets the refusal of the hold.
-  async function recheck(operation, { signal = new AbortController().signal, bounds = RECHECK_BOUNDS, resume = false } = {}) {
-    if (!operation) return null;
+  async function recheck(operation, options = {}) {
+    const answer = operation ? await recheckHeld(operation, options) : null;
+    // The work may have run without this click, or longer than the link it came with. Such a click ends no pause.
+    return options.resume && answer?.outcome === 'verified' && !linkCurrent(operation.id) ? { outcome: 'link_changed', retryAfterMs: null } : answer;
+  }
+  async function recheckHeld(operation, { signal = new AbortController().signal, bounds = RECHECK_BOUNDS, resume = false }) {
     if (activeDeliveries.has(operation.id)) {
       await activeDeliveries.get(operation.id);
       return { outcome: 'verified', retryAfterMs: null };
     }
     if (!isHeld(operation.id)) return null;
+    if (deliversHeld(operation.id)) return recheckPaid(operation.id, signal);
     const hasPayment = PAYMENT_OUT.includes(operation.status) && Boolean(coordinates.get(operation.id));
     const hasCreate = !hasPayment && Boolean(openCreateSource && createPurchaseWalletBridge && claimedCreate.get(operation.id));
     if (!hasPayment && !hasCreate) return null;
@@ -272,7 +337,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     const target = { operationId: operation.id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet };
     let outcome;
     try {
-      outcome = await (hasPayment ? check(target, signal) : checkCreate(target, signal, { resume }));
+      outcome = await (hasPayment ? check(target, signal, { resume }) : checkCreate(target, signal, { resume }));
     } catch (error) {
       state.nextAt = now() + pauseMs;
       throw error;
@@ -299,24 +364,41 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     await (await current.catch(() => null))?.close();
   }
 
-  return { check, recheck, isHeld, due: () => paymentOut.all(...PAYMENT_OUT).filter(({ operationId }) => held.get(operationId) === 'recovery_readback_only'),
+  return { check, recheck, isHeld, deliversHeld, stopsMet: () => stops, due: () => paymentOut.all(...PAYMENT_OUT).filter(({ operationId }) => isHeld(operationId)),
     close, drain: () => Promise.race([Promise.allSettled(deliveries), sleep(DRAIN_MS, undefined, { ref: false })]) };
 }
 
-/** Runs `check` over `due()` within `bounds`, in the background. Returns `stop()`, which ends it and resolves once it has ended. */
-export function startRestartReadback({ due, check, close, drain, logger, now, bounds = RESTART_BOUNDS, pause = (ms, signal) => sleep(ms, undefined, { signal, ref: false }) }) {
+/**
+ * Runs `check` over `due()` within `bounds`, in the background, waiting while `stopped()` is true. Returns `stop()`. Only a stop that
+ * this server sees, by `stopped()` or `stopsMet()`, begins another pass over what is still due. A purchase that is not verified for
+ * any other reason is passed over, and the next one is read.
+ */
+export function startRestartReadback({ due, check, close, drain, logger, now, stopped = () => false, stopsMet = () => 0, bounds = RESTART_BOUNDS, pause = (ms, signal) => sleep(ms, undefined, { signal, ref: false }) }) {
   const control = new AbortController(), { signal } = control;
   async function run() {
-    const list = due(), until = now() + bounds.totalMs;
-    let read = 0;
-    for (const purchase of list.slice(0, bounds.purchases)) {
-      await pause(bounds.pauseMs, signal).catch(() => {});
-      if (signal.aborted || now() >= until) break;
-      read += 1;
-      const outcome = await check(purchase, signal).catch((error) => error?.code ?? 'failed');
-      logger.info('purchase_restart_readback', { operationId: purchase.operationId, outcome });
+    let first = true;
+    while (!signal.aborted) {
+      const list = due();
+      if (list.length === 0) break;
+      if (!first && stopped()) {
+        await pause(bounds.pauseMs, signal).catch(() => {});
+        continue;
+      }
+      first = false;
+      const until = now() + bounds.totalMs;
+      let read = 0, sawStop = false;
+      for (const purchase of list.slice(0, bounds.purchases)) {
+        await pause(bounds.pauseMs, signal).catch(() => {});
+        if (signal.aborted || now() >= until) break;
+        if (read > 0 && stopped()) { sawStop = true; break; }
+        read += 1;
+        const met = stopsMet(), outcome = await check(purchase, signal).catch((error) => error?.code ?? 'failed');
+        logger.info('purchase_restart_readback', { operationId: purchase.operationId, outcome });
+        if (outcome !== 'verified' && (stopped() || stopsMet() !== met)) { sawStop = true; break; }
+      }
+      if (!sawStop && list.length > read) logger.warn('purchase_restart_readback_left', { left: list.length - read });
+      if (!sawStop) break;
     }
-    if (list.length > read) logger.warn('purchase_restart_readback_left', { left: list.length - read });
   }
   const running = run()
     .catch((error) => logger.warn('purchase_restart_readback_failed', { cause: error?.code ?? 'unknown' }))
@@ -330,8 +412,6 @@ const PREPARED = Object.freeze({ status: 'agreement_pending', stage: 'identity' 
 const PREPARED_STATE = new Set(['preparedVerification', 'protocol', 'sellerDisplayName']);
 const PREPARED_PROTOCOL = new Set(['stage', 'listing', 'attempts', 'anchorWrite']);
 export const CANCEL_REASON = 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent';
-// True in every state of a paused purchase. The page also shows No after a wallet fetched the request, and it ends nothing there.
-const PAUSED_TEXT = 'this purchase is paused, so it was not cancelled; the purchase page shows where it stands, and No there ends it only while that button is shown and no wallet has fetched the Agreement request';
 const BLOCKING_ROWS = [
   ['SELECT 1 FROM approvals WHERE operation_id = ?', 'an approval is already recorded'],
   ['SELECT 1 FROM challenges WHERE consumed_by = ?', 'an approval challenge was already claimed'],
@@ -357,9 +437,10 @@ const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
  *
  * With `closePayment` and `payerNonce`, a purchase whose payment was handed out is cancelled too when that payment stopped before
  * signing (restart-payment-cancel.mjs), also while the purchase carries its own pause, which stays saved. Without them it refuses,
- * as any purchase later than prepared.
+ * as any purchase later than prepared. `readRestartProof(id)` (purchase-recovery.mjs) gives the refusal of a paused purchase its words;
+ * without it that text says that nothing is known.
  */
-export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce }) {
+export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce, readRestartProof = () => ({}) }) {
   const cancelPayment = closePayment && payerNonce ? createRestartPaymentCancel({ db, ops, closePayment, payerNonce }) : null;
   const pausedRow = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
   const rawOp = db.prepare("SELECT status, terms, state, withdrawn_at FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");
@@ -384,9 +465,7 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       const row = rawOp.get(operationId, accountId), events = opEvents.all(operationId);
       // The purchase's own pause stops what the server does by itself. The cancel of a handed-out payment rests on its own proof, while
       // the hold and then the closed grant block signing and sending, and a purchase that is cancelled already has nothing left to pause.
-      // The general pause counts only once the wallet was linked again, as in the rule for a new link (switch-on.mjs).
-      const link = recoveryRow.get(operationId)?.binding_generation, relinked = link !== undefined && link !== accounts.walletLinkGeneration(wallet);
-      if (!paymentIsOut(row?.status) && row?.status !== 'cancelled' && (pausedRow.get(operationId) || (relinked && pausedRow.get('*')))) throw new OperationError('writes_suspended', PAUSED_TEXT);
+      if (!paymentIsOut(row?.status) && row?.status !== 'cancelled' && pausedRow.get(operationId)) throw new OperationError('writes_suspended', pausedCancelText(readRestartProof(operationId)));
       if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
       if (!row) throw new OperationError('not_found', 'operation not found');
       let terms, state;

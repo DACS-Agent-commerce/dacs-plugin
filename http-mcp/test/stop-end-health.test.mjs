@@ -249,7 +249,7 @@ test('a purchase that ran out counts by how the page shows it: ended is finished
   assert.deepEqual(asked.sort(), [['acct-failing', 'failing', 'expired'], ['acct-late', 'late', 'agreement_pending'], ['acct-over', 'over', 'expired'], ['acct-unapproved', 'unapproved', 'awaiting_approval'], ['acct-unclear', 'unclear', 'expired'], ['acct-unknown', 'unknown', 'expired']]);
 });
 
-test('a second server that starts without a stop keeps the general row of a server that still holds one', (t) => {
+test('a second server that starts without a stop removes the general row while the first server keeps its in-memory stop', (t) => {
   const w = world(t);
   const first = w.server({ dataDir: join(w.root, 'missing') });
   first.stop.on = true;
@@ -261,12 +261,12 @@ test('a second server that starts without a stop keeps the general row of a serv
   first.stop.on = false;
 
   const second = w.server({ at: LATER }), before = rowsOf(second.db);
-  second.guard.start();
-  assert.deepEqual(rowsOf(second.db), before);
   assert.deepEqual(before.map(({ operation_id: id, cause }) => [id, cause]), [['*', 'stopped_at_start']]);
+  second.guard.start();
+  assert.deepEqual(rowsOf(second.db), []);
   assert.deepEqual(first.guard.status().writes, 'stopped');
   assert.equal(first.guard.status().suspension.acknowledged, false);
-  assert.equal(first.guard.status().suspension.since, AT);
+  assert.equal(first.guard.status().suspension.since, null);
   assert.throws(() => first.guard.afterAuthorization({ operationId: 'held' }), { code: 'writes_stopped' });
 });
 

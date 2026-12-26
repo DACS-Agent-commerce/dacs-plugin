@@ -83,7 +83,7 @@ test('the page recheck enforces a growing pause, keeps one try per maxPauseMs af
   let clock = 1_000_000;
   const rc = createRestartCheck({
     parts: services.switchOn.restartParts, db, ops: services.ops, coordinates: services.coordinates,
-    journal: services.clientJournal, held: holds, deliver: async () => {}, now: () => clock,
+    journal: services.clientJournal, held: holds, deliver: async () => {}, now: () => clock, paused: () => false, stopped: () => false,
   });
   t.after(() => rc.close());
   const operation = services.ops.get(p.accountId, p.operationId);

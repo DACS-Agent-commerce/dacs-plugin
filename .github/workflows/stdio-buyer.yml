@@ -97,6 +97,8 @@ jobs:
       - run: npm run test:buyer:expected -- --shard ${{ matrix.shard }}/2
         env:
           TMPDIR: ${{ runner.temp }}
+          DACS_BUYER_CANDIDATE_DIR: ${{ runner.temp }}/stdio-sdk-candidate
+          DACS_BUYER_NPM_CACHE: ${{ runner.temp }}/stdio-buyer-npm-cache
 
   # The installed archive checks, and then the floor tests on the lowest supported Node release.
   buyer-installed:

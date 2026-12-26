@@ -348,15 +348,15 @@ test('a stop marker that is a symlink to a missing target stops the opener befor
   }
 });
 
-test('DEMOS_WALLET_MODE accepts only unset or purchase-only, and never echoes the value', () => {
+test('DEMOS_WALLET_MODE accepts only unset, off or purchase-only, and never echoes the value', () => {
   const dir = mkdtempSync(join(tmpdir(), 'purchase-only-'));
   assert.equal(loadConfig({ DEMOS_STATE_DIR: dir }).purchaseOnly, false);
-  assert.equal(loadConfig({ DEMOS_STATE_DIR: dir, DEMOS_WALLET_MODE: '' }).purchaseOnly, false);
+  assert.equal(loadConfig({ DEMOS_STATE_DIR: dir, DEMOS_WALLET_MODE: 'off' }).purchaseOnly, false);
   assert.equal(loadConfig({ DEMOS_STATE_DIR: dir, DEMOS_WALLET_MODE: 'purchase-only' }).purchaseOnly, true);
-  for (const value of ['PURCHASE-ONLY', 'purchase-onlly', '${purchase-only}', '${DEMOS_WALLET_MODE}', 'x'.repeat(100_000)]) {
+  for (const value of ['', ' ', '  purchase-only ', 'off  ', 'PURCHASE-ONLY', 'purchase-onlly', '${purchase-only}', '${DEMOS_WALLET_MODE}', 'x'.repeat(100_000)]) {
     assert.throws(
       () => loadConfig({ DEMOS_STATE_DIR: dir, DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_WALLET_MODE: value }),
-      (e: Error) => e.message === 'DEMOS_WALLET_MODE must be unset or purchase-only' && !e.message.includes(value),
+      (e: Error) => e.message === 'The wallet mode setting (DEMOS_WALLET_MODE) must be off or purchase-only. Correct it in the plugin settings and restart.' && (!value.trim() || !e.message.includes(value)),
     );
   }
 });
@@ -680,3 +680,17 @@ function post(url: string, form: Record<string, string>): Promise<string> {
     req.end(body);
   });
 }
+
+test('purchase-only filters new legacy DACS names on both surfaces', async () => {
+  const { createServer } = await import('../../src/server.js');
+  const h = await harness();
+  for (const surface of ['full', 'keyless'] as const) {
+    for (const purchaseOnly of [false, true]) {
+      const server = createServer({ ...h, surface, config: { ...h.config, purchaseOnly }, openWallet: async () => h.wallet });
+      const probe = (name: string) => server.registerTool(name, { description: 'probe' }, async () => ({ content: [] }));
+      assert.equal(Boolean(probe('demos_dacs_probe')), !purchaseOnly);
+      assert.ok(probe('demos_probe'));
+      await server.close();
+    }
+  }
+});

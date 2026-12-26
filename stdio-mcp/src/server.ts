@@ -168,7 +168,8 @@ export function createServer(deps: Deps): McpServer {
   const registerTool = server.registerTool.bind(server) as any;
   /** A mainnet setup with no explicit DACS_DIRECTORY_URL gets no Directory discovery tools. */
   const directoryToolSkipped = (name: string): boolean => config.directoryConfigured === false && /^demos_dacs_(discover|listing_check)$/.test(name);
-  (server as any).registerTool = (name: string, spec: any, handler: any) => directoryToolSkipped(name) ? undefined : registerTool(name,
+  (server as any).registerTool = (name: string, spec: any, handler: any) =>
+    (config.purchaseOnly && name.startsWith('demos_dacs_')) || directoryToolSkipped(name) ? undefined : registerTool(name,
     {...spec, description: (spec.description ?? '') + (spec.annotations?.readOnlyHint ? '' : ' Alignment: demos://alignment/card; code decides and records conduct.')},
     async (args: any, extra: any) => {
       try {

@@ -27,8 +27,41 @@ export const PAYMENT_OPEN_STATUSES = Object.freeze(['payment_handoff', 'broadcas
  * says no more. `held` is the purchase hold, which refuses the No.
  */
 export const earlierVersionText = ({ held = false } = {}) => `This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat.${held ? '' : ' While no wallet has fetched its request, you can end it with No on its page.'} The server does not know whether something was signed or paid for it. Do not pay again.`;
-/** The text of a refused step of a purchase that is held after a restart. */
-export const RESTART_HELD_TEXT = 'This purchase is on hold after a restart. A wallet may have its request. Do not start or pay it a second time.';
+const restartProofText = ({ requestFetched = null, paymentHandedOut = null } = {}) => {
+  const request = requestFetched === true ? 'A wallet fetched the Agreement request.'
+    : requestFetched === false ? 'No wallet fetched the Agreement request.'
+    : 'It is not known whether a wallet fetched the Agreement request.';
+  const payment = paymentHandedOut === true ? 'The payment was handed out.'
+    : paymentHandedOut === false ? 'No payment was handed out.'
+    : 'It is not known whether a payment was handed out.';
+  return `${request} ${payment}`;
+};
+const NODE_CHANGED_LEAD = "This purchase is only read back, because the server's node or its settings were changed.";
+export const CHAIN_UNPROVEN_TEXT = "The server's node did not prove its network, so nothing was checked. Do not pay again.";
+/** The text of a purchase that is only read back because the server's node or its settings changed. */
+export const NODE_CHANGED_TEXT = `${NODE_CHANGED_LEAD} Do not pay again.`;
+/** Returns the text of a purchase held after a restart, stating what saved records prove and whether the server's node or its settings changed. */
+export const restartHeldText = ({ requestFetched = null, paymentHandedOut = null, nodeChanged = false } = {}) => {
+  const lead = nodeChanged ? NODE_CHANGED_LEAD : 'This purchase is on hold after a restart.';
+  return `${lead} ${restartProofText({ requestFetched, paymentHandedOut })} Do not start or pay it a second time.`;
+};
+/** Returns the text of a cancel refused because the purchase is paused, stating what saved records prove. */
+export const pausedCancelText = ({ requestFetched = null, paymentHandedOut = null } = {}) =>
+  `this purchase is paused, so it was not cancelled; ${restartProofText({ requestFetched, paymentHandedOut })} The purchase page shows where it stands, and No there ends it only while that button is shown and no wallet has fetched the Agreement request`;
+
+/** Returns one plain sentence for a paused purchase, stating only what saved records prove. While it is `held` or a stop is on (`stopped`), it offers no step. */
+export const suspendedPurchaseText = ({ requestFetched = null, paymentHandedOut = null, held = false, stopped = false } = {}) => {
+  const request = requestFetched === true ? 'a wallet fetched its Agreement request'
+    : requestFetched === false ? 'no wallet fetched its Agreement request'
+    : 'it is not known whether a wallet fetched its Agreement request';
+  const payment = paymentHandedOut === true ? 'and its payment was handed out'
+    : paymentHandedOut === false ? 'and no payment was handed out'
+    : 'and it is not known whether a payment was handed out';
+  const action = requestFetched === false && paymentHandedOut === false && !held && !stopped
+    ? 'open its page to continue or end it'
+    : 'open its page to check where it stands and do not pay again';
+  return `This purchase is paused and cannot go on by itself; ${request} ${payment}, so ${action}${stopped ? '; this server has stopped purchase steps for now' : ''}.`;
+};
 
 /** Returns the fixed text of a purchase refusal code, or null for a code that keeps the client's message. */
 export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : null);
@@ -36,8 +69,9 @@ export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFU
 /** Returns the sentence of a wallet release, or null when there is none to tell: no release, or a wallet that is free. */
 export const walletReleaseText = release => (release && RELEASES[release.state]?.(release.purchaseId)) ?? null;
 
-/** Returns the text of a payment that is not proven, or null when it is verified or the purchase has no open payment. */
+/** Returns the result of an unproven network check or the status of an open payment. */
 export function paymentStatusText({ status, outcome, held = false }) {
+  if (outcome === 'chain_unproven') return PAYMENT_OPEN_STATUSES.includes(status) ? `Payment status: unknown. ${CHAIN_UNPROVEN_TEXT}` : CHAIN_UNPROVEN_TEXT;
   if (outcome === 'verified' || !PAYMENT_OPEN_STATUSES.includes(status)) return null;
   return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' || held ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;
 }

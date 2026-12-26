@@ -11,6 +11,11 @@
   "main": "dist/index.js",
   "files": [
     "dist/",
+    "buyer/src/",
+    "buyer/dist/",
+    "buyer/scripts/stage-config.mjs",
+    "buyer/package.json",
+    "buyer/package-lock.json",
     "scripts/",
     ".claude-plugin/",
     ".mcp.json",
@@ -29,7 +34,8 @@
     "node": ">=20.19.0"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node buyer/scripts/stage-config.mjs",
+    "prepack": "npm run build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js",
     "test": "tsx --test test/unit/*.test.ts",

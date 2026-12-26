@@ -88,6 +88,12 @@ const allowed = {
   // It keeps the parts that buyer-adapter.mjs hands to one function of the purchase server. The real function runs.
   'test/helpers/start-resume-parts.mjs': {replaces: 'nothing: it notes the parts and the calls of the start resume',
     names: ['*?observe=start-resume', './start-resume.mjs', '/buyer/src/buyer-adapter.mjs', '?observe=', 'module', 'start-resume'], preloads: []},
+  // It runs alone in a process that purchase-tools-run.mjs starts.
+  'test/helpers/purchase-tools-child.mjs': {replaces: "the store seam of a held copy of the client by the installed client's own, and the activation module for one adapter",
+    names: ['../../src/buyer-adapter.mjs?held', '../fixtures/activation-held.mjs', './activation.mjs', './seams/purchase-store-not-wired.mjs',
+      '@kynesyslabs/dacs-client', 'src/index.mjs'], preloads: []},
+  'test/helpers/purchase-tools-run.mjs': {replaces: 'nothing itself: it starts the purchase tools child with the activation hook',
+    names: [], preloads: ['./activation-hook.mjs']},
   // It keeps the real payment driver that buyer-adapter.mjs builds without changing arguments, results or errors.
   'test/helpers/pay-driver-hook.mjs': {replaces: 'nothing: it notes the payment driver and ports that buyer-adapter.mjs builds',
     names: ['../../src/buyer-adapter.mjs', '../fixtures/pay-driver.mjs', './engine-pay.mjs'], preloads: []},

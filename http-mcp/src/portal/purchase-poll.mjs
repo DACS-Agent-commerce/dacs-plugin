@@ -21,8 +21,8 @@ export function createPurchasePoll({ waitMs = PURCHASE_POLL_WAIT_MS, keepMs = PU
     const at = now();
     for (const [id, entry] of entries) if (entry.outcome && at - entry.settledAt > keepMs) entries.delete(id);
   }
-  function start(id, work) {
-    const entry = { task: null, outcome: null, settledAt: 0 };
+  function start(id, work, isReport = false) {
+    const entry = { task: null, outcome: null, settledAt: 0, isReport };
     entry.task = Promise.resolve().then(work).then(
       (value) => { entry.outcome = { ok: true, value }; },
       (error) => { entry.outcome = { ok: false, error }; },
@@ -35,11 +35,11 @@ export function createPurchasePoll({ waitMs = PURCHASE_POLL_WAIT_MS, keepMs = PU
     if (entries.get(id) === entry) entries.delete(id);
     return deliver(entry.outcome);
   }
-  async function poll(id, work, current) {
+  async function poll(id, work, current, { isReport = false } = {}) {
     sweep();
     const retained = entries.get(id);
     if (retained?.outcome) return consume(id, retained);
-    const entry = retained ?? start(id, work);
+    const entry = retained ?? start(id, work, isReport);
     let timer;
     try {
       const settled = await Promise.race([
@@ -51,19 +51,23 @@ export function createPurchasePoll({ waitMs = PURCHASE_POLL_WAIT_MS, keepMs = PU
   }
   /**
    * One `work` that saves something first and then goes on, such as a reported payment. Once `saved(result)` is true it is
-   * answered like a poll, but only while the next poll of `id` joins this very work. An older outcome that nobody collected is
-   * dropped, and while another workflow of `id` runs, this one has its own entry and is answered when it is done.
+   * answered like a poll, but only while the next poll of `id` joins this very work. An older outcome that nobody collected, also
+   * one of an earlier report, is dropped before this work starts. While another workflow of `id` runs, this one has its own entry
+   * and is answered when it is done; it then drops what that workflow left for a poll, unless that is the outcome of a report.
    */
   async function report(id, work, current, saved) {
-    const dropOutcome = () => { if (entries.get(id)?.outcome) entries.delete(id); };
-    dropOutcome();
+    sweep();
+    if (entries.get(id)?.outcome) entries.delete(id);
     const joinable = !entries.has(id), key = joinable ? id : Symbol(id);
     try {
       for (;;) {
-        const answer = await poll(key, work, current);
+        const answer = await poll(key, work, current, { isReport: joinable });
         if (!answer.pending || (joinable && saved(answer.result))) return answer;
       }
-    } finally { if (!joinable) dropOutcome(); }
+    } finally {
+      const other = joinable ? null : entries.get(id);
+      if (other?.outcome && !other.isReport) entries.delete(id);
+    }
   }
   return {
     poll,

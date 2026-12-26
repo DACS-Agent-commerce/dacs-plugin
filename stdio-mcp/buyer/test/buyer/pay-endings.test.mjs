@@ -66,7 +66,7 @@ for (const [name, { opts, prepare, status, cause, bound = false }] of Object.ent
     assert.equal(res.code, null, res.message);
     assert.equal(world.readers.operation(id).status, status);
     if (cause) assert.equal(res.value.outcome.cause, cause);
-    assert.deepEqual(openOf((seen.before ?? start).approvals), bound ? ['1', '2', 'R'] : ['1', 'R'], 'every recorded approval was open before the end');
+    assert.deepEqual(openOf(seen.before?.approvals ?? seen.atRun ?? start.approvals), bound ? ['1', '2', 'R'] : ['1', 'R'], 'every recorded approval was open before the end');
     const { approvals, slots } = await viewOf(world, id);
     assert.deepEqual(openOf(approvals), [], 'no approval is open after the end');
     assert.deepEqual(Object.keys(approvals), bound ? ['1', '2', 'R'] : ['1', 'R']);
@@ -96,16 +96,30 @@ test('33w-23: a missing approval is not closed, and one that is closed already i
 
 test('33w-23: one failed close leaves the later ones closed, answers false, and the next call finishes it', async t => {
   const { world, anchored: { id } } = await openFromTemplate(t, await getOpen());
-  const seen = watch(world, id), ports = { guard: world.guard, journal: world.journal };
+  const seen = watch(world, id), calls = [];
+  let reads = 0;
+  const ports = {
+    journal: { approvalView(owner) { reads++; return world.journal.approvalView(owner); } },
+    guard: { async closeBinding(owner, request) {
+      calls.push(request);
+      try { return await world.guard.closeBinding(owner, request); } finally { calls.push(request.approval); }
+    } },
+  };
   const close = () => world.journal.withLock(owner => closeOpenApprovals(ports, owner, { purchaseId: id, reason: 'test' }));
-  seen.fail = ({ approval }) => { if (approval === 1) throw coded('purchase_journal_conflict'); };
+  seen.fail = ({ approval }) => { if (approval === 1) return Promise.reject(coded('purchase_journal_conflict')); };
   assert.equal(await close(), false);
+  assert.equal(reads, 1, 'one approval view for the whole purchase');
+  assert.deepEqual(calls, [
+    { purchaseId: id, approval: 1, reason: 'test' }, 1,
+    { purchaseId: id, approval: 'R', reason: 'test' }, 'R',
+  ], 'each close finishes before the next starts');
   assert.deepEqual([seen.closes, openOf((await viewOf(world, id)).approvals)], [[1, 'R'], ['1']]);
   seen.fail = null;
   assert.equal(await close(), true);
   assert.deepEqual([seen.closes, openOf((await viewOf(world, id)).approvals)], [[1, 'R', 1], []]);
   assert.equal(await close(), true);
   assert.equal(seen.closes.length, 3);
+  assert.equal(reads, 3);
   let ended = null;
   await world.journal.withLock(owner => { ended = owner; });
   assert.equal(await closeOpenApprovals(ports, ended, { purchaseId: id, reason: 'test' }), false, 'an owner whose lock is over reads nothing');
@@ -162,6 +176,15 @@ test('33w-14: One real purchase leaves no open approval and only its hashes', as
 
   await t.test('40 purchases of this size stay under the limits of the journal, live and archived', t => {
     const open = seen.before, live = { approvals: {}, useIntents: {} };
+    const expected = structuredClone(open.slots);
+    for (const slot of Object.values(expected)) {
+      slot.closed = true;
+      delete slot.request;
+      delete slot.material;
+      delete slot.originalRequest;
+    }
+    assert.equal(bytes(closed.slots), bytes(expected), 'closed slot bytes match the saved hashes and write state');
+    assert.deepEqual(closed.slots, expected);
     assert.ok(bytes(closed) < bytes(open), `${bytes(open)} bytes before the close, ${bytes(closed)} after it`);
     for (let n = 0; n < 40; n++) {
       const other = id.slice(0, -2) + String(n).padStart(2, '0'), { approvals, slots } = JSON.parse(JSON.stringify(closed).replaceAll(id, other));

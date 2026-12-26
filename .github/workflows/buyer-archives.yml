@@ -53,6 +53,7 @@ jobs:
         working-directory: stdio-mcp
         env:
           TMPDIR: ${{ runner.temp }}
+          DACS_BUYER_NPM_CACHE: ${{ runner.temp }}/buyer-npm-cache
       - run: npm run test:buyer:installed
         working-directory: stdio-mcp
 

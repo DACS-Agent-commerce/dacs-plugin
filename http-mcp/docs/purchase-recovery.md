@@ -29,8 +29,9 @@ A cancelled purchase stays eligible for readback because payment may arrive late
 
 ## Holds
 
-A held purchase remains read-back-only, with six exceptions. A purchase whose payment
-the server verifies after the restart leaves the hold (see the last section). The unsent Agreement
+A held purchase remains read-back-only, with seven exceptions. A purchase whose payment
+the server verifies after the restart leaves the hold (see the last section). One whose node or settings were
+changed keeps it, and once its payment is verified the check of its delivery passes (same section). The unsent Agreement
 plan of an ended purchase is released when the server's delivery record proves
 that no wallet fetched it, also after a restart, and also after a changed wallet
 link while no payment was handed out. While buying is open, the buyer's No, or the end of its time,
@@ -59,7 +60,8 @@ Changed details give `recovery_account_changed`, `recovery_wallet_changed`,
 `recovery_generation_changed`, `recovery_ids_changed` or `recovery_binding_changed`.
 The Agreement CREATE steps `challenge`, `claim` and `pass` compare the wallet link too: once the
 wallet was linked again they refuse with `recovery_generation_changed` (409), and a hold answers first.
-A journal failure gives `recovery_readback_failed`. A stale revision gives
+A journal lane that cannot be read gives no other cause: the readback logs its stage as `unreadable`, and
+the log event `purchase_recovery_lane_unreadable` names the purchase and the code of the error, never its text. A stale revision gives
 `recovery_conflict`. Before gate installation, actions refuse with `recovery_gate_missing`.
 
 ## After a new link of the same wallet
@@ -78,8 +80,8 @@ The two actions are
   `awaiting_approval` or `approved`, and no payment coordinates, payment grant, event of a handed-out payment or
   wallet report is saved. The delivery record of the Agreement CREATE is complete and shows no request, one that no
   wallet fetched and that has no relay grant, or one that is read back: the saved stage is `seller-committed` and the
-  receipt of the CREATE is saved. A field that is missing or cannot be read refuses, and after a restart a saved
-  pause does too, the purchase's own and the general one. This is read when the cancel is asked for and again when the purchase client reads
+  receipt of the CREATE is saved. A field that is missing or cannot be read refuses, and after a restart the
+  purchase's own saved pause does too. The general row of a stop refuses nothing by itself. This is read when the cancel is asked for and again when the purchase client reads
   the purchase, in the tick in which the client saves the end (`src/sdk/unissued-purchase.mjs`). In between, the open
   mark of a payment handout is closed, as in every cancel that goes to the client, so a handout that is still on its
   way gets no grant.
@@ -90,8 +92,9 @@ automatic check and the delivery start after a restart use) are refused like eve
 saved pause stays. The plain check waits for a saved pause as always (`writes_suspended`), so the delivery of a paused purchase
 under a new link is not checked. On a held purchase an attach goes to the passive reader instead of the gate: it answers
 `readback_only` from the saved records, does not read the payment from the chain, writes and sends nothing and ends no pause.
-When the readback after a restart ends the hold of a purchase whose wallet was linked again since, it leaves the delivery to
-the plain check of the page and logs the refusal once, at level info.
+The readback after a restart saves a proven payment under the new link too. When it ends the hold of a purchase whose wallet was
+linked again since, it leaves the delivery to the plain check of the page and logs the refusal once, at level info. Only a click
+that resumes asks for the link, right before the save: under a new link it saves nothing and ends no pause.
 
 Neither changes the recovery row or a hold. For a purchase whose payment was handed out and is not verified no action passes: it
 stays as it is, and its page and its status answer from the saved records. The next start gives its hold the cause
@@ -195,7 +198,15 @@ is verified keeps its own text.
 
 After startup the server reads the held purchases whose payment was handed out, in the background
 (`src/sdk/restart-readback.mjs`). This applies to `payment_handoff`, `broadcast_reported` and
-`payment_uncertain` with the hold cause `recovery_readback_only`. It reads the chain identity,
+`payment_uncertain` with the hold cause `recovery_readback_only`, and with `recovery_binding_changed` when the chain saved in
+the purchase's terms is the chain of this server; the terms must fit their saved digest. For the latter the node must first
+prove that chain. A network is recognised by its genesis hash, and a simulation mark (`x-dacs-simulation`) from a node on
+another machine is ignored. The page and the chat give the text of the purchase's state and add that the purchase is only read back,
+because the server's node or its settings were changed; a cancelled purchase without a payment gets only its own text. It keeps its hold after the payment is verified: only its delivery goes on, and every other action stays
+refused, also after another restart. The page and all three chat tools (`get_purchase_status`, `verify_deal` and a repeated
+`prepare_purchase`) explain the changed node. When the node does not prove its network, the page says for an open purchase “The server's node
+did not prove its network, so nothing was checked. Do not pay again.” For a paid purchase only the server's answer holds this text. The chat shows this result until the node proves its
+network for that purchase or the server restarts. The readback reads the chain identity,
 the status, the transaction and the block. For both the journal path and the saved-copy path,
 restart readback decides on a copy of the purchase first. It compares with the signed copy in
 the wallet journal first: the wanted hash is the hash in the payment coordinates reported
@@ -232,8 +243,9 @@ body against the saved copy) passes `allowUnretained: true` when settling from t
   shows it, and after a click that the stop or a saved pause refuses it draws the saved state, so the
   next click resumes.
 - For a claimed Agreement CREATE that may be out, the same bounded page recheck compares the lane
-  record with the purchase before answering `verified` and reads the CREATE back once on an in-memory
-  copy. It then writes the records that this read changed into the real wallet journal, under the
+  record with the purchase. A changed node must prove the chain before the server opens the CREATE source.
+  Without proof the check answers `chain_unproven` and leaves the journal untouched. The check reads the CREATE
+  back once on an in-memory copy. It then writes the records that this read changed into the real wallet journal, under the
   wallet lock (and the native lane lock when a native record changed) and without a second node read.
   Under the locks it first compares exactly these records with the real ones: a record that is new or
   different there answers `journal_changed` and nothing is written. Each record is read back after its
@@ -242,26 +254,33 @@ body against the saved copy) passes `allowUnretained: true` when settling from t
   of the next check. A CREATE that is not found leaves the journal unchanged and stays held, and
   opening failures return `chain_unavailable`. Without a matching signed lane record there is nothing to
   read back: the recheck refuses with `recovery_held`, as for every other held purchase, and the try does
-  not count. The refusal says that the purchase is on hold after a restart, that a wallet may have its
-  request, and that it must not be started or paid a second time.
+  not count. The refusal says that the purchase is on hold after a restart, or that it is only read back because the
+  server's node or its settings were changed, and that it must not be started or paid a second time. In between it says
+  whether a wallet fetched the Agreement request and whether a payment was handed out. It denies either only when the
+  same records that decide a release of the wallet show it; otherwise it says that this is not known.
 - A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
   starts once for all servers on one data folder (the event `restart_delivery_started`). While the
   constant purchase hold is set, or for a purchase that the stop file has paused, no delivery starts and no
   such event is saved. The buyer's click on the purchase page goes on with a paused one.
 - While the stop file is present the check changes nothing, and an explicit resume skips only a
   saved pause while still honoring a live stop file. The check asks for the stop again once it has the
-  journal locks, right before its first write, and saves the stop as a pause outside any transaction. Once the stop file is removed, either a later start
-  or the buyer's explicit recheck on the purchase page can verify the payment and end the hold.
+  journal locks, right before its first write, and saves the stop as a pause outside any transaction. Once the stop file is removed, the
+  readback in the background, a later start or the buyer's explicit recheck on the purchase page can verify the payment
+  and end the hold.
 - A delivery that stops or fails after that event is not started again by a later start. The check on the
   purchase page goes on with it, each time it is asked. Until the delivery is verified the page and the
   chat say that the purchase is paid and its delivery is still open. The chat tools only read.
 - Every other answer, a missing signed copy or another open payment of the same wallet changes
   nothing. The check signs and sends nothing, frees no wallet and never says that a purchase is unpaid.
-- A purchase that was already verified and still waits for its delivery leaves the hold with its saved
-  result, without a read of the node.
-- One start reads at most 20 purchases, the last changed first, each after a pause of one second, and
-  begins none after 60 seconds. The rest stays held until the next start and is counted in the log
-  event `purchase_restart_readback_left`. Closing the server ends the check.
+- With the original settings a purchase already verified and still waiting for delivery leaves the hold with its
+  saved result. With a changed node it keeps its hold. A row still marked `recovering` allows the delivery check
+  when the purchase is `settled_verified` and the payment coordinates have a saved verification time. The server
+  checks the chain and the wallet link as for a recovered row.
+- One pass reads at most 20 purchases. Open payments come first, then verified purchases, most recently changed
+  first within each group. The server pauses one second before each check and starts none after 60 seconds. A stop
+  observed even briefly before the network check counts toward another pass once the stop is gone. A purchase that
+  is not verified for any other reason is passed over, and the next one is read. The rest stays held until the next start and
+  is counted in the log event `purchase_restart_readback_left`. Closing the server ends the check.
 
 The log event `purchase_restart_readback` gives the outcome for each purchase. A purchase that is not
 verified stays held. Its retained payment record blocks every new purchase from the same wallet, and
