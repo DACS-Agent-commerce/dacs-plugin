@@ -19,6 +19,7 @@ const PASSED_ON = ['journal_locked', 'purchase_wallet_blocked', 'purchase_journa
 const NEVER_AGAIN = ['payment_terms_cancelled'];
 /** The client's own refusals when it reads the recorded order or the seller's commitment again and cannot confirm it. */
 const isUnconfirmed = error => !isSellerAnswer(error) && UNCONFIRMED.includes(error?.code);
+const RECHECK_STAGE = new Map([['awaiting_approval', 'pre-approval'], ['approved', 'handoff'], ['payment_handoff', 'wallet-native-lane-read']]);
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 const MAY_BE_OUT = [...STILL_CAN_LAND, 'payment_uncertain', 'broadcast_reported'], FIVE_MINUTES = 300_000, SIGN_MARGIN_MS = 60_000;
 /** Matches the client's SELLER_DELEGATION_SAFETY_MARGIN_MS (not exported by @kynesyslabs/dacs-client). */
@@ -306,6 +307,8 @@ export function createPayDriver({
         async record({ owner, operation, rollover, verifyPrice, isStopped, whileAsking }) {
           const capped = payPreflight({ operation, deadlineAt, now: clock.now() }).deadlineAt, markLocal = () => historyLength(readers, purchaseId);
           requireLive(owner, purchaseId, capped, isStopped);
+          const code = unconfirmedOrder(savedState(owner, purchaseId));
+          if (code) throw new ShortCircuit(heldOrderView(operation, code));
           const networkFeeOs = await readPaymentNetworkFeeOs(service);
           let op = requireLive(owner, purchaseId, capped, isStopped);
           protocol.assertSellerReceiptReservation(op, networkFeeOs);
@@ -536,13 +539,14 @@ export function createPayDriver({
     const historyMark = historyLength(readers, purchaseId), show = () => mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: error });
     try {
       return await journal.withLock(async owner => {
-        const saved = savedState(owner, purchaseId), isHeld = isStopped() || (!isSellerAnswer(error) && error?.code === 'writes_stopped') || isUnconfirmed(error) || saved.isOut || saved.isFinished || reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
-        if (isHeld) {
-          const code = unconfirmedOrder(saved);
-          if (code) {
-            if (!isStopped() && saved.records[2]) await guard.closeBinding(owner, { purchaseId, approval: 2 });
-            return heldOrderView(saved.operation, code);
+        const saved = savedState(owner, purchaseId), code = unconfirmedOrder(saved);
+        if (code) {
+          if (!isStopped() && saved.records[2]?.closed === false) {
+            try { await guard.closeBinding(owner, { purchaseId, approval: 2 }); } catch { /* The saved recheck itself holds the payment. */ }
           }
+          return heldOrderView(saved.operation, code);
+        }
+        if (isStopped() || (!isSellerAnswer(error) && error?.code === 'writes_stopped') || isUnconfirmed(error) || saved.isOut || saved.isFinished || reconciliation.heldStep(purchaseId) === 'unmatched-reservation') {
           const view = show(), { outcome } = view;
           return outcome.class === 'held' && outcome.code === 'writes_stopped' && !outcome.cause ? withCause(view, outcome.code) : view;
         }
@@ -573,7 +577,7 @@ export function createPayDriver({
   /** Only the last client recheck for the current unpaid stage can hold this order. */
   function unconfirmedOrder({ operation: { status }, history, isAnchored, isOut, isFinished }) {
     if (!isAnchored || isOut || isFinished) return null;
-    const stage = { awaiting_approval: 'pre-approval', approved: 'handoff', payment_handoff: 'wallet-native-lane-read' }[status];
+    const stage = RECHECK_STAGE.get(status);
     const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
     return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
   }

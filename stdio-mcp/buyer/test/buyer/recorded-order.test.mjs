@@ -144,3 +144,16 @@ for (const [stage, event, status] of stages) {
     assert.doesNotMatch(JSON.stringify(result), /approval link/i);
   });
 }
+
+test('the saved check holds a payment even when the approval close is unavailable', async t => {
+  const { world, purchaseId, view } = await refusedOrder(t, 'service.approve', 'agreement_unverified', w => {
+    w.on('guard.closeBinding', () => { throw new Error('approval close unavailable'); });
+  });
+  assert.equal((await world.saved(purchaseId)).approval2.closed, false);
+  const operation = world.readers.operation(purchaseId), before = world.effects();
+  const next = await world.pay({ id: purchaseId, priceOs: BigInt(operation.terms.price.amountOs), deadlineAt: Date.parse(operation.expiresAt) });
+  assert.deepEqual([next.code, next.value?.outcome.code, world.count('service.prepareHandoff')], [null, 'agreement_unverified', 0]);
+  assert.deepEqual(world.effects(), before);
+  assert.deepEqual((await world.saved(purchaseId)).held, ['anchor', 'payment']);
+  assert.equal(view.message, MESSAGE);
+});
