@@ -183,7 +183,9 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
       method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: canonicalJson(body), maxBytes, deadlineMs: DEADLINE_MS, accept, credentials: 'same-origin' });
     async function finish(outcome, code) {
       const view = await Promise.resolve().then(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })).catch(() => null);
-      return Object.freeze({ kind: 'create', outcome, code, view: isView(view, id) ? view : null });
+      if (!isView(view, id)) return Object.freeze({ kind: 'create', outcome, code, view: null });
+      const claimed = view.status === 'agreement_pending' && view.delivery?.state === 'claimed';
+      return Object.freeze({ kind: 'create', outcome, code, view: claimed && view.canDecline ? { ...view, canDecline: false } : view });
     }
     const { intent, agreementHash } = gate.checkedClaimContext();
     let saved;

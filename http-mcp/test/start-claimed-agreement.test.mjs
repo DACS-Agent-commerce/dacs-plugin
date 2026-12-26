@@ -1,0 +1,63 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createStage5 } from '../public/portal-intent/create-stage.mjs';
+import { runStart } from '../public/portal-intent/start-flow.mjs';
+import { makeStagedFixture, makeStagedWorld } from './helpers/start-staged-tp1-world.mjs';
+
+async function start(resumeKind, read) {
+  const fixture = await makeStagedFixture({ resumeKind });
+  const w = makeStagedWorld(fixture, { dialog: request => { request.onShown?.(); return true; } });
+  const writes = [], reads = [];
+  const stage5 = createStage5({
+    now: () => w.time, boundedJson: async path => { writes.push(path); assert.fail('unexpected Agreement request'); },
+    descriptors: { read: async () => resumeKind === 'create-recovery' ? null : { operationId: fixture.baseView.id } },
+  });
+  const result = await runStart({ ...w.runArgs(), stage5, api: async path => {
+    reads.push(path);
+    return read(fixture);
+  } });
+  assert.deepEqual(writes, []);
+  assert.deepEqual(reads, resumeKind === 'create-recovery' ? [] : [`/portal/api/purchase/${fixture.baseView.id}/view`]);
+  assert.deepEqual(w.posts.map(p => p.stage), resumeKind === 'create-recovery' ? ['start'] : ['start', 'sign']);
+  assert.deepEqual(w.signed.map(s => s.purpose), resumeKind === 'accepted' ? ['agreement'] : []);
+  assert.ok(Object.isFrozen(result));
+  return { result, warnings: w.logs.filter(entry => entry.cls === 'warn').map(entry => entry.text) };
+}
+
+test('a claimed Agreement stays on hold and offers only a status check after Start', async () => {
+  for (const [resumeKind, retirement] of [['signed', null], ['accepted', 'pending-retirement']]) {
+    let saved;
+    const { result, warnings } = await start(resumeKind, ({ baseView, delivery }) => {
+      saved = Object.freeze({ ...baseView, evidence: {}, delivery: { ...delivery, state: 'claimed', retirement }, canDecline: true });
+      return saved;
+    });
+    assert.equal(result.code, 'claim_already_made');
+    assert.deepEqual(result.view, { ...saved, canDecline: false });
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /unknown.*on hold.*check/i);
+  }
+});
+
+test('Start describes the unknown outcome when the final purchase view is unavailable', async () => {
+  const { result, warnings } = await start('signed', () => { throw new Error('offline'); });
+  assert.deepEqual(result, { kind: 'create', outcome: 'readback_only', code: 'claim_already_made', view: null });
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /unknown.*on hold.*check/i);
+});
+
+test('recovery without a saved claim says the purchase stays on hold', async () => {
+  const { result, warnings } = await start('create-recovery', assert.fail);
+  assert.equal(result.code, 'descriptor_missing');
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /unknown.*on hold.*check/i);
+});
+
+test('Start keeps the actions in a refreshed view of an unclaimed Agreement', async () => {
+  let saved;
+  const { result, warnings } = await start('signed', ({ baseView, delivery }) => {
+    saved = Object.freeze({ ...baseView, evidence: {}, delivery, canDecline: true });
+    return saved;
+  });
+  assert.strictEqual(result.view, saved);
+  assert.deepEqual(warnings, []);
+});

@@ -223,6 +223,17 @@ export async function runStart({
     return answer;
   }
 
+  async function runCreate(view, start, recovery = false) {
+    const result = await stage5({ id, token, address, gate, api, origin, view, start, ...(recovery && { recovery }) });
+    const current = result?.view;
+    const pending = recovery ? view.status === 'agreement_pending' && result?.answer !== 'retired'
+      : current?.status === 'agreement_pending' && current.delivery?.state === 'claimed' && current.delivery.retirement !== 'retired';
+    if (recovery && result?.code === 'start_superseded') log('Another Start is active. The recovery dialog was not opened.');
+    else if (result?.kind === 'create' && current === null) log('The Agreement outcome is unknown. Keep this purchase on hold and check its status again.', 'warn');
+    else if (pending) log('The Agreement outcome is unknown. This purchase stays on hold. Check its status again.', 'warn');
+    return result;
+  }
+
   const started = await postOk('start', { token, address, buyerClick: true }, acceptStartFor, DEADLINE_SIGNED_MS);
   const resume = started.start.resume;
   if (resume?.kind === 'failed') {
@@ -235,9 +246,7 @@ export async function runStart({
   if (resume?.kind === 'create-recovery') {
     if (!stage5) return recheck ? await recheck() : started;
     log('This can take up to about 40 seconds.');
-    const result = await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true });
-    if (result?.code === 'start_superseded') log('Another Start is active. The recovery dialog was not opened.');
-    return result;
+    return await runCreate(started, started.start, true);
   }
   if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
   if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
@@ -306,7 +315,7 @@ export async function runStart({
         (agreementSignature) => postOk('sign', { token, intent: recordId, agreementSignature }, acceptSignFor, DEADLINE_SIGNED_MS),
       );
       stillLive();
-      return stage5 ? await stage5({ id, token, address, gate, api, origin, view: sigRes.submitted, start: startData }) : (recheck ? await recheck() : sigRes.submitted);
+      return stage5 ? await runCreate(sigRes.submitted, startData) : (recheck ? await recheck() : sigRes.submitted);
     }
 
     async function runContextAndSign(expectedBundle, expectedTime) {
@@ -354,7 +363,7 @@ export async function runStart({
       stillLive();
       const view = await postOk('sign', { token, intent: recordId }, acceptSignFor, DEADLINE_SIGNED_MS);
       stillLive();
-      return stage5 ? await stage5({ id, token, address, gate, api, origin, view, start: startData }) : (recheck ? await recheck() : view);
+      return stage5 ? await runCreate(view, startData) : (recheck ? await recheck() : view);
     }
 
     let delAnswer;
