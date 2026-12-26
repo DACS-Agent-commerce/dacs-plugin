@@ -18,6 +18,7 @@ const { NETWORK_INFO, TRIES, chainOver, fetchedPurchase, marks, post, signedTran
 const { fetched } = await import('./helpers/sign-repeat-matrix.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { signLane } = await import('./helpers/relay-admissions.mjs');
 
 const HELD = `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. ${numberUsed} this page again.`;
 const PROVEN = 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
@@ -160,8 +161,7 @@ test('an answer of the node that does not prove both parts keeps the purchase he
 test('a sign of a signature in the records of the server keeps the purchase held on the same chain, and nothing is saved', async t => {
   const { w, chain, statusOf } = await world(t), { db } = w.h.app;
   const stage = 'dispatch-started', hash = 'e'.repeat(64), event = (kind, body) => (_buyer, purchase) => deliveryOf(w).appendEvent({ deliveryId: w.delivered(purchase).delivery_id, kind, body });
-  const lane = lease => (_buyer, { operationId }) => assert.equal(db.prepare(`UPDATE signed_relay_grants SET lane_stage = 'signed', first_signed_phase = 'bind', signed_at = ?, lease_hash = ?
-    WHERE operation_id = ? AND kind = 'create'`).run(Date.now(), lease, operationId).changes, 1);
+  const lane = lease => (_buyer, { operationId }) => signLane(db, operationId, { lease });
   const cases = {
     'a lease was given': lane('a'.repeat(64)),
     'a lease can still be given': lane(null),

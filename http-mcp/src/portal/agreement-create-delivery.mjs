@@ -134,7 +134,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   const signedPayment = db.prepare(`SELECT 1 FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay' AND wallet = ?
     AND lane_stage = 'signed' AND confirmed_hash = ?`);
   let claimingId = null;
-  const createRecord = id => relayRecord(db, id, 'create', { at: now() });
+  const createRecord = id => relayRecord(db, id, 'create', { at: now(), spent: isSpent });
+  const createGrant = db.prepare("SELECT max(lane_stage = 'signed') AS signed FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create'");
   const purchase = db.prepare("SELECT * FROM operations WHERE id = ? AND kind = 'purchase'");
   const byJob = db.prepare("SELECT id FROM operations WHERE job_id = ? AND kind = 'purchase'");
   const createClaims = db.prepare("SELECT data FROM operation_events WHERE operation_id = ? AND type = 'protocol_wallet_anchor_claimed'");
@@ -306,7 +307,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
         : !live(operation, start) || row.start_record_id !== start.id || row.claim_expires_at <= now() ? 'expired' : null;
       if (state) return { delivery: { id: row.delivery_id, state } };
       if ([...asking].some(call => call.operationId === operationId)) fail('claim_conflict');
-      if (createRecord(operationId).lane !== 'unsigned') fail('delivery_unbound');
+      if (createRecord(operationId).lane !== 'unsigned') fail(createGrant.get(operationId).signed ? 'signed_relay_recovery_unavailable' : 'delivery_unbound');
       consume();
       const journalCapability = random(32).toString('base64url');
       if (take.run(capabilityHash(journalCapability), new Date(now()).toISOString(), operationId, start.id).changes !== 1) fail('claim_conflict');
@@ -469,13 +470,16 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       const { planned } = binding, proven = !gates.stopped() && provesSpent(proof, row);
       // A signed lane passes only without a signature: its lease never came and cannot come, and the request is proven spent.
       const unsigned = proven && hash === null && (history.length === 0 || onlySigningStarted(history)) && neverLeased(operationId);
-      if (!unsigned && signedCreate(operationId).mayBeSigned) fail('signed_relay_recovery_unavailable');
+      // A request fetched without a relay grant has no lane to read: its own records and the whole proof decide.
+      const { signed } = createGrant.get(operationId), barred = !unsigned && signed !== null && signedCreate(operationId).mayBeSigned;
+      if (barred && signed) fail('signed_relay_recovery_unavailable');
       if (retained.some(({ kind, body }) => kind === 'result' || (kind === 'browser-stage' && body.stage === 'broadcast-accepted'))
         || retainedAttemptOpen(retained, hash) || unknownConfirmation(retained)
         || retained.some(({ kind, body }) => ['browser-stage', 'pass'].includes(kind) && (hash === null || body.hash !== hash))
         || (retirementStarted(retained) && ((hash === null && history.length === 0)
           || retained.some(({ kind, body }) => kind === 'retirement' && body.hash !== null && body.hash !== hash)))
         || (hash !== null && !safeSignedHistory(history))) fail('readback_only');
+      if (barred) fail('signed_relay_recovery_unavailable');
 
       const pending = { state: 'pending', hash, lane, nonce: planned, historyDigest: sha256Hex(canonicalize(history)) };
       if (latest?.state !== 'pending' || canonicalize(latest) !== canonicalize(pending)) append(row.delivery_id, 'retirement', pending);

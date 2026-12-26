@@ -21,6 +21,7 @@ const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agre
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { endAgreement } = await import('../src/sdk/unsent-agreement.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
+const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { signedClaim, signedHistory, SIGNED_HASH } = await import('./helpers/create-delivery-world.mjs');
 const { openStopGuard } = await import('./helpers/create-evidence-world.mjs');
 const { createRequest, issuedCreate, issue, lane, routes, signedWorld } = await import('./helpers/signed-relay-world.mjs');
@@ -146,7 +147,7 @@ test('withdrawal before request, bind, claim, pass and grant refuses with approv
       };
       assert.deepEqual(await evPost('journal', { token: 'purchase', op: 'get', lane: evLane }), { status: 200, body: { record: null } });
       assert.deepEqual(await evPost('retire', { token: 'purchase', hash: null, history: [] }), { status: 200, body: { retirement: { state: 'pending-retirement' } } });
-      assert.equal(endAgreement({ db: w.db, ops: w.ops, delivery: w.delivery, accountId, operationId: 'purchase', why: 'agreement', now: world.clock.now }).state, 'already-started');
+      assert.equal(endAgreement({ db: w.db, ops: w.ops, delivery: w.delivery, signedLane: createSignedLaneReader({ db: w.db }), accountId, operationId: 'purchase', why: 'agreement', now: world.clock.now }).state, 'already-started');
     };
     await checkRefusedAndReadable(s);
     await s.restart();
@@ -204,7 +205,7 @@ test('two-connection race of withdrawal and claim: exactly one wins in both orde
     assert.equal(s.w.delivery.admitJournal({ operationId: 'purchase', presented: claimed.journalCapability }).state, 'claimed');
     assert.deepEqual(s.w.delivery.effectAuthority('purchase'), { ok: false, reason: 'approval_withdrawn' });
     assert.equal((await lane(s, claimed.relayAccess).bind()).status, 403);
-    assert.equal(endAgreement({ db: s.w.db, ops: s.w.ops, delivery: s.w.delivery, accountId: s.w.load().accountId, operationId: 'purchase', why: 'agreement', now: s.clock.now }).state, 'already-started');
+    assert.equal(endAgreement({ db: s.w.db, ops: s.w.ops, delivery: s.w.delivery, signedLane: createSignedLaneReader({ db: s.w.db }), accountId: s.w.load().accountId, operationId: 'purchase', why: 'agreement', now: s.clock.now }).state, 'already-started');
   });
 });
 

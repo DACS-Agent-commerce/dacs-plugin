@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { sha256Hex } = await import('@kynesyslabs/dacs');
+const { contentHash, sha256Hex } = await import('@kynesyslabs/dacs');
 const client = await import('@kynesyslabs/dacs-client');
 const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
 const { createOperationStore } = await import('../src/operations.mjs');
@@ -17,6 +17,7 @@ const { signedWorld, approvePayment, lane, sendCreate, payable, finish, sendPaym
 const { appWorld } = await import('./helpers/signed-app-world.mjs');
 const { openHeldTransport } = await import('./helpers/relay-world.mjs');
 const { saveSessionEnd } = await import('./helpers/session-end.mjs');
+const { signLane } = await import('./helpers/relay-admissions.mjs');
 
 const denied = { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } };
 const count = (s, table, where = '1') => s.w.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
@@ -92,15 +93,19 @@ test('a failed grant after the capability mint rolls the capability back', async
 });
 
 test('a second approve of the same payment mints nothing and a signed lane answers a conflict with no payload', async t => {
-  const s = await paying(t), post = await s.handoff(), { service, ops, token } = await installedService(t, s);
+  const s = await paying(t), post = await s.handoff();
+  assert.equal((await post('handoff', { token: 'purchase' })).status, 200);
+  const { service, ops, token } = await installedService(t, s);
   s.w.purchases.portalOperation = (id, value) => ops.getByHandoff(id, value);
-  assert.equal((await post('handoff', { token })).status, 200);
+  // The purchase and its approval name the hash of their terms, as the client saves them.
+  const hash = contentHash(JSON.parse(one(s, "SELECT terms FROM operations WHERE id='purchase'").terms));
+  for (const table of ['operations', 'approvals']) s.w.db.prepare(`UPDATE ${table} SET terms_hash=?`).run(hash);
   // The payment is handed over and saved, so the second approve runs the installed client's own handoff.
   s.w.purchases.prepareHandoff = args => service.prepareHandoff(args);
   const second = await post('handoff', { token });
   assert.deepEqual([second.status, second.body.payload, second.body.relayAccess, count(s, 'relay_capabilities'), count(s, 'signed_relay_grants')], [200, null, undefined, 1, 1]);
   assert.deepEqual(ops.history('purchase').map(entry => entry.type), ['payment_handout_marked', 'payment_handoff', 'handoff_readback_only']);
-  s.w.db.exec("UPDATE signed_relay_grants SET lane_stage='signed', first_signed_phase='bind', signed_at=1");
+  signLane(s.w.db, 'purchase', { kind: 'pay', at: 1 });
   s.w.purchases.prepareHandoff = async () => ({ operation: s.w.load(), payload: { transaction: 'payment' } });
   const conflict = await post('handoff', { token: 'purchase' });
   assert.deepEqual([conflict.status, conflict.body.error, conflict.body.payload, count(s, 'relay_capabilities')], [409, 'signed_relay_recovery_unavailable', undefined, 1]);

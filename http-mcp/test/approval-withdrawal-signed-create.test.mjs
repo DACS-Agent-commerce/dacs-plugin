@@ -195,7 +195,7 @@ test('the withdrawal answer tells of the order record and the wallet only while 
 test('a saved request that cannot be read never stops a withdrawal, and is not called unfetched', async (t) => {
   const cases = {
     'the saved bytes are not the hashed request': [s => s.w.db.prepare('UPDATE agreement_create_deliveries SET request_hash = ?').run('0'.repeat(64)), {}, undefined],
-    'one event cannot be parsed': [s => s.w.db.prepare("INSERT INTO agreement_create_events SELECT delivery_id, 1, 'retirement', 'TEST', created_at FROM agreement_create_deliveries").run(), {}, NOT_FETCHED],
+    'one event cannot be parsed': [s => s.w.db.prepare("INSERT INTO agreement_create_events SELECT delivery_id, 1, 'retirement', 'TEST', created_at FROM agreement_create_deliveries").run(), {}, undefined],
     'the record cannot be read': [() => {}, { releaseRecord() { throw new Error('TEST the read fails'); } }, undefined],
     'nothing can be read': [() => {}, Object.fromEntries(['releaseRecord', 'signedCreate', 'onlyBound', 'wasFetched'].map(name => [name, () => { throw new Error('TEST the read fails'); }])), undefined],
   };

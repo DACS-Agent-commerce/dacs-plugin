@@ -693,7 +693,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (state?.protocol?.agreement) return '';
     try {
       const saved = createDelivery?.releaseRecord?.({ accountId, operationId }), pathHeld = purchasePathHeld();
-      if (saved?.complete !== true) return 'It is not known whether your wallet signed or sent this request. Do not approve it again.';
+      if (saved?.complete !== true && !createDelivery?.wasFetched?.(operationId)) return '';
       if (saved.delivery?.state === 'issued') return withdrawnUnfetchedText({ pathHeld, held });
       const onlyBound = createDelivery?.onlyBound?.(operationId);
       return [createDelivery?.signedCreate?.(operationId)?.mayBeSigned && !onlyBound && WITHDRAWN_SIGNED_CREATE_TEXT,

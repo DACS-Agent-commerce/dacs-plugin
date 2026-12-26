@@ -193,14 +193,14 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
       readPurchase,
       admittedBindingFor: async (op) => (proven.has(op) ? Object.freeze({ state: 'admitted', wallet }) : null),
     });
-    const deliveryPort = { releaseRecord: () => ({ complete: true, delivery: w.delivery }) };
+    const deliveryPort = { releaseRecord: ({ operationId }) => ({ complete: true, operationId, delivery: w.delivery && { ...w.delivery, requestHash: 'a'.repeat(64) } }) };
     const logger = createLogger({ level: 'error', sink: () => {} });
     const stopSync = withStopGuard ? createStopFileCheckSync({ dataDir: dir, logger }) : null;
     w.stopGuard = withStopGuard ? createStopGuard({ stopped: stopSync, db, dataDir: dir, now: () => clock.at, logger }) : null;
     w.stopGuard?.start();
     const endPurchase = async ({ accountId: a, operationId, why }) => {
       if (w.endRefusal) throw w.endRefusal;
-      const ended = endAgreement({ db, ops, delivery: deliveryPort, accountId: a, operationId, why, now: () => clock.at });
+      const ended = endAgreement({ db, ops, delivery: deliveryPort, signedLane: createSignedLaneReader({ db }), accountId: a, operationId, why, now: () => clock.at });
       const walletRelease = ended.state === 'ended' && w.delivery?.state === 'issued' ? { state: 'free', purchaseId: operationId } : null;
       return { ended, walletRelease };
     };

@@ -96,8 +96,10 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
   }
   // The client asks for the payment approval of an Agreement purchase only after the Agreement was found on the chain.
   if (!isAnchored(operation) && !(saved === 'awaiting_approval' && operation.terms.protocol)) {
+    // The client sets its mark before it gives the request to the server. The stored request then says whether a wallet fetched it;
+    // with the mark but no stored request nothing says so.
     const request = fetchState(delivery, { accountId, operationId });
-    if (request === 'waiting' || request === 'retired' || request === 'absent') return { status: 'expired' };
+    if (request === 'waiting' || request === 'retired' || (request === 'absent' && !protocol?.walletAnchorClaimed)) return { status: 'expired' };
   }
   return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true };
 }

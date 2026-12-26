@@ -704,6 +704,10 @@ async function retirementWorld(t, answers = [], options = {}) {
   w.db.prepare(`INSERT INTO operation_events (operation_id, seq, at, type, data)
     SELECT id, 1, created_at, 'created', json_object('status', status) FROM operations`).run();
   const sign = t.mock.method(w.wallet, 'signHex'), seed = await seedNeverSigned({ ...w, operationId }, options);
+  // With `granted`, the relay grant that the server saves with the fetch of a request.
+  if (options.granted) w.db.prepare(`INSERT INTO signed_relay_grants (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at)
+    SELECT ?, operation_id, account_id, wallet, 'create', request_hash, 'claim', ? FROM agreement_create_deliveries WHERE operation_id = ?`)
+    .run('d'.repeat(64), w.clock.now() + 600000, operationId);
   const initial = await journal.entries(), expectJournalUnchanged = options.expectJournalUnchanged ?? true;
   let post, origin, reads = 0, mints = 0;
   async function mount() {
@@ -784,7 +788,7 @@ test('a never-dispatched CREATE is kept as a durable pending retirement, release
     assert.deepEqual(s.spy.calls, []);
   }
   for (const [answers, answer] of [[null, pendingRetirement], [[null], pendingRetirement], [[SPENT], retired]]) {
-    const w = await retirementWorld(t, answers);
+    const w = await retirementWorld(t, answers, { granted: true });
     assert.deepEqual(await w.retire(), answer);
     if (answers) assert.deepEqual(w.spy.calls, [w.operationId]);
     await refused(w.put(), 'evidence_conflict');
@@ -793,7 +797,7 @@ test('a never-dispatched CREATE is kept as a durable pending retirement, release
     assert.deepEqual([pass.status, pass.body.error, pass.body.relayAccess], [409, answer === retired ? 'closed' : 'readback_only', undefined]);
     assert.deepEqual(w.events(), expectedEvents(w, answer.retirement.state));
   }
-  const w = await retirementWorld(t);
+  const w = await retirementWorld(t, [], { granted: true });
   for (const stage of ['broadcast', 'confirm']) {
     await refused(w.retire({ ...signed, history: [...signedHistory, { seq: 2, kind: stage + '-started', stage, passId: 'approval' }] }), 'readback_only');
   }
@@ -929,7 +933,7 @@ test('a retire request with a malformed history, a null hash beside a history, a
 });
 
 test("the purchase view reports a CREATE delivery's retirement as null, pending-retirement or retired from its latest retirement event, and keeps it after a restart", async t => {
-  const w = await retirementWorld(t, [null, SPENT]);
+  const w = await retirementWorld(t, [null, SPENT], { granted: true });
   const delivery = await w.view();
   assert.deepEqual(Object.keys(delivery), ['id', 'state', 'feeCeilingOs', 'retirement', 'canProveUnused', 'canReleaseRetired']);
   assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', ...TEST_FEE_LIMIT, retirement: null, canProveUnused: true, canReleaseRetired: supportsRetired });

@@ -128,7 +128,7 @@ function checkPayment(db, operation, terms, wallet, events, grant, close) {
   return { approved: row.payload_hash, content, copy };
 }
 
-function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
+function checkCreate(db, operation, terms, protocol, events, grant, issuing, spent) {
   const { id } = operation;
   const delivery = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id=?').get(id);
   const saved = db.prepare('SELECT delivery_id FROM purchase_session_recovery WHERE operation_id=?').get(id);
@@ -156,7 +156,7 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
       && (started || (delivery.start_record_id === null && delivery.claim_expires_at === null)));
   } else {
     need(delivery.state === 'claimed' && started && text(delivery.claimed_at) && Number.isFinite(Date.parse(delivery.claimed_at))
-      && hash(delivery.journal_capability_hash) && (issuing ? !grant && !stages.length : grant));
+      && hash(delivery.journal_capability_hash) && (issuing ? !grant && !stages.length : grant || spent?.(delivery)));
     if (stages.some(({ kind, body }) => kind !== 'retirement' || parse(body).hash != null)) {
       need(grant?.lane_stage === 'signed' && hash(grant.lease_hash));
     }
@@ -167,8 +167,9 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing) {
 /**
  * Returns the lane and its checked rows. Only the close also requires an unleased signed grant. More than one grant makes the lane
  * unknown. With `own`, a capability hash, only that grant is read: a request is checked on its own grant, and the store lets one sign.
+ * A fetched request without a grant is unknown too, unless `spent(delivery)` finds the whole proof that it can never be included.
  */
-export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = false, own = null } = {}) {
+export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = false, own = null, spent } = {}) {
   try {
     const operation = db.prepare("SELECT * FROM operations WHERE id=? AND kind='purchase'").get(id);
     need(operation && text(operation.account_id), 'purchase_state');
@@ -182,7 +183,7 @@ export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = fa
     need(grants.length <= 1, 'grant_differs');
     const [grant] = grants;
     const record = kind === 'pay' ? checkPayment(db, operation, terms, wallet, events, grant, close)
-      : checkCreate(db, operation, terms, state.protocol, events, grant, issuing);
+      : checkCreate(db, operation, terms, state.protocol, events, grant, issuing, spent);
     if (grant) checkGrant(db, operation, kind, wallet, record?.approved, grant, at, close);
     if (close) need(!record.copy, 'payment_evidence');
     return { lane: grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };

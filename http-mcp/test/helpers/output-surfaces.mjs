@@ -1006,7 +1006,8 @@ async function compose(env, mounted, kind) {
     operation.terms.domain = { mode: 'simulated-fixture' };
     operation.terms.protocol = { jobId: '0'.repeat(26), profile: FIXTURE_PROFILE };
     const stored = ops.createIdempotent({ ...operation, kind: 'purchase', accountId, request: {}, idempotencyKey: 'fixture', expiresAt: new Date(Date.now() + 600000).toISOString() });
-    Object.assign(operation, { id: stored.operation.id, accountId, expiresAt: stored.operation.expiresAt });
+    const { id, kind, createdAt, handoffExpiresAt, expiresAt } = stored.operation;
+    Object.assign(operation, { id, kind, createdAt, handoffExpiresAt, accountId, expiresAt });
     result.history = ops.history(operation.id);
     result.walletRelease = { state: 'try-again', purchaseId: operation.id };
     purchases.portalOperation = (id, token) => {

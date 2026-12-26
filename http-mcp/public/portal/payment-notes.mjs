@@ -10,6 +10,8 @@ const AFTER_APPROVAL = `This browser could not record the payment. ${NOT_REQUEST
 const TRIAL_NOTE = JSON.stringify({ nonce: Number.MAX_SAFE_INTEGER, txHash: null });
 const CHECK_WAIT_MS = 250;
 const CHECK_RETRY_MS = 25;
+// Without a steady clock a busy check is not tried again.
+const steadyNow = () => (typeof globalThis.performance?.now === 'function' ? performance.now() : NaN);
 const BUSY = Symbol();
 const UNCERTAIN = 'This browser cannot tell yet whether the payment was sent.';
 const BLOCKED = 'This browser blocks or lacks the storage or the tab check that this page needs. Allow it, then try again.';
@@ -102,7 +104,7 @@ export function createPaymentNotes(storage, locks) {
     const trial = status === 'awaiting_approval'
       ? `${TRIAL_NOTE}${'0'.repeat(MAX_RECORD_CHARS + 'dacs:approved:'.length + id.length - ':check'.length)}`
       : TRIAL_NOTE;
-    const deadline = performance.now() + CHECK_WAIT_MS;
+    const deadline = steadyNow() + CHECK_WAIT_MS;
     do {
       const result = await locked(key, async (lock) => {
         if (!lock) return BUSY;
@@ -126,7 +128,7 @@ export function createPaymentNotes(storage, locks) {
       if (result !== BUSY) return result;
       refuseNoted(id, true);
       await new Promise((resolve) => setTimeout(resolve, CHECK_RETRY_MS));
-    } while (performance.now() < deadline);
+    } while (steadyNow() < deadline);
     throw Object.assign(new Error(`The payment check is busy in another tab, or another tab is asking a wallet for it. ${UNCERTAIN} Wait for the other tab to finish or close it. Then check the purchase status in ChatGPT. The purchase stays held. Do not start another purchase.`), { code: 'payment_check_busy', notAsked: true });
   }
   /** Notes a payment and then runs `send`. One tab at a time holds the check, the note and the whole wallet request. */

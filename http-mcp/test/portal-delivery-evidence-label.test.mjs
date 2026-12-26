@@ -80,7 +80,8 @@ function purchaseRenderer(enabled) {
   const code = source.slice(start, end);
   // lastSellerIdentity: the seller identity panel's memory, declared just above the render slice (no identity in these views).
   // ENDED: the statuses that remove a saved approval, none here. keptPayment: a payment kept for the right wallet, none here.
-  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: enabled, renderShowcaseProgress, sellerTextLine, lastSellerIdentity: undefined, ENDED: new Set(), keptPayment: null,
+  // lastView: the view drawn before, none here. UNKNOWN_STATUSES: the statuses of an open payment, as the page names them.
+  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: enabled, renderShowcaseProgress, sellerTextLine, lastSellerIdentity: undefined, ENDED: new Set(), keptPayment: null, lastView: null, UNKNOWN_STATUSES: new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']),
     simulatedProfile: false, sim: (s) => s, simLabel: (s) => s, simulatedBanner: () => null,
     compact: (...nodes) => nodes.filter(Boolean), termsRows: () => [], flow: (...nodes) => dom.app.replaceChildren(...nodes),
     modeText: (s) => s ?? 'TEST mode', action: () => new ReportNode('button'), recheckAction: () => new ReportNode('button') });
