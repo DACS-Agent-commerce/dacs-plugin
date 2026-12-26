@@ -156,28 +156,29 @@ export function endRetired({ ops, signedLane, accountId, operationId, now, missi
  * is over on proof. `act` runs a purchase action through the facade's own steps, and `end` saves the expiry
  * of a purchase nobody opened again. A stop that comes up in the waits of this loop is met before each write: `act` asks for it
  * itself, and `stopped` is asked before `end`, so that purchase stays as it was for a later pass. Returns null, or a frozen
- * `{ state, purchaseId }`. A refusal never throws.
+ * `{ state, purchaseId }`, with `provable: true` beside `record-unreadable` as in `endAgreement`. A refusal never throws.
  */
 export async function releaseUnsentAgreement({ act, end, retireFetched = async () => false, delivery, signedLane, ops, accountId, wallet, now, pathHeld, stopped }) {
   if (pathHeld()) return null;
   let unread = null, purchaseId = null;
-  const tell = state => Object.freeze({ state: state === 'may-have-been-sent' && !canBeProven(delivery, purchaseId) ? 'stays-locked' : state, purchaseId });
+  const tell = (state, provable = false) => Object.freeze({ state: state === 'may-have-been-sent' && !canBeProven(delivery, purchaseId) ? 'stays-locked' : state, purchaseId, ...(provable ? { provable: true } : {}) });
   try {
     for (const { operation, event } of plannedPurchases({ ops, accountId, wallet })) {
       if (isAnchored(operation)) return unread;
       const args = { accountId, operationId: operation.id };
       let ended = ENDED.has(operation.status), fetched = fetchState(delivery, args);
-      if (payLaneState(signedLane, operation.id) !== 'unsigned') fetched = 'unreadable';
+      const payUnsigned = payLaneState(signedLane, operation.id) === 'unsigned';
+      if (!payUnsigned) fetched = 'unreadable';
       if (fetched === 'fetched' && await retireFetched(operation.id)) [ended, fetched] = [true, fetchState(delivery, args)];
       if (!ended && !elapsed(operation, now)) continue;
       purchaseId = operation.id;
       if (fetched === 'fetched') return tell('may-have-been-sent');
-      if (fetched === 'unreadable') { unread ??= tell('record-unreadable'); continue; }
+      if (fetched === 'unreadable') { unread ??= tell('record-unreadable', payUnsigned && canBeProven(delivery, operation.id)); continue; }
       if (!ended) {
         if (stopped()) return tell('try-again');
-        const { state } = end({ ...args, why: 'expired' });
+        const { state, provable } = end({ ...args, why: 'expired' });
         if (state === 'already-started') return tell('may-have-been-sent');
-        if (state === 'record-unreadable') unread ??= tell(state);
+        if (state === 'record-unreadable') unread ??= tell(state, provable);
         if (state !== 'ended') continue;
       }
       const missing = fetched === 'retired' && delivery.forOperation?.(operation.id) === null;

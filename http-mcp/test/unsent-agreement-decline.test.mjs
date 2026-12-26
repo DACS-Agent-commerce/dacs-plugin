@@ -35,7 +35,7 @@ const PAST = -1;
 const NO_TRANSACTION = 'No transaction was signed and nothing was paid. This purchase has ended.';
 const STARTED = 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.';
 const FETCHED = `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. ${numberUsed} this page again.`;
-const UNREADABLE = 'It is not known whether your wallet signed or sent anything. Nothing was ended, and this wallet stays locked. Do not approve it. This status cannot tell you whether a wallet received this order request. The wallet stays reserved for this purchase until the order is found on the network. Check again later.';
+const UNREADABLE = 'It is not known whether your wallet signed or sent anything. Nothing was ended, and this wallet stays locked. Do not approve it. The saved record cannot show whether a wallet received this order request or a payment. The wallet stays reserved for this purchase at least until the order is found on the network. Check again later.';
 const released = (state, { operationId }) => ({ state, purchaseId: operationId });
 const stageOf = async purchase => (await purchase.plan())?.stage;
 

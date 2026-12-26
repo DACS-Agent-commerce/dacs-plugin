@@ -5,7 +5,7 @@
 // - `payment_handout_ungranted`: a marked payment is about to go to a page without a grant. From then on no mark of this purchase
 //   says anything, whichever request or server start wrote it. It is saved before the answer leaves, so without it none left.
 // - `payment_handout_closed`: every mark saved so far gets no grant any more.
-import { beforeHandoff, markedHandout, paymentHistory } from './relay-record.mjs';
+import { beforeHandoff, paymentHistory } from './relay-record.mjs';
 import { newId } from '../util/ids.mjs';
 import { transaction } from '../store/database.mjs';
 
@@ -23,16 +23,6 @@ function eventsOf(db, operationId) {
   if (!rows) throw new Error('payment_history_unreadable');
   const of = type => rows.filter(row => row.type === type);
   return { marked: of(MARKED), ungranted: of(UNGRANTED), closed: of(CLOSED), handed: of(HANDED) };
-}
-
-/**
- * Whether the saved history shows that a payment handed out without a grant never reached a page: the one handout came after
- * a mark, and no answer gave the payment out without a grant. Database errors throw.
- */
-export function handoutMarked(db, operationId) {
-  const events = paymentHistory(db, operationId);
-  return Boolean(events && markedHandout(events))
-    && Boolean(db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id=?').get(operationId));
 }
 
 /**

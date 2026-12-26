@@ -75,7 +75,7 @@ const PURCHASE_TOOLS = new Set(['prepare_purchase', 'get_purchase_status', 'veri
 const purchaseErrors = (tool, args) => PURCHASE_TOOLS.has(tool) || (tool === 'cancel_wallet_handoff' && String(args?.operationId).startsWith('pur_'));
 const walletRelease = z.object({ state: z.enum(WALLET_RELEASE_STATES), purchaseId: z.string() }).optional().describe('Whether the wallet was freed from an ended purchase whose Agreement may not have reached it');
 // The tool's answer members and its sentence for a wallet release.
-const releaseOf = (result) => (result.walletRelease ? { walletRelease: result.walletRelease } : {});
+const releaseOf = ({ walletRelease: release }) => (release ? { walletRelease: { state: release.state, purchaseId: release.purchaseId } } : {});
 const releaseText = (result) => { const text = walletReleaseText(result.walletRelease); return text ? ` ${text}` : ''; };
 // Refusals of verify_deal's own request or buyer. Any other one is a failed read, which proves nothing about a payment.
 const READ_REFUSALS = new Set(['not_found', 'invalid_state', 'invalid_tx_hash', 'hash_conflict', 'buyer_access_closed']);

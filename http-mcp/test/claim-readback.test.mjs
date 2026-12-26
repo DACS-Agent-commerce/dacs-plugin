@@ -137,7 +137,12 @@ test('a saved claim reserves the purchase across a check, cancel, restart and ex
   next.node.status = 'absent';
   await next.check();
   next.held();
-  assert.equal((await next.release()).state, 'record-unreadable');
+  assert.deepEqual(await next.release(), { state: 'record-unreadable', purchaseId: operationId, provable: true });
+  assert.deepEqual(await releaseUnsentAgreement({ ...next.buyer, signedLane: ({ kind }) => (kind === 'pay' ? 'unknown' : 'unsigned'), pathHeld: () => false, stopped: () => false }),
+    { state: 'record-unreadable', purchaseId: operationId }, 'beside a payment that is unknown no such check helps');
+  next.gateState.stopped = true;
+  assert.equal((await next.release()).provable, undefined, 'no check reads the chain while writes are stopped');
+  next.gateState.stopped = false;
   assert.equal(next.load().status, 'agreement_pending');
   await next.send(next.request);
   assert.equal(next.delivery.forOperation(operationId), null);
@@ -321,7 +326,7 @@ test('the installed client reads the same plan and holds its wallet on a retired
 test('the page and chat explain the reserved wallet and name another transaction only where a check tries that proof', async t => {
   const wayOut = (text, provable) => (provable ? assert.match(text, /another transaction from this wallet.*same account number/) : assert.doesNotMatch(text, /another transaction|account number/i));
   for (const provable of [false, true]) for (const text of [outcomeUnknownText(operationId, false, { provable }), outcomeUnknownText(operationId, true, { provable }),
-    ...(provable ? [] : [walletReleaseText({ state: 'record-unreadable', purchaseId: operationId })]), purchaseEndedText({ state: 'record-unreadable', provable })]) {
+    walletReleaseText({ state: 'record-unreadable', purchaseId: operationId, ...(provable ? { provable } : {}) }), purchaseEndedText({ state: 'record-unreadable', provable })]) {
     assert.match(text, /whether a wallet received this order request/i);
     assert.match(text, /reserved for this purchase/);
     wayOut(text, provable);
@@ -358,7 +363,7 @@ test('the page and chat explain the reserved wallet and name another transaction
   const op = { ...w.load(), id: 'pur_test', status: 'agreement_pending', expiresAt: future, handoffExpiresAt: future, termsHash: 'h',
     terms: { ...w.load().terms, rail: 'dem-native', seller: { claim: 'did:demos:agent:' + '2'.repeat(64), payee: '0x' + '2'.repeat(64) },
       approvalExpiresAt: future, listing: { listingId: 'l', version: 1, contentHash: 'c' }, price: { amount: '1', amountOs: '1' } } };
-  let shownAnswer = { status: 'agreement_pending', outcomeUnknown: true, request: 'unreadable', timeOver: false };
+  let shownAnswer = { status: 'agreement_pending', outcomeUnknown: true, request: 'unreadable', timeOver: false }, released = null;
   const server = createMcpServerFactory({
     config: { publicOrigin: 'https://plugin.test', sdkPurchases: 'on' },
     logger: { info() {}, error() {} },
@@ -370,7 +375,7 @@ test('the page and chat explain the reserved wallet and name another transaction
         prepare: async () => ({ operation: op, created: false, approvalUrl: null }),
         status: () => ({ operation: op, approval: null, approvalUrl: null, coordinates: null, history: [], recoveryHeld: false }),
         verifyDeal: async () => ({ operation: op, verification: {} }),
-        cancel: async () => ({ operation: op, cancelled: false }),
+        cancel: async () => ({ operation: op, cancelled: false, ...(released ? { walletRelease: released } : {}) }),
         portalEvidence: () => ({ protocol: { stage: 'agreement-signing', layers: {} } }),
       },
     },
@@ -404,4 +409,10 @@ test('the page and chat explain the reserved wallet and name another transaction
     const res = await call();
     assert.doesNotMatch(res.content[0].text, /The time to approve this purchase is over/);
   }
+  // The chat's answer names the check in its text and keeps the two members of a release.
+  released = Object.freeze({ state: 'record-unreadable', purchaseId: operationId, provable: true });
+  const cancelled = await server._registeredTools.cancel_wallet_handoff.handler({ operationId: op.id }, auth);
+  assert.deepEqual(cancelled.structuredContent.walletRelease, { state: 'record-unreadable', purchaseId: operationId });
+  assert.ok(cancelled.content[0].text.endsWith(` ${walletReleaseText(released)}`), cancelled.content[0].text);
+  wayOut(walletReleaseText(released), true);
 });

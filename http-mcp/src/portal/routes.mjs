@@ -668,7 +668,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // With an unknown outcome the page never says beside it that nothing was signed.
     const unknown = ended.state === 'ended' && shownAs({ accountId, id: operationId }, purchases.status(accountId, operationId).operation.status).outcomeUnknown;
     const text = [unknown ? null : purchaseEndedText(ended), walletReleaseText(walletRelease)].filter(Boolean).join(' ');
-    return { ...(text ? { ended: { state: ended.state, text } } : {}), ...(walletRelease ? { walletRelease } : {}) };
+    return { ...(text ? { ended: { state: ended.state, text } } : {}), ...(walletRelease ? { walletRelease: { state: walletRelease.state, purchaseId: walletRelease.purchaseId } } : {}) };
   };
   // The page of a purchase that ran out or ended frees its wallet without a click, unless that purchase is paused. A refusal never changes the page's own answer.
   const ranOut = async (operation) => {
