@@ -144,9 +144,10 @@ What to do:
    Agreement CREATE, because the new directory does not know what the wallets already sent.
    If one cannot be finished, keep the old folder and the old version for it, and do not
    buy with that wallet in the new one.
-3. Stop the old build. Even with no unfinished purchase the new one needs a fresh data
-   directory: start it with one, unset or update `DACS_DATABASE_PATH`, and copy only
-   `participant-enrollment.json` to it.
+3. Stop the old build. Even with no unfinished purchase,
+   this version cannot open the older store. Start it with a new
+   data directory and a fresh database. Unset or update `DACS_DATABASE_PATH`, and copy only
+   `participant-enrollment.json` to the new directory.
 
 ## Retirement
 

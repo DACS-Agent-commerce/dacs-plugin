@@ -23,7 +23,7 @@ for (const limit of [false, true]) test(`a failed payment keeps its whole proof 
   const id = 'failed', key = sha256Hex(id), hash = sha256Hex('confirmed');
   await otherBuyer({ db, id, accountId: id, now, network: 'testnet' });
   const grant = (name, lease, time) => db.prepare(`INSERT INTO signed_relay_grants
-    SELECT ?,?,account_id,json_extract(terms,'$.buyer.wallet'),'create',terms_hash,'claim',?,'signed','bind',?,?,NULL,NULL
+    SELECT ?,?,account_id,json_extract(terms,'$.buyer.wallet'),'create',terms_hash,'claim',?,'signed','bind',?,?,NULL,NULL,NULL,NULL
     FROM operations WHERE id=?`).run(sha256Hex(name), name, old, time, lease, id);
   const admit = (name, phase, time, index = 0) => db.prepare('INSERT INTO signed_relay_auth VALUES (?,?,?,?,?)')
     .run(sha256Hex(name + phase + index), sha256Hex(name), hash, phase, time);
@@ -38,7 +38,7 @@ for (const limit of [false, true]) test(`a failed payment keeps its whole proof 
     }
   }
   db.prepare(`INSERT INTO signed_relay_grants
-    SELECT ?,operation_id,?,from_address,'pay',payload_hash,'handoff',?,'signed','bind',?,?,?,? FROM write_coordinates WHERE operation_id=?`)
+    SELECT ?,operation_id,?,from_address,'pay',payload_hash,'handoff',?,'signed','bind',?,?,?,?,NULL,NULL FROM write_coordinates WHERE operation_id=?`)
     .run(key, id, at - AUTH_RETENTION_MS + 1, old, hash, hash, hash, id);
   db.prepare('UPDATE write_coordinates SET reported_tx_hash=?,observation=? WHERE operation_id=?')
     .run(hash, JSON.stringify({ txHash: hash, txStatus: 'failed' }), id);

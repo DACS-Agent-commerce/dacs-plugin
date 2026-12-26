@@ -17,7 +17,7 @@ test('a sent payment keeps its broadcast across the sweep, reads as signed and c
   const { accounts } = closeParts(db, { now }), id = 'sent', key = sha256Hex(id), hash = sha256Hex('confirmed');
   await otherBuyer({ db, id, accountId: id, now, network: 'testnet' });
   const grant = (name, kind, time = old) => db.prepare(`INSERT INTO signed_relay_grants
-    SELECT ?,?,account_id,json_extract(terms,'$.buyer.wallet'),?,(SELECT payload_hash FROM write_coordinates WHERE operation_id=operations.id),?,?,'signed','bind',?,?,?,?
+    SELECT ?,?,account_id,json_extract(terms,'$.buyer.wallet'),?,(SELECT payload_hash FROM write_coordinates WHERE operation_id=operations.id),?,?,'signed','bind',?,?,?,?,NULL,NULL
     FROM operations WHERE id=?`).run(sha256Hex(name), name, kind, kind === 'pay' ? 'handoff' : 'claim', old, time, hash, hash, hash, id);
   const admit = (name, phase, time = old) => db.prepare('INSERT INTO signed_relay_auth VALUES (?,?,?,?,?)').run(sha256Hex(name + phase), sha256Hex(name), hash, phase, time);
   const phases = name => db.prepare('SELECT phase FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid').all(sha256Hex(name)).map(({ phase }) => phase);
