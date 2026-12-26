@@ -276,6 +276,30 @@ test('the disabled CREATE mount shares its Start, delivery and relay with the po
   assert.equal(h.app.services.switchOn, null, 'no object references are returned');
 });
 
+test("the enabled evidence mount receives the descriptor's delivery, purchase reader, recorder and journal by reference", async (t) => {
+  const { h, captured, latest } = await boot(t, ON_ON);
+  const { switchOn, clientJournal } = h.app.services;
+  const ports = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
+  assert.equal(captured.evidence.length, 1);
+  const evidence = latest('evidence');
+  for (const name of ['delivery', 'readPurchase', 'recorder', 'journal']) assert.equal(evidence[name], ports[name], name);
+  assert.ok(clientJournal && evidence.journal === clientJournal, 'the process journal');
+  assert.ok(evidence.stopGuard && evidence.stopGuard === latest('agreementCreate').stopGuard, 'the CREATE stop guard');
+});
+
+test('the disabled evidence mount shares its delivery and journal with the portal and the CREATE mount', async (t) => {
+  const { h, captured, latest } = await retainedOffApp(t);
+  const { clientJournal, clientJournalOpens } = h.app.services;
+  assert.equal(captured.evidence.length, 2);
+  const [first, second] = captured.evidence;
+  assert.equal(first.options.journal, captured.portal[0].options.journal, 'the enabled boot');
+  assert.notEqual(first.options.journal, clientJournal, 'the restart opens a new handle');
+  assert.ok(second.options.delivery && second.options.delivery === latest('portal').createDelivery, 'the retained portal delivery');
+  assert.equal(second.options.delivery, latest('agreementCreate').delivery, 'the retained CREATE delivery');
+  assert.equal(clientJournalOpens, 1);
+  assert.ok(clientJournal && second.options.journal === clientJournal, 'the reopened process journal');
+});
+
 test('a fresh disabled app opens no CREATE journal and retains no CREATE capability', async (t) => {
   for (const [name, env] of [['off/off', OFF_OFF], ['off/on', OFF_ON]]) {
     const { h, node, origins, captured, latest } = await boot(t, env), { services } = h.app;

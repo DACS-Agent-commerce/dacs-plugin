@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ConfigError } from '../src/config.mjs';
 import { observationsOf, openAdmittedStartHarness } from './helpers/live-start-world.mjs';
+import { requireSdkPurchases } from './helpers/sdk-purchases.mjs';
 
 const NEEDS_INTENT = 'DACS_SDK_PURCHASES=on requires DACS_INTENT_APPROVAL=on';
 const NO_READS = { identity: 0, storage: 0, balance: 0, nonce: 0, fee: 0, network: 0 };
@@ -26,6 +27,7 @@ test('the shared Start harness opens before any buyer, keeps its data across a r
   /** Links a new buyer and prepares one purchase of the Listing for it. Returns the buyer's account and wallet and the purchase id. */
   async function preparedBuyer() {
     const user = await linkedUser(h), wallet = user.wallet.address;
+    await requireSdkPurchases(h.origin);
     const { isError, content, structuredContent } = await toolRaw(h, user, 'prepare_purchase', { listingId: listing.listingId, version: listing.listingVersion,
       seller: listing.seller.identity.presentedBy, idempotencyKey: 'one-purchase', walletAddress: wallet, protocol: 'dacs-sr2-wallet-agreement' });
     assert.ok(!isError, content?.[0]?.text);
@@ -41,8 +43,7 @@ test('the shared Start harness opens before any buyer, keeps its data across a r
     assert.ok(seen.portal === switchOn.routeInputs.portal && seen.agreementCreate === switchOn.routeInputs.agreementCreate, "the routers' options are this app's");
     assert.ok(seen.portal.startIntents === switchOn.starts, "the portal's Start service is this app's");
     assert.ok(clientJournal && seen.portal.journal === clientJournal, "the portal's journal is this app's");
-    // An app that builds its evidence router itself shows no options for it.
-    assert.ok(seen.evidence === null || seen.evidence.journal === clientJournal, 'the evidence router, when recorded, reads the same journal');
+    assert.equal(seen.evidence?.journal, clientJournal, "the evidence router reads this app's journal");
     assert.ok(seen.selector.received === switchOn.admittedBindingFor, "a Start asks this app's selector");
     assert.deepEqual(seen.selector.calls, [], 'no Start is sent');
     const { nodeWrites, sellerSends, unexpected } = seen.calls;
