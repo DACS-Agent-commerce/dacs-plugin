@@ -506,6 +506,7 @@ export function createPayDriver({
             // The wallet pass is over here, so nothing of this request can reach the key any more.
             const refused = failure ?? sendError ?? (sendAnswer?.success === true ? null : sendAnswer?.error ?? {}), refusal = codeOf(refused);
             isOpen = claimDone && refused !== null && await claimWithdrawn(owner, { purchaseId, ...PAY_WRITE, operationId, refusal });
+            if (isOpen && isUnconfirmed(failure)) throw failure;
             if (isOpen && refusal !== 'paid_approval_mismatch') {
               // Each noted refusal has its own identity, even when two observations have the same timestamp.
               const current = guard.lastRefusal(purchaseId);
@@ -537,6 +538,9 @@ export function createPayDriver({
       return await journal.withLock(async owner => {
         const saved = savedState(owner, purchaseId), isHeld = isStopped() || (!isSellerAnswer(error) && error?.code === 'writes_stopped') || isUnconfirmed(error) || saved.isOut || saved.isFinished || reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
         if (isHeld) {
+          if (!isStopped() && saved.records?.[2] && unconfirmedOrder(saved)) {
+            await guard.closeBinding(owner, { purchaseId, approval: 2 });
+          }
           const view = show(), { outcome } = view;
           return outcome.class === 'held' && outcome.code === 'writes_stopped' && !outcome.cause ? withCause(view, outcome.code) : view;
         }
@@ -558,7 +562,19 @@ export function createPayDriver({
     return view;
   }
   /** End a purchase whose payment went to the wallet step and has no claim, as this step ends one. The client cancels it only on its own proof. */
-  const endUnclaimed = (owner, purchaseId) => boundDecisionRefused(owner, purchaseId, purchaseId, 'unresolved_payment', () => historyLength(readers, purchaseId));
+  const endUnclaimed = (owner, purchaseId) => {
+    const saved = savedState(owner, purchaseId);
+    if (saved.isOut || unconfirmedOrder(saved)) return { view: mapPurchaseView(saved.operation) };
+    return boundDecisionRefused(owner, purchaseId, purchaseId, 'unresolved_payment', () => historyLength(readers, purchaseId));
+  };
+
+  /** Only the last client recheck for the current unpaid stage can hold this order. */
+  function unconfirmedOrder({ operation: { status }, history, isAnchored, isOut, isFinished }) {
+    if (!isAnchored || isOut || isFinished) return null;
+    const stage = { awaiting_approval: 'pre-approval', approved: 'handoff', payment_handoff: 'wallet-native-lane-read' }[status];
+    const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
+    return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
+  }
 
   /** What is saved about a purchase, read under the owner. `isOut` says that its payment may have left, also when that cannot be read. */
   function savedState(owner, purchaseId) {
@@ -629,6 +645,8 @@ export function createPayDriver({
       } catch (error) { return { view: show(error) }; }
       const saved = savedState(owner, purchaseId), { operation, isOut, isFinished, records, slots, entry } = saved, { status, terms, expiresAt } = operation;
       if (isOut || isFinished) return { view: show() };
+      const code = unconfirmedOrder(saved);
+      if (code) return { view: show({ code }) };
       const isAsked = asked.has(purchaseId), isUnasked = isCreator(purchaseId) && !isAsked && !records[2] && !slots[PAY_SLOT] && status === 'awaiting_approval';
       const isKept = isAsked && isApprovalKept(saved, clock.now(), guard);
       if (isAsked && !isKept) {
@@ -708,11 +726,8 @@ export function createPayDriver({
     if (isFinished || (isJustOpened && isDeliveryHeld)) return mapPurchaseView(readers.operation(purchaseId));
     if (isOut) return readPayment(purchaseId);
     if (!isAnchored) return endUnfinishedStart(purchaseId);
-    // The client records the order check before it issues a challenge. That hold also applies after a restart.
-    if (status === 'awaiting_approval') {
-      const check = saved.history.findLast(row => row.type === 'commitment_recheck_refused' && row.data?.stage === 'pre-approval');
-      if (UNCONFIRMED.includes(check?.data.reason)) return mapPurchaseView(saved.operation, { clientResult: { code: check.data.reason } });
-    }
+    const code = unconfirmedOrder(saved);
+    if (code) return mapPurchaseView(saved.operation, { clientResult: { code } });
     return PROVEN_ENDINGS.includes(status) ? finishEnding(purchaseId) : goOnUnpaid(purchaseId);
   }
   return Object.freeze({ pay, endUnclaimed, resume });

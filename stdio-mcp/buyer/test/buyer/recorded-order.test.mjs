@@ -1,0 +1,86 @@
+// The client checks the recorded order before the challenge, the handoff and the wallet lane read.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createAnchoredTemplate, createPayWorld, openFromTemplate } from '../helpers/pay-world.mjs';
+import { doubles } from '../helpers/purchase-doubles.mjs';
+
+const stages = [
+  ['pre-approval', 'service.issueApprovalChallenge', 'awaiting_approval'],
+  ['handoff', 'service.approve', 'approved'],
+  ['wallet-native-lane-read', 'service.nativePaymentLane', 'payment_handoff'],
+];
+let template;
+
+async function refusedOrder(t, event, code, beforePay) {
+  const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)));
+  const saved = doubles.agreements.get(anchored.operation.terms.protocol.jobId);
+  world.on(event, async run => {
+    const { hash, commitment } = saved;
+    if (code === 'agreement_unverified') saved.hash = 'e'.repeat(64);
+    else saved.commitment = { ...commitment, contentHash: 'e'.repeat(64) };
+    try { return await run(); } finally { Object.assign(saved, { hash, commitment }); }
+  });
+  beforePay?.(world);
+  const first = await world.pay(anchored);
+  world.on(event);
+  assert.equal(first.code, null, first.error?.stack);
+  return { world, purchaseId: anchored.id, view: first.value };
+}
+
+for (const [stage, event, status] of stages) for (const code of ['agreement_unverified', 'commitment_unverified']) {
+  test(`the recorded order stays open after ${code} at ${stage}, including after a restart`, async t => {
+    const { world, purchaseId, view } = await refusedOrder(t, event, code);
+    const check = world.readers.history(purchaseId).findLast(row => row.type === 'commitment_recheck_refused');
+    assert.deepEqual(check?.data, { stage, reason: code });
+    const checkHeld = async (buyer, result) => {
+      const saved = await buyer.saved(purchaseId);
+      assert.deepEqual([result.purchaseId, result.status, result.outcome.class, result.outcome.code], [purchaseId, status, 'unknown', code]);
+      assert.deepEqual([buyer.readers.operation(purchaseId).status, saved.entry.payment, saved.held], [status, 'approved', ['anchor', 'payment']]);
+      assert.equal(saved.approval2?.closed ?? null, stage === 'pre-approval' ? null : true);
+      if (status === 'payment_handoff') assert.equal(saved.slots['2:payment'].writeState, 'approved');
+      const { signatures, confirms, broadcasts } = buyer.effects();
+      assert.deepEqual([signatures, confirms, broadcasts, buyer.count('service.cancel')], [0, 0, 0, 0]);
+    };
+    await checkHeld(world, view);
+    const pages = status === 'payment_handoff' ? ['pay-approval', 'payment'] : ['pay-approval'];
+    assert.deepEqual(world.pages.map(page => page.kind), pages);
+    assert.equal(world.count('wallet.request'), stage === 'pre-approval' ? 0 : 1);
+    const before = world.effects();
+    await checkHeld(world, await world.buyer.resume({ purchaseId }));
+    world.advance(6 * 60_000);
+    await checkHeld(world, await world.buyer.resume({ purchaseId }));
+    assert.deepEqual(world.effects(), before);
+    await world.close();
+    const restarted = await createPayWorld(t, { home: world.home, startAt: world.clock.now() + 2000, allowAnchorHold: true });
+    const initial = restarted.effects();
+    await checkHeld(restarted, await restarted.buyer.resume({ purchaseId }));
+    assert.deepEqual(restarted.effects(), initial);
+  });
+}
+
+test('starting another purchase keeps an unconfirmed wallet lane and its amounts held', async t => {
+  const { world, purchaseId } = await refusedOrder(t, 'service.nativePaymentLane', 'agreement_unverified');
+  const next = await world.buy('second-report', { newPurchase: true });
+  assert.deepEqual([next.code, next.details?.operationId, world.count('service.cancel')], ['unresolved_payment', purchaseId, 0]);
+  assert.deepEqual((await world.saved(purchaseId)).held, ['anchor', 'payment']);
+});
+
+test('a wallet claim stays issued when the guard cannot prove its withdrawal', async t => {
+  const { world, purchaseId, view } = await refusedOrder(t, 'service.nativePaymentLane', 'commitment_unverified', w => {
+    w.on('guard.withdrawPreparedWrite', () => { throw new Error('withdrawal unavailable'); });
+  });
+  assert.equal(world.count('guard.withdrawPreparedWrite'), 1);
+  assert.equal(view.outcome.class, 'unknown');
+  assert.doesNotMatch(String(view.message), /nothing was paid/i);
+  const saved = await world.saved(purchaseId);
+  assert.deepEqual([saved.entry.payment, saved.slots['2:payment'].writeState, saved.active], ['issued', 'issued', purchaseId]);
+  assert.deepEqual(saved.held, ['anchor', 'payment']);
+  assert.deepEqual([world.effects().signatures, world.node.broadcasts, world.count('service.cancel')], [0, 0, 0]);
+});
+
+test('declining the payment ends the order before the client asks for a challenge', async t => {
+  const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)), { answer: () => 'deny' });
+  const { value } = await world.pay(anchored);
+  assert.deepEqual([value.outcome.code, value.outcome.cause], ['order_recorded_never_paid', 'approval_declined']);
+  assert.deepEqual([world.count('service.issueApprovalChallenge'), world.count('service.cancel'), world.effects().signatures, world.node.broadcasts], [0, 1, 0, 0]);
+});
