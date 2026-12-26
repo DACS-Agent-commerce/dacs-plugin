@@ -164,9 +164,9 @@ test('the page reads the create lane once and shows the wallet refusal or the si
   };
   const data = { lane, identity: { operationId: id, pinVersion: 'earlier' }, hash: '23'.repeat(32),
     records: [{ seq: 1, kind: 'signed', passId: 'first' }] };
-  for (const [history, answer, code] of [
-    [{ success: false, error: { code: 'wallet_unavailable', message: 'private' } }, 'readback_only', 'wallet_unavailable'],
-    [{ success: true, data, error: null }, 'signed-held', null],
+  for (const [history, answer, code, held] of [
+    [{ success: false, error: { code: 'wallet_unavailable', message: 'private' } }, 'readback_only', 'wallet_unavailable', 'The Agreement outcome is unknown.'],
+    [{ success: true, data, error: null }, 'signed-held', null, 'The signed Agreement request is held. No broadcast is recorded.'],
   ]) {
     w.history = () => history;
     const result = await start.run({ id, token: 'token', address: testnet.wallet, api: () => assert.fail('unexpected view'),
@@ -179,7 +179,8 @@ test('the page reads the create lane once and shows the wallet refusal or the si
     if (code) assert.ok(portal.describeRecovery(result).includes('Code: wallet_unavailable'));
     assert.equal(posts.length, 1);
     assert.ok(posts.pop().endsWith('/start'));
-    assert.deepEqual(messages.splice(0), ['This can take up to about 40 seconds.']);
+    // After the wait the page also says that a purchase whose request a wallet fetched stays on hold.
+    assert.deepEqual(messages.splice(0), ['This can take up to about 40 seconds.', `${held} This purchase stays on hold. Check its status again.`]);
     assert.deepEqual(await store.read(id), saved);
   }
 });

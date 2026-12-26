@@ -45,16 +45,20 @@ async function preparedAndRestarted(t, { settings, mutate } = {}) {
   return { w, node, buyer, accountId, wallet, id, token, services, db, prepared };
 }
 
-// Many purchases of one buyer, so many cases need only one restart.
+// Many purchases in one app, so many cases need only one restart. An account may keep only a few prepared purchases open, so each
+// buyer prepares at most PER_BUYER of them beside the one that opened its session.
+const PER_BUYER = 7;
 const MANY = { purchaseLimits: { maxUnpaidPerAccount: 999, maxUnpaidPerWallet: 999, maxStartsPerHour: 999 } };
 /**
  * Prepares one purchase for each function in `mutations` (null leaves the purchase as it is) and restarts the app. `purchases`
  * holds their parts in the same order. `cancel` is the cancel after a restart itself, with `inputs` in place of its own ones.
  */
 async function manyRestarted(t, mutations) {
-  const w = await admittedSessionWorld(t, { settings: MANY }), buyer = await w.linkBuyer(), { journal } = await w.openSession(buyer), purchases = [];
+  const w = await admittedSessionWorld(t, { settings: MANY }), purchases = [];
   const services = () => w.h.app.services, db = () => w.h.app.db;
+  let buyer, journal;
   for (const mutate of mutations) {
+    if (purchases.length % PER_BUYER === 0) { buyer = await w.linkBuyer(); ({ journal } = await w.openSession(buyer)); }
     const { operation: prepared } = await services().purchases.prepare(w.prepareArgs(buyer, `many-order-${purchases.length}`));
     const purchase = { id: prepared.id, prepared, ...buyer };
     await mutate?.({ ...purchase, db: db(), services: services(), journal });
@@ -69,7 +73,7 @@ async function manyRestarted(t, mutations) {
   }
   const cancel = ({ id, accountId, wallet }, inputs) => restartCancel(inputs)({ accountId, operationId: id, wallet });
   const statusOf = ({ id }) => db().prepare('SELECT status FROM operations WHERE id = ?').get(id).status;
-  return { w, buyer, purchases, services, db, saved, restartCancel, cancel, statusOf };
+  return { w, buyer: purchases[0], purchases, services, db, saved, restartCancel, cancel, statusOf };
 }
 
 const cancelledEvents = (services, id) => services().ops.history(id).filter(({ type }) => type === 'cancelled').length;
@@ -191,7 +195,7 @@ test('cancel from the chat after a restart refuses and says why whenever any sig
   const c = await manyRestarted(t, [...REFUSED_CASES.map(([, mutate]) => mutate), null]), { h } = c.w, untouched = c.purchases.at(-1);
   for (const [index, [label, , reason]] of REFUSED_CASES.entries()) {
     await t.test(label, async () => {
-      const before = await c.saved(), res = await CANCEL(h, c.buyer, c.purchases[index].id);
+      const before = await c.saved(), res = await CANCEL(h, c.purchases[index], c.purchases[index].id);
       assert.equal(res.error, 'recovery_held', `${label}: ${JSON.stringify(res)}`);
       assert.match(res.message, reason, `${label}: explains why`);
       assert.match(res.message, /so this purchase was not cancelled/);
@@ -201,7 +205,7 @@ test('cancel from the chat after a restart refuses and says why whenever any sig
   }
 
   await t.test('the same purchase without any sign', async () => {
-    assert.deepEqual(await cancelText(h, c.buyer, untouched.id), { operationId: untouched.id, status: 'cancelled', cancelled: true, text: `Cancelled ${untouched.id}. Nothing was signed, claimed, issued or sent.` });
+    assert.deepEqual(await cancelText(h, untouched, untouched.id), { operationId: untouched.id, status: 'cancelled', cancelled: true, text: `Cancelled ${untouched.id}. Nothing was signed, claimed, issued or sent.` });
   });
 
   // Unreadable state JSON in operations refuses and says why.
