@@ -250,7 +250,7 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal('verified' in buyWithVerified, false);
   assert.equal('approvalUrl' in buyWithVerified, false);
 
-  // No unproven claim (F20): all 25 fixed texts(purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
+  // No unproven claim (F20): all 26 fixed texts (purchase_allowlist_invalid has no proving site, so its text is null and the code stays).
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);

@@ -22,8 +22,20 @@ test('the delegated payment stops at expiry and the client keeps its margin befo
 
   world.events.length = 0;
   world.clock.now = () => end - 1000;
+  let challengeCode;
+  world.on('service.issueApprovalChallenge', async run => {
+    try { return await run(); } catch (error) { challengeCode = error.code; throw error; }
+  });
   const near = await resume(world, id);
-  assert.deepEqual([near.code, near.value?.outcome.code, near.value?.outcome.class, near.value?.next], [null, 'seller_delegation_expiring', 'readback-only', 'none']);
+  // Pay ends the recorded order after the yes. The client's margin warning is outside the fixed Pay reasons.
+  assert.equal(challengeCode, 'seller_delegation_expiring');
+  assert.deepEqual([near.code, near.value?.status, near.value?.outcome, near.value?.next], [null, 'order_recorded_never_paid', {
+    code: 'order_recorded_never_paid', class: 'readback-only', cause: 'buyer_operation_refused', retry: 'none', transportInvoked: null,
+  }, 'none']);
   assert.deepEqual(world.names(run, gate, 'page.prepare', move, 'service.issueApprovalChallenge', ...steps), [...checked, 'page.prepare', move, 'service.issueApprovalChallenge']);
-  assert.deepEqual([saved(world), world.effects()], [files, { ...effects, pages: effects.pages + 1 }]);
+  const journal = JSON.parse(files[0]), [after, ledger] = saved(world);
+  journal.entries[id].payment = 'failed';
+  journal.revision++;
+  assert.equal(world.count('service.cancel'), 1);
+  assert.deepEqual([JSON.parse(after), ledger, world.effects()], [journal, files[1], { ...effects, pages: effects.pages + 1 }]);
 });

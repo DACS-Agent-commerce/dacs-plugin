@@ -32,8 +32,8 @@ const PAY_REASONS = new Set([
   'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'purchase_composition_invalid', 'purchase_journal_commit_uncertain',
   'purchase_journal_conflict', 'purchase_journal_write_refused', 'purchase_lane_owner_required', 'purchase_payee_not_allowed',
   'purchase_reconciliation_incomplete', 'purchase_reservation_day_changed', 'purchase_reservation_invalid',
-  'purchase_reservation_unbound', 'rpc_unavailable', 'seller_delegation_expired', 'terms_changed', 'wallet_fenced',
-  'wallet_unavailable', 'writes_stopped',
+  'purchase_reservation_unbound', 'rpc_unavailable', 'seller_delegation_expired', 'terms_changed', 'unavailable',
+  'wallet_fenced', 'wallet_lane_mismatch', 'wallet_unavailable', 'writes_stopped',
 ]);
 const codeOf = error => {
   const code = error?.code;
@@ -110,10 +110,12 @@ export async function noUnreadCreate({ protocol, operation, payingFor }) {
     || !Array.isArray(issued.records) || issued.records.length !== 1) return false;
   const [record] = issued.records, { agreement, sellerReceipt } = operation.state.protocol;
   const receipt = agreement?.anchorReceipt, hash = receipt?.transactionRef?.value, signed = agreement?.signedProjection;
+  const wallet = operation.terms?.buyer?.wallet, jobId = operation.terms?.protocol?.jobId, agreementHash = agreement?.hash;
   return receipt?.state === 'finalized' && receipt.observationDisposition === 'established' && isTxHash(hash)
-    && signed?.hash === hash && signed.content?.from === operation.terms.buyer.wallet
-    && signed.content.data?.[1]?.data?.jobId === operation.terms.protocol.jobId
-    && receipt.contentHash === agreement.hash && sellerReceipt?.agreementHash === agreement.hash
+    && [wallet, jobId, agreementHash].every(value => typeof value === 'string' && value.trim().length > 0)
+    && signed?.hash === hash && signed.content?.from === wallet
+    && signed.content.data?.[1]?.data?.jobId === jobId
+    && receipt.contentHash === agreementHash && sellerReceipt?.agreementHash === agreementHash
     && record?.hash === hash && (record.operationId === undefined || record.operationId === payingFor)
     && (record.purchaseId === undefined || record.purchaseId === payingFor);
 }

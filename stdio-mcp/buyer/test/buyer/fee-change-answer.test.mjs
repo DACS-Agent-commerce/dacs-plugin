@@ -1,18 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createPayWorld } from '../helpers/pay-world.mjs';
+import { createPayWorld, DAY } from '../helpers/pay-world.mjs';
 import { connectTools } from '../helpers/tool-client.mjs';
 
 const { createBuyerServer } = await import('../../src/server.mjs');
 const { FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT } = await import('../../src/outcomes.mjs');
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 
-for (const [route, status, message] of [
+for (const [route, status, message, nextDay] of [
   ['page', 'order_recorded_never_paid', `${FEE_CHANGED_TEXT} ${KEPT}`],
-  ['wallet', 'cancelled', FEE_CHANGED_TEXT],
+  ['wallet', 'cancelled', `${FEE_CHANGED_TEXT} ${KEPT}`],
+  ['wallet', 'cancelled', FEE_CHANGED_TEXT, true],
   ['open', 'payment_handoff', `${FEE_CHANGED_OPEN_TEXT} ${KEPT}`],
 ]) {
-  test(`dacs_buy explains three fee changes with the saved status and reservation on the ${route} route`, async t => {
+  test(`dacs_buy explains three fee changes with the saved status and reservation on the ${route} route${nextDay ? ' after midnight UTC' : ''}`, async t => {
     let pages = 0;
     const change = w => { w.node.height++; w.node.networkFee++; };
     const world = await createPayWorld(t, {
@@ -24,6 +25,11 @@ for (const [route, status, message] of [
     if (route === 'wallet') world.on('wallet.request', (run, request) => {
       if (pages && request.method === 'sendTransaction') change(world);
       return run();
+    });
+    if (nextDay) world.on('service.cancel', async run => {
+      const result = await run();
+      world.advance(DAY);
+      return result;
     });
     if (route === 'open') world.on('service.cancel', () => { throw new OperationError('cancel_lost', 'cancel_lost'); });
     const fail = async () => assert.fail('unexpected discovery call');

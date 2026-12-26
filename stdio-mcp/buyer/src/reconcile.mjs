@@ -69,10 +69,12 @@ function matchesWithheld(rows, artifactHash) {
   return rows.length === 3 && neverRequested(rows, false) && rows.some(row => row.state === 'confirm-started')
     && rows.some(row => row.state === 'signed' && sha256Hex(Buffer.from(row.bytes, 'base64')) === artifactHash);
 }
-/** The address and the nonce of each signed order record in `rows`, or null for bytes that nobody can read. */
-const ordersIn = rows => rows.filter(({state}) => state === 'signed').map(({bytes}) => {
+/** The address and nonce of each signed order in `rows`, or null for unreadable bytes or a mismatched hash. */
+const ordersIn = rows => rows.filter(({state}) => state === 'signed').map(({bytes, artifactHash}) => {
   try {
-    const {content} = JSON.parse(Buffer.from(bytes, 'base64').toString('utf8'));
+    const saved = Buffer.from(bytes, 'base64');
+    if (sha256Hex(saved) !== artifactHash) return null;
+    const {content} = JSON.parse(saved.toString('utf8'));
     return {address: content.data[1].metadata.logicalAddress, nonce: content.nonce};
   } catch { return null; }
 });
