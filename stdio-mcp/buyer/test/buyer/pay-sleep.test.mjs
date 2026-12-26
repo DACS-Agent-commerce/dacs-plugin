@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import test from 'node:test';
+import { createAnchoredTemplate, openFromTemplate, settle } from '../helpers/pay-world.mjs';
+
+let template;
+async function open(t) {
+  const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)));
+  let seconds = 1000;
+  t.mock.method(os, 'uptime', () => seconds);
+  // The fixture uses one offset for the calendar and the step counter. Both return to their earlier readings.
+  function sleep(duration) {
+    if (!(duration > 0)) { seconds += duration; return; }
+    world.advance(duration * 1000);
+    seconds += duration;
+    world.advance(-duration * 1000);
+  }
+  const effects = () => {
+    const { signatures, confirms, broadcasts } = world.effects();
+    return [signatures, confirms, broadcasts];
+  };
+  return { world, anchored, sleep, effects, resume: () => settle(world.payDriver.resume({ purchaseId: anchored.id })) };
+}
+
+test('the time of the approval includes the interval before the challenge is saved', async t => {
+  const { world, anchored, sleep, effects } = await open(t);
+  world.on('service.issueApprovalChallenge', run => { sleep(301); return run(); });
+  await world.pay(anchored);
+  assert.equal(world.count('service.issueApprovalChallenge'), 1);
+  assert.equal(world.count('service.approve'), 0);
+  assert.deepEqual(effects(), [0, 0, 0]);
+});
+
+test('a saved payment keeps the same signing deadline across steps', async t => {
+  const { world, anchored, sleep, effects, resume } = await open(t);
+  world.on('wallet.authorizePaidWrite', async run => { const permit = await run(); world.stop('kill'); return permit; });
+  assert.equal((await world.pay(anchored)).value.outcome.code, 'writes_stopped');
+  world.on('wallet.authorizePaidWrite');
+  world.stop(null);
+  sleep(240);
+  await resume();
+  assert.equal(world.count('guard.claimPreparedWrite'), 0);
+  assert.deepEqual(effects(), [0, 0, 0]);
+  assert.equal(world.count('service.approve'), 1);
+});
+
+for (const [label, duration] of [['the signing limit', 240], ['unavailable uptime', NaN], ['decreasing uptime', -1]]) {
+  test('the wallet checks ' + label + ' at the payment signature', async t => {
+    const { world, anchored, sleep, effects, resume } = await open(t);
+    let atKey = false;
+    world.on('guard.finalCheck', (run, { phase, ahead }) => {
+      if (phase === 'sign' && !ahead) { atKey = true; sleep(duration); }
+      return run();
+    });
+    const result = await world.pay(anchored);
+    assert.equal(atKey, true);
+    assert.deepEqual(effects(), [0, 0, 0]);
+    assert.equal(world.guard.lastRefusal(anchored.id).code, duration > 0 ? 'approval_expired' : 'unavailable');
+    assert.equal(result.value.outcome.cause, duration > 0 ? 'approval_expired' : 'unavailable');
+    await resume();
+    assert.deepEqual(effects(), [0, 0, 0]);
+    assert.equal(world.count('guard.claimPreparedWrite'), 1);
+  });
+}
+
+test('a payment stays issued and held while proof for taking back its claim is unavailable', async t => {
+  const { world, anchored, sleep, effects, resume } = await open(t);
+  world.on('guard.finalCheck', (run, { phase, ahead }) => {
+    if (phase === 'sign' && !ahead) sleep(301);
+    return run();
+  });
+  world.on('guard.withdrawPreparedWrite', (run, owner, input) => run(Object.freeze({}), input));
+  const result = await world.pay(anchored);
+  assert.equal(world.count('guard.withdrawPreparedWrite'), 1);
+  assert.equal(result.value.outcome.class, 'unknown');
+  await resume();
+  const { active, entry, held, slots } = await world.saved(anchored.id);
+  assert.deepEqual([active, entry.payment, slots['2:payment'].writeState], [anchored.id, 'issued', 'issued']);
+  assert.deepEqual(held, ['anchor', 'payment']);
+  assert.deepEqual(effects(), [0, 0, 0]);
+});
+
+test('a shorter seller deadline applies inside the wallet', async t => {
+  const { world, anchored, sleep, effects } = await open(t);
+  const end = world.clock.now() + 180_000;
+  world.on('readers.operation', run => {
+    const copy = structuredClone(run());
+    copy.state.protocol.sessionCommandCapability.expiresAt = end;
+    return copy;
+  });
+  world.on('wallet.request', (run, request) => { if (request.method === 'sendTransaction') sleep(120); return run(); });
+  await world.pay(anchored);
+  assert.equal(world.count('guard.claimPreparedWrite'), 1);
+  assert.deepEqual(effects(), [0, 0, 0]);
+});
+
+test('a payment with time remaining and a recent block signs once and completes after its signing deadline', async t => {
+  const { world, anchored, sleep, effects, resume } = await open(t);
+  const blockTime = world.node.included.at(-1).timestamp * 1000;
+  world.advance(blockTime + 5000 - world.clock.now());
+  world.on('guard.finalCheck', (run, { phase, ahead }) => {
+    if (phase === 'sign' && !ahead) sleep(235);
+    if (phase === 'confirmTx') sleep(70);
+    return run();
+  });
+  assert.equal((await world.pay(anchored)).value.status, 'settled_verified');
+  assert.equal((await resume()).value.status, 'settled_verified');
+  assert.deepEqual(effects(), [1, 1, 1]);
+});
