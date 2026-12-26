@@ -18,9 +18,9 @@ test('a completed start names a plain seller code or the common refusal code', (
 
 test('the recovery dialog and the caller receive the same frozen read-only answer', async () => {
   const calls = [], unexpected = () => { calls.push('effect'); assert.fail('unexpected request'); };
-  const expected = { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false };
+  const expected = { kind: 'recovery', answer: 'readback_only', code: 'descriptor_missing', scope: null, recheck: false };
   const stage = createStage5({ now: () => 10, session: new Proxy({}, { get: unexpected }), makeJournal: unexpected,
-    descriptors: new Proxy({}, { get: unexpected }), boundedJson: unexpected });
+    descriptors: { read: async id => { calls.push({ read: id }); return null; } }, boundedJson: unexpected });
   const gate = { checkedClaimContext: unexpected, signCreateClaim: unexpected, expectAgreementCreate: unexpected,
     coverCreate: unexpected, openReadbackOnly: request => calls.push(request) };
   const start = { intent: { id: 'start', expiresAt: new Date(5000).toISOString() },
@@ -30,8 +30,9 @@ test('the recovery dialog and the caller receive the same frozen read-only answe
   await assert.rejects(stage({ ...input, start: { ...start, resume: null } }), { field: 'recovery' });
   assert.deepEqual(calls, []);
   const answer = await stage(input);
-  assert.deepEqual(calls, [{ wallet: 'buyer', expiresAt: 5000, answer: expected }]);
-  assert.equal(calls[0].answer, answer);
+  // Recovery reads the saved request first. Without one it asks nothing else.
+  assert.deepEqual(calls, [{ read: 'purchase' }, { wallet: 'buyer', expiresAt: 5000, answer: expected }]);
+  assert.equal(calls[1].answer, answer);
   assert.ok(Object.isFrozen(answer));
   assert.deepEqual(answer, expected);
 });

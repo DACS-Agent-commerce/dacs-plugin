@@ -193,7 +193,7 @@ function route(method, path, type) {
 async function recoveryAnswer() {
   const unexpected = () => assert.fail('unexpected recovery request');
   const stage = createStage5({ now: () => 10, session: new Proxy({}, { get: unexpected }), makeJournal: unexpected,
-    descriptors: new Proxy({}, { get: unexpected }), boundedJson: unexpected });
+    descriptors: { read: async () => null }, boundedJson: unexpected });
   const calls = [];
   const gate = { checkedClaimContext: unexpected, signCreateClaim: unexpected, expectAgreementCreate: unexpected,
     coverCreate: unexpected, openReadbackOnly: request => calls.push(request) };
@@ -757,7 +757,7 @@ async function drive(world, services, wallet, harness) {
     const recovery = SURFACES.find(item => item.id === 'page:recovery-answer');
     const answer = await recovery.drive();
     classify(discovered, recovery.id, answer);
-    assert.deepEqual(answer, { kind: 'recovery', answer: 'readback_only', code: 'not_read', scope: null, recheck: false });
+    assert.deepEqual(answer, { kind: 'recovery', answer: 'readback_only', code: 'descriptor_missing', scope: null, recheck: false });
   }
   operation.handoffExpiresAt = world.ops.get(operation.accountId, operation.id).handoffExpiresAt;
   for (const uri of Object.keys(world.resources)) {

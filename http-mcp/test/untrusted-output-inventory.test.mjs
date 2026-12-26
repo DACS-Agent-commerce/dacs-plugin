@@ -56,7 +56,7 @@ test('the inventory lists every retained surface that can carry outside text and
     await assert.rejects(checkMirror([{ file: server, find, replace: '' }]), { message: 'mirror_edit_not_unique' });
   }
   const mutants = [
-    ['public/portal-intent/create-stage.mjs', "kind: 'recovery', answer: 'readback_only'", "kind: 'recovery', echo: 'extra', answer: 'readback_only'", 'unclassified: page:recovery-answer#echo'],
+    ['public/portal-intent/create-stage.mjs', "kind: 'recovery', answer, code,", "kind: 'recovery', echo: 'extra', answer, code,", 'unclassified: page:recovery-answer#echo'],
     [server, 'error: code, message: rendered', 'error: code, message: rendered, hint: message', 'mcp:failure#hint'],
     [server, '...(cause ? { cause } : {}),', '', 'mcp:failure#cause'],
     [routes, 'delivery: deliveryView(operation.id)', "sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
