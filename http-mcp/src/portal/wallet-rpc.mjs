@@ -116,7 +116,7 @@ const authHeaders = (req) => {
 // have reached the node.
 function relayFailure(res, error, unknown) {
   if (error instanceof RelayStopped) return res.status(409).json(WRITES_STOPPED);
-  if (error instanceof RelayBusy) return res.status(409).json(RELAY_BUSY);
+  if (error instanceof RelayBusy) return res.status(409).json(error.leaseGranted === false ? { ...RELAY_BUSY, leaseGranted: false } : RELAY_BUSY);
   if (error instanceof RelayAccessError && error.causeCode === JOURNAL_FULL_RELAY_CAUSE) {
     return res.status(409).json({ error: JOURNAL_FULL_CODE, message: JOURNAL_FULL_MESSAGE });
   }
@@ -225,7 +225,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   };
   // Takes the connection for one bind or signature and returns the account that `proof` named last, with the call's own holder object.
   // Everything that waits comes before the check. "It is free", "this call is the next" and "it is mine" are one step.
-  async function takeConnection(access, signal, proof) {
+  async function takeConnection(access, signal, proof, phase) {
     if (signal.aborted) throw new RelayAborted();
     const place = { deadline: Date.now() + busyWaitMs, wake: null };
     // One deadline covers every account proof and wait for the line to move.
@@ -252,7 +252,10 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
         place.wake = null;
       }
     } catch (error) {
-      if (error instanceof RelayBusy) signedAdmission.refuseAfterBroadcast?.(access);
+      if (error instanceof RelayBusy) {
+        signedAdmission.refuseAfterBroadcast?.(access);
+        if (phase === 'signature' && signedAdmission.signatureNotAdmitted?.(access) === true) error.leaseGranted = false;
+      }
       throw error;
     } finally {
       clearTimeout(timer);
@@ -339,7 +342,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
         // Behind an admitted broadcast each later step names it first. A bind still answers with the transaction that it finds.
         if (phase !== 'bind') signedAdmission.refuseAfterBroadcast?.(first);
         const proof = () => provenAccount(req, res);
-        const [account, own] = phase === 'bind' || phase === 'signature' ? await takeConnection(first, abort.signal, proof) : [await proof(), null];
+        const [account, own] = phase === 'bind' || phase === 'signature' ? await takeConnection(first, abort.signal, proof, phase) : [await proof(), null];
         let access, requestHash;
         try {
           if (abort.signal.aborted) throw new RelayAborted();
@@ -365,20 +368,20 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       finally { endHolder(own); }
     }
     if (body.phase === 'signature') {
+      let answer;
       try {
-        const answer = await signedTransport.walletBinding(body, headers);
-        if (signal?.aborted) {
-          if (typeof answer?.leaseId === 'string') {
-            signedTransport.walletBinding({ phase: 'release', address: body.address, leaseId: answer.leaseId }, {}).catch(() => {});
-          }
-          throw new RelayAborted();
-        }
+        answer = await signedTransport.walletBinding(body, headers);
+        if (signal?.aborted) throw new RelayAborted();
         own.expiresAt = Number.isSafeInteger(answer?.expiresAt) ? answer.expiresAt : now() + 30_000;
         own.busy = 0;
         scheduleExpiry(own);
         signedAdmission.recordLease({ access, leaseId: answer?.leaseId });
         return answer;
       } catch (error) {
+        if (typeof answer?.leaseId === 'string') {
+          signedTransport.walletBinding({ phase: 'release', address: body.address, leaseId: answer.leaseId }, {})
+            .catch(() => logger?.warn('native_wallet_lease_release_failed', { phase: 'signature' }));
+        }
         endHolder(own);
         throw error;
       }

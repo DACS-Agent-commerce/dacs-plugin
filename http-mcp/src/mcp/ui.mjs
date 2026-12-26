@@ -123,7 +123,7 @@ function sellerListings(document, sd) {
         '<table><tr><th>Service</th><th>Seller</th><th>Price hint</th></tr>' + d.results.map(r =>
           '<tr><td>Seller-provided title: <b>' + field(r.title) + '</b><div class="muted">' + esc(r.listingId) + ' v' + esc(r.version) +
           (r.category ? ' · Seller-provided category: ' + field(r.category) : '') + '</div></td><td>' +
-          (!line(r.sellerName) ? '' : r.sellerIdentity ? '<p>Seller-provided name (not verified): ' + field(r.sellerName) + '</p>' : 'Seller-provided name: ' + field(r.sellerName)) +
+          (!line(r.sellerName) ? '' : '<p>Seller-provided name (not verified): ' + field(r.sellerName) + '</p>') +
           '<div class="muted"><code>' + esc(r.sellerIdentity ? r.seller : r.seller.slice(0, 28)) + (r.sellerIdentity ? '' : '…') + '</code></div>' +
           identity(r.sellerIdentity) + '</td><td>Seller-provided price hint: ' + field(r.priceHint, '?') + ' ' + field(r.currency) + '</td></tr>').join('') + '</table>';
       return;

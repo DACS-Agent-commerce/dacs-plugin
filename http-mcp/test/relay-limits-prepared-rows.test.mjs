@@ -61,7 +61,7 @@ test('saved write coordinates alone reserve room for an expired pending Agreemen
   assert.deepEqual(reserved(), [0, 0]);
   w.db.prepare(`INSERT INTO write_coordinates (operation_id, kind, network, from_address, nonce_fence, expected_nonce, target, amount_os, payload, payload_hash, saved_at)
     VALUES (?, 'dem-transfer', 'demos-testnet', ?, 0, 1, ?, '1', '{}', ?, ?)`).run(id, wallet, w.wallet.address, 'ab'.repeat(32), new Date(w.clock.now()).toISOString());
-  assert.deepEqual(reserved(), [ROWS_PER_PURCHASE, 2]);
+  assert.deepEqual(reserved(), [ROWS_PER_PURCHASE, 4]);
 });
 
 test('a prepared purchase whose time cannot be read keeps its room for a new purchase', async t => {
@@ -109,7 +109,29 @@ test('a bind keeps the room of the purchases that have begun, and of no other', 
   await w.journal.put('eb/another/p1/signed', { v: 'x' });
   const refused = await second.bind();
   assert.deepEqual([refused.status, refused.body.error, second.grant().lane_stage, second.admissions()], [409, 'journal_capacity', 'unsigned', 0]);
-  assert.match(refused.body.message, /Nothing was signed or paid in this step\.$/);
+  assert.equal(refused.body.message, "This server can't take new purchases or payments right now because its wallet journal is full or unreadable. No payment was signed or sent. Cancel this purchase, or try again later.");
   w.db.prepare("UPDATE operations SET status='cancelled' WHERE id='third'").run();
   assert.equal((await second.bind()).status, 200);
+});
+
+test('the journal query selects only open purchases with and without grant data', async t => {
+  const { w } = await signedWorld(t);
+  w.db.prepare("UPDATE operations SET status='cancelled' WHERE id='purchase'").run();
+  saveRow(w, 'ended', { status: 'settled_verified' });
+  saveRow(w, 'open');
+  for (const grants of [true, false]) {
+    if (!grants) w.db.exec('ALTER TABLE signed_relay_grants RENAME TO unreadable_grants');
+    const selected = [];
+    const db = { prepare(sql) {
+      const statement = w.db.prepare(sql);
+      if (!sql.includes('FROM operations')) return statement;
+      return { all(...args) {
+        const rows = statement.all(...args);
+        selected.push(...rows.map(row => row.id));
+        return rows;
+      } };
+    } };
+    assert.equal(checkJournalRoom({ db, journal: w.journal, now: w.clock.now }).ok, true);
+    assert.deepEqual(selected, ['open']);
+  }
 });

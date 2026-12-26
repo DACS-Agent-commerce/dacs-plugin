@@ -10,8 +10,10 @@ import { handoffExpiry } from './relay-access.mjs';
 
 export const JOURNAL_FULL_CODE = 'journal_capacity';
 export const JOURNAL_FULL_RELAY_CAUSE = 'signed_relay_journal_full';
-export const JOURNAL_FULL_MESSAGE = "This server can't take new purchases or payments right now because its wallet journal is full or unreadable. Nothing was signed or paid in this step.";
+export const JOURNAL_FULL_MESSAGE = "This server can't take new purchases or payments right now because its wallet journal is full or unreadable. No payment was signed or sent. Cancel this purchase, or try again later.";
 export const JOURNAL_WARN_PERCENT = 80;
+// Eight open purchases per account before the Agreement begins, out of 348 full reservations.
+const PREPARED_PER_ACCOUNT = 8;
 
 // The wallet's confirm and dispatch passes together write six history rows.
 // p1/signed, p1/confirm-started, p1/confirm-acknowledged, p2/signed,
@@ -32,10 +34,11 @@ export const CREATE_DISPATCH_EB_BYTES = dispatchEbBytes(AGREEMENT_CREATE_RELAY_R
 export const PAY_DISPATCH_EB_BYTES = dispatchEbBytes(MAX_PAY_TX_RAW_BYTES);
 export const PURCHASE_EB_BYTES = CREATE_TX_EB_BYTES + PAY_TX_EB_BYTES;
 
-// Native namespace: one devnet/native-transfer/<hash> row per tx.
-export const NATIVE_ROWS_PER_TX = 1;
-export const CREATE_NATIVE_TX_BYTES = AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES + 2048;
-export const PAY_NATIVE_TX_BYTES = 4096;
+// CREATE writes the transfer and wallet rows. Payment adds its transfer and claims
+// rows and replaces the wallet row. Allow for both copies of each transaction.
+export const NATIVE_ROWS_PER_TX = 2;
+export const CREATE_NATIVE_TX_BYTES = 2 * (AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES + 2048);
+export const PAY_NATIVE_TX_BYTES = 2 * (MAX_PAY_TX_RAW_BYTES + 2048) + 1024;
 export const PURCHASE_NATIVE_BYTES = CREATE_NATIVE_TX_BYTES + PAY_NATIVE_TX_BYTES;
 
 // Each namespace's limits, above the client's defaults of 4,096 rows and 32 MiB. After every write the client reads, hashes and parses all
@@ -90,11 +93,11 @@ function txNeed(kind, confirmed, dispatched) {
   if (dispatched) return zeroNeed();
   if (kind === 'create') {
     return confirmed
-      ? { historyRows: ROWS_AFTER_CONFIRM, historyBytes: CREATE_DISPATCH_EB_BYTES, nativeRows: 0, nativeBytes: 0 }
+      ? { historyRows: ROWS_AFTER_CONFIRM, historyBytes: CREATE_DISPATCH_EB_BYTES, nativeRows: NATIVE_ROWS_PER_TX, nativeBytes: CREATE_NATIVE_TX_BYTES }
       : { historyRows: ROWS_PER_TX, historyBytes: CREATE_TX_EB_BYTES, nativeRows: NATIVE_ROWS_PER_TX, nativeBytes: CREATE_NATIVE_TX_BYTES };
   }
   return confirmed
-    ? { historyRows: ROWS_AFTER_CONFIRM, historyBytes: PAY_DISPATCH_EB_BYTES, nativeRows: 0, nativeBytes: 0 }
+    ? { historyRows: ROWS_AFTER_CONFIRM, historyBytes: PAY_DISPATCH_EB_BYTES, nativeRows: NATIVE_ROWS_PER_TX, nativeBytes: PAY_NATIVE_TX_BYTES }
     : { historyRows: ROWS_PER_TX, historyBytes: PAY_TX_EB_BYTES, nativeRows: NATIVE_ROWS_PER_TX, nativeBytes: PAY_NATIVE_TX_BYTES };
 }
 
@@ -127,38 +130,44 @@ const BEGUN = `CASE
   WHEN EXISTS (SELECT 1 FROM write_coordinates c WHERE c.operation_id = o.id) THEN 1
   ELSE 0 END`;
 
-const EACH_PURCHASE = (begun) => `SELECT o.id, o.status, o.expires_at, ${begun} AS begun FROM operations o WHERE o.kind = 'purchase'`;
-// Every purchase, with the readers of its grants. When what a purchase began cannot be read, each one counts as begun with nothing sent.
+const EACH_PURCHASE = (begun) => `SELECT o.id, o.account_id, o.status, o.expires_at, ${begun} AS begun FROM operations o
+  WHERE o.kind = 'purchase' AND o.status NOT IN (${[...CLOSED_PURCHASE_STATUSES].map(() => '?').join(',')})`;
+// Open purchases with the readers of their grants. When what a purchase began cannot be read, each one counts as begun with nothing sent.
 function purchaseRows(db) {
+  const rows = begun => db.prepare(EACH_PURCHASE(begun)).all(...CLOSED_PURCHASE_STATUSES);
   try {
     return { grantStmt: db.prepare('SELECT capability_hash, confirmed_hash FROM signed_relay_grants WHERE operation_id=? AND kind=? ORDER BY rowid DESC LIMIT 1'),
-      authStmt: db.prepare("SELECT 1 FROM signed_relay_auth WHERE capability_hash=? AND phase='broadcastTx' LIMIT 1"), rows: db.prepare(EACH_PURCHASE(BEGUN)).all() };
-  } catch { return { grantStmt: null, authStmt: null, rows: db.prepare(EACH_PURCHASE('1')).all() }; }
+      authStmt: db.prepare("SELECT 1 FROM signed_relay_auth WHERE capability_hash=? AND phase='broadcastTx' LIMIT 1"), rows: rows(BEGUN) };
+  } catch { return { grantStmt: null, authStmt: null, rows: rows('1') }; }
 }
 
 // The room that the open purchases still need, and that of `excludeOperationId` apart. A begun purchase counts until it is closed.
 // With `prepared`, one that has not begun counts too, until its `expires_at`; a time that cannot be read counts.
-function openNeeds(db, { excludeOperationId = null, prepared = true, now }) {
+function openNeeds(db, { excludeOperationId = null, prepared = true, accountId = null, now }) {
   const { rows, grantStmt, authStmt } = purchaseRows(db);
   const reserved = zeroNeed();
   const at = now();
   let self = null;
+  let awaiting = 0;
   for (const row of rows) {
-    if (CLOSED_PURCHASE_STATUSES.has(row.status)) continue;
     if (row.id === excludeOperationId) self = purchaseNeed(row, grantStmt, authStmt);
-    else if (row.begun === 1 || (prepared && !(handoffExpiry(row.expires_at) <= at))) addNeed(reserved, purchaseNeed(row, grantStmt, authStmt));
+    else if (row.begun === 1 || (prepared && !(handoffExpiry(row.expires_at) <= at))) {
+      if (row.begun === 0 && row.account_id === accountId) awaiting += 1;
+      addNeed(reserved, purchaseNeed(row, grantStmt, authStmt));
+    }
   }
-  return { reserved, self };
+  return { reserved, self, awaiting };
 }
 
 /**
  * Whether the journal has room. For `phase` 'start' it asks for a whole new purchase beside every open one, a prepared one included
  * until its time ends. For 'create' and 'pay' it asks for what `operationId` itself still needs beside the purchases that have begun.
  */
-export function checkJournalRoom({ journal, db, operationId = null, phase = 'start', now = Date.now }) {
+export function checkJournalRoom({ journal, db, operationId = null, accountId = null, phase = 'start', now = Date.now }) {
   try {
     const usage = readJournalUsage(journal);
-    const { reserved, self } = openNeeds(db, { excludeOperationId: operationId, prepared: phase === 'start', now });
+    const { reserved, self, awaiting } = openNeeds(db, { excludeOperationId: operationId, prepared: phase === 'start', accountId, now });
+    if (phase === 'start' && awaiting >= PREPARED_PER_ACCOUNT) return { ok: false, reason: 'prepared_purchase_limit' };
     const needed = phase === 'start' ? FULL_PURCHASE_NEED : (self ?? txNeed(phase === 'create' ? 'create' : 'pay', false, false));
     const ok = usage.history.freeRows >= reserved.historyRows + needed.historyRows
       && usage.history.freeBytes >= reserved.historyBytes + needed.historyBytes
@@ -171,7 +180,11 @@ export function checkJournalRoom({ journal, db, operationId = null, phase = 'sta
 }
 
 export function assertJournalRoom(args) {
-  if (!checkJournalRoom(args).ok) throw new OperationError(JOURNAL_FULL_CODE, JOURNAL_FULL_MESSAGE);
+  const room = checkJournalRoom(args);
+  if (room.reason === 'prepared_purchase_limit') {
+    throw new OperationError(room.reason, `You already have ${PREPARED_PER_ACCOUNT} prepared purchases awaiting an Agreement. Cancel one or wait until it expires.`);
+  }
+  if (!room.ok) throw new OperationError(JOURNAL_FULL_CODE, JOURNAL_FULL_MESSAGE);
 }
 
 /**

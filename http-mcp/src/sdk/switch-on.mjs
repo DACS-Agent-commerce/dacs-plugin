@@ -981,6 +981,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const preparingOps = ({ accountId, wallet, key }) => Object.create(ops, { createIdempotent: { enumerable: true, value: (input) => transaction(db, () => {
     const saved = ops.createIdempotent(input);
     if (!saved.created) return saved;
+    // Recheck inside the insert transaction after listing verification. Count this new row just once.
+    if (boundJournal) assertJournalRoom({ journal: boundJournal, db, accountId, operationId: saved.operation.id, phase: 'start', now });
     if (!key.current()) throw notFound();
     if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
     rows.create({ operationId: saved.operation.id, accountId, wallet, accounts, currentBindingDigest });
@@ -1204,7 +1206,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (name === 'cancel') closeHandout(args.operationId);
     // At `prepare` the release runs first, so the room of an ended purchase is free when it is asked.
     return withWalletRelease(name, () => {
-      if (name === 'prepare' && boundJournal) assertJournalRoom({ journal: boundJournal, db, phase: 'start', now });
+      if (name === 'prepare' && boundJournal && !ops.findByKey(buyer.accountId, 'purchase', args.idempotencyKey)) {
+        assertJournalRoom({ journal: boundJournal, db, accountId: buyer.accountId, phase: 'start', now });
+      }
       return sellerGate.dispatchBuyerAction({ ...buyer, action: name, args });
     }, () => release(buyer));
   }

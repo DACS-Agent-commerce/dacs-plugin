@@ -31,8 +31,8 @@ const row = {
   sellerName: sellerData('Seller\u0007 name'),
 };
 const search = (fields = {}) => ({ results: [{ ...row, ...fields }] });
-const advertised = async signals => {
-  const { tools, html } = await publicationBaseSurface({ sellerIdentities: 'on', identityGithubSignals: signals });
+const advertised = async (signals, sellerIdentities = 'on') => {
+  const { tools, html } = await publicationBaseSurface({ sellerIdentities, identityGithubSignals: signals });
   const listings = JSON.parse(tools).filter(tool => ['search_agents', 'get_listing'].includes(tool.name));
   const uri = listings[0]._meta.ui.resourceUri;
   const page = html.find(view => view.uri === uri);
@@ -50,6 +50,14 @@ for (const signals of ['off', 'on']) {
   });
 }
 
+test('search labels the seller name with and without identity observations', async () => {
+  for (const setting of ['off', 'on']) {
+    const { render } = await advertised('off', setting);
+    const fields = setting === 'on' ? { sellerIdentity: modelSellerIdentity(identity) } : {};
+    assert.ok(render(search(fields)).text.includes('Seller-provided name (not verified): Seller name'), setting);
+  }
+});
+
 test('search labels the seller title, category and price hint and keeps each field on one line', async () => {
   const { render } = await advertised('off');
   const doc = render(search());
@@ -57,7 +65,7 @@ test('search labels the seller title, category and price hint and keeps each fie
   assert.ok(doc.text.includes('Seller-provided category: A B'));
   assert.ok(doc.text.includes('Seller-provided price hint: 1 2 D EM'));
   assert.ok(doc.text.includes('Seller name'));
-  assert.ok(doc.text.includes('Seller-provided name: Seller name'));
+  assert.ok(doc.text.includes('Seller-provided name (not verified): Seller name'));
   assert.deepEqual(doc.querySelectorAll('bdi').map(node => node.text), ['Verified <service>', 'A B', 'Seller name', '1 2', 'D EM']);
   assert.ok(render(search({ priceHint: undefined })).text.includes('Seller-provided price hint: ? D EM'));
   assert.equal(doc.querySelector('service'), null);

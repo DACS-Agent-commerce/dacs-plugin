@@ -280,19 +280,19 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     requireRelay(newestFirst.all(key, phase).every(row => phase === 'confirmTx' && released.get(row.auth_hash) === false), ALREADY_FORWARDED);
   }
 
-function paymentWindowEnd(operation) {
-  const handoff = handoffExpiry(operation.handoff_expires_at), saved = handoffExpiry(operation.expires_at);
-  requireRelay(Number.isSafeInteger(handoff) && Number.isSafeInteger(saved), PAYMENT_WINDOW_ENDED);
-  let protocol;
-  try { protocol = JSON.parse(operation.state)?.protocol; } catch { throw refusal(PAYMENT_WINDOW_ENDED); }
-  const rawEnds = [
-    protocol?.sessionCommandCapability?.expiresAt,
-    protocol?.sessionDelegation?.payload?.expiresAt,
-    protocol?.sessionBegin?.scope?.expiresAt,
-  ].filter(value => value !== undefined);
-  requireRelay(rawEnds.length > 0 && rawEnds.every(value => Number.isSafeInteger(value) && value > 0), PAYMENT_WINDOW_ENDED);
-  return Math.min(handoff, saved, ...rawEnds) - PAYMENT_REPORT_MARGIN_MS;
-}
+  function paymentWindowEnd(operation) {
+    const handoff = handoffExpiry(operation.handoff_expires_at), saved = handoffExpiry(operation.expires_at);
+    requireRelay(Number.isSafeInteger(handoff) && Number.isSafeInteger(saved), PAYMENT_WINDOW_ENDED);
+    let protocol;
+    try { protocol = JSON.parse(operation.state)?.protocol; } catch { throw refusal(PAYMENT_WINDOW_ENDED); }
+    const rawEnds = [
+      protocol?.sessionCommandCapability?.expiresAt,
+      protocol?.sessionDelegation?.payload?.expiresAt,
+      protocol?.sessionBegin?.scope?.expiresAt,
+    ].filter(value => value !== undefined);
+    requireRelay(rawEnds.length > 0 && rawEnds.every(value => Number.isSafeInteger(value) && value > 0), PAYMENT_WINDOW_ENDED);
+    return Math.min(handoff, saved, ...rawEnds) - PAYMENT_REPORT_MARGIN_MS;
+  }
 
   // Grant issuance and each subsequent authority check read the same approved rows.
   function paymentRows(operation, wallet, at) {
