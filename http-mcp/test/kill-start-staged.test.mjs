@@ -278,6 +278,11 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
     const proofPayload = { ...sb.proofPayload, listingPin: { ...sb.proofPayload.listingPin, contentHash: pinHash }, scopeHash: sha256Hex(canonicalize(scope)) };
     world.write({ protocol: { challengeScope, sessionBegin: { ...sb, scope, challengeScope, proofPayload, buyerProofMessage: `dacs-session-begin:v1:${canonicalize(proofPayload)}` } } });
   };
+  // The saved request carries the saved proof, as the client writes it.
+  world.points['saved:body'] = () => {
+    const { sessionBegin: sb } = world.protocol();
+    world.write({ protocol: { sessionBegin: { ...sb, body: { ...sb.body, scope: sb.scope, challengeScope: sb.challengeScope, buyerProof: { ...sb.body.buyerProof, payload: sb.proofPayload } } } } });
+  };
   world.points['saved:draft'] = () => {
     const p = world.protocol();
     const payload = { ...p.sessionDelegation.payload, listingPin: { ...p.sessionDelegation.payload.listingPin, contentHash: pinHash } };
