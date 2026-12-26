@@ -336,7 +336,11 @@ async function assembleApp(options, cleanup) {
   const publicHost = new URL(config.publicOrigin).hostname;
   const local = ['localhost', '127.0.0.1', '[::1]'];
   const allowedHosts = config.allowInsecureLocal ? [publicHost, ...local] : [publicHost];
-  const walletJournalHealth = createJournalHealth({ journalOf: () => clientJournal, db, now });
+  const readJournalHealth = createJournalHealth({ journalOf: () => clientJournal, db, now });
+  function walletJournalHealth() {
+    const { status, warning, percent = null } = readJournalHealth();
+    return { status, warning, percent };
+  }
   // Liveness first: container healthchecks connect via 127.0.0.1 without the public Host.
   app.get('/health', (_req, res) => {
     let database = 'ok';

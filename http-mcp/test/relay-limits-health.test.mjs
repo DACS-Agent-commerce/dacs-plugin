@@ -85,22 +85,58 @@ test('health compares unrounded row and byte counts in each namespace and rounds
   }
 });
 
-test('the health route of the enabled app keeps its value between two reads of the journal', async t => {
+test('the cached reader reports the measurements once at each warning change', t => {
+  const { world, journal, state } = counted(t), changes = [];
+  const health = createJournalHealth({ journalOf: () => journal, db: world.db, onWarningChange: value => changes.push(value) });
+  const read = () => { state.at += JOURNAL_HEALTH_MAX_AGE_MS; return health(); };
+  read();
+  state.rows = 80;
+  const full = read();
+  health();
+  read();
+  state.rows = 79;
+  const cleared = read();
+  read();
+  assert.equal(state.reads, 5);
+  assert.deepEqual(changes, [full, cleared]);
+  assert.deepEqual([full.maxRecords, full.maxTotalBytes, full.history.rows, full.history.bytes, full.history.freeRows,
+    full.history.freeBytes, full.native.rows, full.native.freeRows], [ROOM, 1e9, 80, 80, 20, 1e9 - 80, 0, ROOM]);
+  assert.deepEqual(full.reserved, { historyRows: 0, historyBytes: 0, nativeRows: 0, nativeBytes: 0 });
+  state.broken = true;
+  const unreadable = read();
+  read();
+  state.broken = false;
+  assert.deepEqual(changes, [full, cleared, unreadable]);
+  assert.equal(unreadable.error, 'unreadable');
+  assert.deepEqual(read(), cleared);
+  assert.deepEqual(changes, [full, cleared, unreadable, cleared]);
+});
+
+test('the health route keeps only the cached journal status, warning and percentage', async t => {
   const { h } = await admittedSessionWorld(t), { clientJournal } = h.app.services, now = performance.now.bind(performance);
-  const rows = async () => {
+  const usage = clientJournal.usage, reads = [];
+  let ahead = 0, broken = false;
+  t.mock.method(clientJournal, 'usage', describe => {
+    if (broken) throw new Error('unreadable');
+    const result = usage(describe);
+    reads.push(result.rows.filter(row => row.history).length);
+    return { ...result, maxRecords: 1 };
+  });
+  const health = async () => {
     const answer = await fetch(`${h.origin}/health`);
     assert.equal(answer.status, 200);
-    const { walletJournal } = (await answer.json()).dependencies;
-    // Nothing of it tells how many purchases are open.
-    assert.deepEqual(Object.keys(walletJournal).sort(), ['history', 'maxRecords', 'maxTotalBytes', 'native', 'percent', 'status', 'warnAtPercent', 'warning']);
-    return walletJournal.history.rows;
+    return (await answer.json()).dependencies.walletJournal;
   };
-  let ahead = 0;
   t.mock.method(performance, 'now', () => now() + ahead);
-  const before = await rows();
+  const before = await health();
+  assert.deepEqual(before, { status: 'ok', warning: false, percent: 0 });
   await clientJournal.put('eb/health/1/p1/signed', { v: 'x' });
-  assert.equal(await rows(), before);
-  // Far behind the spacing of any read of this small journal.
-  ahead = 10 * 60_000;
-  assert.equal(await rows(), before + 1);
+  assert.deepEqual(await health(), before);
+  assert.deepEqual(reads, [0]);
+  ahead += 10 * 60_000;
+  assert.deepEqual(await health(), { status: 'warning', warning: true, percent: 100 });
+  assert.deepEqual(reads, [0, 1]);
+  broken = true;
+  ahead += 10 * 60_000;
+  assert.deepEqual(await health(), { status: 'warning', warning: true, percent: null });
 });
