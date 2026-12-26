@@ -1,6 +1,7 @@
 // Without a signed-lane reader, endAgreement, endRetired and releaseUnsentAgreement end nothing and free nothing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 
 const { endAgreement, endRetired, releaseUnsentAgreement } = await import('../src/sdk/unsent-agreement.mjs');
 
@@ -9,7 +10,7 @@ const PURCHASE = 'pur_no_reader';
 const WALLET = '0x' + '1'.repeat(64);
 const HASH = 'a'.repeat(64);
 
-test('without a signed-lane reader nothing ends and nothing is freed', async () => {
+test('without a signed-lane reader nothing ends and nothing is freed', async (t) => {
   const now = () => Date.parse('2026-12-01T12:00:00.000Z');
   const operation = Object.freeze({
     id: PURCHASE,
@@ -22,10 +23,8 @@ test('without a signed-lane reader nothing ends and nothing is freed', async () 
   let transitions = 0;
   let ends = 0;
   let acts = 0;
-  const db = {
-    exec() {},
-    prepare() { throw new Error('unexpected sql'); },
-  };
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
   const ops = {
     get: (accountId, operationId) => (accountId === ACCOUNT && operationId === PURCHASE ? operation : null),
     listPurchasesOfWallet: (accountId, wallet) => (accountId === ACCOUNT && wallet === WALLET ? [operation] : []),
