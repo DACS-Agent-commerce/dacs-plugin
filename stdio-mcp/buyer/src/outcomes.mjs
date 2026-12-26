@@ -94,6 +94,9 @@ export const PAYMENT_EXPIRED_TEXT = 'The time to sign the payment ran out.';
 /** The network fee kept changing: the purchase ended, or it could not be ended yet. */
 export const FEE_CHANGED_TEXT = `The network fee changed three times before the payment was sent. ${UNSIGNED_PAYMENT_TEXT}`;
 export const FEE_CHANGED_OPEN_TEXT = `${FEE_CHANGED_TEXT} This purchase is still open. A new purchase (new_purchase: true) ends it first if it can.`;
+/** The block height was too old three times: the purchase ended, or it could not be ended yet. */
+export const HEIGHT_REFUSED_TEXT = `The block height was too old three times before the payment was sent. ${UNSIGNED_PAYMENT_TEXT}`;
+export const HEIGHT_REFUSED_OPEN_TEXT = `${HEIGHT_REFUSED_TEXT} This purchase is still open. A new purchase (new_purchase: true) ends it first if it can.`;
 /** Follows an ending text when the payment page was not approved, until the day of the reservation is over. */
 export const KEPT_AMOUNT_TEXT = 'The amount reserved for this payment counts toward your daily limit until midnight UTC.';
 /** The five fixed ending texts for one purchase ID. */
@@ -105,7 +108,7 @@ export const endingTexts = id => Object.freeze([
   `Purchase ${id} ran out of time and has ended. Nothing was paid.`,
 ]);
 /** Every other text that a payment which was not made can show for one purchase ID. */
-export const unpaidTexts = (id, view) => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`),
+export const unpaidTexts = (id, view) => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`),
   ...(view?.cause === 'approval_expired' ? (view.ending === 'order_recorded_never_paid' ? endingTexts(id).slice(0, 2) : [UNSIGNED_PAYMENT_TEXT])
     .flatMap(text => [`${PAYMENT_EXPIRED_TEXT} ${text}`, `${PAYMENT_EXPIRED_TEXT} ${text} ${KEPT}`]) : [])];
 /**
@@ -125,7 +128,7 @@ export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the
   keystore_unlock_failed: 'The keystore password did not open the wallet, so this purchase has ended. Its order record was not sent to the network. Nothing was paid.' });
 export const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** Every fixed text about an amount that stays reserved, for one purchase ID and outcome code. The sentences of a Start are in `startOwnTexts`. */
-export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT,
+export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT,
   code === 'unavailable' && CLOCK_HELD_TEXT, isPaymentRetry(source?.outcome) && PAYMENT_RETRY_TEXT, fixedRefusalText(code, source)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
 /** Whether a message names the reserved amount itself: the fixed text of a held purchase, and an ending text of a payment page that was not approved. */
 const namesAmount = message => message === plainRefusal(HELD_UNMATCHED) || message.endsWith(` ${KEPT_AMOUNT_TEXT}`);
