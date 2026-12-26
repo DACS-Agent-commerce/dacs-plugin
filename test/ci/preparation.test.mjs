@@ -582,6 +582,16 @@ function scriptedNpm() {
   }
   if (build) {
     fs.writeFileSync('dist/server.js', 'compiled');
+    if (scenario.startsWith('staged')) {
+      if (scenario === 'staged parent') {
+        fs.mkdirSync('other');
+        fs.symlinkSync('other', 'buyer');
+      }
+      fs.mkdirSync('buyer/dist', { recursive: true });
+      if (scenario === 'staged link') fs.symlinkSync('../../dist/server.js', 'buyer/dist/server.js');
+      else fs.writeFileSync('buyer/dist/server.js', scenario === 'staged changed' ? 'compiler' : 'compiled');
+      if (scenario === 'staged extra') fs.writeFileSync('buyer/dist/extra.js', 'compiled');
+    }
   } else {
     fs.mkdirSync('node_modules/.bin');
     fs.mkdirSync('node_modules/typescript');
@@ -737,7 +747,7 @@ function packageFiles(root, { client, compiler }) {
       version: '5.9.3', resolved: dependencies.typescript, integrity: sha512Integrity(compiler), bin: { tsc: 'bin/tsc' },
     };
   }
-  const scripts = root === 'stdio-mcp' ? { build: 'tsc -p tsconfig.json' } : {};
+  const scripts = root === 'stdio-mcp' ? { build: `tsc -p tsconfig.json && node -e "require('fs').cpSync('dist', 'buyer/dist', { recursive: true })"` } : {};
   const prefix = root ? root + '/' : '';
   return {
     [prefix + 'package.json']: JSON.stringify({ ...packages[''], scripts }),
@@ -887,6 +897,7 @@ test("stdio's dist is built after source verification in the run-owned directory
     assert.deepEqual(record.generated, {
       root, entries: entryRows(dist), producer: { command: 'npm run build', node: process.version, cwd: 'stdio-mcp' },
     });
+    assert.equal(existsSync(path.join(sourceRoot, 'stdio-mcp/buyer')), false, 'the staged copies and the folder that the build made are removed');
     const paths = pathsFor(sourceRoot, options.plugin);
     runChecker(paths);
     fs.renameSync(dist, dist + '-aside');
@@ -894,11 +905,27 @@ test("stdio's dist is built after source verification in the run-owned directory
     fs.renameSync(dist + '-aside', dist);
     runChecker(paths);
   });
+  await t.test('staged copies of built files are removed, and a changed, extra or linked one stops the preparation', async (t) => {
+    const { scenario } = recordNpm(t);
+    const { options } = publishedCase();
+    scenario('staged equal');
+    const { record, sourceRoot } = await prepareImportInputs(nextRun(options));
+    assert.equal(existsSync(path.join(sourceRoot, 'stdio-mcp/buyer')), false);
+    assert.deepEqual(record.generated.entries, entryRows(path.join(sourceRoot, 'stdio-mcp/dist')));
+    const withOwnBuyer = await prepareImportInputs(publishedCase(withBuyer(sourceFiles())).options);
+    assert.deepEqual(fs.readdirSync(path.join(withOwnBuyer.sourceRoot, 'stdio-mcp/buyer')).sort(), ['node_modules', 'package-lock.json', 'package.json']);
+    for (const fault of ['staged changed', 'staged extra', 'staged link', 'staged parent']) {
+      scenario(fault);
+      await refuses(prepareImportInputs(nextRun(options)), 'preparation-mismatch');
+    }
+  });
   await t.test('prebuilt files stop installation and unsafe builds cannot complete', async (t) => {
     const { calls, scenario } = recordNpm(t);
     const files = { ...sourceFiles(), 'stdio-mcp/dist/server.js': 'stale' };
     await refuses(prepareImportInputs(candidateOptions(candidateCase({ external: files }))), 'preparation-mismatch');
     await refuses(prepareImportInputs(publishedCase(files).options), 'preparation-mismatch');
+    const staged = { ...withBuyer(sourceFiles()), 'stdio-mcp/buyer/dist/server.js': 'stale' };
+    await refuses(prepareImportInputs(publishedCase(staged).options), 'preparation-mismatch');
     assert.deepEqual(calls(), []);
     for (const fault of ['missing run', 'empty run', 'escape run']) {
       scenario(fault);
