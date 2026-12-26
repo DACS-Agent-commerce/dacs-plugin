@@ -198,6 +198,7 @@ test('each saved state of an open purchase reads expired after its window only w
       if (unreadable) {
         assert.deepEqual(early.buttons, ['Re-check DACS steps']);
         assert.match(early.text, /It is not known whether/);
+        assert.doesNotMatch(early.text, /time to approve this purchase is over/i);
       } else assert.ok(early.buttons.some((button) => button !== 'Re-check DACS steps'), 'the control still offers its next step');
       assert.ok(!early.text.includes(OVER(open.id)));
 

@@ -79,8 +79,8 @@ export function paymentStatusText({ status, outcome, held = false }) {
 /** Returns the text of a cancel that leaves the payment open: the client's own sentence for a payment that it keeps held. */
 export const paymentKeptText = id => `Not cancelled: nothing shows that this payment was never sent. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
 
-/** Returns the text of a purchase whose time to approve is over while a wallet may have its request. */
-export const outcomeUnknownText = (id) => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}.`;
+/** Describes an unknown outcome and names the deadline only when it has passed. */
+export const outcomeUnknownText = (id, elapsed = true) => `${elapsed ? 'The time to approve this purchase is over. ' : ''}It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}.`;
 
 /** Returns the text of a purchase whose payment lane is unknown. */
 export const paymentOutcomeUnknownText = (id) => `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}.`;
