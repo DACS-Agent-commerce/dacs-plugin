@@ -438,6 +438,8 @@ test('installed built-in wallet + browser broker: real Chrome trusted approval a
   await dialog.waitFor();
   await dialog.getByRole('button', { name: UI.approve }).click(); // identity presentation
   await dialog.getByLabel('Exact content to approve').waitFor();
+  const agreementMessage = await dialog.getByLabel('Exact content to approve').textContent();
+  assert.match(agreementMessage, /^dacs-payee-bound-agreement:v1:[a-f0-9]{64}$/);
   await dialog.getByRole('button', { name: UI.approve }).click(); // Agreement bytes
   await dialog.getByText('purpose: offline-agreement-browser-session', { exact: false }).waitFor();
   await dialog.getByRole('button', { name: UI.approve }).click(); // broker authentication
@@ -445,11 +447,17 @@ test('installed built-in wallet + browser broker: real Chrome trusted approval a
   const shown = JSON.parse(await dialog.getByLabel('Exact content to approve').textContent());
   assert.equal(shown.artifactKind, 'Agreement');
   assert.equal(shown.contentHash, contentHash(JSON.parse(shown.exactStorageBytes)));
+  assert.equal(agreementMessage, `dacs-payee-bound-agreement:v1:${shown.contentHash}`);
+  assert.equal(chain.wire.record.confirms.length, 0);
   assert.equal(chain.wire.record.broadcastAttempts.length, 0);
   await dialog.getByRole('button', { name: UI.approve }).click();
   await page.locator('#flow').getByText(/Awaiting authenticated seller commitment and context/).waitFor({ timeout: 25000 });
   const verified = await tool(h, user, 'verify_deal', { operationId: p.operationId });
   assert.equal(verified.protocol.stage, 'agreement-anchored');
+  assert.equal(chain.wire.record.accepted.length, 1);
+  const [accepted] = chain.wire.record.accepted;
+  assert.deepEqual(chain.wire.record.broadcastAttempts, [accepted.hash]);
+  assert.equal(JSON.stringify(accepted.content.data[1].data), shown.exactStorageBytes);
   assert.equal(canonicalize(chain.wire.record.accepted[0].content.data[1].data), shown.exactStorageBytes);
   assert.equal(verified.protocol.limits.payment, 'held');
   assert.equal(chain.wire.record.broadcastAttempts.length, 1);
