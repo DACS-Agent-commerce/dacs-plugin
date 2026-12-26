@@ -628,7 +628,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const walletIdentity = { network: owner.getContext().network, chainIdentity: config.expectedChainIdentity, address };
       const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity, service, accountId, closeSignal });
       reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service: Object.freeze({ ...service, protocolRecheck: request => paymentService().protocolRecheck(request) }), accountId, tokenOf: readers.token,
-        walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped, paymentReads });
+        walletRecords: createWalletRecords({ durableJournal, walletIdentity }), savedPurchases, stopped, paymentReads });
       await journal.withLock(async lockOwner => { boundReaders = recoveryReaders; await reconciliation.recheckPayments(lockOwner); await reconciliation.run(lockOwner); });
       const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, isSimulated, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed, walletRows: createWalletRows({ durableJournal, walletIdentity }) });
       await ownResource(closer, 'guard', () => guard.close());
