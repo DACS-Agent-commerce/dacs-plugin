@@ -69,7 +69,6 @@ export const hasPayGrant = (db, operationId) => Boolean(db.prepare("SELECT 1 FRO
 export function createSignedLaneReader({ db, now = Date.now }) {
   return ({ operationId, kind }) => {
     if (typeof operationId !== 'string' || !operationId || !['pay', 'create'].includes(kind)) throw new TypeError('signed_relay_input_invalid');
-    if (kind === 'create') return holder(db, operationId, kind) ? 'signed' : 'unsigned';
     return relayRecord(db, operationId, kind, { at: now() }).lane;
   };
 }
@@ -276,7 +275,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   function grant(operationId, relay, kind, issuer, proof) {
-    const lane = signedLane({ operationId, kind });
+    const lane = kind === 'create' && delivery.claiming?.(operationId)
+      ? relayRecord(db, operationId, kind, { at: now(), issuing: true }).lane : signedLane({ operationId, kind });
     requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
     let record = null;
     if (kind === 'pay') {
@@ -302,7 +302,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     requireRelay(stopped() === false && access.recheck() === true);
     const grant = grantByHash.get(access.capabilityHash), at = now();
     requireRelay(grant?.operation_id === access.operationId && grant.expires_at > at);
-    if (grant.kind === 'pay') requireRelay(signedLane({ operationId: grant.operation_id, kind: grant.kind }) === grant.lane_stage);
+    requireRelay(signedLane({ operationId: grant.operation_id, kind: grant.kind }) === grant.lane_stage);
     const winner = holder(db, grant.operation_id, grant.kind);
     requireRelay(winner ? winner.capability_hash === grant.capability_hash : !signed && grant.lane_stage === 'unsigned');
     const retained = authority(grant.operation_id, grant.kind, at, finishSigned && grant.kind === 'create' && Boolean(winner));
@@ -405,10 +405,10 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       }
       advance(grant, read);
       if (at < nextSweep) return null;
-      // A signed payment without a lease keeps its admissions: createPaymentClose needs its first bind. At most AUTH_LIMIT rows each.
+      // An unleased grant keeps its admissions for close or retirement. At most AUTH_LIMIT rows each.
       db.prepare(`DELETE FROM signed_relay_auth WHERE auth_hash IN
         (SELECT a.auth_hash FROM signed_relay_auth a WHERE a.admitted_at < ? AND NOT EXISTS (SELECT 1 FROM signed_relay_grants g
-          WHERE g.capability_hash = a.capability_hash AND g.kind = 'pay' AND g.lane_stage = 'signed' AND g.lease_hash IS NULL)
+          WHERE g.capability_hash = a.capability_hash AND g.lane_stage = 'signed' AND g.lease_hash IS NULL)
           ORDER BY a.admitted_at LIMIT ?)`)
         .run(at - AUTH_RETENTION_MS, SWEEP_LIMIT);
       return at;

@@ -11,7 +11,7 @@ const RELEASES = Object.freeze({
   'may-have-been-sent': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again. ${NUMBER_USED} after it, check that purchase again on its page.`,
   'stays-locked': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again.`,
   'fetched-not-freed': id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`,
-  'record-unreadable': id => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. Do not approve ${id}. Ask again later.`,
+  'record-unreadable': id => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. It is not known whether anything was signed or sent. Do not approve ${id}. Ask again later.`,
   'cannot-be-proven': id => `It cannot be proven that purchase ${id} was never handed out. This wallet stays locked. The owner can still move the DEM with a wallet app.`,
   'held-by-another': id => `Purchase ${id} cannot be freed, because another open purchase also holds this wallet.`,
   'try-again': id => `Freeing the wallet from purchase ${id} was not started. Ask again shortly.`,
@@ -34,7 +34,7 @@ const restartProofText = ({ requestFetched = null, paymentHandedOut = null } = {
   const payment = paymentHandedOut === true ? 'The payment was handed out.'
     : paymentHandedOut === false ? 'No payment was handed out.'
     : 'It is not known whether a payment was handed out.';
-  return `${request} ${payment}`;
+  return `${request} ${payment}${requestFetched === null || paymentHandedOut === null ? " It is not known whether anything was signed or sent." : ""}`;
 };
 const NODE_CHANGED_LEAD = "This purchase is only read back, because the server's node or its settings were changed.";
 export const CHAIN_UNPROVEN_TEXT = "The server's node did not prove its network, so nothing was checked. Do not pay again.";
@@ -109,7 +109,7 @@ export function purchaseEndedText({ state, page, retired = false, provable = fal
   // A wallet had the request, so this says what the chain shows and nothing about a signature.
   if (state === 'ended' && retired) return 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
   if (state === 'ended') return 'No transaction was signed and nothing was paid. This purchase has ended.';
-  if (state === 'record-unreadable') return `It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.`;
+  if (state === 'record-unreadable') return `It is not known whether your wallet signed or sent anything. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.`;
   if (state !== 'already-started') return null;
   return page === 'start' ? 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.'
     : `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again.${provable ? ` ${NUMBER_USED} after it, check this page again.` : ''}`;

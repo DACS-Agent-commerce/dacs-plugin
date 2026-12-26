@@ -464,7 +464,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     paused = Boolean(stopGuard?.isSuspended(operation.id)),
     suspended = paused && !CLOSED_PURCHASE_STATUSES.has(status),
     stopped = Boolean((deliveryOpen || suspended) && !earlierVersion && !held && stopGuard?.stoppedNow()),
-    told = earlierVersion ? earlierVersionText({ held })
+    told = earlierVersion ? earlierVersionText({ held: held || outcomeUnknown })
       : deliveryOpen ? deliveryOpenText(operation.id, { held, stopped, paused })
       : suspended ? suspendedPurchaseText({ ...suspendedProof, held: held || Boolean(shown.held), stopped }) : null,
     // The sentence about a changed node stands after the text of the state and never in its place.
@@ -546,7 +546,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (state?.protocol?.agreement) return '';
     try {
       const saved = createDelivery?.releaseRecord?.({ accountId, operationId }), pathHeld = purchasePathHeld();
-      if (saved?.complete && saved.delivery?.state === 'issued') return withdrawnUnfetchedText({ pathHeld, held });
+      if (saved?.complete !== true) return 'It is not known whether your wallet signed or sent this request. Do not approve it again.';
+      if (saved.delivery?.state === 'issued') return withdrawnUnfetchedText({ pathHeld, held });
       const onlyBound = createDelivery?.onlyBound?.(operationId);
       return [createDelivery?.signedCreate?.(operationId)?.mayBeSigned && !onlyBound && WITHDRAWN_SIGNED_CREATE_TEXT,
         createDelivery?.wasFetched?.(operationId) && withdrawnFetchedText({ recordMayCome: !onlyBound && !pathHeld && !held, provable: !pathHeld && !held && Boolean(createDelivery.unsignedRequest?.(operationId)) })].filter(Boolean).join(' ');

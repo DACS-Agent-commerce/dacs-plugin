@@ -1053,8 +1053,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         if (operation?.kind !== 'purchase' || operation.accountId !== accountId || operation.terms?.buyer?.wallet !== wallet) throw notFound();
       };
       const sessionLane = (query) => {
-        ownPurchase(query.operationId);
-        return signedLane(query);
+        const lane = signedLane(query);
+        if (lane !== 'unknown') ownPurchase(query.operationId);
+        return lane;
       };
       // The closing action compares the account and the payer it is given with the purchase, so this session closes only its own payments.
       const sessionClose = Object.freeze((input) => {
@@ -1180,7 +1181,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
   const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now });
-  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, retireFetched: fetchedRequest.retireFetched, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
+  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, retireFetched: fetchedRequest.retireFetched, delivery, signedLane, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
   // When this cannot be read or saved the cancel ends here with that error, and the client is not asked.
   const unclosed = new WeakSet();
@@ -1195,7 +1196,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
-    if (name === 'cancel') closeHandout(args.operationId);
+    if (name === 'cancel') {
+      const { operationId } = args, { accountId } = buyer;
+      const purchase = ops.get(accountId, operationId);
+      if (['agreement_pending', 'awaiting_approval', 'approved'].includes(purchase?.status)
+        && (signedLane({ operationId, kind: 'pay' }) !== 'unsigned'
+          || (purchase.status === 'agreement_pending' && !delivery.releaseRecord({ operationId, accountId }).complete))) {
+        throw new OperationError('recovery_held', 'It is not known whether the wallet signed or sent this request. Do not approve it again.');
+      }
+      closeHandout(operationId);
+    }
     return withWalletRelease(name, () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args }), () => release(buyer));
   }
   /**

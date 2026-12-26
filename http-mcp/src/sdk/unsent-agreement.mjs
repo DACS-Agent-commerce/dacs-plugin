@@ -55,8 +55,11 @@ export function walletHolder(buyer) {
 function fetchState(delivery, args) {
   try {
     const record = delivery.releaseRecord(args);
-    if (!record.complete) return 'unreadable';
-    return record.delivery ? { claimed: 'fetched', retired: 'retired', issued: 'waiting' }[record.delivery.state] ?? 'unreadable' : 'absent';
+    if (record?.complete !== true || record.operationId !== args.operationId) return 'unreadable';
+    if (record.delivery === null) return 'absent';
+    const { state, requestHash } = record.delivery;
+    if (typeof requestHash !== 'string' || !/^[a-f0-9]{64}$/.test(requestHash)) return 'unreadable';
+    return state === 'claimed' ? 'fetched' : state === 'retired' ? 'retired' : state === 'issued' ? 'waiting' : 'unreadable';
   } catch { return 'unreadable'; }
 }
 
@@ -85,13 +88,16 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
       return { status: PAYMENT_OPEN.has(status) ? status : (PAYMENT_OPEN.has(saved) ? saved : 'payment_uncertain'), outcomeUnknown: true, paymentUnknown: true };
     }
   }
-  if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) return { status };
+  if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) {
+    if (status === 'agreement_pending' && !isAnchored(operation) && fetchState(delivery, { accountId, operationId }) === 'unreadable') {
+      return { status, outcomeUnknown: true };
+    }
+    return { status };
+  }
   // The client asks for the payment approval of an Agreement purchase only after the Agreement was found on the chain.
   if (!isAnchored(operation) && !(saved === 'awaiting_approval' && operation.terms.protocol)) {
-    // The client sets its mark before it gives the request to the server. The stored request then says whether a wallet fetched it;
-    // with the mark but no stored request nothing says so.
     const request = fetchState(delivery, { accountId, operationId });
-    if (request === 'waiting' || request === 'retired' || (request === 'absent' && !protocol?.walletAnchorClaimed)) return { status: 'expired' };
+    if (request === 'waiting' || request === 'retired' || request === 'absent') return { status: 'expired' };
   }
   return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true };
 }
@@ -108,7 +114,7 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
     const answer = (state, page = why) => ({ state, page });
     const pending = operation?.status === 'agreement_pending';
     if (!operation || isAnchored(operation) || !(pending || ENDED.has(operation.status))) return answer('not-pending');
-    if (signedLane && payLaneState(signedLane, operationId) !== 'unsigned') return answer('record-unreadable', 'agreement');
+    if (payLaneState(signedLane, operationId) !== 'unsigned') return answer('record-unreadable', 'agreement');
     const fetched = fetchState(delivery, { accountId, operationId });
     if (fetched === 'fetched') return { ...answer('already-started', 'agreement'), provable: canBeProven(delivery, operationId) };
     if (fetched === 'unreadable') return answer('record-unreadable', 'agreement');
@@ -144,7 +150,7 @@ export function endRetired({ ops, signedLane, accountId, operationId, now }) {
  * itself, and `stopped` is asked before `end`, so that purchase stays as it was for a later pass. Returns null, or a frozen
  * `{ state, purchaseId }`. A refusal never throws.
  */
-export async function releaseUnsentAgreement({ act, end, retireFetched = async () => false, delivery, ops, accountId, wallet, now, pathHeld, stopped }) {
+export async function releaseUnsentAgreement({ act, end, retireFetched = async () => false, delivery, signedLane, ops, accountId, wallet, now, pathHeld, stopped }) {
   if (pathHeld()) return null;
   let unread = null, purchaseId = null;
   const tell = state => Object.freeze({ state: state === 'may-have-been-sent' && !canBeProven(delivery, purchaseId) ? 'stays-locked' : state, purchaseId });
@@ -153,6 +159,7 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
       if (isAnchored(operation)) return unread;
       const args = { accountId, operationId: operation.id };
       let ended = ENDED.has(operation.status), fetched = fetchState(delivery, args);
+      if (payLaneState(signedLane, operation.id) !== 'unsigned') fetched = 'unreadable';
       if (fetched === 'fetched' && await retireFetched(operation.id)) [ended, fetched] = [true, fetchState(delivery, args)];
       if (!ended && !elapsed(operation, now)) continue;
       purchaseId = operation.id;

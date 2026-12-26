@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
 import { transaction } from '../store/database.mjs';
+import { paymentHandedOut } from '../wallet/payment-handout-mark.mjs';
 import { sha256Hex } from '../util/ids.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from '../portal/agreement-create-lane.mjs';
@@ -74,7 +75,6 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const byId = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
   const get = id => byId.get(id);
   const purchase = db.prepare("SELECT account_id, terms FROM operations WHERE id = ? AND kind = 'purchase'");
-  const payment = db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id = ?');
   const delivery = db.prepare('SELECT delivery_id, start_record_id FROM agreement_create_deliveries WHERE operation_id = ?');
   const insert = db.prepare(`INSERT INTO purchase_session_recovery
     (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
@@ -111,7 +111,7 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
         throw rowMissing();
       }
       const walletOwner = accounts.walletOwner(wallet), linkGeneration = accounts.walletLinkGeneration(wallet);
-      const unfetched = releases(effect, operationId, provenUnfetched), relinked = unfetched && !payment.get(operationId);
+      const unfetched = releases(effect, operationId, provenUnfetched), relinked = unfetched && !paymentHandedOut(db, operationId);
       assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: relinked ? row.binding_generation : linkGeneration, bindingDigest: currentBindingDigest() });
       if (row.state !== 'active' && !unfetched) fail('recovery_held', row.state);
       return { startId: row.start_id, deliveryId: row.delivery_id };
@@ -238,15 +238,16 @@ export function createRecoveryReaders({ db, accounts, releaseRecord, signedLane,
   }
   const orUnknown = read => { try { return read(); } catch { return null; } };
   function requestFetched(operationId, row) {
-    if (delivery.get(operationId)?.state === 'claimed') return true;
-    const record = releaseRecord({ accountId: row.account_id, operationId }), protocol = JSON.parse(row.state)?.protocol;
-    if (record?.complete !== true || !protocol || typeof protocol !== 'object') return null;
-    // The client sets its mark before it saves the request, so a mark without a saved request says nothing.
-    return record.delivery?.state === 'issued' || (record.delivery === null && !protocol.walletAnchorClaimed) ? false : null;
+    const record = releaseRecord({ accountId: row.account_id, operationId });
+    if (record?.complete !== true) return null;
+    if (record.delivery === null || record.delivery?.state === 'issued') return false;
+    return ['claimed', 'retired'].includes(record.delivery?.state) ? true : null;
   }
   function paymentHandedOut(operationId, { status }) {
+    const lane = signedLane({ operationId, kind: 'pay' });
+    if (lane !== 'unsigned' && lane !== 'signed') return null;
     if (paymentRow.get(operationId) || PAYMENT_OPEN_STATUSES.includes(status) || status === 'settled_verified') return true;
-    return signedLane({ operationId, kind: 'pay' }) === 'unsigned' && hasPayGrant(db, operationId) === false ? false : null;
+    return lane === 'unsigned' && hasPayGrant(db, operationId) === false ? false : null;
   }
   function readRestartProof(operationId) {
     const row = orUnknown(() => validRecoveryId(operationId) && purchase.get(operationId));
