@@ -64,8 +64,8 @@ function fetchState(delivery, args) {
   } catch { return 'unreadable'; }
 }
 
-// Whether a check of the purchase can still read the proof that its fetched request is spent: the delivery's own rule for a try.
-const canBeProven = (delivery, operationId) => Boolean(delivery.unsignedRequest?.(operationId));
+// Whether a check of the purchase can still read the proof that its fetched or claimed request is spent: the delivery's own rules for a try.
+const canBeProven = (delivery, operationId) => Boolean(delivery.unsignedRequest?.(operationId) || delivery.provableClaim?.(operationId));
 
 function payLaneState(signedLane, operationId) {
   if (!signedLane) return null;
@@ -77,11 +77,12 @@ function payLaneState(signedLane, operationId) {
  * Returns how a purchase read as `status` is shown: `{ status }`, or `{ status, outcomeUnknown: true }` with the status it waited in
  * when its time to approve is over and nothing proves that its request was not fetched or is spent, or with `paymentUnknown: true` when the
  * signed lane reader answers `unknown` (or cannot be read) for an open payment. The client reads and saves every elapsed
- * purchase as expired; some answers still carry the saved row, so the time is checked here too. A paid purchase whose delivery is
- * not verified yet is `{ status, deliveryOpen: true }`. Writes nothing.
+ * purchase as expired; some answers still carry the saved row, so the time is checked here too. `provable: true` says that a check
+ * tries to prove the request spent. A paid purchase whose delivery is not verified yet is `{ status, deliveryOpen: true }`. Writes nothing.
  */
 export function shownPurchase({ ops, delivery, signedLane = null, accountId, operationId, status, now }) {
   const operation = ops.get(accountId, operationId), { status: saved, state: { protocol } } = operation;
+  const provable = () => (canBeProven(delivery, operationId) ? { provable: true } : {});
   if (deliveryOpen(operation)) return { status, deliveryOpen: true };
   if (signedLane && !TERMINAL.has(status)) {
     const lane = payLaneState(signedLane, operationId);
@@ -92,7 +93,7 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
   if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) {
     if ((status === 'agreement_pending' || (ENDED.has(status) && protocol?.walletAnchorClaimed && !protocol.walletAnchorReceipt))
       && !isAnchored(operation) && fetchState(delivery, { accountId, operationId }) === 'unreadable') {
-      return { status, outcomeUnknown: true, request: 'unreadable', timeOver: false };
+      return { status, outcomeUnknown: true, request: 'unreadable', timeOver: false, ...provable() };
     }
     return { status };
   }
@@ -103,13 +104,13 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
     request = fetchState(delivery, { accountId, operationId });
     if (request === 'waiting' || request === 'retired' || request === 'absent') return { status: 'expired' };
   }
-  return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true, request, timeOver: true };
+  return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true, request, timeOver: true, ...provable() };
 }
 
 /**
  * Ends one purchase whose request no wallet fetched, in one write transaction, so a signature, a stored request or a fetch of the
  * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, `expired`, or
- * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. For a fetched request
+ * `withdrawn` once the approval was taken back. Returns `{ state, page }`; every state but `ended` wrote nothing. For a fetched or claimed request
  * `provable` says whether a check can still prove it spent. Throws only what the purchase's own store throws.
  */
 export function endAgreement({ db, ops, delivery, signedLane = null, accountId, operationId, why, now }) {
@@ -121,7 +122,7 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
     if (payLaneState(signedLane, operationId) !== 'unsigned') return answer('record-unreadable', 'agreement');
     const fetched = fetchState(delivery, { accountId, operationId });
     if (fetched === 'fetched') return { ...answer('already-started', 'agreement'), provable: canBeProven(delivery, operationId) };
-    if (fetched === 'unreadable') return answer('record-unreadable', 'agreement');
+    if (fetched === 'unreadable') return { ...answer('record-unreadable', 'agreement'), ...(canBeProven(delivery, operationId) ? { provable: true } : {}) };
     if (!pending) return fetched === 'retired' ? { ...answer('ended', 'agreement'), retired: true, ...(delivery.forOperation?.(operationId) === null ? { missingClaim: true } : {}) } : answer('ended');
     if (why === 'start' && protocol?.signatures) return answer('already-started');
     if (why === 'fetched' || (why === 'expired' && !elapsed(operation, now))) return answer('not-pending');

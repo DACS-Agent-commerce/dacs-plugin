@@ -499,7 +499,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       ...(nodeChanged && !outcomeUnknown && !evidence.protocol ? { next: said(told ?? evidence.next) } : {}),
       ...((earlierVersion && status === 'expired') || (cancelledPause && holdsWallet) ? { next: said(told) } : {}),
       ...(expiredPause ? { next: said('The approval time has passed.' + (releaseNotice || (holdsWallet ? ' This purchase still holds your wallet.' : ''))) } : {}),
-      ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, shown.timeOver ?? (['agreement_pending', 'awaiting_approval', 'expired'].includes(status) && Date.parse(operation.expiresAt) <= Math.max(now(), Date.now())), { request: shown.request })}`) } : {}) },
+      ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, shown.timeOver, { request: shown.request, provable: shown.provable })}`) } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(pendingAction ? { canDecline } : expiredPause ? {

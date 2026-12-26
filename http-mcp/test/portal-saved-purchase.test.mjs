@@ -118,6 +118,7 @@ test('a purchase whose payment is unclear is never shown as unpaid, failed or ex
 });
 
 const OVER = (id) => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}.`;
+const RECORDED = (id) => `The order of this purchase is recorded on the network, but its payment was not approved in time. Do not pay for it. Keep your order number: ${id}.`;
 const FETCHED = 'A wallet already fetched the Agreement request for this purchase.';
 function saveRequest(h, { id, operation }, request, claimed) {
   const { db, services: { ops } } = h.app, { terms, accountId: buyer } = operation, { wallet } = terms.buyer;
@@ -158,10 +159,10 @@ const SAVED_STATES = {
   'a stored request with the mark of the client, that nobody fetched': { protocol: { ...SIGNED, walletAnchorClaimed: true }, request: {}, unfetched: true },
   'a fetched request with the mark of the client': { protocol: { ...SIGNED, walletAnchorClaimed: true }, request: { state: 'claimed' } },
   'the mark of the client, its request row lost': { unreadable: true, protocol: { ...SIGNED, walletAnchorClaimed: true } },
-  'the order record found on the chain': { protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT }, request: { state: 'claimed' } },
-  'the order record found, its request row lost': { protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT } },
-  'the order record found, the payment to approve': { status: 'awaiting_approval', protocol: COMMITTED, request: { state: 'claimed' } },
-  'the payment to approve, no order record saved': { status: 'awaiting_approval', protocol: SIGNED },
+  'the order record found on the chain': { recorded: true, protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT }, request: { state: 'claimed' } },
+  'the order record found, its request row lost': { recorded: true, protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT } },
+  'the order record found, the payment to approve': { recorded: true, status: 'awaiting_approval', protocol: COMMITTED, request: { state: 'claimed' } },
+  'the payment to approve, no order record saved': { recorded: true, status: 'awaiting_approval', protocol: SIGNED },
 };
 
 test('each saved state of an open purchase reads expired after its window only when no wallet got the request, on the page and in the chat, also after a restart', async (t) => {
@@ -221,12 +222,14 @@ test('each saved state of an open purchase reads expired after its window only w
         for (const text of [late.text, ...chat.map((answer) => answer.text)]) assert.ok(!text.includes('It is not known whether'), text);
         return;
       }
-      assert.ok(late.text.includes(OVER(over.id)), late.text);
+      const { recorded = false } = SAVED_STATES[name], sentence = (recorded ? RECORDED : OVER)(over.id);
+      assert.ok(late.text.includes(sentence), late.text);
+      for (const told of [late.text, ...chat.map(({ text }) => text)]) assert.equal(told.includes('It is not known whether'), !recorded, told);
       assert.doesNotMatch(late.text, /shows the result once the server finds it on the chain/i);
       assert.deepEqual(late.buttons, ['Re-check DACS steps'], 'nothing to sign, approve, send or end');
       assert.doesNotMatch(late.text, /expired|new purchase|nothing was|not paid|review and sign|approve DEM/i);
       for (const { text, next, approvalUrl, protocol } of chat) {
-        for (const told of [text, next]) { assert.ok(told.includes(OVER(over.id)), told); assert.doesNotMatch(told, /shows the result once the server finds it on the chain/i); }
+        for (const told of [text, next]) { assert.ok(told.includes(sentence), told); assert.doesNotMatch(told, /shows the result once the server finds it on the chain/i); }
         assert.equal(approvalUrl, null);
         for (const told of [text, next, protocol.next]) assert.doesNotMatch(told, /expired|new purchase|nothing was|not paid|nothing signed|sign the/i);
       }

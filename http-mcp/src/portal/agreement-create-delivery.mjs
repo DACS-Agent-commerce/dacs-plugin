@@ -234,6 +234,13 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       return { row, jobId: operation.job_id, request: JSON.parse(Buffer.from(row.request_bytes).toString('utf8')), wallet: row.wallet };
     } catch { return null; }
   }
+  // Whether a check of the purchase tries to prove a saved claim without its request spent (checkClaim). The client's plan is read then. False when unreadable.
+  function provableClaim(operationId) {
+    try {
+      return Boolean(gates.readRequestProof) && !gate() && !gates.recoveryHeld?.(operationId)
+        && signedLane({ operationId, kind: 'pay' }) === 'unsigned' && Boolean(createRecord(operationId).missingClaim);
+    } catch { return false; }
+  }
   function effectAuthority(operationId) {
     const refusal = gate();
     if (refusal) return { ok: false, reason: refusal };
@@ -629,7 +636,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   };
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
     claiming: id => claimingId === id && db.isTransaction,
-    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, isAsking, provenUnfetched, hasReadbackHash, unsignedRequest, readRequestProof: gates.readRequestProof ?? null, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
+    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, isAsking, provenUnfetched, hasReadbackHash, unsignedRequest, provableClaim, readRequestProof: gates.readRequestProof ?? null, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

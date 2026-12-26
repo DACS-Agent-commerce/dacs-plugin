@@ -117,6 +117,16 @@ test('a saved claim reserves the purchase across a check, cancel, restart and ex
   first.node.status = 'absent';
   await first.check();
   first.held();
+  // A check tries to prove this claim spent, and says so only while it may read the chain.
+  const shown = { status: 'agreement_pending', outcomeUnknown: true, request: 'unreadable', timeOver: false };
+  const ended = { state: 'record-unreadable', page: 'agreement' };
+  for (const stopped of [false, true]) {
+    first.gateState.stopped = stopped;
+    const provable = stopped ? {} : { provable: true };
+    assert.deepEqual(shownPurchase({ ...first.buyer, status: 'agreement_pending' }), { ...shown, ...provable });
+    assert.deepEqual(endAgreement({ ...first.buyer, db: first.db, why: 'agreement' }), { ...ended, ...provable });
+  }
+  first.gateState.stopped = false;
   assert.equal(first.load().status, 'agreement_pending');
   first.close();
   const next = world(t, { path, previous: first });
@@ -308,25 +318,31 @@ test('the installed client reads the same plan and holds its wallet on a retired
   assert.deepEqual(page.sent, []);
 });
 
-test('the page and chat explain the reserved wallet and both network outcomes', async t => {
-  for (const text of [outcomeUnknownText(operationId, false), outcomeUnknownText(operationId),
-    walletReleaseText({ state: 'record-unreadable', purchaseId: operationId }), purchaseEndedText({ state: 'record-unreadable' })]) {
+test('the page and chat explain the reserved wallet and name another transaction only where a check tries that proof', async t => {
+  const wayOut = (text, provable) => (provable ? assert.match(text, /another transaction from this wallet.*same account number/) : assert.doesNotMatch(text, /another transaction|account number/i));
+  for (const provable of [false, true]) for (const text of [outcomeUnknownText(operationId, false, { provable }), outcomeUnknownText(operationId, true, { provable }),
+    ...(provable ? [] : [walletReleaseText({ state: 'record-unreadable', purchaseId: operationId })]), purchaseEndedText({ state: 'record-unreadable', provable })]) {
     assert.match(text, /whether a wallet received this order request/i);
     assert.match(text, /reserved for this purchase/);
-    assert.match(text, /another transaction from this wallet.*same account number/);
+    wayOut(text, provable);
     assert.match(text, /order is found on the network/);
     assert.match(text, /check again later/i);
     assert.doesNotMatch(text, /nothing was sent|no transaction was signed|nothing was paid/i);
   }
   assert.doesNotMatch(outcomeUnknownText(operationId, false), /The time to approve this purchase is over/);
   assert.match(outcomeUnknownText(operationId, true), /^The time to approve this purchase is over\. /);
-  const fetchedText = outcomeUnknownText(operationId, true, { request: 'fetched' });
-  assert.match(fetchedText, /A wallet fetched this order request\./);
-  assert.doesNotMatch(fetchedText, /cannot tell you whether a wallet received/i);
-  assert.match(fetchedText, /Check again later\./);
-  const anchoredText = outcomeUnknownText(operationId, true, { request: 'anchored' });
-  assert.match(anchoredText, /Its order was already found on the network\./);
-  assert.doesNotMatch(anchoredText, /cannot tell you whether|until the order is found|Check again/i);
+  for (const provable of [false, true]) {
+    const fetchedText = outcomeUnknownText(operationId, true, { request: 'fetched', provable });
+    assert.match(fetchedText, /A wallet fetched this order request\./);
+    assert.doesNotMatch(fetchedText, /cannot tell you whether a wallet received/i);
+    assert.match(fetchedText, /order is found on the network/);
+    wayOut(fetchedText, provable);
+    assert.match(fetchedText, /Check again later\./);
+  }
+  // A recorded order has one text of its own. It leaves nothing unknown and names the next step.
+  const recorded = `The order of this purchase is recorded on the network, but its payment was not approved in time. Do not pay for it. Keep your order number: ${operationId}.`;
+  assert.equal(outcomeUnknownText(operationId, true, { request: 'anchored' }), `${recorded} Check again later.`);
+  assert.equal(outcomeUnknownText(operationId, true, { request: 'anchored', chat: true }), `${recorded} Check it again on its page.`);
   for (const request of ['unreadable', 'fetched']) {
     const chatText = outcomeUnknownText(operationId, false, { request, chat: true });
     assert.match(chatText, /Check it again on its page\./);
@@ -342,7 +358,7 @@ test('the page and chat explain the reserved wallet and both network outcomes', 
   const op = { ...w.load(), id: 'pur_test', status: 'agreement_pending', expiresAt: future, handoffExpiresAt: future, termsHash: 'h',
     terms: { ...w.load().terms, rail: 'dem-native', seller: { claim: 'did:demos:agent:' + '2'.repeat(64), payee: '0x' + '2'.repeat(64) },
       approvalExpiresAt: future, listing: { listingId: 'l', version: 1, contentHash: 'c' }, price: { amount: '1', amountOs: '1' } } };
-  let shownAnswer = { status: 'agreement_pending', outcomeUnknown: true, request: 'unreadable' };
+  let shownAnswer = { status: 'agreement_pending', outcomeUnknown: true, request: 'unreadable', timeOver: false };
   const server = createMcpServerFactory({
     config: { publicOrigin: 'https://plugin.test', sdkPurchases: 'on' },
     logger: { info() {}, error() {} },
@@ -370,18 +386,20 @@ test('the page and chat explain the reserved wallet and both network outcomes', 
   for (const call of calls) {
     const res = await call();
     assert.doesNotMatch(res.content[0].text, /The time to approve this purchase is over/);
+    wayOut(res.content[0].text, false);
     assert.match(res.content[0].text, /Check it again on its page\./);
   }
   op.expiresAt = past;
-  shownAnswer = { status: 'agreement_pending', outcomeUnknown: true, request: 'fetched', timeOver: true };
+  shownAnswer = { status: 'agreement_pending', outcomeUnknown: true, request: 'fetched', timeOver: true, provable: true };
   for (const call of calls) {
     const res = await call();
+    wayOut(res.content[0].text, true);
     assert.match(res.content[0].text, /The time to approve this purchase is over/);
     assert.match(res.content[0].text, /A wallet fetched this order request\./);
     assert.match(res.content[0].text, /Check it again on its page\./);
   }
   op.status = 'cancelled';
-  shownAnswer = { status: 'cancelled', outcomeUnknown: true, request: 'unreadable' };
+  shownAnswer = { status: 'cancelled', outcomeUnknown: true, request: 'unreadable', timeOver: false };
   for (const call of calls) {
     const res = await call();
     assert.doesNotMatch(res.content[0].text, /The time to approve this purchase is over/);

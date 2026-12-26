@@ -4,6 +4,7 @@ import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize } from '@kynesyslabs/dacs';
+import { recordCreateSigning } from './fixtures/purchase-record.mjs';
 
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { ACTIONS, STATES, facts, fetched, nextPurchase, runCell, stored, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
@@ -324,4 +325,9 @@ test('a fetched request whose time is over is shown as unknown, and the wallet s
   assert.deepEqual([view.status, view.evidence.outcomeUnknown, view.evidence.next], ['agreement_pending', true,
     `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${w.purchase.id}. A wallet fetched this order request. The wallet stays reserved for this purchase until the order is found on the network or another transaction from this wallet is confirmed with the same account number. Check again later.`]);
   assert.deepEqual([w.purchase.status(), await w.planStage(), w.saved()[0].state], ['expired', 'handoff-issued', 'claimed']);
+  // With a saved signature lease no check tries to prove the request spent, so the text names only the order itself.
+  recordCreateSigning(w.db, w.purchase.id);
+  const leased = await w.recheck({ resume: true });
+  assert.deepEqual([leased.status, leased.evidence.outcomeUnknown], ['agreement_pending', true]);
+  assert.ok(leased.evidence.next.endsWith('A wallet fetched this order request. The wallet stays reserved for this purchase until the order is found on the network. Check again later.'), leased.evidence.next);
 });

@@ -433,10 +433,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     });
     // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request,
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
-    const shownAs = ({ accountId, id, status, expiresAt }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => {
+    const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => {
       const held = purchasePathHeld(), stopNow = () => !held && Boolean(services.stopGuard?.stoppedNow());
-      const timeOver = shown?.timeOver ?? (['agreement_pending', 'awaiting_approval', 'expired'].includes(status) && Date.parse(expiresAt) <= Date.now());
-      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held, canDecline: false })} ` : ''}${shown.paymentUnknown ? paymentOutcomeUnknownText(id) : outcomeUnknownText(id, timeOver, { request: shown.request, chat: true })}` }
+      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held, canDecline: false })} ` : ''}${shown.paymentUnknown ? paymentOutcomeUnknownText(id) : outcomeUnknownText(id, shown.timeOver, { request: shown.request, chat: true, provable: shown.provable })}` }
         : shown?.earlierVersion ? { next: earlierVersionText({ held, canDecline: shown.status === 'agreement_pending' }) }
         : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held,
             stopped: stopNow(),
@@ -609,7 +608,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const { account, denied } = principal(ctx, isPurchase ? SCOPES.PURCHASES_WRITE : SCOPES.AGENTS_WRITE);
       if (denied) return denied;
       const r = isPurchase ? await services.purchases.cancel({ accountId: account.id, operationId: id }).catch((error) => uncancelledPurchase(error, account.id, id)) : await services.agents.cancel({ accountId: account.id, operationId: id });
-      const shown = isPurchase ? shownAs({ accountId: account.id, id, status: r.operation.status, expiresAt: r.operation.expiresAt }) : { status: r.operation.status };
+      const shown = isPurchase ? shownAs({ accountId: account.id, id, status: r.operation.status }) : { status: r.operation.status };
       const summary = !r.cancelled && shown.outcomeUnknown && !r.message ? `Not cancelled: ${shown.told.next}`
         : (r.message ?? (r.cancelled ? `Cancelled ${id}.` : `Not cancelled: ${id} is ${shown.status}.`));
       return ok({ operationId: id, status: shown.status, cancelled: r.cancelled, ...releaseOf(r) }, summary + releaseText(r));
