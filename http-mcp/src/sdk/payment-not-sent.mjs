@@ -11,7 +11,7 @@ export function createPaymentNotSent({ db, statusOf, hasPaymentGrant, signedLane
       const { operation, coordinates, history, protocol } = read ?? statusOf(accountId, operationId);
       const handoff = history.findLastIndex(({ type }) => type === 'payment_handoff'), since = history.slice(handoff + 1);
       return Boolean(handoff >= 0 && protocol?.nativePayment && ['payment_handoff', 'payment_uncertain'].includes(operation.status)
-        && since.some(({ type }) => type === 'wallet_error') && !coordinates?.reportedTxHash && !since.some(({ data }) => data?.txHash || data?.hashNamed)
+        && since.some(({ type }) => type === 'wallet_error') && coordinates && coordinates.reportedTxHash == null && !since.some(({ data }) => data?.txHash || data?.hashNamed)
         && !anyRecordedHash.get(operationId) && hasPaymentGrant(operationId) && signedLane({ operationId, kind: 'pay' }) === 'unsigned');
     } catch { return false; }
   };

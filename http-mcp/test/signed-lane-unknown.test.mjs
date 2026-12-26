@@ -208,6 +208,7 @@ test('grantPayment rejects missing proof, foreign proof, proof of another purcha
 
   // Once the lane is signed, even an unused proof for this purchase is refused with recovery_unavailable.
   db.exec("UPDATE signed_relay_grants SET lane_stage='signed', first_signed_phase='bind', signed_at=1 WHERE operation_id='purchase' AND kind='pay'");
+  db.exec("INSERT INTO signed_relay_auth SELECT lower(hex(randomblob(32))),capability_hash,approved_hash,'bind',signed_at FROM signed_relay_grants WHERE kind='pay'");
   assert.equal(signedLane({ operationId: 'purchase', kind: 'pay' }), 'signed');
   denies(() => api.preparePaymentGrant({ operationId: 'purchase' }), 'recovery_unavailable');
   denies(() => api.grantPayment({ operationId: 'purchase', relay: relay2, proof: secondOwnProof }), 'recovery_unavailable');

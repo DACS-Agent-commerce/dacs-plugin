@@ -1,11 +1,12 @@
-import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
+import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import * as createLimits from '../../public/portal/agreement-create-limits.mjs';
 import { transaction } from '../store/database.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { assertSameContext } from '../sdk/purchase-recovery.mjs';
-import { createHandoutMarks, handoutMarked, paymentHandedOut } from './payment-handout-mark.mjs';
-import { CONFIRMED_PAYMENT_COPY_EVENT, osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
+import { createHandoutMarks } from './payment-handout-mark.mjs';
+import { AUTH_LIMIT, paymentAgrees, relayRecord } from './relay-record.mjs';
+import { osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
 import { ALREADY_FORWARDED, handoffExpiry, RELAY_PHASES, RelayAccessError } from './relay-access.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
@@ -18,7 +19,6 @@ const SIGNED_RELAY_MAX_MS = 600000;
 const AUTH_RETENTION_MS = SIGNED_RELAY_MAX_MS + 120000;
 const SWEEP_INTERVAL_MS = 60000;
 const SWEEP_LIMIT = 200;
-const AUTH_LIMIT = 16;
 const OS_PER_DEM = 1000000000n;
 const FINISH_SIGNED_PHASES = new Set(['confirmTx', 'broadcast', 'broadcastTx']);
 const isHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -66,12 +66,11 @@ export const hasPayGrant = (db, operationId) => Boolean(db.prepare("SELECT 1 FRO
  * Returns the durable signed state reader. A payment handed out without a grant is 'unsigned' when its saved history shows
  * that no page got it (payment-handout-mark.mjs), else 'unknown'. Invalid lane arguments and database errors throw.
  */
-export function createSignedLaneReader({ db }) {
+export function createSignedLaneReader({ db, now = Date.now }) {
   return ({ operationId, kind }) => {
-    if (typeof operationId !== 'string' || !['pay', 'create'].includes(kind)) throw new TypeError('signed_relay_input_invalid');
-    if (holder(db, operationId, kind)) return 'signed';
-    if (kind === 'pay' && !payGrant(db, operationId) && paymentHandedOut(db, operationId) && !handoutMarked(db, operationId)) return 'unknown';
-    return 'unsigned';
+    if (typeof operationId !== 'string' || !operationId || !['pay', 'create'].includes(kind)) throw new TypeError('signed_relay_input_invalid');
+    if (kind === 'create') return holder(db, operationId, kind) ? 'signed' : 'unsigned';
+    return relayRecord(db, operationId, kind, { at: now() }).lane;
   };
 }
 
@@ -100,14 +99,6 @@ function charge({ content }, create) {
     + os(edits[2].amount) + (create ? os(edits[0].amount) : 0n);
 }
 
-// Whether the saved payment, its approval and the purchase's own terms name the same transfer.
-function paymentAgrees(operation, row, approved, wallet) {
-  const { seller, price } = JSON.parse(operation.terms);
-  return row?.kind === 'dem-transfer' && row.payload_hash === digest(JSON.parse(row.payload)) && approved?.terms_hash === operation.terms_hash
-    && sameWallet(approved.signer_address, wallet) && sameWallet(row.from_address, wallet)
-    && sameWallet(row.target, seller.payee) && typeof row.amount_os === 'string' && row.amount_os === price.amountOs;
-}
-
 const exactly = (value, keys) => object(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const CLOSE_KEYS = ['step', 'operationId', 'accountId', 'payer', 'network', 'chainIdentity', 'payloadHash', 'payloadDigest', 'nonceFence', 'ownEntry'];
 const ENTRY_KEYS = ['nonce', 'to', 'amountOs', 'payloadDigest', 'operationId', 'cancelledAt'];
@@ -133,14 +124,8 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
   const functions = [db?.prepare, accounts?.walletOwner, accounts?.walletLinkGeneration, recovery?.get, binding, signedLane, now, log?.warn];
   if (!functions.every(fn => typeof fn === 'function')) throw new TypeError('payment_close_input_invalid');
   const one = sql => { const statement = db.prepare(sql); return id => statement.get(id); };
-  const all = sql => { const statement = db.prepare(sql); return id => statement.all(id); };
-  const purchase = one("SELECT * FROM operations WHERE id=? AND kind='purchase'"), coordinates = one('SELECT * FROM write_coordinates WHERE operation_id=?');
-  const approval = one('SELECT * FROM approvals WHERE operation_id=?'), capability = one('SELECT * FROM relay_capabilities WHERE capability_hash=?');
-  const reportedHash = one('SELECT 1 FROM purchase_wallet_reports WHERE operation_id=? AND tx_hash IS NOT NULL');
-  const usedNonce = one('SELECT 1 FROM wallet_nonce_consumptions WHERE operation_id=?');
-  const history = all('SELECT seq, type, data FROM operation_events WHERE operation_id=? ORDER BY seq');
-  const payGrants = all("SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind='pay'");
-  const admissions = all('SELECT * FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid');
+  const purchase = one("SELECT * FROM operations WHERE id=? AND kind='purchase'");
+  const capability = one('SELECT * FROM relay_capabilities WHERE capability_hash=?');
   const close = db.prepare(`UPDATE signed_relay_grants SET expires_at=0 WHERE capability_hash=? AND operation_id=? AND account_id=? AND approved_hash=?
     AND kind='pay' AND issuer='handoff' AND lane_stage='signed' AND first_signed_phase='bind' AND expires_at=? AND expires_at>0
     AND lease_hash IS NULL AND confirmed_hash IS NULL AND confirmed_canonical_hash IS NULL`);
@@ -155,43 +140,18 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
     assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: accounts.walletLinkGeneration(wallet), bindingDigest: binding() });
   }
 
-  // The handed-over payment is the one named, whole and unchanged, and nothing on record shows that it was sent.
-  function checkPayment(input, operation, terms, wallet) {
-    const { operationId, network, payloadHash, nonceFence, ownEntry } = input, row = coordinates(operationId), expectedNonce = nonceFence + 1;
-    need(contentHash(terms) === operation.terms_hash && terms.network === network && terms.domain.network === network
-      && terms.domain.chainIdentity === input.chainIdentity, 'terms_differ');
-    need(paymentAgrees(operation, row, approval(operationId), wallet) && row.network === network && row.payload_hash === payloadHash
-      && row.nonce_fence === nonceFence && row.expected_nonce === expectedNonce, 'payment_differs');
-    const { content } = JSON.parse(row.payload), { payee } = terms.seller, { amountOs } = terms.price;
-    need(content.nonce === expectedNonce && sameWallet(content.from, wallet) && sameWallet(content.to, payee) && os(content.amount) === BigInt(amountOs)
-      && transferDigest(content) === input.payloadDigest, 'payload_differs');
-    need([row.reported_tx_hash, row.reported_at, row.observation, row.verified_at].every(value => value === null)
-      && !reportedHash(operationId) && !usedNonce(operationId), 'payment_evidence');
-    const events = history(operationId).map(event => ({ ...event, data: JSON.parse(event.data) }));
-    const handed = events.filter(({ type }) => type === 'payment_handoff'), [handoff] = handed;
-    need(handed.length === 1 && events.every(({ seq, data }, index) => seq === index + 1 && object(data)) && handoff.data.nonceFence === nonceFence
-      && handoff.data.expectedNonce === expectedNonce && handoff.data.payloadHash === payloadHash, 'history_broken');
-    need(!events.some(({ seq, type, data }) => type === 'payment_close_checked' || (seq > handoff.seq
-      && (data.txHash != null || data.hashNamed === true || data.nonce > nonceFence))), 'payment_evidence');
-    need(ownEntry === null || (exactly(ownEntry, ENTRY_KEYS) && ownEntry.nonce === expectedNonce && sameWallet(ownEntry.to, payee) && ownEntry.amountOs === amountOs
+  // Compare the caller's journal entry and digest with the same record that the lane reader checks.
+  function heldGrant(input, terms) {
+    const { operationId, network, nonceFence, ownEntry } = input, { payee } = terms.seller, { amountOs } = terms.price;
+    need(terms.network === network && terms.domain.network === network && terms.domain.chainIdentity === input.chainIdentity, 'terms_differ');
+    const record = relayRecord(db, operationId, 'pay', { at: now(), close: input });
+    need(record.lane === 'signed', record.cause ?? 'lane_unsigned');
+    need(transferDigest(record.content) === input.payloadDigest, 'payload_differs');
+    need(ownEntry === null || (exactly(ownEntry, ENTRY_KEYS) && ownEntry.nonce === nonceFence + 1 && sameWallet(ownEntry.to, payee) && ownEntry.amountOs === amountOs
       && ownEntry.payloadDigest === input.payloadDigest && ownEntry.operationId === operationId
       && new Date(ownEntry.cancelledAt).toISOString() === ownEntry.cancelledAt), 'own_entry_differs');
-  }
-
-  // The purchase's only pay grant, with a bind as its first admission and nothing beyond one signature request.
-  function heldGrant({ operationId, accountId, payloadHash }, wallet) {
-    const grants = payGrants(operationId), [grant] = grants, at = now();
     need(signedLane({ operationId, kind: 'pay' }) === 'signed', 'lane_unsigned');
-    need(grants.length === 1 && isHash(grant.capability_hash) && grant.issuer === 'handoff' && grant.lane_stage === 'signed' && grant.first_signed_phase === 'bind'
-      && Number.isSafeInteger(grant.signed_at) && grant.signed_at > 0 && grant.signed_at <= at && grant.account_id === accountId
-      && sameWallet(grant.wallet, wallet) && grant.approved_hash === payloadHash, 'grant_differs');
-    need(grant.lease_hash === null && grant.confirmed_hash === null && grant.confirmed_canonical_hash === null, 'grant_leased');
-    const rows = admissions(grant.capability_hash);
-    need(rows.length > 0 && rows.length <= AUTH_LIMIT && rows[0].phase === 'bind' && rows[0].admitted_at === grant.signed_at
-      && rows.every((row, index) => isHash(row.auth_hash) && isHash(row.request_hash) && Number.isSafeInteger(row.admitted_at) && row.admitted_at <= at
-        && (index === 0 || row.admitted_at >= rows[index - 1].admitted_at)), 'admissions_broken');
-    need(rows.every(({ phase }) => phase === 'bind' || phase === 'signature') && rows.filter(({ phase }) => phase === 'signature').length <= 1, 'admitted_beyond_signature');
-    return grant;
+    return record.grant;
   }
 
   function run(input) {
@@ -205,9 +165,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
       need(operation && ['payment_handoff', 'payment_uncertain'].includes(operation.status), 'purchase_state');
       const terms = JSON.parse(operation.terms), { wallet } = terms.buyer;
       checkBuyer(input, operation, wallet);
-      checkPayment(input, operation, terms, wallet);
-      const grant = heldGrant(input, wallet), key = grant.capability_hash, relay = capability(key);
-      need(!history(operationId).some(({ type }) => type === CONFIRMED_PAYMENT_COPY_EVENT), 'payment_evidence');
+      const grant = heldGrant(input, terms), key = grant.capability_hash, relay = capability(key);
       if (grant.expires_at === 0) {
         need(relay === undefined, 'half_closed');
         return step === 'close' ? 'closed' : 'checked';
@@ -319,15 +277,13 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
 
   function grant(operationId, relay, kind, issuer, proof) {
     const lane = signedLane({ operationId, kind });
-    requireRelay(lane !== 'signed', 'signed_relay_recovery_unavailable');
+    requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
     let record = null;
     if (kind === 'pay') {
       record = object(proof) ? paymentProofs.get(proof) : null;
       requireRelay(record && record.operationId === operationId && record.used === false);
       // Only for a payment that is handed out and has no grant, after this proof's own open mark.
       requireRelay(!hasPayGrant(db, operationId) && marks.grantable(operationId, record.markId), 'signed_relay_recovery_unavailable');
-    } else {
-      requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
     }
     const at = now(), retained = authority(operationId, kind, at);
     const minted = capability.get(relay.capabilityHash);
@@ -346,6 +302,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     requireRelay(stopped() === false && access.recheck() === true);
     const grant = grantByHash.get(access.capabilityHash), at = now();
     requireRelay(grant?.operation_id === access.operationId && grant.expires_at > at);
+    if (grant.kind === 'pay') requireRelay(signedLane({ operationId: grant.operation_id, kind: grant.kind }) === grant.lane_stage);
     const winner = holder(db, grant.operation_id, grant.kind);
     requireRelay(winner ? winner.capability_hash === grant.capability_hash : !signed && grant.lane_stage === 'unsigned');
     const retained = authority(grant.operation_id, grant.kind, at, finishSigned && grant.kind === 'create' && Boolean(winner));

@@ -1296,7 +1296,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const repeatedCancel = createRepeatedCancel({ db, ops });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
-  const signedLane = createSignedLaneReader({ db }), handoutMarks = createHandoutMarks({ db, now });
+  const signedLane = createSignedLaneReader({ db, now }), handoutMarks = createHandoutMarks({ db, now });
   // Each session's client gets this one action for that session's own purchases. Without it every purchase action is refused (admitBuyer).
   let closePayment = null;
   try {

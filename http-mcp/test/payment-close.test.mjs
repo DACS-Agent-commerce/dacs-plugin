@@ -705,7 +705,7 @@ test('the active composition always has the close, and refuses every purchase ac
   const sdk = await composed(parts => { given.push(parts); return createPaymentClose(parts); }), [parts] = given;
   assert.deepEqual([given.length, Object.keys(parts).sort()], [1, ['accounts', 'binding', 'db', 'log', 'now', 'recovery', 'signedLane']]);
   assert.equal(parts.binding(), sdk.currentBindingDigest());
-  assert.equal(parts.signedLane(lane('unknown')), 'unsigned');
+  assert.equal(parts.signedLane(lane('unknown')), 'unknown');
   assert.ok(!JSON.stringify(Object.keys(sdk)).includes('closePayment'), 'no member of the composition offers it');
   const unavailable = { name: 'OperationError', code: 'not_configured' };
   await assert.rejects(sdk.purchases.prepare(prepareArgs(h, user)), error => error.code !== unavailable.code);
