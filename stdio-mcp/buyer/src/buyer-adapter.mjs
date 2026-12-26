@@ -434,8 +434,8 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
       // The guard checks the time again when it reads back the saved approval.
       const saved = journal.approvalView(owner).approvals[purchaseId]?.[1];
       if (saved?.closed === false && !isStopped()) await guard.closeBinding(owner, { purchaseId, approval: 1 });
-      throw new FirstApprovalExpired(error.code, saved ? 'Your approval expired as it was saved. Nothing was signed or paid.'
-        : 'Your approval could not be saved in time. Nothing was signed or paid.');
+      throw new FirstApprovalExpired(error.code, saved ? `Your approval for purchase ${purchaseId} expired as it was saved. Nothing was signed or paid.`
+        : `Your approval for purchase ${purchaseId} could not be saved in time. Nothing was signed or paid.`);
     }
     await lane.reserveForPurchase(owner, { purchaseId, priceOs, storageReserveOs: BigInt(CREATE_STORAGE_RESERVE_OS) });
     const reservedWriteId = orRefuse(() => readAnchorReservedWriteId(readers.operation(purchaseId)), cause => new OperationError('purchase_reservation_unbound', 'purchase_reservation_unbound', undefined, { cause }));
