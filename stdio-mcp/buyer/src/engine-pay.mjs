@@ -45,9 +45,9 @@ function agreementDeadlineMs(operation) {
   return Number.isSafeInteger(d) && d > 0 ? d : NaN;
 }
 
-function payPreflight({ operation, deadlineAt, now }) {
+function payPreflight({ operation, deadlineAt, now }, repairingMove = false) {
   const expiresAt = operation?.state?.protocol?.sessionDelegation?.payload?.expiresAt;
-  if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0 || now >= expiresAt) refuse('seller_delegation_expired');
+  if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0 || (!repairingMove && now >= expiresAt)) refuse('seller_delegation_expired');
   const termsDeadline = agreementDeadlineMs(operation);
   if (Number.isSafeInteger(termsDeadline) && now >= termsDeadline) refuse('approval_expired');
   return { deadlineAt: Math.min(deadlineAt, expiresAt, Number.isSafeInteger(termsDeadline) ? termsDeadline : Infinity) };
@@ -575,6 +575,24 @@ export function createPayDriver({
     return Boolean(record) && canonicalize(record) === canonicalize(entry);
   }
 
+  /** A saved move of this purchase is the only work of this call. The lane checks both stages against the ledger again. */
+  async function resumeState(owner, purchaseId) {
+    const saved = savedState(owner, purchaseId);
+    if (saved.isOut || saved.isFinished || !resuming.hasOpenMove(purchaseId)) return saved;
+    const { operation } = saved;
+    gates.agreement(operation);
+    gates.payee(operation);
+    try { reconciliation.requireReconciled(purchaseId); } catch (error) {
+      if (error?.code !== 'purchase_reconciliation_incomplete' || error.step !== 'unmatched-reservation') return { held: true };
+    }
+    // Only the local move may finish after the delegation ends. No payment step inherits that permission.
+    payPreflight({ operation, deadlineAt: Date.parse(operation.expiresAt), now: clock.now() }, true);
+    requireRunning();
+    await resuming.finishMove(owner, purchaseId);
+    await reconciliation.run(owner, { purchaseId });
+    return { held: true };
+  }
+
   /** Continue one saved purchase, as far as its saved state allows. It signs and sends nothing that the first call was not allowed to.
    * `isJustOpened` says that the same call opened this part, which has asked for every held delivery already. */
   async function resume(input, { isJustOpened = false } = {}) {
@@ -585,7 +603,9 @@ export function createPayDriver({
     gates.agreement(operation);
     // The step that still pays holds the lock and reads the result itself, so this doesn't wait for it.
     if (isPaying(purchaseId)) return mapPurchaseView(operation);
-    const { isAnchored, isOut, isFinished, isDeliveryHeld, operation: { status } } = await journal.withLock(async owner => savedState(owner, purchaseId));
+    const saved = await journal.withLock(owner => resumeState(owner, purchaseId));
+    if (saved.held) return mapPurchaseView(readers.operation(purchaseId));
+    const { isAnchored, isOut, isFinished, isDeliveryHeld, operation: { status } } = saved;
     if (isFinished || (isJustOpened && isDeliveryHeld)) return mapPurchaseView(readers.operation(purchaseId));
     if (isOut) return readPayment(purchaseId);
     if (!isAnchored) return endUnfinishedStart(purchaseId);

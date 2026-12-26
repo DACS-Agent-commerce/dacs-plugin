@@ -716,9 +716,12 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock, isKept: id => isKept(id) });
   const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
   const asking = new Set(), paying = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
+  function openMoves(purchaseId, { moves = [] }) {
+    const keys = ['anchor', 'payment'].map(s => JSON.stringify([purchaseId, s]));
+    return moves.filter(m => m?.state === 'open' && keys.includes(m.key));
+  }
   function moveIdFor(purchaseId) {
-    const { revision, moves = [] } = journal.liveView(), keys = ['anchor', 'payment'].map(s => JSON.stringify([purchaseId, s]));
-    const open = moves.filter(m => m?.state === 'open' && keys.includes(m.key));
+    const view = journal.liveView(), { revision } = view, open = openMoves(purchaseId, view);
     if (!open.length) return `roll:${purchaseId}:${revision}`;
     const prefixes = new Set(open.map(m => {
       const suffix = ':' + m.stage;
@@ -750,6 +753,8 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   /** What only continuing a saved purchase needs. `isCreator` says whether this process created the purchase; no other one is ever added.
    * `paidViews` holds the views that a continued payment step itself answered with. */
   const createdHere = new Set(), paidViews = new WeakSet(), resuming = Object.freeze({
+    hasOpenMove: purchaseId => openMoves(purchaseId, journal.liveView()).length > 0,
+    finishMove: (owner, purchaseId) => rolloverFor(purchaseId)({ owner }),
     reconciliation, isStopped, isCreator: purchaseId => createdHere.has(purchaseId), isPaying: purchaseId => paying.has(purchaseId),
     async whilePaying(purchaseId, run) { paying.add(purchaseId); try { const view = await run(); if (view) paidViews.add(view); return view; } finally { paying.delete(purchaseId); } },
     requireRunning() { if (isStopped()) refuse('writes_stopped', 'writes_stopped', { reason: guards.effectsStoppedReason() }); },
