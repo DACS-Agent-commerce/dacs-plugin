@@ -192,8 +192,9 @@ const isClaimUnsent = ({ id, state: { protocol } }, { useIntents = {} }, heldSte
 /**
  * The last word on a view: a Start that has not finished says what its saved records prove, and an ended purchase whose order record was
  * provably not sent says that, also one that ended as agreement_rejected. Every other view stays as it is, also one that says a stop, and one
- * whose records cannot be read. The text belongs to the object that this resolves. `read()` gives `{operation, history, snapshot, heldStep}`,
- * the last one the step that holds the purchase or null, and is called only for such a view.
+ * whose records cannot be read. The text belongs to the object that this resolves. `read()` gives `{operation, history, snapshot, heldStep,
+ * isUnchecked}` and is called only for such a view. `heldStep` is the step that holds the purchase or null. `isUnchecked` is true while nothing
+ * has compared the purchase with the wallet's own history yet: then an ended purchase says of a closed record that this is not known yet.
  */
 export async function sayStart(view, read) {
   const { purchaseId, message, status, outcome } = view, isPageEnded = message === `${PAGE_ENDED} ${KEPT}`;
@@ -203,11 +204,13 @@ export async function sayStart(view, read) {
   const isRejected = status === 'agreement_rejected' && outcome.code !== STOPPED && (message === null || message === KEPT);
   if (!isEndedUnknown && !isUnfinished && !isRejected) return view;
   try {
-    const { operation, history, snapshot, heldStep } = await read(), say = text => telling(Object.freeze({ ...view, message: text }), text);
+    const { operation, history, snapshot, heldStep, isUnchecked } = await read(), say = text => telling(Object.freeze({ ...view, message: text }), text);
     // The saved records of a rejected purchase have to show no payment, as those of a cancelled one do.
     if (isRejected && endingOf({ ...operation, status: 'cancelled' }, history)?.code !== 'ended_record_unknown') return view;
-    if (isEndedUnknown || isRejected) return isFreedUnsent(operation, snapshot) || isClaimUnsent(operation, snapshot, heldStep)
-      ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.${isEndedKept || message === KEPT ? ` ${KEPT}` : ''}`) : view;
+    if (isEndedUnknown || isRejected) return isFreedUnsent(operation, snapshot) || isClaimUnsent(operation, snapshot, heldStep ?? isUnchecked)
+      ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.${isEndedKept || message === KEPT ? ` ${KEPT}` : ''}`)
+      : isUnchecked && isClaimUnsent(operation, snapshot, null)
+        ? say(`Purchase ${purchaseId} has ended. The seller was not paid. It is not known yet whether its order record was sent to the network.${isEndedKept || message === KEPT ? ` ${KEPT}` : ''}`) : view;
     const start = unfinishedStart(operation, history, snapshot);
     if (!start || (isPageEnded && !start.endsAt)) return view;
     if (isPageEnded) return say(`${PAGE_ENDED} ${freeFrom(start.endsAt)} ${KEPT}`);
