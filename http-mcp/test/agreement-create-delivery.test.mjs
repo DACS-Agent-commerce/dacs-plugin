@@ -747,7 +747,8 @@ test('the old offline-agreement broker purpose and statement stay beside the cla
 });
 
 test('the delivery doc says a version 3 file from an earlier build needs a fresh data directory', () => {
-  assert.match(readFileSync(new URL('../docs/agreement-create-delivery.md', import.meta.url), 'utf8'), /needs a fresh data directory/);
+  assert.match(readFileSync(new URL('../docs/agreement-create-delivery.md', import.meta.url), 'utf8'),
+    /this version cannot open the older store\. Start it with a new\s+data directory and a fresh database\./);
 });
 
 test('a saved unknown or unmatched confirmation refuses recovery without changing relay access', async t => {
