@@ -437,8 +437,10 @@ test("a delivery whose events hold a browser-stage broadcast-accepted or whose p
   for (let i = 0; i < 8; i++) assert.equal((await post('pass', body, { journal: answer.journalCapability })).status, 200);
   assert.equal((await post('pass', body, { journal: answer.journalCapability })).body.error, 'pass_limit');
   const eventCount = w.delivery.events(answer.delivery.id).length;
+  // A browser-stage event exists only on a leased CREATE grant, which refuses passes with signed_relay_recovery_unavailable.
+  recordCreateSigning(w.db, 'purchase');
   w.delivery.appendEvent({ deliveryId: answer.delivery.id, kind: 'browser-stage', body: { stage: 'broadcast-accepted' } });
-  assert.equal((await post('pass', body, { journal: answer.journalCapability })).body.error, 'readback_only');
+  assert.equal((await post('pass', body, { journal: answer.journalCapability })).body.error, 'signed_relay_recovery_unavailable');
   assert.equal(w.delivery.events(answer.delivery.id).length, eventCount + 1);
 });
 
