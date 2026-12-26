@@ -19,6 +19,7 @@ import { switchedOn, routedFetch, saveRow, tp1Node } from './switch-on-world.mjs
 import { BUYER, HOUR, testClock } from './relay-world.mjs';
 import { deliveryWorld, UNREACHABLE_SELLER } from './create-delivery-world.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
+import { testCreateAdmission } from './create-grant.mjs';
 
 /** Boots the process on a scripted node, with `clock` as its time, and can restart it with purchases off. */
 export async function evidenceApp(t, namespace = recorderNamespace, off = {}, clock = testClock()) {
@@ -365,7 +366,8 @@ export async function seedNeverSigned(world, { planned = 7, chainIdentity = 'c1'
   assert.equal((await handoff.request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT)).error.code, 'outcome_unknown');
   const start = world.starts.issue(world.load(operationId), wallet);
   assert.ok(world.delivery.bindStart({ operationId, start }));
-  const claim = world.delivery.claim({ operationId, start, consume() {}, mintRelay() {} });
+  const { mintRelay } = testCreateAdmission({ ...world, now: world.clock.now });
+  const claim = world.delivery.claim({ operationId, start, consume() {}, mintRelay: () => mintRelay(operationId, start.expiresAt) });
   return { token: 'purchase', capability: claim.journalCapability, wallet, lane: walletLane({ network, chainIdentity, address: wallet }),
     planned, deliveryId: claim.delivery.id };
 }

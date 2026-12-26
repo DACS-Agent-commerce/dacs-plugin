@@ -17,6 +17,7 @@ const { tp1WireProfile } = await import('../public/portal/tp1-profile.mjs');
 const { createChallengeService } = await import('../src/wallet/challenges.mjs');
 const { createRelayAccess } = await import('../src/wallet/relay-access.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
+const { testCreateAdmission } = await import('./helpers/create-grant.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { accountOf, loadedOn, openClientService, postJson, routedFetch, seedHandoffPurchase, tp1Node } = await import('./helpers/switch-on-world.mjs');
@@ -146,7 +147,9 @@ test('the base pass route accepts a Start record marked for recovery and refuses
   await world.start();
   world.saveThrough('signatures');
   const delivery = createAgreementCreateDelivery({ db: world.db, starts: world.starts, now, signedLane: createSignedLaneReader({ db: world.db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
-  const relayAccess = createRelayAccess({ db: world.db, now }), mintRelay = () => relayAccess.mint({ operationId: world.id, phases: ['rpc'], expiresAt: world.record().expiresAt });
+  const relayAccess = createRelayAccess({ db: world.db, now });
+  const { admission, mintRelay: grantRelay } = testCreateAdmission({ db: world.db, relayAccess, accounts: world.accounts, delivery, now });
+  const mintRelay = () => grantRelay(world.id, world.record().expiresAt);
   Object.defineProperty(world, 'delivery', { get: () => delivery.forOperation(world.id) });
   await delivery.walletFactoryFor(world.id)({ anchorJournal: null }).request({ method: 'sendTransaction', params: [{ kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: world.row().terms.network, owner: world.wallet.claim,
     artifactKind: 'Agreement', jobId: JOB, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } }] }, TEST_FEE_LIMIT);
@@ -157,7 +160,7 @@ test('the base pass route accepts a Start record marked for recovery and refuses
   const { journalCapability } = transaction(world.db, () => delivery.claim({ operationId: world.id, start: signing, consume() {}, mintRelay }));
 
   const server = http.createServer(express().use(createAgreementCreateRouter({ delivery, challenges: createChallengeService({ db: world.db, origin: 'https://plugin.test', ttlSeconds: 60, now }), purchases: { portalOperation: (id, token) => world.ops.getByHandoff(id, token) },
-    accounts: world.accounts, relayAccess, starts: world.starts, now })));
+    accounts: world.accounts, relayAccess, starts: world.starts, signedAdmission: admission, now })));
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }));
   const pass = (record) => postJson({ origin: `http://127.0.0.1:${server.address().port}` }, `/portal/api/purchase/${world.id}/agreement-create/pass`,

@@ -19,6 +19,7 @@ import { bridgeReads, openHeldTransport, seedPurchase } from './helpers/relay-wo
 import { mountEvidence, seedNeverSigned, seedPlannedAgreement } from './helpers/create-evidence-world.mjs';
 import { READABLE_FEE_LIMITS, TEST_FEE_LIMIT, UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
 import { spentProof } from './helpers/spent-proof.mjs';
+import { testCreateAdmission } from './helpers/create-grant.mjs';
 
 let held, journalDir;
 before(async () => {
@@ -27,7 +28,12 @@ before(async () => {
   held.journal = openDurableWalletJournal({ path: join(journalDir, 'journal.db'), mode: 'create' });
 });
 after(async () => { held?.journal.close(); await held?.close(); if (journalDir) rmSync(journalDir, { recursive: true, force: true }); });
-function worldFor(t, options) { const world = deliveryWorld(options); t.after(() => world.close()); return world; }
+function worldFor(t, options) {
+  const world = deliveryWorld(options);
+  world.signedAdmission = testCreateAdmission({ ...world, now: world.clock.now }).admission;
+  t.after(() => world.close());
+  return world;
+}
 function fileFor(t) {
   const dir = mkdtempSync(join(tmpdir(), 'create-delivery-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -38,7 +44,8 @@ const agreement = w => ({ artifact: { artifactType: 'Agreement', jobId: w.reques
   logicalAddress: w.request.logicalAddress, writer: w.request.owner });
 const row = w => w.db.prepare('SELECT * FROM agreement_create_deliveries').get();
 const count = w => w.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n;
-const relayMint = w => () => w.relayAccess.mint({ operationId: 'purchase', phases: ['rpc'], expiresAt: w.starts.current('purchase').expiresAt });
+const passMint = w => () => w.relayAccess.mint({ operationId: 'purchase', phases: ['rpc'], expiresAt: w.starts.current('purchase').expiresAt });
+const relayMint = w => () => testCreateAdmission({ ...w, now: w.clock.now }).mintRelay('purchase', w.starts.current('purchase').expiresAt);
 const claimDirect = (w, start = w.start(), consume = () => {}, mintRelay = relayMint(w)) => {
   w.delivery.bindStart({ operationId: 'purchase', start });
   return transaction(w.db, () => w.delivery.claim({ operationId: 'purchase', start, consume, mintRelay }));
@@ -579,7 +586,7 @@ test('the server pass verdict equals deriveDispatchHistory for every presented h
     const verdict = deriveDispatchHistory(history), allowed = verdict.signed && verdict.neverDispatched && verdict.confirmation !== 'unknown';
     w.db.prepare('DELETE FROM agreement_create_events').run(); w.db.prepare('DELETE FROM agreement_create_deliveries').run();
     await w.send(); claimDirect(w); const body = passBody(w, history);
-    const append = () => transaction(w.db, () => w.delivery.appendPass({ operationId: 'purchase', start: w.starts.current('purchase'), hash: body.hash, history, mintRelay: relayMint(w) }));
+    const append = () => transaction(w.db, () => w.delivery.appendPass({ operationId: 'purchase', start: w.starts.current('purchase'), hash: body.hash, history, mintRelay: passMint(w) }));
     if (allowed) { assert.ok(append(), JSON.stringify(history)); accepted += 1; } else assert.throws(append, { code: 'readback_only' }, JSON.stringify(history));
   }
   // Each opening alone, with one of three held sends, or with one attempt that sent nothing or a confirmation that was answered.
