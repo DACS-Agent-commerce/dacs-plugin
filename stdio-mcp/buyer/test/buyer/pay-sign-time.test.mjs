@@ -17,7 +17,7 @@ const FIRST = {
   [AS_SAVED]: world => { const end = world.anchoredAt.state.protocol.sessionDelegation.payload.expiresAt; world.advance(end - FIVE_MINUTES - 4 * SECOND - world.clock.now()); return end; },
   "the seller's session": world => { const end = world.clock.now() + 3 * MINUTE; change(world, protocol => { protocol.sessionDelegation.payload.expiresAt = end; }); return end; },
   "the seller's code": world => { const end = world.clock.now() + 3 * MINUTE; change(world, protocol => { protocol.sessionCommandCapability.expiresAt = end; }); return end; },
-  'the begin': world => { const end = world.clock.now() + 3 * MINUTE; change(world, protocol => { protocol.sessionBegin.scope.expiresAt = end; }); return end; },
+  'the begin': world => { const end = world.clock.now() + 7.5 * MINUTE; change(world, protocol => { protocol.sessionBegin.scope.expiresAt = end; }); return end; },
   'the approval': world => world.clock.now() + FIVE_MINUTES,
 };
 /** Pay, with the page of the payment approved `left` before the first of those times, or at once. */
@@ -25,6 +25,7 @@ async function payWith(t, first, left = null) {
   let end = null;
   const answer = (page, world) => {
     if (page.kind === 'pay-approval' && first === "the seller's session") end = FIRST[first](world);
+    if (page.kind === 'pay-approval' && first === 'the begin') world.advance(3.5 * MINUTE);
     if (page.kind === 'payment' && left !== null) world.advance(end - left - world.clock.now());
     return 'approve';
   };
