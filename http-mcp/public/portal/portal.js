@@ -1344,6 +1344,7 @@ async function purchaseFlow(id) {
       }
       keptPayment = null;
       if (proof?.asked && !error.outcomeUnknown && !error.notAsked) {
+        if (error.code === 'relay_access_denied') log(OTHER_BROWSER, 'bad');
         const answered = reported !== view; // false after a lost report: only the wallet's own proof counts
         const handoff = answered && reported.status === 'payment_handoff';
         const server = handoff && reported.verification?.outcome === 'no_transaction_reported';
