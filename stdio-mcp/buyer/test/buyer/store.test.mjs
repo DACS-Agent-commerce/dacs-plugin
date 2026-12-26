@@ -537,7 +537,8 @@ test('a store that is not in WAL mode is refused by its own check, on creation a
   close();
   ready.sql(own => own.exec('PRAGMA journal_mode = DELETE'));
   const again = await storeWorld(t);
-  await withoutWal(() => refusesOpen(t, ready, unsupported, {closed: 1}));
+  // An existing store closes its read-only identity check before the writable handle checks WAL.
+  await withoutWal(() => refusesOpen(t, ready, unsupported, {closed: 2}));
   assert.deepEqual([dropped, ready.journalBytes(), ready.rows('sqlite_master')], [2, saved, tables]);
   assert.equal(DatabaseSync.prototype.exec, found);
   await ready.open();

@@ -3,22 +3,51 @@ import { once } from 'node:events';
 import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { cli, directory, keyless, reset, session } from './pty-child.test.mjs';
-import { openFiles, refusal, runRole, SEAM, sharedRole } from '../helpers/server-runs.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { OperationError } from '@kynesyslabs/dacs-client';
-import { contentHash } from '@kynesyslabs/dacs/canonical';
-import { CLAIM, LISTING_ID, createDirectoryClient } from '../../src/directory.mjs';
-import { addressForClaim, projectBuyerListing } from '../../src/listing.mjs';
-import { plainRefusal } from '../../src/outcomes.mjs';
-import { markRefusalProof, OUTWARD_REFUSALS, sellerData } from '../../src/seller-output.mjs';
-import { createPageDouble } from '../helpers/page-double.mjs';
-import { record, row, signedListing } from './fixtures/listing.mjs';
+
+// Runs in its own process, so its list holds every module the server loads and nothing a test loaded before.
+async function probe() {
+  const { registerHooks } = await import('node:module');
+  const loaded = [], fetched = [];
+  registerHooks({ load(url, context, next) { loaded.push(url); return next(url, context); } });
+  const { createBuyerServerFromEnv } = await import('../../src/server.mjs');
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const refuse = name => ({ get() { throw Error('read ' + name); } });
+  const runtimeDeps = Object.defineProperties({ fetchImpl: async url => { fetched.push(new URL(url).origin); return Response.json({ listings: [] }); } },
+    { loadKeystore: refuse('loadKeystore'), openWallet: refuse('openWallet'), observe: refuse('observe'), now: refuse('now') });
+  const options = Object.defineProperties({ runtimeDeps }, { terminal: refuse('terminal'), transport: refuse('transport'), clock: refuse('clock') });
+  const server = await createBuyerServerFromEnv(JSON.parse(process.argv[3]), options);
+  const [host, peer] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 'probe', version: '1' });
+  await server.connect(host);
+  await client.connect(peer);
+  const replies = [], before = fetched.length;
+  for (const [name, args] of JSON.parse(process.argv[4])) replies.push(await client.callTool({ name, arguments: args }));
+  await client.close();
+  const own = loaded.filter(url => url.includes('/buyer/src/')).map(url => url.split('/').at(-1)).sort();
+  console.log(JSON.stringify({ own, before, fetched, replies }));
+}
+
+if (new URL(import.meta.url).search === '?fetch') {
+  globalThis.fetch = async url => { console.error(new URL(url).origin); return Response.json({ listings: [] }); };
+} else if (process.argv[2] === 'probe') {
+  await probe();
+} else {
+const { cli, directory, keyless, reset, session } = await import('./pty-child.test.mjs');
+const { openFiles, refusal, runRole, SEAM, sharedRole } = await import('../helpers/server-runs.mjs');
+const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+const { McpServer } = await import('@modelcontextprotocol/sdk/server/mcp.js');
+const { OperationError } = await import('@kynesyslabs/dacs-client');
+const { contentHash } = await import('@kynesyslabs/dacs/canonical');
+const { CLAIM, LISTING_ID, createDirectoryClient } = await import('../../src/directory.mjs');
+const { addressForClaim, projectBuyerListing } = await import('../../src/listing.mjs');
+const { plainRefusal } = await import('../../src/outcomes.mjs');
+const { markRefusalProof, OUTWARD_REFUSALS, sellerData } = await import('../../src/seller-output.mjs');
+const { createPageDouble } = await import('../helpers/page-double.mjs');
+const { record, row, signedListing } = await import('./fixtures/listing.mjs');
 
 const names = ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status'];
 const seller = 'did:demos:agent:' + 'a'.repeat(64);
@@ -278,8 +307,7 @@ test('nobody outside is told about approvals or receipts: an observer that a cal
   expectResult(await s.buy(), held, true);
 });
 test('the registered four-tool server is the server connected to stdio', async t => {
-  const fetchFixture = `globalThis.fetch = async url => { console.error(new URL(url).origin); return Response.json({ listings: [] }); };`;
-  const h = await shipped(t, bare, 'data:text/javascript,' + encodeURIComponent(fetchFixture));
+  const h = await shipped(t, bare, new URL('?fetch', import.meta.url).href);
   assert.deepEqual(h.names, names);
   const search = await h.call('dacs_search', {});
   assert.equal(search.isError, false);
@@ -307,29 +335,6 @@ async function shipped(t, env, preload) {
     call: (name, args) => client.callTool({ name, arguments: args }) };
 }
 
-// Runs in its own process, so its list holds every module the server loads and nothing a test loaded before.
-const probe = `
-  import { registerHooks } from 'node:module';
-  const loaded = [], fetched = [];
-  registerHooks({ load(url, context, next) { loaded.push(url); return next(url, context); } });
-  const { createBuyerServerFromEnv } = await import(process.argv[3]);
-  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-  const refuse = name => ({ get() { throw Error('read ' + name); } });
-  const runtimeDeps = Object.defineProperties({ fetchImpl: async url => { fetched.push(new URL(url).origin); return Response.json({ listings: [] }); } },
-    { loadKeystore: refuse('loadKeystore'), openWallet: refuse('openWallet'), observe: refuse('observe'), now: refuse('now') });
-  const options = Object.defineProperties({ runtimeDeps }, { terminal: refuse('terminal'), transport: refuse('transport'), clock: refuse('clock') });
-  const server = await createBuyerServerFromEnv(JSON.parse(process.argv[1]), options);
-  const [host, peer] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 'probe', version: '1' });
-  await server.connect(host);
-  await client.connect(peer);
-  const replies = [], before = fetched.length;
-  for (const [name, args] of JSON.parse(process.argv[2])) replies.push(await client.callTool({ name, arguments: args }));
-  await client.close();
-  const own = loaded.filter(url => url.includes('/buyer/src/')).map(url => url.split('/').at(-1)).sort();
-  console.log(JSON.stringify({ own, before, fetched, replies }));
-`;
-
 async function withoutWallet(t, setting) {
   const state = join(directory(t), 'state'), env = { ...bare, ...setting, DEMOS_STATE_DIR: state, DEMOS_KEYSTORE: join(state, 'wallet.json') };
   const h = await shipped(t, env);
@@ -340,7 +345,7 @@ async function withoutWallet(t, setting) {
   assert.equal(h.diagnostics(), 'dacs-buyer dacs_get_listing: unrecognized\n');
 
   const calls = [['dacs_get_listing', coords], ['dacs_buy', coords], ['dacs_purchase_status', { purchaseId }], ['dacs_search', {}]];
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', probe, JSON.stringify(env), JSON.stringify(calls), entry],
+  const child = spawnSync(process.execPath, [fileURLToPath(import.meta.url), 'probe', JSON.stringify(env), JSON.stringify(calls)],
     { cwd: fileURLToPath(new URL('../../', import.meta.url)), encoding: 'utf8', timeout: 20_000 });
   assert.equal(child.status, 0, child.stderr);
   const { own, before, fetched, replies: [listing, buy, status, search] } = JSON.parse(child.stdout);
@@ -700,7 +705,9 @@ test('dacs_buy gives every listed reason exactly and no other code of this serve
   const codes = new Set(sources.flatMap(url => [...readFileSync(url, 'utf8').matchAll(/['"`]([a-z]+(?:_[a-z0-9]+)+)['"`]/g)].map(match => match[1])));
   for (const code of ['purchase_in_progress', 'purchase_journal_conflict', 'purchase_budget_reconciliation_required',
     'listing_mismatch', 'listing_revoked', 'payee_mismatch', ...shown]) assert.ok(codes.has(code), code);
-  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
+  // A busy store has the same retry message at every step.
+  assert.equal(OUTWARD_REFUSALS.purchase_store_busy, 'The purchase records are in use. Try again.');
+  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
   for (const code of codes) {
     const listed = Object.hasOwn(OUTWARD_REFUSALS, code) && code !== 'purchase_ledger_outdated';
     const expected = listed ? { code, ...(OUTWARD_REFUSALS[code] !== null && stepSafe.has(code) && { message: OUTWARD_REFUSALS[code] }) } : closed;
@@ -1070,3 +1077,4 @@ test('the original plain-JSON serializer and a bypass of the projector fail the 
   const bypassText = { content: [{ type: 'text', text: JSON.stringify(rawSearch) }], structuredContent: projected.structuredContent, isError: false };
   assert.throws(() => assertEnveloped(bypassText), /content\[0\]\.text must envelope title/);
 });
+}
