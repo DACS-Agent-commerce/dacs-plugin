@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { canonicalize, CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS, readAnchorReservedWriteId } from '@kynesyslabs/dacs-client';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
-import { operationIsOver } from './approval-records.mjs';
+import { operationIsOver, purchaseRecords } from './approval-records.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
@@ -936,12 +936,12 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     resuming.requireRunning();
     if (ENDED.includes(status) && !protocol.agreement?.anchorReceipt && !protocol.nativePaymentLaneIssued && !isUnmatched(id)) {
       // Only a closed first approval and its closed, unsent order can keep both amounts without cleanup.
-      let saved;
-      try { saved = await journal.read(); } catch { /* Cleanup checks the records under the lock. */ }
+      let saved, kept = { records: {}, slots: {} };
+      try { saved = await journal.read(); kept = purchaseRecords(saved, id); } catch { /* Cleanup checks the records under the lock. */ }
       resuming.requireRunning();
-      const approvals = saved?.approvals?.[id], slots = saved?.useIntents?.[id], order = slots?.[ANCHOR_SLOT];
-      if (approvals?.[1]?.closed === true && order?.closed === true && order.writeState === 'unsent'
-        && !approvals[2] && !slots['2:payment'] && !saved.entries?.[id]?.payment && !saved.settlementIntents?.some(row => row.purchaseId === id && row.state === 'open')) return;
+      const { records, slots } = kept, order = slots['1:anchor-create'];
+      if (records[1]?.closed === true && order?.closed === true && order.writeState === 'unsent'
+        && !records[2] && !slots['2:payment'] && !saved.entries?.[id]?.payment && !saved.settlementIntents?.some(row => row.purchaseId === id && row.state === 'open')) return;
     }
     const isRecorded = Boolean(protocol.agreement?.anchorReceipt);
     if (isRecorded && isUnmatched(id)) return;

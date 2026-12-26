@@ -155,8 +155,9 @@ const isApprovalOver = (record, operation, now) => { const [from, until] = appro
  */
 function isApprovalKept({ operation, records, slots }, now, guard) {
   const record = records[2], paid = slots[PAY_SLOT];
-  const isNextOpen = { awaiting_approval: !paid && !slots[PROOF_SLOT], approved: !paid, payment_handoff: paid?.writeState === 'approved' }[operation.status];
-  if (!record || record.closed || isNextOpen !== true) return false;
+  const isNextOpen = operation.status === 'payment_handoff' ? paid?.writeState === 'approved'
+    : !paid && (operation.status === 'approved' || (operation.status === 'awaiting_approval' && !slots[PROOF_SLOT]));
+  if (!record || record.closed || !isNextOpen) return false;
   const until = signUntil(record, operation);
   return approvalSpan(record, operation)[0] <= now && now < until && guard.paymentTimeOpen(operation.id, until);
 }

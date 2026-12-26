@@ -8,7 +8,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {fixedPriceAgreementLogicalAddress, sha256Hex} from '@kynesyslabs/dacs';
 import {agreementRequestHash, readAnchorReservedWriteId} from '@kynesyslabs/dacs-client';
 import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
-import {closeOpenApprovals, closeSlots, endClaim, operationIsOver} from './approval-records.mjs';
+import {closeOpenApprovals, closeSlots, endClaim, operationIsOver, purchaseRecords} from './approval-records.mjs';
 import {withheldOrder} from './journal.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import {HOST_STOPS, PAYMENT_OUT, paymentIssued, stoppedDelivery} from './purchase-store.mjs';
@@ -332,7 +332,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   // order and the matching pass. A started request on its own or an unknown answer is inconclusive.
   async function withheld(owner, purchaseId, create, finish = false) {
     const view = journal.liveView(), slot = anchorSlot(journal, owner, purchaseId);
-    if (!view.walletJournalId || !view.store?.identity || !walletRecords || view.entries[purchaseId] || slot?.writeState !== 'issued'
+    if (!view.walletJournalId || !view.store?.identity || !walletRecords || Object.hasOwn(view.entries, purchaseId) || slot?.writeState !== 'issued'
       || journal.approvalView(owner).approvals[purchaseId]?.[2] || bindingOf(view, purchaseId, 'payment')) return false;
     return withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({laneOwner, readChecked}) => {
       if (!laneOwner) return false;
@@ -370,7 +370,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     });
   }
   async function release(owner, purchaseId) {
-    const saved = () => journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT], operation = readers.operation(purchaseId), request = {accountId, operationId: operation?.id};
+    const saved = () => purchaseRecords(journal.approvalView(owner), purchaseId).slots['1:anchor-create'], operation = readers.operation(purchaseId), request = {accountId, operationId: operation?.id};
     const save = change => journal.updateApprovals(owner, change, undefined, purchaseId);
     const issued = saved()?.writeState === 'issued';
     if (!issued && !['claimed', 'unsent'].includes(saved()?.writeState)) return false;

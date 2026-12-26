@@ -114,7 +114,7 @@ const CHECKS = {
     const message = same(plan, saved.planned.plan) && agreementMessage(plan, approved);
     return message && {message, expiresAt: Infinity};
   },
-  [PROOF]({material: {challengeFields: fields}, operation, approved}) {
+  'approval-proof'({material: {challengeFields: fields}, operation, approved}) {
     return same(fields, approved.challenge) && challengeApproved(fields, operation, approved) && isPaymentLimit(operation, approved.feeCeilingOs) &&
       {message: purchaseApprovalChallengeText(fields), expiresAt: Date.parse(fields.expiresAt)};
   },
