@@ -76,16 +76,18 @@ test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid
 
   await t.test('unrenderable payQuestionCard fact refuses approval_card_invalid before any page', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-    let checkCount = 0;
-    world.on('lane.checkBudget', async run => { checkCount++; return run(); });
+    // The hash changes after the check of the order record, which needs the right one.
+    let recordChecked = false;
+    world.on('protocol.readIssued', async run => { const issued = await run(); recordChecked = true; return issued; });
     world.on('readers.operation', run => {
       const op = run();
-      if (checkCount >= 1 && op?.id === anchored.id) {
+      if (recordChecked && op?.id === anchored.id) {
         return { ...op, state: { ...op.state, protocol: { ...op.state.protocol, agreement: { ...op.state.protocol.agreement, anchorReceipt: { ...op.state.protocol.agreement.anchorReceipt, transactionRef: { value: '\u0007bad' } } } } } };
       }
       return op;
     });
     const res = await world.pay(anchored);
+    assert.equal(recordChecked, true);
     assert.equal(res.code, 'approval_card_invalid');
     assert.equal(payPages(world).length, 0);
     assert.equal(world.node.broadcasts, 0);
