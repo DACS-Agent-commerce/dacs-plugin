@@ -69,7 +69,7 @@ const legacy = {
   // Agreement actions follow the latest view and saved retirement.
   // Payment time follows server time, holds, stops, and updated guidance text.
   // Agreement deadline follows server time on the steady clock; hold and suspended notices stay visible.
-  'portal.js': '2741a1a770352d9f72d73c36ba2dc60cd0a185f62f15ce8f4185fd3f1c9f3cf5',
+  'portal.js': '891a12ca8920fed5b50ab22bcf17ab5c613c2f6813daab1a7cc5797c267ab580',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

@@ -228,7 +228,7 @@ for (const auto of [false, true]) {
     }
   });
 
-  test(`${entry} page: a repeated payment shows the pause the page just read, while the wallet is asked, after its /report fails and when the wallet changes again`, async () => {
+  test(`${entry} page: a repeated payment shows the pause the page just read while the wallet is asked and after its /report fails, and omits it beside a kept payment`, async () => {
     for (const changedAgain of [false, true]) {
       const ext = extensionWallet(), second = embeddedWallet();
       let shown = null;
@@ -242,7 +242,7 @@ for (const auto of [false, true]) {
       if (changedAgain) {
         setWallet(h, { provider: second.provider });
         await refuseOnce(h, CHANGES.at(-1)[1], { ext });
-        assert.ok(h.text().includes(CHANGED) && h.text().includes(PAUSED), h.text());
+        assert.ok(h.text().includes(CHANGED) && !h.text().includes(PAUSED), h.text());
         assert.deepEqual(h.buttons(), [SEND_LABEL, RECHECK_LABEL]);
         assert.deepEqual([...second.calls, ...ext.calls, ...h.reports()], []);
       }
@@ -293,7 +293,7 @@ for (const auto of [false, true]) {
     h.state.pause = { id: 'TEST-pause' };
     setWallet(h, { provider: second.provider });
     await refuseOnce(h, CHANGES.at(-1)[1], { ext });
-    assert.deepEqual([h.buttons(), h.text().includes(PAUSED)], [[SEND_LABEL, RECHECK_LABEL], true]);
+    assert.deepEqual([h.buttons(), h.text().includes(PAUSED)], [[SEND_LABEL, RECHECK_LABEL], false]);
 
     // The purchase the click reads has another status, so the kept payment is dropped and its outcome is unknown.
     Object.assign(h.state, { pause: null, status: 'payment_uncertain' });
