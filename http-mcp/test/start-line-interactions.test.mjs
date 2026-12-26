@@ -193,18 +193,19 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
       readPurchase,
       admittedBindingFor: async (op) => (proven.has(op) ? Object.freeze({ state: 'admitted', wallet }) : null),
     });
-    const deliveryPort = { releaseRecord: () => ({ complete: true, delivery: w.delivery }) };
+    const signedLane = createSignedLaneReader({ db });
+    const deliveryPort = { releaseRecord: ({ operationId }) => ({ operationId, complete: true, delivery: w.delivery && { ...w.delivery, requestHash: w.delivery.requestHash ?? '0'.repeat(64) } }) };
     const logger = createLogger({ level: 'error', sink: () => {} });
     const stopSync = withStopGuard ? createStopFileCheckSync({ dataDir: dir, logger }) : null;
     w.stopGuard = withStopGuard ? createStopGuard({ stopped: stopSync, db, dataDir: dir, now: () => clock.at, logger }) : null;
     w.stopGuard?.start();
     const endPurchase = async ({ accountId: a, operationId, why }) => {
       if (w.endRefusal) throw w.endRefusal;
-      const ended = endAgreement({ db, ops, delivery: deliveryPort, accountId: a, operationId, why, now: () => clock.at });
+      const ended = endAgreement({ db, ops, delivery: deliveryPort, signedLane, accountId: a, operationId, why, now: () => clock.at });
       const walletRelease = ended.state === 'ended' && w.delivery?.state === 'issued' ? { state: 'free', purchaseId: operationId } : null;
       return { ended, walletRelease };
     };
-    queue = askWaitMs && createAgreementCreateDelivery({ db, starts: w.starts, signedLane: createSignedLaneReader({ db }), now: () => clock.at, askWaitMs,
+    queue = askWaitMs && createAgreementCreateDelivery({ db, starts: w.starts, signedLane, now: () => clock.at, askWaitMs,
       gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => existsSync(w.killPath), pathHeld: () => false, endPurchase } });
     const router = createPortalRouter({
       config: { publicOrigin: 'https://portal.example', intentApproval: 'on', portalAutoAdvance: 'off' },

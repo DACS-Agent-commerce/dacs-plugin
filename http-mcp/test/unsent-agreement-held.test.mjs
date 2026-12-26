@@ -43,7 +43,7 @@ test('with the purchase hold closed cancel and prepare reach no release call, jo
   assert.deepEqual([w.asked, await stranded.plan(), wireCounts(w)], [[], plan, before]);
 
   const calls = [], counted = name => new Proxy(() => {}, { get: (_target, member) => { calls.push(`${name}.${String(member)}`); }, apply: () => { calls.push(name); } });
-  const parts = Object.fromEntries(['act', 'end', 'delivery', 'ops'].map(name => [name, counted(name)]));
+  const parts = Object.fromEntries(['act', 'end', 'delivery', 'signedLane', 'ops'].map(name => [name, counted(name)]));
   assert.equal(await releaseUnsentAgreement({ ...parts, accountId, wallet, now: Date.now, pathHeld: () => true }), null);
   assert.deepEqual(calls, []);
 

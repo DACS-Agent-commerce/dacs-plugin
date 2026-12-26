@@ -20,6 +20,7 @@ import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.m
 import { createStopGuard, createStopOwner } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { endAgreement, shownPurchase } from '../src/sdk/unsent-agreement.mjs';
+import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
 import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
 import { createLogger } from '../src/util/log.mjs';
@@ -902,9 +903,9 @@ test('an approval or a handoff lifts a pause with a payment or without a refusal
 
 test('a No lifts a pause only when the purchase is saved as ended with a known outcome', async (t) => {
   let record = null;
-  const delivery = { releaseRecord: () => record }, stored = (state) => ({ complete: true, delivery: state && { state } });
+  const delivery = { releaseRecord: ({ operationId }) => ({ operationId, ...record }) }, stored = (state) => ({ complete: true, delivery: state && { state, requestHash: HASH_A } });
   const world = makeMountedPortal(t, {
-    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, now: Date.now }), walletRelease: null }),
+    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, signedLane: createSignedLaneReader({ db: world.db }), now: Date.now }), walletRelease: null }),
     routerOptions: { shownPurchase: (args) => shownPurchase({ ...args, ops: world.ops, delivery, now: Date.now }) },
   });
   const server = await listenApp(world.app);
