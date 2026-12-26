@@ -204,8 +204,8 @@ prove that chain. A network is recognised by its genesis hash, and a simulation 
 another machine is ignored. The page and the chat give the text of the purchase's state and add that the purchase is only read back,
 because the server's node or its settings were changed; a cancelled purchase without a payment gets only its own text. It keeps its hold after the payment is verified: only its delivery goes on, and every other action stays
 refused, also after another restart. The page and all three chat tools (`get_purchase_status`, `verify_deal` and a repeated
-`prepare_purchase`) explain the changed node. When the node does not prove its network, the page says “The server's node
-did not prove its network, so nothing was checked. Do not pay again.” The chat shows this result until the node proves its
+`prepare_purchase`) explain the changed node. When the node does not prove its network, the page says for an open purchase “The server's node
+did not prove its network, so nothing was checked. Do not pay again.” For a paid purchase only the server's answer holds this text. The chat shows this result until the node proves its
 network for that purchase or the server restarts. The readback reads the chain identity,
 the status, the transaction and the block. For both the journal path and the saved-copy path,
 restart readback decides on a copy of the purchase first. It compares with the signed copy in
