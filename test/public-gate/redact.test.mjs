@@ -71,21 +71,25 @@ function sdkInputCheckout() {
   return dir;
 }
 
-/** Runs the provenance check in a checkout whose one tracked file, without a row, is named with the private value. */
-function runProvenance(...flags) {
+/** A checkout for the provenance check. Its one tracked file has no row, and its name holds the private value. */
+function provenanceCheckout(file = `${PRIVATE_VALUE} file.txt`) {
   const dir = makeTempDir('provenance-leak');
   const table = '# Provenance\n\nFiles: 0 (verbatim 0, edited 0, changed here 0, added 0).\n\n| Path | Blob | Disposition |\n| --- | --- | --- |\n';
-  for (const [name, content] of [[`${PRIVATE_VALUE} file.txt`, 'x\n'], ['PROVENANCE.md', table]]) writeFileSync(path.join(dir, name), content);
+  for (const [name, content] of [[file, 'x\n'], ['PROVENANCE.md', table]]) writeFileSync(path.join(dir, name), content);
   git(dir, ['init', '-q']);
   git(dir, ['add', '--all']);
   cpSync(path.join(REPO_ROOT, 'scripts'), path.join(dir, 'scripts'), { recursive: true });
+  return dir;
+}
+
+function runProvenance(flags = [], dir = provenanceCheckout()) {
   return spawnSync(process.execPath, [path.join(dir, 'scripts', 'ci', 'provenance.mjs'), ...flags], { encoding: 'utf8' });
 }
 
 const scenarios = {
   ...importScenarios,
   'provenance.stdout': () => {
-    const result = runProvenance('--write');
+    const result = runProvenance(['--write']);
     assert.deepEqual([result.status, result.stderr], [0, '']);
     assert.match(result.stdout, /^Wrote 1 provenance rows, 1 new with an unknown origin\./);
     leaksNothing(result.stdout);
@@ -94,8 +98,16 @@ const scenarios = {
     const result = runProvenance();
     assert.deepEqual([result.status, result.stderr], [1, 'index: missing: 1\nworktree: missing: 1\n']);
     leaksNothing(result.stdout, result.stderr);
-    const refused = runProvenance(`--${PRIVATE_VALUE}`);
+    const refused = runProvenance([`--${PRIVATE_VALUE}`]);
     assert.deepEqual([refused.status, refused.stdout, refused.stderr], [1, '', 'usage: node scripts/ci/provenance.mjs [--write]\n']);
+    const changed = provenanceCheckout();
+    assert.equal(runProvenance(['--write'], changed).status, 0);
+    writeFileSync(path.join(changed, `${PRIVATE_VALUE} file.txt`), 'y\n');
+    const uncommitted = runProvenance(['--write'], changed);
+    assert.deepEqual([uncommitted.status, uncommitted.stdout, uncommitted.stderr], [1, '',
+      'describe the uncommitted change in the row at PROVENANCE.md line 9 and update its blob to 975fbec8256d3e8a3797e7a3611380f27c49f4ac before regenerating\n']);
+    const unlisted = runProvenance(['--write'], provenanceCheckout(`${PRIVATE_VALUE}|file.txt`));
+    assert.deepEqual([unlisted.status, unlisted.stdout, unlisted.stderr], [1, '', 'a tracked path cannot be represented in the provenance table\n']);
   },
   'test-all.stdout': () => {
     const checkout = sdkInputCheckout();

@@ -9,6 +9,8 @@ import { writeRecord } from '../public-gate/redact.mjs';
 const MANIFEST = 'PROVENANCE.md';
 const CATEGORIES = ['verbatim', 'edited', 'changed here', 'added', 'unknown'];
 const ROW = /^\| `([^`]+)` \| `([0-9a-f]{40}|[0-9a-f]{64})` \| (.+) \|$/;
+const HEADER = '| Path | Blob | Disposition |';
+const SEPARATOR = '| --- | --- | --- |';
 const TOTALS = /^Files: \d+ \(.+\)\.$/;
 
 /** A refusal whose `record` names no path, so the command line may print it; the message has the detail for a test. */
@@ -61,6 +63,16 @@ export function worktreeEntries(repo, entries) {
   return result;
 }
 
+/** The category that a disposition starts with, alone or with text behind its delimiter. */
+function categoryOf(disposition) {
+  return CATEGORIES.find(category => {
+    if (disposition === category) return true;
+    // `verbatim` takes no note: a row that also records a change is `changed here`, not an unchanged copy.
+    if (category === 'verbatim' || !disposition.startsWith(category)) return false;
+    return /^[:; ]\s*[^\s:;]/.test(disposition.slice(category.length));
+  });
+}
+
 export function parseManifest(text) {
   const lines = text.split('\n');
   const rows = [];
@@ -73,21 +85,25 @@ export function parseManifest(text) {
       if (totalsIndex !== -1) errors.push({ code: 'totals', message: 'more than one totals line' });
       totalsIndex = index;
     }
-    if (line === '| Path | Blob | Disposition |') {
+    if (line === HEADER) {
       if (table) errors.push({ code: 'table', message: 'more than one provenance table' });
       table = true;
       headerIndex = index;
       continue;
     }
-    if (!table || line === '| --- | --- | --- |' || line === '') continue;
+    if (!table) continue;
+    if (index === headerIndex + 1) {
+      if (line === SEPARATOR) continue;
+      errors.push({ code: 'table', line: index + 1, message: 'the line below the table header is not its separator' });
+    }
+    if (line === '' && index === lines.length - 1) continue;
     const match = ROW.exec(line);
     if (!match) {
       errors.push({ code: 'row', line: index + 1, message: `malformed provenance row at line ${index + 1}` });
       continue;
     }
     const [, path, blob, disposition] = match;
-    // `verbatim` takes no note: a row that also records a change is `changed here`, not an unchanged copy.
-    const category = CATEGORIES.find(candidate => disposition === candidate || candidate !== 'verbatim' && (disposition.startsWith(`${candidate}:`) || disposition.startsWith(`${candidate} `) || disposition.startsWith(`${candidate};`)));
+    const category = categoryOf(disposition);
     if (!category) errors.push({ code: 'category', path, line: index + 1, message: `unknown disposition category: ${path}` });
     rows.push({ path, blob, disposition, category, line: index + 1 });
   }
@@ -150,15 +166,16 @@ export function checkRepository(repo) {
 function changeReason(repo, { path, blob: oldBlob, line }, newBlob) {
   // A commit message is evidence of the recorded change, not a claim about an upstream origin.
   // The public gate refuses number-sign references in files, so `No.` replaces the sign in a subject.
+  let recorded = [];
   try {
     const recordedBlob = git(repo, ['rev-parse', `HEAD:${path}`]).toString().trim();
-    if (recordedBlob === newBlob) {
-      const [sha, subject] = git(repo, ['log', '-1', '--format=%H%x00%s', '--', path]).toString().trim().split('\0');
-      if (sha && subject) return `recorded change ${sha}: ${subject.replaceAll('|', '\\|').replace(/(\w?)#(?=\d)/g, (_, before) => `${before && `${before} `}No. `)} (${oldBlob} to ${newBlob})`;
-    }
+    if (recordedBlob === newBlob) recorded = git(repo, ['log', '-1', '--format=%H%x00%s', '--', path]).toString().trim().split('\0');
   } catch {
     // New files or an incomplete history cannot establish a recorded change.
   }
+  const [sha, subject] = recorded;
+  if (sha && subject) return `recorded change ${sha}: ${subject.replaceAll('|', '\\|').replace(/(\w?)#(?=\d)/g, (_, before) => `${before && `${before} `}No. `)} (${oldBlob} to ${newBlob})`;
+  if (sha) throw new Refusal(`commit ${sha} changed ${path} without a subject: describe the change in its existing row and update its blob to ${newBlob} before regenerating`, `the commit that changed the file of PROVENANCE.md line ${line} has no subject: describe the change in that row and update its blob to ${newBlob} before regenerating`);
   throw new Refusal(`describe the uncommitted change to ${path} in its existing row and update its blob to ${newBlob} before regenerating`, `describe the uncommitted change in the row at PROVENANCE.md line ${line} and update its blob to ${newBlob} before regenerating`);
 }
 
@@ -199,7 +216,7 @@ export function regenerate(repo) {
   if (rows.some(row => row.category === 'unknown') && !preamble.some(line => line.includes('Rows marked `unknown`'))) {
     preamble.splice(parsed.totalsIndex, 0, 'Rows marked `unknown` have no origin established from the available git history; their presence records coverage, not an attribution.', '');
   }
-  const output = [...preamble, '| Path | Blob | Disposition |', '| --- | --- | --- |', ...rows.map(row => `| \`${row.path}\` | \`${row.blob}\` | ${row.disposition} |`)].join('\n') + '\n';
+  const output = [...preamble, HEADER, SEPARATOR, ...rows.map(row => `| \`${row.path}\` | \`${row.blob}\` | ${row.disposition} |`)].join('\n') + '\n';
   const validation = inspectSnapshot(output, entries);
   if (validation.errors.length) throw new Refusal(validation.errors.map(error => error.message).join('\n'), summarize(validation.errors).join('\n'));
   writeFileSync(resolve(repo, MANIFEST), output);

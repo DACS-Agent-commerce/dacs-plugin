@@ -121,6 +121,26 @@ test('fails when a verbatim row also records a change', () => {
   }
 });
 
+test('fails when a disposition names a category without the text its delimiter announces', () => {
+  const { repo, rows } = fixture();
+  for (const [disposition, refused] of [['added', false], ['added: ', true], ['added:', true], ['added;', true], ['added: ;', true], ['added: a note', false], ['edited; a note', false]]) {
+    const { errors } = inspectSnapshot(manifest([{ ...rows[0], disposition, category: disposition.startsWith('edited') ? 'edited' : 'added' }]), trackedEntries(repo));
+    assert.equal(errors.some(error => error.code === 'category' && error.path === 'a.txt'), refused, disposition);
+  }
+});
+
+test('fails unless the separator is the one line below the header and no blank line splits the table', () => {
+  const { repo, rows } = fixture();
+  const text = manifest(rows);
+  const separator = '| --- | --- | --- |\n';
+  const codes = changed => [...new Set(inspectSnapshot(changed, trackedEntries(repo)).errors.map(error => error.code))];
+  assert.deepEqual(codes(text), []);
+  assert.deepEqual(codes(text.replace(separator, '')), ['table']);
+  assert.deepEqual(codes(text.replace(separator, separator + separator)), ['row']);
+  assert.deepEqual(codes(text.replace(separator, `${separator}\n`)), ['row']);
+  assert.deepEqual(codes(text + separator), ['row']);
+});
+
 test('excludes the manifest itself to avoid a self-referential hash', () => {
   const { repo, rows } = fixture();
   const entry = trackedEntries(repo).get('PROVENANCE.md');
@@ -168,6 +188,17 @@ test('regeneration refuses to invent a description for an uncommitted content ch
   const before = readFileSync(join(repo, 'PROVENANCE.md'), 'utf8');
   assert.throws(() => regenerate(repo), /describe the uncommitted change/);
   assert.equal(readFileSync(join(repo, 'PROVENANCE.md'), 'utf8'), before);
+});
+
+test('regeneration names a recorded change without a subject as such', () => {
+  const { repo } = fixture();
+  const identity = ['-c', 'user.name=Provenance Fixture', '-c', 'user.email=provenance-fixture@example.invalid'];
+  git(repo, [...identity, 'commit', '--quiet', '-m', 'Initial fixture']);
+  writeFileSync(join(repo, 'a.txt'), 'recorded change\n');
+  git(repo, ['add', '--', 'a.txt']);
+  git(repo, [...identity, 'commit', '--quiet', '--allow-empty-message', '-m', '']);
+  const commit = git(repo, ['rev-parse', 'HEAD']).trim();
+  assert.throws(() => regenerate(repo), error => error.message.startsWith(`commit ${commit} changed a.txt without a subject`) && /^the commit that changed the file of PROVENANCE\.md line 7 has no subject: /.test(error.record));
 });
 
 test('regeneration retains the original origin and names the recorded changed commit', () => {
