@@ -1205,7 +1205,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
     if (name === 'cancel') closeHandout(args.operationId);
     // At `prepare` the release runs first, so the room of an ended purchase is free when it is asked.
-    return withWalletRelease(name, () => {
+    const answer = await withWalletRelease(name, () => {
       if (name === 'prepare' && boundJournal) {
         try {
           assertJournalRoom({ journal: boundJournal, db, accountId: buyer.accountId, phase: 'start', now });
@@ -1218,6 +1218,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       }
       return sellerGate.dispatchBuyerAction({ ...buyer, action: name, args });
     }, () => release(buyer));
+    if (name === 'cancel' && answer.cancelled === false && paymentIsOut(answer.operation?.status)) return keepPaymentHeld(args, { answer });
+    return answer;
   }
   /**
    * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`), or whose fetched request is proven spent, and then
@@ -1230,12 +1232,26 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (why !== 'expired' && ended.state === 'already-started' && await fetchedRequest.retireFetched(operationId)) ended = { state: 'ended', page: 'agreement', retired: true };
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
   }
-  // The answer to a cancel of a payment that the store has no proof for: the payment is held. The purchase stays open, saved as
-  // uncertain as the client saves one whose cancel it refuses itself, and it keeps its wallet. Anything but an open payment throws.
-  const keepPaymentHeld = ({ accountId, operationId }, refusal) => transaction(db, () => {
+  // The relay records a signature lease against this purchase's approved payload.
+  const leasedPayment = db.prepare(`SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND account_id=? AND kind='pay'
+    AND lane_stage='signed' AND approved_hash=? AND lease_hash IS NOT NULL AND confirmed_hash IS NULL`);
+  // Record an unresolved cancel once. Re-read the payment under the lock in case another action finished it.
+  const keepPaymentHeld = ({ accountId, operationId }, { refusal, answer }) => transaction(db, () => {
     const operation = ops.get(accountId, operationId), { id, status } = operation;
-    if (!paymentIsOut(status)) throw refusal;
-    return { cancelled: false, message: paymentKeptText(id), operation: status === 'payment_uncertain' ? operation
+    if (!paymentIsOut(status)) {
+      if (answer) {
+        const release = answer.walletRelease ? { walletRelease: answer.walletRelease } : {};
+        return status === 'cancelled'
+          ? { operation, cancelled: true, message: alreadyCancelledText(id), ...release }
+          : { operation, cancelled: false, ...release };
+      }
+      throw refusal;
+    }
+    const coords = coordinates.get(id);
+    if (answer && (coords?.reportedTxHash || signedLane({ operationId, kind: 'pay' }) === 'unsigned')) return { ...answer, operation };
+    const leased = coords?.payloadHash && leasedPayment.get(id, accountId, coords.payloadHash);
+    const message = leased ? `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.` : paymentKeptText(id);
+    return { ...answer, cancelled: false, message, operation: status === 'payment_uncertain' ? operation
       : ops.transition(id, status, 'payment_uncertain', { data: { reason: 'cancel refused: nothing on record proves that this payment can no longer be made; readback only' } }) };
   });
   async function cancelPurchase(name, args) {
@@ -1243,12 +1259,19 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       try { return await actAndRelease(name, args); } catch (error) {
         // A payment that is saved as uncertain already stays as it is, so the buyer reads that instead of the store's error.
         const isKept = unclosed.has(error) && ops.get(args.accountId, args.operationId)?.status === 'payment_uncertain';
-        if (isKept || isUnprovenCancel(error)) return keepPaymentHeld(args, error);
+        if (isKept || isUnprovenCancel(error)) return keepPaymentHeld(args, { refusal: error });
         // A purchase that a cancel ended refuses every later action: its row ended, its link changed, its status is final or its
         // session has no seller transport. Asked again, the cancel only says so.
         if (!['recovery_held', 'recovery_generation_changed', 'invalid_state', 'profile_not_admitted'].includes(error?.code)) throw error;
         const { operation } = buyerFor(args), again = repeatedCancel({ accountId: operation.accountId, operationId: operation.id });
         if (again) return again;
+        // A recheck can recover the payment hash from the journal. Only readback can settle that payment.
+        if (operation.status === 'broadcast_reported' && error.code === 'invalid_state' && !error.details?.suspensionWriteError) {
+          const hash = coordinates.get(operation.id)?.reportedTxHash;
+          if (hash && ops.history(operation.id).some(({ type, data }) => type === 'broadcast_reported' && data?.source === 'retained-native-journal' && data.txHash === hash)) {
+            return { operation, cancelled: false, message: paymentKeptText(operation.id) };
+          }
+        }
         if (operation.status !== 'cancelled' || error.details?.cause !== 'terminal') throw error;
         return { operation, cancelled: true, message: alreadyCancelledText(operation.id) };
       }
