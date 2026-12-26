@@ -170,6 +170,18 @@ function countEmittingSites(text, code) {
   return count;
 }
 
+const sourceAnchors = [
+  ['buyer/src/purchase-gates.mjs', 'purchase_wallet_blocked'],
+  ['src/spend.ts', 'purchase_budget_cap_exceeded'],
+  [relative(STDIO_ROOT, join(DACS_CLIENT_ROOT, 'src/dacs/protocol-purchases.mjs')), 'seller_delegation_invalid'],
+  ['buyer/src/rpc-binding.mjs', 'purchase_https_required'],
+  ['buyer/src/rpc-binding.mjs', 'rpc_endpoint_mismatch'],
+  ['buyer/src/daily-limit.mjs', 'purchase_limit_invalid'],
+  ['buyer/src/daily-limit.mjs', 'purchase_budget_cap_exceeded'],
+  ['buyer/src/runtime.mjs', 'purchase_configuration_refused'],
+  ['buyer/src/purchase-store.mjs', 'runtime_unsupported'],
+];
+
 function checkInventory({ buyerSources, sdkSources, serverSources, fixture, outward }) {
   const outwardSet = new Set(Object.keys(outward));
   const hiddenSet = new Set(fixture.hidden.flatMap(g => g.codes));
@@ -189,21 +201,27 @@ function checkInventory({ buyerSources, sdkSources, serverSources, fixture, outw
 
   // Collect literals from buyer + SDK.
   const collected = new Set();
-  const producerCodes = new Set();
+  const producerCodes = new Set(), bySource = new Map();
   for (const [rel, text] of buyerSources) {
     const lits = scanBuyerLiterals(text);
+    bySource.set(rel, lits);
     for (const lit of lits) collected.add(lit);
     // Exclude outward table, formatter and comparison-only uses as producer evidence.
     if (rel !== 'buyer/src/seller-output.mjs' && rel !== 'buyer/src/seller-data.mjs' && rel !== 'buyer/src/outcomes.mjs') {
       for (const lit of lits) producerCodes.add(lit);
     }
   }
-  for (const [, text] of sdkSources) {
+  for (const [rel, text] of sdkSources) {
     const lits = scanSdkLiterals(text);
+    bySource.set(rel, lits);
     for (const lit of lits) {
       collected.add(lit);
       producerCodes.add(lit);
     }
+  }
+
+  for (const [file, code] of sourceAnchors) {
+    if (!bySource.get(file)?.has(code)) throw new Error(`missing ${code} in ${file}`);
   }
 
   // Empty scan guard.
@@ -239,6 +257,11 @@ function checkInventory({ buyerSources, sdkSources, serverSources, fixture, outw
     if (!outwardSet.has(entry.code)) throw new Error(`later entry not in OUTWARD_REFUSALS: ${entry.code}`);
     if (/\bP\d+[a-z0-9]*\b/i.test(JSON.stringify(entry))) throw new Error(`later entry contains card id: ${entry.code}`);
     if (!entry.file || !entry.test) throw new Error(`later entry missing file or test: ${entry.code}`);
+  }
+
+  for (const [file, code] of sourceAnchors) {
+    const group = code === 'purchase_configuration_refused' ? hiddenSet : outwardSet;
+    if (!group.has(code) || laterMap.has(code)) throw new Error(`unexpected classification of ${code} in ${file}`);
   }
 
   // Computed sites check.
@@ -289,6 +312,13 @@ test('every refusal code the engine can return is shown to the buyer or hidden o
 
   // Real source passes.
   checkInventory({ buyerSources, sdkSources, serverSources, fixture, outward: OUTWARD_REFUSALS });
+
+  // Check each source on its own even when the same literal also appears in another module.
+  for (const [file, code] of sourceAnchors) {
+    const remove = entries => entries.map(([path, text]) => [path, path === file ? text.replaceAll(code, '') : text]);
+    assert.throws(() => checkInventory({ buyerSources: remove(buyerSources), sdkSources: remove(sdkSources), serverSources, fixture, outward: OUTWARD_REFUSALS }),
+      error => error.message.includes(file) && error.message.includes(code), file);
+  }
 
   // Control 1: planted new literal code fails and names the code.
   const withPlanted = buyerSources.map(([rel, text]) => rel === 'buyer/src/server.mjs' ? [rel, text + "\nconst planted = 'planted_new_refusal_code';\n"] : [rel, text]);
@@ -586,30 +616,8 @@ test('an allowed refusal shows its code and fixed text through the real tools, a
   brokenErr.mock.restore();
 
   // No-mode start loads no purchase module before or after a refused call, and sentinel works only for the two no-mode handlers.
-  const entry = fileURLToPath(new URL('../../src/server.mjs', import.meta.url));
-  const probe = `
-    import { registerHooks } from 'node:module';
-    const loaded = [];
-    registerHooks({ load(url, ctx, next) { loaded.push(url); return next(url, ctx); } });
-    const { createBuyerServerFromEnv } = await import(process.argv[2]);
-    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-    const server = await createBuyerServerFromEnv({ DACS_DIRECTORY_ORIGIN: 'https://directory.invalid' }, {
-      runtimeDeps: { fetchImpl: async () => Response.json({ listings: [] }) }
-    });
-    const [host, peer] = InMemoryTransport.createLinkedPair();
-    const client = new Client({ name: 'p', version: '1' });
-    await server.connect(host);
-    await client.connect(peer);
-    const before = loaded.filter(u => u.includes('/buyer/src/')).map(u => u.split('/').at(-1)).sort();
-    const buy = await client.callTool({ name: 'dacs_buy', arguments: ${JSON.stringify(COORDS)} });
-    const status = await client.callTool({ name: 'dacs_purchase_status', arguments: { purchaseId: '${PID}' } });
-    const listing = await client.callTool({ name: 'dacs_get_listing', arguments: ${JSON.stringify(COORDS)} });
-    const after = loaded.filter(u => u.includes('/buyer/src/')).map(u => u.split('/').at(-1)).sort();
-    await client.close();
-    console.log(JSON.stringify({ before, after, buy, status, listing }));
-  `;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', probe, 'probe', entry], { encoding: 'utf8', timeout: 20_000 });
+  const entry = fileURLToPath(new URL('../helpers/no-mode-output.mjs', import.meta.url));
+  const child = spawnSync(process.execPath, [entry, JSON.stringify(COORDS), PID], { encoding: 'utf8', timeout: 20_000 });
   assert.equal(child.status, 0, child.stderr);
   const res = JSON.parse(child.stdout);
   const expectedOwn = ['approval-terminal.mjs', 'directory.mjs', 'entry-events.mjs', 'seller-data.mjs', 'seller-output.mjs', 'server.mjs', 'tools-discovery.mjs'];

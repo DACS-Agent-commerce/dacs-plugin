@@ -823,7 +823,12 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   /** The view after `error` once something of this purchase may have left, or null while nothing can have. */
   function leftView(purchaseId, error) {
     if (!earlierAttemptsOf(historyOf(readers, purchaseId)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) return null;
-    const view = mapPurchaseView(readers.operation(purchaseId), { clientResult: error });
+    let view = mapPurchaseView(readers.operation(purchaseId), { clientResult: error });
+    // The order was recorded in this call. Name the refused payment step alongside the saved outcome.
+    if (paying.has(purchaseId) && ['purchase_payee_not_allowed', 'purchase_wallet_blocked'].includes(view.outcome.code)) {
+      const { code, message, blockingPurchaseId } = toolRefusal(error);
+      if (code === view.outcome.code && message) view = Object.freeze({ ...view, message, ...(blockingPurchaseId && { blockingPurchaseId }) });
+    }
     return isKept(purchaseId) ? withKept(view) : view;
   }
 

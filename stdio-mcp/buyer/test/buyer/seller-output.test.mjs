@@ -140,6 +140,12 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.ok(Object.isFrozen(OUTPUT_FIELDS) && Object.isFrozen(OUTWARD_REFUSALS));
   assert.ok(Number.isSafeInteger(MAX_TOOL_RESULT_CODE_POINTS) && MAX_TOOL_RESULT_CODE_POINTS >= 1_048_576);
 
+  const directory = readFileSync(new URL('./dacs/directory.mjs', import.meta.resolve('@kynesyslabs/dacs-client')), 'utf8');
+  for (const [name, pattern] of Object.entries({ LISTING_ID, CLAIM })) {
+    assert.ok(directory.includes(`export const ${name} = ${pattern};`), name);
+  }
+  for (const paths of Object.values(OUTPUT_FIELDS)) assert.ok(Object.isFrozen(paths));
+
   // Built validators match local copies on positive and negative samples.
   for (const id of ['report', 'a.b', '..', '.', 'x'.repeat(129)]) {
     const projected = projectSellerOutput('dacs_search', {
@@ -179,6 +185,7 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
       transactionReadiness: { disposition: 'unassessed', reason: 'unassessed seller text' },
     }],
   });
+  const original = structuredClone(input);
   const first = toToolResult('dacs_search', input);
   const second = toToolResult('dacs_search', input);
   const [concA, concB] = await Promise.all([
@@ -196,11 +203,18 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
     assert.equal(res.structuredContent.listings[0].transactionReadiness.disposition, 'unassessed');
     assert.equal(decodeEnvelope(res.structuredContent.listings[0].transactionReadiness.reason), 'unassessed seller text');
   }
+  assert.deepEqual(input, original);
   const inputObjs = collectObjects(input);
   const firstObjs = collectObjects(first);
   const secondObjs = collectObjects(second);
   const concAObjs = collectObjects(concA);
   const concBObjs = collectObjects(concB);
+  for (const output of [secondObjs, concAObjs, concBObjs]) {
+    for (const obj of output) assert.equal(inputObjs.has(obj), false);
+  }
+  for (const concurrent of [concAObjs, concBObjs]) {
+    for (const obj of concurrent) assert.ok(!firstObjs.has(obj) && !secondObjs.has(obj));
+  }
   for (const obj of firstObjs) {
     assert.equal(inputObjs.has(obj), false, 'output must not share objects with input');
     assert.equal(secondObjs.has(obj), false, 'repeated calls must not share output objects');

@@ -127,22 +127,28 @@ const refusedOutput = () => ({ content: [{ type: 'text', text: JSON.stringify({ 
 const projectObj = (input, fixed, fn) => {
   if (input === undefined || input === null) return input;
   if (!isPlain(input)) return sellerData(input);
-  const out = {}, extra = {};
+  const out = {}, extra = Object.create(null);
   let hasExtra = false;
   for (const k of Object.keys(input)) { const v = input[k]; if (v === undefined) continue; if (fixed.has(k)) { const p = fn(k, v, input); if (p !== undefined) out[k] = p; } else { extra[k] = v; hasExtra = true; } }
   if (hasExtra) out.extra = sellerData(extra);
   return out;
 };
-/** True iff `value` is a closed Directory refusal tuple `{code, causeCode, status?}`. Never throws. */
-export function validDirectoryDiagnostic(value) {
+const ownData = (obj, key) => isPlain(obj) ? Object.getOwnPropertyDescriptor(obj, key)?.value : undefined;
+
+/** Copy exactly the members checked for this Directory answer. */
+function directoryDiagnostic(value) {
   try {
-    if (!isPlain(value)) return false;
-    const keys = Object.keys(value), { code, causeCode, status } = value;
-    if (!DIR_CODES.has(code) || !DIR_CAUSES.has(causeCode)) return false;
-    if ((code.startsWith('directory_origin_') || causeCode.startsWith('directory_origin_')) && !ORIGIN_PAIRS.has(`${code} ${causeCode}`)) return false;
-    return causeCode === 'directory_http_status' ? keys.length === 3 && Object.hasOwn(value, 'status') && isHttp(status) : keys.length === 2 && !Object.hasOwn(value, 'status');
-  } catch { return false; }
+    if (!isPlain(value)) return null;
+    const keys = Reflect.ownKeys(value), code = ownData(value, 'code'), causeCode = ownData(value, 'causeCode');
+    if (!DIR_CODES.has(code) || !DIR_CAUSES.has(causeCode)) return null;
+    if ((code.startsWith('directory_origin_') || causeCode.startsWith('directory_origin_')) && !ORIGIN_PAIRS.has(`${code} ${causeCode}`)) return null;
+    if (causeCode !== 'directory_http_status') return keys.length === 2 ? { code, causeCode } : null;
+    const status = ownData(value, 'status');
+    return keys.length === 3 && isHttp(status) ? { code, causeCode, status } : null;
+  } catch { return null; }
 }
+
+export const validDirectoryDiagnostic = value => directoryDiagnostic(value) !== null;
 
 const projectRow = row => projectObj(row, ROW_KEYS, (rk, rv) =>
   rk === 'listingId' ? keep(rv, x => typeof x === 'string' && LISTING_ID_RE.test(x)) : rk === 'version' ? keep(rv, x => Number.isSafeInteger(x) && x >= 1)
@@ -213,7 +219,7 @@ function projectView(toolName, value, ownTexts) {
     else if (k === 'blockingPurchaseId') { if (blockingPurchaseId) out.blockingPurchaseId = blockingPurchaseId; }
     else if (k === 'approvals') out.approvals = projectObj(v, APPR_KEYS, (_, av) => keep(av, x => APPROVALS.has(x)));
     else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? (refusedStatus ? REFUSED : keep(ov, x => x === outCode)) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
-    else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? LOCAL_HELP.get(lv) ?? keep(lv, x => STATUS_HELP.has(x) || own.includes(x)) : keep(lv, x => VER_LABELS.has(x)));
+    else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? LOCAL_HELP.get(lv) ?? keep(lv, x => STATUS_HELP.has(x) || (purchaseId && typeof ownTexts === 'function' && ownTexts({ purchaseId, statusLabel: true }).includes(x))) : keep(lv, x => VER_LABELS.has(x)));
     else if (k === 'delivery') out.delivery = projectDelivery(v);
     else if (k === 'message') {
       const listText = hasOutward(outCode) ? OUTWARD_REFUSALS[outCode] : null;
@@ -225,14 +231,25 @@ function projectView(toolName, value, ownTexts) {
   }
   return out;
 }
+/** Only a closed set of data members is needed to describe the purchase holding this wallet. */
+export function blockedWalletDetails(error) {
+  try {
+    if (ownData(error, 'code') !== 'purchase_wallet_blocked') return null;
+    const details = ownData(error, 'details'), blockingPurchaseId = ownData(details, 'blockingPurchaseId'), stage = ownData(details, 'stage'), paying = ownData(details, 'paying');
+    if (isPid(blockingPurchaseId) && (stage === 'anchor' || stage === 'payment') && typeof paying === 'boolean') return { blockingPurchaseId, stage, paying };
+  } catch { /* use the sentence without an ID */ }
+  return null;
+}
+
 function validFields(fields) {
   if (!Array.isArray(fields) || fields.length < 1 || fields.length > 5) return null;
   let prev = -1;
   const clean = [];
   for (const row of fields) {
-    const idx = isPlain(row) && Object.keys(row).length === 2 && Object.hasOwn(row, 'field') && Object.hasOwn(row, 'problem') ? FIELD_ORDER.indexOf(row.field) : -1;
-    if (idx <= prev || !(row.field === null ? row.problem === 'extra' : row.problem === 'missing' || row.problem === 'wrong')) return null;
-    prev = idx; clean.push({ field: row.field, problem: row.problem });
+    if (!isPlain(row) || Reflect.ownKeys(row).length !== 2) return null;
+    const field = ownData(row, 'field'), problem = ownData(row, 'problem'), idx = FIELD_ORDER.indexOf(field);
+    if (idx <= prev || !(field === null ? problem === 'extra' : problem === 'missing' || problem === 'wrong')) return null;
+    prev = idx; clean.push({ field, problem });
   }
   return clean;
 }
@@ -252,7 +269,7 @@ export function noteRefusal(toolName, error, step) {
 }
 function projectRefusal(value, ownTexts) {
   if (isSellerAnswer(value)) return { code: REFUSED };
-  const rawCode = isPlain(value) && Object.hasOwn(value, 'code') ? value.code : undefined;
+  const rawCode = ownData(value, 'code');
   if (!hasOutward(rawCode)) return { code: REFUSED };
   const allowedFixed = fixedRefusalText(rawCode, value), msg = Object.hasOwn(value, 'message') ? value.message : undefined;
   if (rawCode === 'purchase_wallet_blocked') {
@@ -354,7 +371,10 @@ export const projectSellerOutput = (toolName, value, options = {}) => toolName =
 /** Project one tool result once into matching MCP text and structuredContent, enforcing the whole-result cap. */
 export function toToolResult(toolName, value, { isError = false, ownTexts } = {}) {
   try {
-    if (isError) return toolName === 'dacs_search' && validDirectoryDiagnostic(value) ? mcpResult({ code: value.code, causeCode: value.causeCode, ...(value.causeCode === 'directory_http_status' && { status: value.status }) }, true) : mcpResult(projectRefusal(value, ownTexts), true);
+    if (isError) {
+      const diagnostic = toolName === 'dacs_search' ? directoryDiagnostic(value) : null;
+      return mcpResult(diagnostic ?? projectRefusal(value, ownTexts), true);
+    }
     return mcpResult(projectSellerOutput(toolName, value, { ownTexts }), false);
   } catch { return refusedOutput(); }
 }
