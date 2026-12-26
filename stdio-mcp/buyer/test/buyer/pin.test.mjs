@@ -83,6 +83,8 @@ async function leaveAt(t, when, left) {
   await Promise.allSettled(w.visits);
   assert.deepEqual([code, value?.outcome.code, w.links.length, w.effects()], [null, left.code, left.links, { ...NOTHING, ...left.effects }]);
   await w.factory.close();
+  const reserved = w.reserved();
+  if (left.kind === 'create') assert.deepEqual(reserved.map(row => row.released), [false, false]);
   const held = (await w.records()).filter(({ kind }) => kind === left.kind);
   assert.deepEqual(held.map(({ state, cause }) => [state, cause?.code]), left.states);
   assert.ok(held[0].bytes, 'the signed bytes are kept');
@@ -93,13 +95,14 @@ async function leaveAt(t, when, left) {
   await reopened.factory.close();
   assert.deepEqual([w.links.length, w.effects()], [left.links, { ...NOTHING, ...left.effects }], 'the new connection sends nothing of it');
   assert.deepEqual((await w.records()).filter(({ kind }) => kind === left.kind), held);
+  assert.deepEqual(w.reserved(), reserved);
 }
 
 test('reconnect during a pending signer holds the signed bytes without transmission', async t => {
   await t.test('a message for the seller', t => leaveAt(t, close => ({ onSigned: (kind, count) => { if (kind === 'message' && count === 1) close(); } }),
     { code: 'wallet_signature_refused', links: 1, effects: { messages: 1 }, kind: 'signature', states: [['signed', undefined], ['signed-held', 'transport_closed']] }));
   await t.test('the order, between its check by the node and its send', t => leaveAt(t, close => ({ onNode: event => { if (event === 'confirmTx') close(); } }),
-    { code: 'agreement_rejected', links: 2, effects: { messages: 7, transactions: 1, confirms: 1, requests: 11 }, kind: 'create',
+    { code: 'purchase_in_progress', links: 2, effects: { messages: 7, transactions: 1, confirms: 1, requests: 11 }, kind: 'create',
       states: [['signed', undefined], ['confirm-started', undefined], ['confirm-acknowledged', undefined]] }));
 });
 
