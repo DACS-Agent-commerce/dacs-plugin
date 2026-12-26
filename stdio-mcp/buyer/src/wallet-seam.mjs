@@ -85,6 +85,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   settlementEvidence, readUnsentStart, purchaseStore, stopSignal}={}) {
   if(typeof stateDir!=='string' || !isAbsolute(stateDir)) throw refusal('wallet_state_dir_required');
   if([settlementEvidence,readUnsentStart].some(option=>option!==undefined && typeof option!=='function')) throw refusal(EVIDENCE_INVALID);
+  if(stopSignal!==undefined && !(stopSignal instanceof AbortSignal)) throw refusal('purchase_configuration_refused');
   const store=requireStore(purchaseStore);
   requirePurchaseRuntime(); // before state/journal/keystore reads
   config=structuredClone(config);
@@ -100,17 +101,18 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   // of client-selected session/state directories. Use a dedicated purchase key.
   const journal=createPurchaseJournal({keystorePath:keyPath});
   let ledger, guards, evidence, lane;
+  const stopCheck=()=>stopSignal?.aborted || guards.stopCheck();
   function whileLocked() {
     ledger=new SpendLedger(`${keyPath}.purchase-budget`,config.dailyCapOs,now,stateDir);
     guards=createGuards({stateDir,keystorePath:config.keystorePath,startedPath:keyPath});
     if(settlementEvidence) evidence=readEvidence(settlementEvidence,{journal,ledger});
-    lane=createReservationLane({ledger, journal, clock:now, stopCheck:()=>stopSignal?.aborted || guards.stopCheck(), purchaseStore:store, ...(readUnsentStart && {readUnsentStart}),
+    lane=createReservationLane({ledger, journal, clock:now, stopCheck, purchaseStore:store, ...(readUnsentStart && {readUnsentStart}),
       ...(evidence && {isVerifiedEvidence:evidence.isVerifiedEvidence, currentHistorySeq:evidence.currentHistorySeq})});
     // Removing the marker or copying a key is an operator reconciliation action.
     writeMarker(keyPath);
   }
   try { await journal.open({whileLocked}); } catch(error) {
-    if(error.earlierVersion) error.message=`This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, check the last payment on the chain and leave ${keyPath}.purchase-budget in place, then move ${keyPath}.purchases.json and ${keyPath}.purchase-initialized aside together, with ${keyPath}.purchase-approvals.json if it exists and any of the following files that are present (${keyPath}.purchases.sqlite, ${keyPath}.purchases.sqlite-wal, ${keyPath}.purchases.sqlite-shm and ${keyPath}.wallet-journal.sqlite). Keep them, and start this server again. Leave ${keyPath}.purchase-only in place: it stops the other server from signing with this keystore.`;
+    if(error.earlierVersion) error.message=`This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers. Check on the chain whether the last payment went out. Do not buy the same thing again until you know. Move ${keyPath}.purchases.json and ${keyPath}.purchase-initialized aside together. Include ${keyPath}.purchase-approvals.json, ${keyPath}.purchases.sqlite, ${keyPath}.purchases.sqlite-wal, ${keyPath}.purchases.sqlite-shm, ${keyPath}.wallet-journal.sqlite, ${keyPath}.wallet-journal.sqlite-wal and ${keyPath}.wallet-journal.sqlite-shm whenever present. Keep the files together. Leave ${keyPath}.purchase-only and ${keyPath}.purchase-budget in place. The purchase-only marker stops the other server from signing with this keystore. Then start this server again.`;
     if(error.code==='journal_locked') error.message=walletInUse(error.cause.path);
     if(error.code==='keystore_hard_linked') error.message=keystoreLinked(keyPath);
     if(error.code==='journal_folder_not_writable') error.message='The folder of the keystore must be writable for the wallet lock; check DEMOS_KEYSTORE.';
@@ -121,7 +123,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
    * Without a purchase ID, only compare the price, payment fee and storage reserve with today's remaining cap.
    * Passing is no permission to pay, and neither its result nor what it reserved may become the payment's fee limit. */
   async function checkBudget(terms,feeCeiling,anchorCeilingOs=0n,purchaseId) {
-    if (guards.stopCheck()) throw refusal(FUNDED_HOLD);
+    if (stopCheck()) throw refusal(FUNDED_HOLD);
     let feeOs = 0n;
     try { feeOs = parseOs(feeCeiling); } catch { /* refused below */ }
     if (feeOs <= 0n || feeOs.toString() !== feeCeiling || feeOs > BigInt(PAID_WRITE_FEE_CEILING_OS)) throw refusal('purchase_authority_refused');

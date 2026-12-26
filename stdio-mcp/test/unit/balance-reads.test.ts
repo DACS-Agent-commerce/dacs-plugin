@@ -78,6 +78,8 @@ test('balance and onboarding tools report an unreadable balance and distinguish 
   const h = await harness({ DEMOS_MNEMONIC_FILE: '' });
   t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
   writeFileSync(h.config.keystorePath!, JSON.stringify({ address: ADDR_B }), { mode: 0o600 });
+  h.chain.idents.set(ADDR_B, { web2: { github: [{ username: 'test' }] } });
+  h.ledger.setUserLimit(10_000_000_000n);
   for (const activated of [true, false]) {
     for (const [amount, funded] of [['5.5', null], [0, false], [1, true]] as const) {
       const chain = reader(activated, amount);
@@ -91,8 +93,13 @@ test('balance and onboarding tools report an unreadable balance and distinguish 
         assert.doesNotMatch(balance.text, /balance_os|balance_dem/);
         assert.match(status.json.note, /balance could not be read/i);
         assert.notEqual(status.json.next.tool, 'demos_onboard_fund');
+        assert.equal(status.json.next.step, 'check balance');
+        assert.equal(status.json.next.tool, 'demos_onboard_status');
+        assert.equal('ready_card' in status.json, false);
       } else {
         assert.equal(balance.json.balance_os, String(amount * (activated ? 1 : 1e9)));
+        assert.equal(status.json.next.step, funded ? 'ready' : 'fund (testnet)');
+        assert.equal('ready_card' in status.json, funded);
       }
     }
   }

@@ -199,6 +199,12 @@ function sanitizeError(e: unknown, guard: SecretGuard): Error {
   return new Error(guard.redact(msg).slice(0, 500));
 }
 
+// The SDK's call() never throws: an error reply comes back as a {result, response, require_reply} envelope.
+// For an HTTP error status that envelope is {result: 500, response: TransportError}, and the node's real
+// status and body are on the error's cause (the axios error's response).
+const isEnvelope = (x: any) => x && typeof x === 'object' && typeof x.result === 'number' && x.result >= 400 && 'require_reply' in x;
+const envelopeError = (x: any) => (x.response instanceof Error ? x.response : new Error(`node returned result ${x.result}`));
+
 // One deadline, byte cap and collection limit for a status read and the execution read that follows it
 // (in a broadcast wait, one such window per poll, never later than the outer wait).
 const READ_DEADLINE_MS = 10_000;
@@ -244,7 +250,6 @@ function judgeExecution(tx: any, hash: string, blockNumber: unknown, approved?: 
   const lc = (v: unknown) => String(v).toLowerCase();
   const amount = amountToOs(c.amount, osActive);
   if (amount === null) return no('stored amount differs from the expected format and could not be read exactly');
-  if (tx.status === 'failed') return amount === a.amountOs ? { state: 'failed' } : no('stored amount differs from the approved transaction');
   let nonce: string | null = null;
   try {
     nonce = osActive ? osInteger(c.nonce).toString() : String(c.nonce);
@@ -274,7 +279,8 @@ function judgeExecution(tx: any, hash: string, blockNumber: unknown, approved?: 
     ['data', dataOk],
     ['fee', fee === approved.feeOs],
   ].filter(([, same]) => !same).map(([field]) => field);
-  return differs.length ? no(`stored ${differs.join(', ')} differs from the approved transaction`) : { state: 'executed' };
+  if (differs.length) return no(`stored ${differs.join(', ')} differs from the approved transaction`);
+  return tx.status === 'failed' ? { state: 'failed' } : { state: 'executed' };
 }
 
 export class DemosChain implements ChainReader {
@@ -337,6 +343,7 @@ export class DemosChain implements ChainReader {
       const d = await this.client();
       // Read the original balance before the SDK's getAddressInfo converts it to bigint.
       const info = await d.nodeCall<{ balance?: unknown; nonce?: unknown; identities?: unknown } | null>('getAddressInfo', { address });
+      if (isEnvelope(info)) throw envelopeError(info);
       const osActive = await this.osDenominationActive(); // first: without a unit not even an empty balance is shown
       if (info === null) return { address, exists: false, balanceOs: 0n, nonce: 0 };
       const balanceOs = amountToOs(info?.balance, osActive);
@@ -375,10 +382,6 @@ export class DemosChain implements ChainReader {
       tx = null;
       txReadErr = e;
     }
-    // The SDK's call() never throws: an error reply comes back as a {result, response, require_reply} envelope.
-    // For an HTTP error status that envelope is {result: 500, response: TransportError}, and the node's real
-    // status and body are on the error's cause (the axios error's response).
-    const isEnvelope = (x: any) => x && typeof x === 'object' && typeof x.result === 'number' && x.result >= 400 && 'require_reply' in x;
     const replyOf = (x: any): { status: number; body: any } => {
       const httpReply = x.response instanceof Error ? (x.response as any).cause?.response : undefined;
       if (httpReply && typeof httpReply.status === 'number') {
@@ -395,7 +398,6 @@ export class DemosChain implements ChainReader {
       if (status !== 404 || !body || typeof body !== 'object' || body instanceof Error) return false;
       return typeof body.checkedThroughBlock === 'number' || body.state === 'unknown' || body.state === 'not_found';
     };
-    const envelopeError = (x: any) => (x.response instanceof Error ? x.response : new Error(`node returned result ${x.result}`));
     if (isEnvelope(status)) {
       if (!searchedAbsent(status)) statusErr = envelopeError(status);
       status = null;
@@ -702,14 +704,17 @@ class DemosWallet implements Wallet {
       } catch {
         continue;
       }
-      if (st?.state === 'failed') return { txHash: p.hash, state: 'failed', detail: 'node reported failed' };
-      if (st?.state !== 'included') continue;
+      if (st?.state !== 'included' && !(st?.state === 'failed' && typeof st.blockNumber === 'number')) continue;
       // inclusion is only a location hint: read the same hash back (never resend) in what is left of the window
       let ex: Execution;
       try {
         ex = judgeExecution(await readExecutionRpc(this.rpcUrl, 'getTxByHash', { hash: p.hash }, readDeadline), p.hash, st.blockNumber, p, this.osActive);
       } catch (e) {
         ex = { state: 'unproven', cause: `execution read failed: ${sanitizeError(e, this.guard).message.slice(0, 120)}` };
+      }
+      if (st.state === 'failed' && ex.state === 'executed') {
+        notExecuted = 'stored execution differs from the reported status';
+        continue;
       }
       if (ex.state === 'executed') return { txHash: p.hash, state: 'included', blockNumber: st.blockNumber };
       if (ex.state === 'failed') return { txHash: p.hash, state: 'failed', blockNumber: st.blockNumber, detail: 'included, but its execution failed' };

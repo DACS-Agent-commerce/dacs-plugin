@@ -170,6 +170,21 @@ test('an exact numeric DEM fraction matches the approved OS amount', async (t) =
   assert.equal((await waitForExecution(t, { ...demContent, amount: 1e-9 }, false, approved)).state, 'included');
 });
 
+for (const [field, change] of [
+  ['type', { type: 'storage' }],
+  ['sender', { from: ADDR_B }],
+  ['recipient', { to: FROM }],
+  ['nonce', { nonce: '5' }],
+  ['data', { data: [] }],
+  ['fee', { transaction_fee: { ...FEES, rpc_fee: 0 } }],
+] as const) {
+  test(`a stored failure with a different ${field} stays pending`, async (t) => {
+    const result = await waitForExecution(t, { ...CONTENT, ...change }, true, APPROVED, 'failed');
+    assert.equal(result.state, 'pending');
+    assert.equal(result.detail, `included, but execution not established (stored ${field} differs from the approved transaction) — check with demos_tx_get, do not resubmit`);
+  });
+}
+
 for (const osActive of [true, false]) {
   const unit = osActive ? 'OS' : 'DEM';
   const content = osActive ? STRINGS : demContent;
@@ -177,7 +192,7 @@ for (const osActive of [true, false]) {
     test(`an unreadable ${unit} amount with stored status ${status} stays pending`, async (t) => {
       const result = await waitForExecution(t, { ...content, amount: null }, osActive, APPROVED, status);
       assert.equal(result.state, 'pending');
-      assert.match(result.detail ?? '', /amount.*do not resubmit/);
+      assert.equal(result.detail, 'included, but execution not established (stored amount differs from the expected format and could not be read exactly) — check with demos_tx_get, do not resubmit');
     });
   }
   test(`a matching ${unit} amount preserves the stored failure result`, async (t) => {

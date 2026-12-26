@@ -9,7 +9,7 @@ const hash = 'ab'.repeat(32);
 const from = '0x' + '11'.repeat(32);
 const to = '0x' + '22'.repeat(32);
 
-function reader(activated: boolean | undefined, amount: bigint | string | number) {
+function reader(activated: boolean | undefined, amount: bigint | string | number, addressReply: unknown = { balance: amount, nonce: 1 }) {
   let calls = 0;
   const sdk = {
     getNetworkInfo: async () => {
@@ -17,7 +17,7 @@ function reader(activated: boolean | undefined, amount: bigint | string | number
       return { forks: { osDenomination: { activated } } };
     },
     nodeCall: async (method: string) => {
-      if (method === 'getAddressInfo') return { balance: amount, nonce: 1 };
+      if (method === 'getAddressInfo') return addressReply;
       if (method === 'getTransactionStatus') return { state: 'included', blockNumber: 7 };
       return { hash, blockNumber: 7, status: 'confirmed', content: { type: 'native', from, to, amount } };
     },
@@ -41,6 +41,22 @@ test('a balance without a stated unit reports unit unknown', async () => {
   const { chain, calls } = reader(undefined, 5n);
   await assert.rejects(chain.addressInfo(from), /unit unknown/);
   assert.equal(calls(), 1);
+});
+
+test('only an absent account with a known unit gives an empty balance', async () => {
+  const { chain } = reader(true, 0, null);
+  assert.deepEqual(await chain.addressInfo(from), { address: from, exists: false, balanceOs: 0n, nonce: 0 });
+  await assert.rejects(reader(undefined, 0, null).chain.addressInfo(from), /unit unknown/);
+  await assert.rejects(reader(true, 0, { balance: null }).chain.addressInfo(from), /balance could not be read exactly/);
+});
+
+test('address reads report node and transport errors', async () => {
+  for (const result of [404, 500]) {
+    const reply = { result, response: null, require_reply: true, balance: 0 };
+    await assert.rejects(reader(true, 0, reply).chain.addressInfo(from), { message: `node returned result ${result}` });
+  }
+  const reply = { result: 500, response: new Error('transport unavailable'), require_reply: false };
+  await assert.rejects(reader(true, 0, reply).chain.addressInfo(from), { message: 'transport unavailable' });
 });
 
 test('the transaction read uses one unit answer for the displayed amount', async () => {
