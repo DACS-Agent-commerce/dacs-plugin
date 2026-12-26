@@ -334,7 +334,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         return operation;
       }
       await ranOut(own());
-      const operation = own();
+      let operation = own();
       guard(operation.id, 'start', false);
       const over = Boolean(saved(operation).bootstrapEnd) || deliveryOf(operation)?.state === 'claimed';
       if (!over) stillOpen(operation);
@@ -346,7 +346,15 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const clicked = { operationId: operation.id, route: 'intent/start' };
       const resume = buyerClick === true ? stopGuard?.beginResume(clicked) : (guard(operation.id, 'start'), null);
       if (buyerClick === true && stopGuard) req.clicked = clicked;
-      if (!over && await endWithdrawn?.(id)) { resume?.taken(); stillOpen(own()); }
+      if (!over && endWithdrawn) {
+        let ended;
+        try { ended = await endWithdrawn(id); }
+        finally { guard(id, 'start', buyerClick !== true); resume?.still(); }
+        if (ended) resume?.taken();
+        const fresh = stillOpen(own());
+        if (fresh.accountId !== operation.accountId || fresh.termsHash !== operation.termsHash || fresh.status !== operation.status) throw refused('the purchase changed');
+        operation = fresh;
+      }
       if (!over) unsuspended(operation);
       // The older request may still save its signature, and until it ends the server takes no other one. So this Start asks the wallet for nothing and replaces no Start.
       if (!over && (['begin', 'delegation', 'presentation', 'sign'].includes(flights.get(id)?.record.stage) || isAsking?.(id))) throw new OperationError('intent_refused', 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.');
@@ -431,7 +439,15 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       step.guard();
       // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked. This step may have
       // waited for another call of the purchase, so the stop, the pause, the Start, the purchase and its saved signature are read again.
-      const { row, plan: reached } = await askClient(step.record.operationId, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); fits(); });
+      // The delivery may finish with a saved answer without calling agreementSubmit.
+      try {
+        await askClient(step.record.operationId, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); fits(); });
+      } catch (error) {
+        if (!SDK_STOP_CODES.has(error?.code) || isSellerRefusal(error)) step.guard();
+        throw error;
+      }
+      const { row, plan: reached } = step.read();
+      step.guard();
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

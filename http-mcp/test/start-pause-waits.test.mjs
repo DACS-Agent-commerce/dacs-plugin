@@ -1,0 +1,131 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { tp1WireProfile } from '../public/portal/tp1-profile.mjs';
+import { createStartIntents } from '../src/portal/start-intent.mjs';
+import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
+import { purchasePause } from './helpers/purchase-pause.mjs';
+
+const wallet = '0x' + 'ab'.repeat(32), id = 'order', jobId = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+const scope = { buyer: 'did:demos:agent:' + wallet.slice(2), seller: 'seller', jobId };
+
+// A saved answer at the signed step. The delivery reader can give it back without asking for a signature.
+function signedAnswer() {
+  const bundle = { sessionNonce: 'saved' };
+  return {
+    sessionBegin: { scope, requestId: 'begin', proofPayload: { requestId: 'begin' }, buyerProofMessage: 'proof', claim: 'did:demos:agent:session' },
+    sessionDelegation: { payload: { ...scope, sessionPublicKey: 'session' }, signature: 'saved' }, delegationMessage: 'delegation',
+    challenge: bundle, challengeScope: { generatedAt: 1 }, identity: { bundle, message: 'identity' }, buyerBundle: {},
+    contextChallenge: { answer: bundle }, contextAcceptance: { resolved: {} },
+    planned: { draft: { generatedAt: 1, parties: ['buyer', 'seller'].map(role => ({ role, vetRecordRef: {} })) } },
+    signatures: { agreement: 'saved' },
+  };
+}
+
+// Exercise the stage handlers in isolation. No server listens and the installed HTTP admission check stays held.
+function stages(t, { withdrawal, readback } = {}) {
+  const w = purchasePause(t), calls = [], handlers = new Map();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const operation = { id, accountId: 'owner', termsHash: 'terms', expiresAt, handoffExpiresAt: expiresAt, status: 'agreement_pending',
+    state: { protocol: {} }, terms: { buyer: { wallet }, seller: { claim: scope.seller },
+      protocol: { jobId, wireProfile: tp1WireProfile(), sellerTransport: { delegation: 'test' } } } };
+  const unused = () => assert.fail('no active client call');
+  const starts = createStartIntents({
+    accounts: { walletOwner: () => 'owner' }, readPurchase: () => ({ ...operation }),
+    purchases: { agreementIdentity: unused, agreementDelegation: unused, agreementIdentityAccept: unused,
+      agreementContextAccept: unused, agreementPlan: unused, agreementSubmit: unused },
+    endWithdrawn: async () => { calls.push('withdrawal'); await withdrawal?.(w, operation); return false; },
+    admittedBindingFor: async () => { calls.push('selector'); operation.state.protocol = signedAnswer(); return {}; },
+    chain: { getAddressNonce: () => { calls.push('nonce'); return 0; } }, paidWriteFeeCeilingOs: '1',
+  });
+  starts.mount({ post(path, json, api) { handlers.set(path.split('/').at(-1), api); }, use() {} }, {
+    api: (run, { beforeRead }) => ({ run, beforeRead }), address: value => value, stopGuard: w.guard,
+    answerView: (row, extra) => extra ?? { id: row.id },
+    askClient: async (operationId, ask, readBack, check) => {
+      check();
+      calls.push('readback');
+      const answer = readBack();
+      await readback?.(w, starts);
+      return answer;
+    },
+  });
+  const start = (click = true) => handlers.get('start').run({ params: { id }, startBody: { token: 'owner', address: wallet, ...(click && { buyerClick: true }) } });
+  const sign = () => handlers.get('sign').run({ params: { id }, startBody: { token: 'owner', intent: starts.current(id).id } });
+  return { ...w, calls, handlers, start, sign, current: () => starts.current(id) };
+}
+
+test('the installed purchase hold applies to a buyer click and each later stage', t => {
+  const w = stages(t);
+  assert.equal(purchasePathHeld(), true);
+  assert.equal(w.handlers.size, 6);
+  for (const [action, { beforeRead }] of w.handlers) {
+    const body = action === 'start' ? { token: 'owner', address: wallet, buyerClick: true } : { token: 'owner', intent: 'saved' };
+    assert.throws(() => beforeRead({ body }), { code: 'purchase_path_held' });
+  }
+  assert.deepEqual(w.calls, []);
+});
+
+test('a stop during the withdrawal check precedes session selection on Start', async t => {
+  for (const reject of [false, true]) {
+    const w = stages(t, { withdrawal(pause) { pause.stop(); if (reject) throw new Error('unavailable'); } });
+    await assert.rejects(w.start(), { code: 'writes_stopped' });
+    assert.deepEqual(w.calls, ['withdrawal']);
+    assert.equal(w.current(), null);
+    assert.deepEqual(w.rows(), [[id, 'intent/start']]);
+    w.remove();
+    await assert.rejects(w.start(false), { code: 'writes_suspended' });
+    assert.deepEqual(w.calls, ['withdrawal']);
+  }
+});
+
+test('a pause saved during the withdrawal check remains until a new Start click', async t => {
+  for (const clicked of [true, false]) {
+    let first = true;
+    const w = stages(t, { withdrawal(pause) {
+      if (first) pause.guard.commitObservation({ operationId: id, route: 'intent/begin' });
+      first = false;
+    } });
+    await assert.rejects(w.start(clicked), { code: 'writes_suspended' });
+    assert.deepEqual(w.calls, ['withdrawal']);
+    assert.deepEqual(w.rows(), [[id, 'intent/begin']]);
+    assert.equal(w.current(), null);
+    await w.start();
+    assert.deepEqual(w.calls, ['withdrawal', 'withdrawal', 'selector', 'nonce']);
+    assert.deepEqual(w.rows(), []);
+    assert.deepEqual(await w.sign(), { id });
+  }
+});
+
+test('Start checks the purchase binding again when the withdrawal decision settles', async t => {
+  const w = stages(t, { withdrawal(pause, operation) { operation.termsHash = 'other'; } });
+  await assert.rejects(w.start(), { code: 'intent_refused' });
+  assert.deepEqual(w.calls, ['withdrawal']);
+  assert.equal(w.current(), null);
+});
+
+test('the sign step checks for a stop or a pause after reading a saved delivery', async t => {
+  for (const mode of ['stop', 'pause', 'rejected']) {
+    const stopped = mode !== 'pause';
+    const w = stages(t, { readback(pause) {
+      if (stopped) pause.stop();
+      else pause.guard.commitObservation({ operationId: id, route: 'intent/sign' });
+      if (mode === 'rejected') throw new Error('unavailable');
+    } });
+    await w.start();
+    const record = w.current();
+    assert.equal(record.stage, 'sign');
+    await assert.rejects(w.sign(), { code: stopped ? 'writes_stopped' : 'writes_suspended' });
+    assert.equal(w.current(), record);
+    assert.deepEqual(w.rows(), [[id, 'intent/sign']]);
+    if (stopped) w.remove();
+    await assert.rejects(w.sign(), { code: 'writes_suspended' });
+    assert.deepEqual(w.calls, ['withdrawal', 'selector', 'nonce', 'readback']);
+  }
+});
+
+test('sign readback publishes only for the Start that requested it', async t => {
+  const w = stages(t, { readback(pause, starts) { starts.revoke(id); } });
+  await w.start();
+  await assert.rejects(w.sign(), { code: 'intent_refused' });
+  assert.equal(w.current(), null);
+  assert.deepEqual(w.calls, ['withdrawal', 'selector', 'nonce', 'readback']);
+});

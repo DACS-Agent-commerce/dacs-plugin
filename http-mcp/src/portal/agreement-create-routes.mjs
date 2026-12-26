@@ -105,11 +105,13 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, o
   route('claim', ['token', 'challengeId', 'signature', 'feeCeilingOs'], (req, operation) => {
     const retained = delivery.forOperation(operation.id), start = starts.current(operation.id);
     if (retained && req.body.feeCeilingOs !== retained.feeCeilingOs) fail('fee_limit_changed');
-    const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'agreement-create/claim' });
+    let resume;
     const answer = delivery.claim({ operationId: operation.id, start,
       consume: () => challenges.verifyAndConsume({ challengeId: req.body.challengeId, signature: req.body.signature,
         purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, expectedBinding: { ...binding(operation, start, retained), account: operation.accountId, address: start.wallet }, consumedBy: operation.id,
-        beforeConsume: () => stopGuard?.checkEffect({ operationId: operation.id, route: 'agreement-create/claim', automatic: false }) }),
+        beforeConsume: () => {
+          resume = stopGuard?.beginResume({ operationId: operation.id, route: 'agreement-create/claim', inTransaction: true });
+        } }),
       mintRelay: () => claimRelay(operation, start) });
     if (answer.journalCapability) resume?.taken();
     return answer;
