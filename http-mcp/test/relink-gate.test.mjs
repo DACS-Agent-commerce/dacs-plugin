@@ -43,7 +43,9 @@ test("a recheck held in its Listing check stops when the same wallet is linked a
   const { db, services: { accounts, ops, purchases, switchOn } } = w.h.app;
   const link = (challengeId) => accounts.linkWallet({ accountId, address: wallet, challengeId });
   // Creates the account and its first wallet link.
-  w.purchase('unused', wallet, accountId);
+  db.prepare("INSERT INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)")
+    .run(accountId, accountId, new Date(w.clock.now()).toISOString());
+  assert.deepEqual(link('first-link'), { linked: true, alreadyLinked: false });
   // The purchase window is checked against the wall clock too.
   w.clock.at = Date.now();
   const args = purchaseArgs(w.h, { wallet: { address: wallet } }, { jobId: 'job-purchase', at: w.clock.at });

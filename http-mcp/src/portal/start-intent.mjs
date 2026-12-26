@@ -39,7 +39,7 @@ import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.m
 import { invokeBuyerBegin } from '../sdk/switch-on.mjs';
 import { decodeSignature } from '../wallet/demos-signature.mjs';
 import { handoffExpiry } from '../wallet/relay-access.mjs';
-import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
+import { authorizationRefused, CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
 import { contextUnknown, isSellerRefusal, sessionError, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
 
 export const START_INTENT_TTL_MS = 10 * 60 * 1000;
@@ -458,6 +458,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       }
       const { row, plan: reached } = step.read();
       step.guard();
+      if (saved(row).sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there. Do not sign again.');
+      if (authorizationRefused(saved(row))) throw new OperationError('intent_refused', 'The Agreement outcome is unknown. Use “Re-check DACS steps” to check the saved purchase. Do not sign again.');
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

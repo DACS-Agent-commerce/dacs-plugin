@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize } from '@kynesyslabs/dacs';
 
+const { readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { ACTIONS, STATES, facts, fetched, nextPurchase, runCell, stored, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
 const { signingNode } = await import('./helpers/create-evidence-world.mjs');
@@ -46,11 +47,16 @@ test('a request whose Start ran out before any wallet fetched it waits for the n
 
 test('a request that no wallet fetched, of a purchase with a saved suspension, is the client\'s to answer', async t => {
   const action = 'resuming re-check', { w, before, answer, after, calls } = await runCell(t, 'a challenge of an older Start', action);
-  assert.deepEqual([after, w.saved()[0].state], [{ ...before, status: 'agreement_rejected', attempt: 'agreement-anchor: authorization-required' }, 'issued'], 'nothing was signed, sent or paid');
+  const pending = readsClaimedCreate(w.opened.protocol), status = pending ? 'agreement_pending' : 'agreement_rejected';
+  assert.deepEqual([after, w.saved()[0].state], [{ ...before, status, attempt: 'agreement-anchor: authorization-required' }, 'issued'], 'nothing was signed, sent or paid');
   assert.deepEqual([calls.client, calls.node], [1, []]);
-  if (action.endsWith('re-check')) assert.deepEqual([answer.http, answer.status, answer.evidence.protocol.next], [200, 'agreement_rejected', 'The DACS Agreement was refused or could not be bound to these terms. Nothing was paid.']);
+  const next = pending
+    ? "The one request for this Agreement CREATE was made and is never made again: the CREATE is only read back, from your wallet's record and the source-pinned chain. If the seller refuses the Agreement, cancel this purchase and then re-check it: that frees your wallet once the CREATE is found on the chain. Nothing is paid at this step."
+    : 'The DACS Agreement was refused or could not be bound to these terms. Nothing was paid.';
+  if (action.endsWith('re-check')) assert.deepEqual([answer.http, answer.status, answer.evidence.protocol.next], [200, status, next]);
   else assert.deepEqual([answer.error, answer.message], ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.']);
-  assert.equal((await w.fetchRequest()).delivery?.state ?? 'refused', 'refused', 'no wallet gets the request of an ended purchase');
+  assert.equal((await w.fetchRequest()).delivery?.state ?? 'refused', 'refused', 'no wallet gets the request');
+  if (pending) assert.equal(await nextPurchase(w), 'create');
 });
 
 for (const state of ['fetched, nothing reported', 'the signed record is stored', 'broadcast, not visible', 'broadcast and visible']) {
@@ -74,7 +80,12 @@ for (const [name, ask] of [['sign step', ACTIONS['sign step']], ['re-check', w =
     w.beforeSellerAnswer = async () => { fetch = await w.fetchRequest(); };
     await ask(w);
     assert.deepEqual([fetch?.http, fetch?.error], [409, 'claim_conflict']);
-    assert.deepEqual([w.purchase.status(), w.saved()[0].state], ['agreement_rejected', 'issued']);
+    const pending = readsClaimedCreate(w.opened.protocol);
+    assert.deepEqual([w.purchase.status(), w.saved()[0].state], [pending ? 'agreement_pending' : 'agreement_rejected', 'issued']);
+    if (pending) {
+      assert.equal((await w.fetchRequest()).error, 'claim_conflict');
+      assert.deepEqual([w.requests, w.sent()], [1, [0, 0]]);
+    }
   });
 }
 
