@@ -30,6 +30,7 @@ export const LOG_EVENT_FIELDS = Object.freeze({
   account_linked: ['account', 'client'],
   wallet_extension_probe_requires_builtin_sign_in: [],
   native_wallet_signed_refused: ['phase', 'cause'],
+  native_wallet_lease_release_failed: ['phase'],
   native_wallet_binding_held: ['code'],
   native_wallet_rpc_held: ['code'],
   wallet_rpc_writes_stopped: ['call'],
