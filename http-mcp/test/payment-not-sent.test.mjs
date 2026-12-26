@@ -14,9 +14,10 @@ const DECLINED = { fails: { step: 'dialog', code: 'user_rejected' } };
 const shown = (answer) => (Object.hasOwn(answer, 'paymentNotSent') ? answer.paymentNotSent : 'absent');
 const read = async (w, order) => shown(await w.view(order));
 
-/** A world whose app starts with or without signed admission: `admission(on)` sets it for the next start. */
+/** A world whose app starts with signed admission or without: with `false` it has no relay, with `null` a relay that the admission refuses. */
 async function switched(t, on) {
   const purchaseClientNamespace = { ...client, async createKeylessSignedRelayTransport(options) {
+    if (on === null) return { nativeTransport: [] };
     if (!on) throw new Error('TEST no signed relay');
     return client.createKeylessSignedRelayTransport(options);
   } };
@@ -39,10 +40,8 @@ test('a payment the wallet stopped before any signed step is answered as not sen
 });
 
 test('a payment handed off without signed admission is never answered as not sent, also after a restart that has signed admission', async (t) => {
-  // Without the relay no purchase can start, so this one starts with it, and its payment is handed off without.
-  const { w, admitted, restart } = await switched(t, true), purchase = await w.agreed('first');
-  await restart(false);
-  const order = await w.payable(purchase);
+  // Without the relay itself no purchase can start.
+  const { w, admitted, restart } = await switched(t, null), order = await w.handedOut('first');
   const report = await w.report(order, 'user_rejected');
   assert.deepEqual([admitted(), shown(report), await read(w, order)], [false, 'absent', 'absent']);
   assert.equal(w.events(order, 'wallet_error').length, 1);
