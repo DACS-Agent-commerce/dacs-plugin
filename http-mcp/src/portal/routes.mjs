@@ -884,7 +884,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return rest;
   };
   const paymentStatus = ({ operation, verification }) => {
-    const text = verification?.outcome == null ? null : paymentStatusText({ status: operation.status, outcome: verification.outcome, held: readbackOnly(operation) || isRecoveryHeld(operation) });
+    const text = verification?.outcome == null ? null : paymentStatusText({ operationId: operation.id, status: operation.status, outcome: verification.outcome, held: readbackOnly(operation) || isRecoveryHeld(operation) });
     return text ? { paymentStatus: text } : {};
   };
   const recordPassiveReport = (operation, req) => {
