@@ -7,10 +7,10 @@ import './helpers/purchase-admission-hook.mjs';
 
 const client = await import('@kynesyslabs/dacs-client');
 const { PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS } = await import('../src/sdk/activation-seams.mjs');
-const { createRecoveryGate } = await import('../src/sdk/purchase-recovery.mjs');
+const { createRecoveryGate, createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
 const { composeSdkPurchasesOn, invokeBuyerBegin, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
 const { createLogger } = await import('../src/util/log.mjs');
-const { fixtureVerifier, sessionProtocolClient } = await import('./helpers/admitted-session.mjs');
+const { admittedSessionWorld, fixtureVerifier, sessionProtocolClient } = await import('./helpers/admitted-session.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { endSession, linkAgain, transportHeld } = await import('./helpers/no-transport-world.mjs');
 const { paidPurchase } = await import('./helpers/paid-readback-world.mjs');
@@ -47,6 +47,59 @@ async function fresh(t, p) {
     warm: () => assert.rejects(sdk.purchases.nativePaymentLaneRead({ operationId, token: ops.handoffTokenFor(operationId), key: 'lane' }), { code: 'native_payment_lane_held' }),
     verify: () => sdk.purchases.verifyDeal({ ...args, attachOnly: true }) };
 }
+
+async function preparedPurchase(t) {
+  const w = await admittedSessionWorld(t), buyer = await w.linkBuyer();
+  const { prepared } = await w.openSession(buyer);
+  return { w, accountId: buyer.accountId, operationId: prepared.id };
+}
+
+async function checkRecoveryRefusal(t, p, expected) {
+  const { w } = p;
+  for (const available of [false, true]) for (const effect of ['completionRequest', 'protocolRecheck']) {
+    const entry = effect === 'protocolRecheck' ? 'page recheck' : 'purchase action';
+    await t.test(`${entry} with the seller transport ${available ? 'available' : 'unavailable'}`, async (t) => {
+      const { control, purchases, args, verify, db, events, listings } = await fresh(t, p);
+      control.available = available;
+      const rows = databaseRows(db), reads = w.node.reads.length, sources = w.captured.sources.length;
+      const call = effect === 'protocolRecheck' ? verify : () => purchases.completionRequest(args);
+      await assert.rejects(call, expected);
+      assert.deepEqual(events, [effect]);
+      assert.deepEqual(w.node.reads.slice(reads), []);
+      assert.equal(w.captured.sources.length, sources);
+      assert.deepEqual([w.node.writes, listings, w.counters.walletRequests, w.counters.sellerRequests], [[], [], 0, 0]);
+      assert.equal(databaseRows(db), rows);
+    });
+  }
+}
+
+for (const state of ['terminal', 'recovering', 'recovered']) test(`a ${state} recovery row gives the gate's refusal before a session opens`, async (t) => {
+  const p = await preparedPurchase(t), rows = createRecoveryRows({ db: p.w.h.app.db });
+  rows.advance(p.operationId, state, rows.get(p.operationId).revision);
+  await checkRecoveryRefusal(t, p, { code: 'recovery_held', message: 'recovery_held', details: { cause: state } });
+});
+
+for (const [field, code] of [
+  ['account_id', 'recovery_account_changed'], ['wallet', 'recovery_wallet_changed'], ['startup_binding_digest', 'recovery_binding_changed'],
+]) test(`an active recovery row with a different ${field} gets the gate's refusal on the same wallet link`, async (t) => {
+  const p = await preparedPurchase(t), { db } = p.w.h.app;
+  const row = { ...createRecoveryRows({ db }).get(p.operationId), [field]: 'other' };
+  assert.equal(row.state, 'active');
+  const names = Object.keys(row);
+  db.prepare(`INSERT OR REPLACE INTO purchase_session_recovery (${names}) VALUES (${names.map(() => '?')})`).run(...Object.values(row));
+  await checkRecoveryRefusal(t, p, { code, message: code });
+});
+
+test('a matching active row needs the seller transport before an action or page recheck saves anything', async (t) => {
+  const p = await preparedPurchase(t);
+  for (const entry of ['action', 'page']) {
+    const { purchases, args, verify, db, events, refusal } = await fresh(t, p);
+    const rows = databaseRows(db);
+    await assert.rejects(entry === 'page' ? verify : () => purchases.completionRequest(args), error => error === refusal);
+    assert.deepEqual(events, ['transport']);
+    assert.equal(databaseRows(db), rows);
+  }
+});
 
 test('an active recheck needs the seller before admission and keeps the outstanding payment held', async (t) => {
   const p = await paidPurchase(t), { db, events, listings, refusal, purchases, args } = await fresh(t, p);
