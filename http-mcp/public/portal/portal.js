@@ -1271,7 +1271,7 @@ async function purchaseFlow(id) {
     const code = failure?.code ?? 'wallet_check_failed', paused = code === 'seller_suspended' || (code !== 'seller_refused' && STOP_REFUSALS.has(code));
     // The re-check lifts a saved pause of a native payment. The request that hands any other payment out lifts it itself.
     const byRecheck = code === 'seller_suspended' || (native && code === 'writes_suspended');
-    const held = code === 'recovery_held' && (!saved || saved.recoveryHeld || saved.linkChanged || saved.linkReadbackOnly);
+    const held = code === 'recovery_held';
     const error = !failure || code === 'wallet_changed' ? walletChanged(checkedAddress) : Object.assign(new Error(failure.message === NO_APPROVAL
       ? missingApprovalMessage(saved ?? view)
       : paused
