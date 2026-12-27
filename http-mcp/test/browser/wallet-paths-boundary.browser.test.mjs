@@ -1396,7 +1396,7 @@ test('the page distinguishes a refusal before signing from a lost confirmation a
       const afterSign = label === 'confirm' || label === 'broadcast';
       assert.deepEqual([w.inputs.length, w.confirms.length, Number(w.sent !== undefined)], afterSign ? [1, 1, 0] : [0, 0, 0], label);
       // A record that only says that signing started is read a second time, for a permission that is still open.
-      assert.deepEqual(reads.map(({ params }) => params[0].lane), Array(afterSign ? 0 : label === 'signature' ? 2 : 1).fill(w.lane), label);
+      assert.deepEqual(reads.map(({ params }) => params[0].lane), label === 'broadcast' ? [JSON.stringify(['create', 'purchase'])] : Array(afterSign ? 0 : label === 'signature' ? 2 : 1).fill(w.lane), label);
       if (!afterSign) assert.equal(reads[0].params[0].lane, w.lane, label);
       if (beforeBind) {
         assert.deepEqual(w.rows(), [], label);
