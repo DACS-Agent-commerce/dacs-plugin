@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
-const { fetched, saveByHand } = await import('./helpers/sign-repeat-matrix.mjs');
+const { facts, fetched, saveByHand } = await import('./helpers/sign-repeat-matrix.mjs');
 const { SIGNED_HASH, deliveryWorld, hashOf, serveDelivery, signedClaim, signedHistory } = await import('./helpers/create-delivery-world.mjs');
 const { testCreateAdmission } = await import('./helpers/create-grant.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
@@ -38,8 +38,26 @@ test('a challenge and a claim of a saved request are refused while the suspensio
   }
   assert.deepEqual([w.paused(), w.saved()[0].state], [true, 'issued']);
   lift(w);
+  const lifted = saved(w), held = await w.post('agreement-create/claim', claim);
+  assert.deepEqual([held.http, held.error, held.request, saved(w), w.paused()], [409, 'writes_suspended', undefined, lifted, true], 'a claim ends no pause of the server');
+  assert.equal((await w.post('agreement-create/challenge', { start: w.record().id })).http, 200);
+  assert.equal(w.paused(), false, 'a fresh click does');
   const answer = await w.post('agreement-create/claim', claim);
   assert.deepEqual([answer.http, answer.delivery.state, w.paused()], [200, 'claimed', false], 'the same challenge is still good afterwards');
+});
+
+test('a claim of a paused purchase signs, claims and saves nothing, and a click on Start opens the purchase again', async t => {
+  const w = await installedStart(t);
+  await w.clickStart();
+  const { challengeId, message, delivery } = await w.post('agreement-create/challenge', { start: w.record().id });
+  await pause(w);
+  const before = saved(w), did = await facts(w), held = await w.post('agreement-create/claim', { challengeId, signature: w.buyer.signHex(message), feeCeilingOs: delivery.feeCeilingOs });
+  assert.deepEqual([held.http, held.error, held.request, saved(w), w.paused()], [409, 'writes_suspended', undefined, before, true]);
+  assert.deepEqual(await facts(w), did);
+  assert.equal((await w.post('intent/start', { address: w.buyer.address, buyerClick: true })).http, 200);
+  assert.equal(w.paused(), false);
+  const answer = await w.fetchRequest();
+  assert.deepEqual([answer.http, answer.delivery.state, w.paused()], [200, 'claimed', false]);
 });
 
 test('a challenge of a request that a wallet fetched is refused while the suspension is saved, and leaves the pause', async t => {

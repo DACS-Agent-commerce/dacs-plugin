@@ -137,10 +137,12 @@ test("the page's step-by-step signing sites ask a testnet wallet for nothing on 
   }
   const quiet = () => [w.signatures.length, w.consents.length, w.sent.length, w.rows().length];
   const testnet = { writes: 'testnet-tp1', ...w.profile }, saved = { identity: [], agreement: ['agreement/plan'], completion: [] };
+  // While the Agreement is open, the page looks in the wallet's record for a permission that is still open.
+  const looks = { identity: ['readEffectHistory', 'readEffectHistory'], agreement: ['readEffectHistory', 'readEffectHistory'], completion: [] };
   for (const [profile, learned, refusal] of [[testnet, true, /needs the one purchase start in the embedded wallet/], [{ ...testnet, extra: 1 }, null, /could not read its wallet profile, so nothing is signed/]]) {
     for (const site of Object.keys(SITES)) {
       const seen = await clickAt(site, profile);
-      assert.deepEqual([seen.learned, seen.methods, seen.posts], [learned, [], saved[site]], `${site}: only a saved plan is read`);
+      assert.deepEqual([seen.learned, seen.methods, seen.posts], [learned, looks[site], saved[site]], `${site}: only a saved plan is read`);
       assert.match(seen.log, refusal, site);
       assert.deepEqual(quiet(), [0, 0, 0, 0], site);
     }
@@ -149,7 +151,7 @@ test("the page's step-by-step signing sites ask a testnet wallet for nothing on 
   const asks = { identity: ['agreement/identity'], agreement: ['agreement/plan'], completion: ['completion/request'] };
   for (const site of Object.keys(SITES)) {
     const seen = await clickAt(site, testnet, false);
-    assert.deepEqual([seen.methods, seen.posts], [['sign'], asks[site]], `${site}: no signature is posted`);
+    assert.deepEqual([seen.methods, seen.posts], [looks[site].toSpliced(1, 0, 'sign'), asks[site]], `${site}: no signature is posted`);
     assert.match(seen.log, /This signature needs an approved operation/, site);
     assert.deepEqual(quiet(), [0, 0, 0, 0], site);
     for (const [form, message] of Object.entries(forms)) {
@@ -1393,7 +1395,8 @@ test('the page distinguishes a refusal before signing from a lost confirmation a
       assert.equal(phaseCount(w.events, 'broadcast'), label === 'broadcast' ? 1 : 0, label);
       const afterSign = label === 'confirm' || label === 'broadcast';
       assert.deepEqual([w.inputs.length, w.confirms.length, Number(w.sent !== undefined)], afterSign ? [1, 1, 0] : [0, 0, 0], label);
-      assert.equal(reads.length, afterSign ? 0 : 1, label);
+      // A record that only says that signing started is read a second time, for a permission that is still open.
+      assert.deepEqual(reads.map(({ params }) => params[0].lane), Array(afterSign ? 0 : label === 'signature' ? 2 : 1).fill(w.lane), label);
       if (!afterSign) assert.equal(reads[0].params[0].lane, w.lane, label);
       if (beforeBind) {
         assert.deepEqual(w.rows(), [], label);

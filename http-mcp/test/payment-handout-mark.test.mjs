@@ -213,7 +213,7 @@ test('the reader takes only one handout after a mark, with its saved payment, fo
     assert.deepEqual([lane(), marks.grantable(order.id, 'first')], ['unsigned', false], 'a closed mark'); });
   undo(() => { event('payment_handout_marked', { markId: 'first' }); event('payment_handout_closed'); event('payment_handout_marked', { markId: 'second' }); handOutLast();
     assert.deepEqual(['first', 'second'].map((id) => marks.grantable(order.id, id)), [false, true], 'a mark after the close'); });
-  undo(() => { db.exec(`UPDATE operation_events SET data='unreadable' WHERE operation_id='${order.id}' AND type='payment_handoff'`); assert.throws(lane); });
+  undo(() => { db.exec(`UPDATE operation_events SET data='unreadable' WHERE operation_id='${order.id}' AND type='payment_handoff'`); assert.equal(lane(), 'unknown', 'a handout whose data cannot be read'); });
 });
 
 test('the store ends a payment without a grant only behind a closed mark, and takes no grant for one', async (t) => {

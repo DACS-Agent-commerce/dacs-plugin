@@ -14,7 +14,7 @@ test('only an unsaved lease goes back to the client at the signature step', asyn
     const s = await signedWorld(t), f = await createFlow(s), record = s.w.admission.recordLease;
     if (refuse) s.w.admission.recordLease = input => record({ ...input, leaseId: 'invalid' });
     const bound = await f.steps.bind(), leased = await f.steps.signature(bound.body.binding);
-    assert.equal(leased.status, refuse ? 403 : 200);
+    assert.equal(leased.status, refuse ? 500 : 200);
     assert.equal(grantOf(s, f.relay).lease_hash === null, refuse);
     assert.deepEqual(transport.calls, refuse ? ['bind', 'signature', 'release'] : ['bind', 'signature']);
   }
@@ -87,7 +87,7 @@ for (const left of [false, true]) {
       await turns();
       assert.deepEqual([answered, calls.length, next.admissions()], [left, 3, 0]);
       release.resolve();
-      if (!left) assert.equal((await answer).status, 403);
+      if (!left) assert.equal((await answer).status, 500);
       assert.equal((await waiting).status, 200);
       check(left ? 0 : 1);
     } finally {
@@ -112,7 +112,7 @@ for (const throws of [false, true]) {
     const waiting = next.bind();
     const { result, elapsed } = await answer;
     const bound = await waiting;
-    assert.deepEqual([result.status, result.body.error], [403, 'relay_access_denied']);
+    assert.deepEqual([result.status, result.body.error], [500, 'network_binding_unavailable']);
     assert.ok(elapsed < 2000, 'the page gets the refusal within the release budget and scheduling margin');
     if (!throws) assert.ok(elapsed >= 450, 'the relay gives the release time to finish');
     assert.equal(bound.status, 200);

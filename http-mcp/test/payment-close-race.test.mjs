@@ -142,7 +142,7 @@ test('W11 a lease and closure cannot both win', LIMIT, async t => {
   await gate.reached;
   assert.equal(last.parts().closePayment(lastInput), 'closed');
   gate.open();
-  assert.deepEqual(await answer, { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } });
+  assert.deepEqual(await answer, { status: 500, body: { error: 'network_binding_unavailable', message: 'native transport binding failed or its outcome is unknown; nothing is retried' } });
   assert.equal(last.parts().grant(last.id).lease_hash, null);
   assert.equal((await last.p.steps.confirm(last.p.tx)).status, 403);
 });

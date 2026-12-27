@@ -114,7 +114,7 @@ function requests({ h, cookie, id, token, calls, snapshot }) {
     return { status: response.status, body: body === undefined ? text : JSON.parse(text) };
   }
 
-  return async function check(action, fields, capability) {
+  return async function check(action, fields, capability, refusal = null) {
     const header = value => value === undefined ? {} : { [CREATE_JOURNAL_HEADER]: value };
     async function refused(label, headers, body, status, expected, reads) {
       const before = await snapshot();
@@ -154,8 +154,13 @@ function requests({ h, cookie, id, token, calls, snapshot }) {
     await refused('encoded form with credentials', { cookie, 'content-type': form, ...header(capability) },
       new URLSearchParams({ ...fields, token }).toString(), 400, invalid, 0);
 
-    const before = { ...calls };
+    const before = { ...calls }, rows = refusal && await snapshot();
     const answer = await send(action, { ...same, cookie, 'content-type': json, ...header(capability) }, valid);
+    if (refusal) {
+      assert.deepEqual([answer, await snapshot()], [refusal, rows], action);
+      assert.ok(calls.purchase > before.purchase, action);
+      return answer.body;
+    }
     assert.equal(answer.status, 200, action + ' ' + answer.body.error);
     assert.ok(calls.purchase > before.purchase, action);
     if (action === 'journal') assert.ok(calls.journal > before.journal);
@@ -189,8 +194,8 @@ test('Agreement CREATE checks the handoff and journal credentials with signed-in
   assert.ok(pass.pass.seq > 0);
   assert.ok(pass.relayAccess);
 
-  const { retirement } = await check('retire', signed, capability);
-  assert.equal(retirement.state, 'pending-retirement');
+  // The pass above names a signature, so its request is not retired.
+  await check('retire', signed, capability, { status: 409, body: { error: 'signed_relay_recovery_unavailable', message: 'signed_relay_recovery_unavailable' } });
   const result = await check('result', { hash: record.hash, nonce: record.nonce, state: 'unknown' }, capability);
   assert.deepEqual(result, { recorded: true, count: 1 });
   assert.equal((await recorder.resultHistory(w.request.jobId)).length, 1);

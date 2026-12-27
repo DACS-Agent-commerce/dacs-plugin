@@ -75,7 +75,8 @@ const legacy = {
   // Each check before a payment has a time limit, a held purchase has its own text, and a kept payment stays beside the Re-check button.
   // The notice of a wallet permission names the possible next step, handles cancellation and unknown states, shares the lost-permission sentence with the recovery dialog, and preserves a newer wallet's notice on a late error answer.
   // The payment review shows the named notice and terms without payment controls or a report reminder.
-  'portal.js': '8d4069d86b82c50ec3297aa45e1ee7ae3175109ead22c57f3bb015234f9bc0ac',
+  // The page carries the lost-permission sentence itself.
+  'portal.js': 'e7a7dbe61ffa6381eff2518bdde1b53391e56a19fb82e1b7bac4f2facb4b5384',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

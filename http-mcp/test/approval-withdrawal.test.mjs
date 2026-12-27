@@ -64,7 +64,7 @@ test('withdrawal commits before buyer acknowledgement and survives restart', asy
     for (const tick of [NaN, undefined, 1.5, iso(START), Number.MAX_SAFE_INTEGER]) {
       let reads = 0;
       const post = await portalWith(t, world, { now: () => (reads++, tick) });
-      assert.deepEqual([answerOf(await post(order, WITHDRAW)), stored(world, order)], [refusal('server_error', 500), before], `a clock that reads ${tick}`);
+      assert.deepEqual([answerOf(await post(order, WITHDRAW)), stored(world, order)], [refusal('not_found', 404), before], `a clock that reads ${tick}: no link is open`);
       assert.ok(reads > 0);
     }
     // The first trigger fails the write itself, the second one the commit after it.

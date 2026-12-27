@@ -150,9 +150,15 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
   assert.equal(rows().length, 1, 'bad signature leaves suspension intact');
   assert.equal(w.db.prepare('SELECT consumed_at FROM challenges WHERE id = ?').get(ch.body.challengeId).consumed_at, null, 'challenge unconsumed');
 
-  // Valid claim clears suspension and succeeds.
+  // A valid claim leaves the challenge, the delivery and the suspension too. Once a fresh challenge clears the suspension it succeeds.
   const goodSig = Buffer.from(w.wallet.signBytes(ch.body.message)).toString('base64url');
-  const claimed = await post('claim', { token: 'purchase', challengeId: ch.body.challengeId, signature: goodSig, feeCeilingOs: ch.body.delivery.feeCeilingOs });
+  const goodClaim = { token: 'purchase', challengeId: ch.body.challengeId, signature: goodSig, feeCeilingOs: ch.body.delivery.feeCeilingOs };
+  const beforeClaim = databaseRows(w.db), suspendedClaim = await post('claim', goodClaim);
+  assert.deepEqual([suspendedClaim.status, suspendedClaim.body.error, rows().length], [409, 'writes_suspended', 1]);
+  assert.equal(databaseRows(w.db), beforeClaim, 'a suspended claim claims and saves nothing');
+  assert.equal((await post('challenge', { token: 'purchase', start: start.id })).status, 200);
+  assert.equal(rows().length, 0);
+  const claimed = await post('claim', goodClaim);
   assert.equal(claimed.status, 200);
   assert.equal(rows().length, 0);
 
@@ -389,6 +395,11 @@ test('C6: late KILL at check N=2..K rolls back CREATE challenge, claim, pass, jo
     assert.equal(ctx.rows().length, 1, `claim N=${n} committed suspension row`);
     rmSync(ctx.killPath);
     armed = false;
+    const before = databaseRows(ctx.w.db), again = await ctx.post('claim', { token: 'purchase', challengeId: ch.body.challengeId, signature: sig, feeCeilingOs: ch.body.delivery.feeCeilingOs });
+    assert.deepEqual([again.status, again.body.error, ctx.rows().length], [409, 'writes_suspended', 1], `claim N=${n} stays suspended`);
+    assert.equal(databaseRows(ctx.w.db), before, `claim N=${n} saves nothing while suspended`);
+    assert.equal((await ctx.post('challenge', { token: 'purchase', start: start.id })).status, 200, `claim N=${n} fresh challenge`);
+    assert.equal(ctx.rows().length, 0);
     assert.equal((await ctx.post('claim', { token: 'purchase', challengeId: ch.body.challengeId, signature: sig, feeCeilingOs: ch.body.delivery.feeCeilingOs })).status, 200);
     assert.equal(ctx.rows().length, 0);
   }

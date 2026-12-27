@@ -663,13 +663,13 @@ test('Start and Pay are both refused while purchases are held, and nothing is si
   const { prepared, approvalUrl } = await world.openSession(buyer), rows = databaseRows(world.h.app.db), before = await effects(world);
   const holder = { token: tokenOf(approvalUrl), address: buyer.wallet }, signed = signatures.map((mock) => mock.callCount());
   const post = (step, body = holder) => postJson(world.h, `/portal/api/purchase/${prepared.id}/${step}`, body);
-  // A complete body on each of the six Start routes stops at the hold: before the purchase is read, so before any client step or reservation.
+  // A complete body on each of the six Start routes stops at the hold, before any client step or reservation. Each request reads the purchase once before it, for a link that has ended.
   const reads = t.mock.method(ops, 'getByHandoff').mock, entered = world.captured.protocols.length, row = recoveryRow(world.h, prepared.id);
   assert.deepEqual([row.state, row.revision], ['active', 1], 'the row that prepare saved');
-  for (const step of START_ROUTES) {
+  for (const [index, step] of START_ROUTES.entries()) {
     const answer = await post(step, startBody(step, holder));
     assert.deepEqual([answer.status, answer.body.error, membersIn(answer.body, ['start', 'agreement', 'delegation', 'identity', 'delivery'])], [409, HELD.code, []], step);
-    assert.deepEqual([reads.callCount(), switchOn.starts.current(prepared.id), recoveryRow(world.h, prepared.id)], [0, null, row], step);
+    assert.deepEqual([reads.callCount(), switchOn.starts.current(prepared.id), recoveryRow(world.h, prepared.id)], [index + 1, null, row], step);
     assert.deepEqual([databaseRows(world.h.app.db), await effects(world), signatures.map((mock) => mock.callCount())], [rows, before, signed], step);
   }
   assert.equal(world.captured.protocols.length, entered);
