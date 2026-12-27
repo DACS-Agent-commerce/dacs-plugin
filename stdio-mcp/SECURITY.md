@@ -113,7 +113,7 @@ logs are not carried here, it has not been repeated for this repository, and
 testnet writes are refused in this release.
 
 The CI workflow (`.github/workflows/stdio-mcp.yml`) runs the typecheck, the unit
-tests (mocked SDK, no network) and the build. Nothing has run it yet: Actions
+tests (mocked SDK, no network), the thin-plugin checker tests and the build. Nothing has run it yet: Actions
 jobs start once the repository is public. The workflow-pin and workflow-settings
 unit tests skip without the workflow file.
 

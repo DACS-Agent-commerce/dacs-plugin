@@ -51,7 +51,7 @@ test('npm run test:all, executed as package.json defines it in a temporary proje
     const dir = makeMatrixProject();
     const result = await runTestAll(dir);
     assert.equal(result.status, EXIT.unverifiable, result.stdout + result.stderr);
-    assert.deepEqual(suitesRun(dir), ['root', 'http-mcp', 'stdio-typecheck', 'stdio-test']);
+    assert.deepEqual(suitesRun(dir), ['root', 'http-mcp', 'stdio-typecheck', 'stdio-test', 'stdio-thin-plugin']);
     assert.deepEqual(resultsOf(result.stdout), [`${ROOT}: pass`, `${HTTP}: pass`, STDIO_FLOOR_NOT_RUN, ...PENDING_RESULTS]);
   });
 
@@ -60,14 +60,14 @@ test('npm run test:all, executed as package.json defines it in a temporary proje
       const dir = makeMatrixProject();
       const result = await runTestAll(dir, callerCi === undefined ? {} : { CI: callerCi });
       assert.equal(result.status, EXIT.unverifiable, result.stdout + result.stderr);
-      assert.deepEqual(ciSeenBySuites(dir), ['root=true', 'http-mcp=true', 'stdio-typecheck=true', 'stdio-test=true'], `caller CI ${JSON.stringify(callerCi)}`);
+      assert.deepEqual(ciSeenBySuites(dir), ['root=true', 'http-mcp=true', 'stdio-typecheck=true', 'stdio-test=true', 'stdio-thin-plugin=true'], `caller CI ${JSON.stringify(callerCi)}`);
     }
   });
 
   await t.test('a row whose suite needs a runtime this run is not on is unverifiable, never a pass, even though the commands it ran passed', async () => {
     const dir = makeMatrixProject();
     const result = await runTestAll(dir);
-    assert.deepEqual(suitesRun(dir), ['root', 'http-mcp', 'stdio-typecheck', 'stdio-test'], 'the commands ran on this run\'s runtime');
+    assert.deepEqual(suitesRun(dir), ['root', 'http-mcp', 'stdio-typecheck', 'stdio-test', 'stdio-thin-plugin'], 'the commands ran on this run\'s runtime');
     assert.ok(resultsOf(result.stdout).includes(STDIO_FLOOR_NOT_RUN), result.stdout);
   });
 
@@ -86,14 +86,14 @@ test('npm run test:all, executed as package.json defines it in a temporary proje
 
   for (const [failing, expected] of [
     ['root', [`${ROOT}: fail (exit-1)`, `${HTTP}: pass`, STDIO_FLOOR_NOT_RUN]],
-    ['stdio-test', [`${ROOT}: pass`, `${HTTP}: pass`, `${STDIO}: fail (exit-1)`]],
+    ['stdio-thin-plugin', [`${ROOT}: pass`, `${HTTP}: pass`, `${STDIO}: fail (exit-1)`]],
   ]) {
     await t.test(`a failing ${failing} suite fails the run, and the other rows still run and report`, async () => {
       const dir = makeMatrixProject();
       const result = await runTestAll(dir, { FAIL_AT: failing });
       assert.equal(result.status, EXIT.fail, result.stdout + result.stderr);
       assert.deepEqual(resultsOf(result.stdout), [...expected, ...PENDING_RESULTS]);
-      assert.deepEqual(suitesRun(dir), ['root', 'http-mcp', 'stdio-typecheck', 'stdio-test']);
+      assert.deepEqual(suitesRun(dir), ['root', 'http-mcp', 'stdio-typecheck', 'stdio-test', 'stdio-thin-plugin']);
     });
   }
 
