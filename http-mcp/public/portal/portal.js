@@ -460,11 +460,11 @@ const viewReceivedAt = new WeakMap();
 const steadyNow = () => (typeof globalThis.performance?.now === 'function' ? performance.now() : NaN);
 const readableServerTime = (value) => Number.isSafeInteger(value) && value > 0;
 const copyViewClock = (from, to) => { if (from && viewReceivedAt.has(from)) viewReceivedAt.set(to, viewReceivedAt.get(from)); return to; };
-async function api(path, body) {
+async function api(path, body, signal) {
   const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
   const reportRead = showcaseReportView && /^\/portal\/api\/purchase\/[^/]+\/(view|report|protocol\/recheck|auto\/recheck)$/.test(path);
   try {
-    const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), credentials: 'same-origin' });
+    const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), credentials: 'same-origin', signal });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error([data.message || `request failed (${response.status})`, data.buyerFunding?.message].filter(Boolean).join(' ')), { code: data.error });
     // The ledger is drawn as it is, so each of its texts becomes one plain line here.
@@ -791,7 +791,7 @@ async function purchaseFlow(id) {
   // continues from a plan saved meanwhile: the server returns a saved plan as
   // it is, without a signature.
   async function savedPlan() {
-    const view = await api(`/portal/api/purchase/${id}/view`, { token });
+    const view = await api(`/portal/api/purchase/${id}/view`, { token }, AbortSignal.timeout(10_000));
     const p = view.evidence?.protocol, pending = view.status === 'agreement_pending' && !view.evidence?.outcomeUnknown;
     if (!pending || view.agreementSignatureSaved === true) {
       render(view);
@@ -835,18 +835,31 @@ async function purchaseFlow(id) {
       throw error;
     }
   }
+  async function confirmSignature(view, step, request) {
+    const t = view.terms, binding = { id, termsHash: view.termsHash, contentHash: t.listing.contentHash, wallet: t.buyer.wallet };
+    let code;
+    try {
+      const answer = await api(`/portal/api/purchase/${id}/wallet-check`, { token, [step]: { ...binding, ...request } }, AbortSignal.timeout(10_000));
+      if (answer?.id === id && answer.ready === true && Object.keys(answer).length === 2) return;
+    } catch (error) { code = error.code; }
+    const state = code === 'recovery_held' ? 'This purchase is on hold. Check the linked wallet.'
+      : code === 'seller_suspended' || STOP_REFUSALS.has(code) ? 'This purchase is paused.'
+        : code === 'invalid_state' ? 'The saved step changed or expired.' : 'The purchase status is unknown.';
+    throw Object.assign(new Error(`${state} The wallet was not asked to sign. Check the purchase before trying again.`), { code, notAsked: true, viewRead: true });
+  }
   async function signAgreement(t) {
     // Only a wallet that could later pay on the bound network signs anything.
     needWallet({ writes: 'payment' });
     needPaymentNetwork(t);
     const sameWallet = sameSigner(t, true);
+    const reviewed = lastView;
     needBoundWallet(t);
     let planned = await savedPlan();
     needStepByStep(t);
     if (planned === false) return;
     planned ??= await planAgreement(t, sameWallet);
     if (planned === false) return;
-    const latest = await api(`/portal/api/purchase/${id}/view`, { token });
+    const latest = await api(`/portal/api/purchase/${id}/view`, { token }, AbortSignal.timeout(10_000));
     if (latest.agreementSignatureSaved === true || latest.status !== 'agreement_pending' || latest.evidence?.outcomeUnknown) {
       render(latest);
       return;
@@ -855,6 +868,15 @@ async function purchaseFlow(id) {
       render(latest);
       throw new Error(`This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on ${latest.sellerSuspension ? 'after “Re-check DACS steps”' : 'after the pause'}.`);
     }
+    const { agreementHash, agreementMessage, anchorMessage } = planned.signRequest;
+    if (latest.id !== id || latest.evidence?.protocol?.stage !== 'agreement-signing' || !reviewed.termsHash || latest.termsHash !== reviewed.termsHash
+      || latest.terms?.buyer?.wallet !== t.buyer.wallet || latest.terms?.listing?.contentHash !== t.listing.contentHash
+      || (latest.expiresAt !== undefined && !(Date.parse(latest.expiresAt) > Date.now()))
+      || (latest.linkExpiresAt !== undefined && !(Date.parse(latest.linkExpiresAt) > Date.now()))
+      || latest.delivery || latest.linkChanged || latest.recoveryHeld || latest.linkReadbackOnly || latest.evidence?.protocol?.notSaved) {
+      throw new Error('The saved purchase or wallet link changed. Signing is on hold. Check the purchase before trying again.');
+    }
+    await confirmSignature(reviewed, 'agreement', { agreementHash, agreementMessage, anchorMessage });
     const s = planned.signRequest.summary;
     log(`Agreement ${planned.signRequest.agreementHash}: ${s.amount} (${s.amountOs} OS) to ${s.payee}, deadline ${s.deadline}.`);
     log('Sign the Agreement in your wallet (no funds move).');

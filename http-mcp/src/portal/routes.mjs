@@ -712,7 +712,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // What the page asks right before it asks its wallet: with the `intent` of its Start for the Agreement, without one for the payment.
   // It reads the saved purchase and answers whether that step still waits for the wallet. It hands nothing out, saves nothing and starts nothing.
   router.post('/portal/api/purchase/:id/wallet-check', json, readApi(async (req) => {
-    const { id } = req.params, { token: given, intent } = req.body ?? {};
+    const { id } = req.params, { token: given, intent, agreement } = req.body ?? {};
     const pathOpen = () => {
       if (config.sdkPurchases === 'on') assertPurchasePathOpen();
       stopGuard?.checkEffect({ operationId: id, route: 'wallet-check', automatic: true });
@@ -720,14 +720,28 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (intent !== undefined) {
       if (!startIntents) throw new OperationError('not_configured', 'this server runs no purchase start');
       startIntents.check(id, given, intent, pathOpen);
-    } else {
+    }
+    if (intent === undefined || agreement !== undefined) {
       const operation = purchases.portalOperation(id, given);
-      pathOpen();
+      if (intent === undefined) pathOpen();
       if (isRecoveryHeld(operation)) throw new OperationError('recovery_held', 'This purchase is on hold after a restart.');
-      if (isLinkChanged(operation)) throw new OperationError('recovery_held', 'This purchase is on hold because the wallet link has changed.');
+      if (isLinkChanged(operation, agreement !== undefined)) throw new OperationError('recovery_held', 'This purchase is on hold because the wallet link has changed.');
       if (operation.state?.protocol?.sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Use “Re-check DACS steps” to go on.');
       const shown = shownAs(operation, operation.status);
-      if (shown.outcomeUnknown || !['approved', 'payment_handoff'].includes(shown.status)) throw new OperationError('invalid_state', 'this purchase does not wait for its payment');
+      if (agreement !== undefined) {
+        const protocol = operation.state?.protocol, plan = protocol?.planned, at = now();
+        if (agreement?.id !== id || operation.id !== id || !agreement.termsHash || operation.termsHash !== agreement.termsHash
+          || !agreement.contentHash || operation.terms.listing?.contentHash !== agreement.contentHash || operation.terms.buyer.wallet !== agreement.wallet
+          || shown.outcomeUnknown || shown.nodeChanged || shown.linkReadbackOnly || shown.status !== 'agreement_pending' || operation.status !== shown.status
+          || !(handoffExpiry(operation.expiresAt) > at && handoffExpiry(operation.handoffExpiresAt) > at)
+          || protocol?.stage !== 'agreement-signing' || protocol.notSaved || protocol.signatures || deliveryView(id)
+          || !Number.isSafeInteger(plan?.draft?.terms?.deadline) || plan.draft.terms.deadline <= at
+          || (intent !== undefined ? !isDeepStrictEqual(agreement.draft, plan.draft)
+            : !agreement.agreementHash || agreement.agreementHash !== plan.plan?.agreementHash || !agreement.agreementMessage
+              || agreement.agreementMessage !== plan.agreementMessage || agreement.anchorMessage !== plan.anchorMessage)) {
+          throw new OperationError('invalid_state', 'The saved Agreement or purchase step changed or expired.');
+        }
+      } else if (shown.outcomeUnknown || !['approved', 'payment_handoff'].includes(shown.status)) throw new OperationError('invalid_state', 'this purchase does not wait for its payment');
     }
     return { id, ready: true };
   }));

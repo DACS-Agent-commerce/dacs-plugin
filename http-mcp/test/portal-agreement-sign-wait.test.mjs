@@ -139,6 +139,7 @@ test('slow seller in the plain step-by-step profile saves one signature, shows t
     const body = JSON.parse(options.body);
     h.requests.push({ path, body });
     if (path.endsWith('/view')) return { ok: true, status: 200, json: async () => full(current) };
+    if (path.endsWith('/wallet-check')) return { ok: true, status: 200, json: async () => ({ id: 'TEST', ready: true }) };
     if (path.endsWith('/agreement/plan')) return { ok: true, status: 200, json: async () => PLAN_REQUEST };
     if (path.endsWith('/agreement/sign')) {
       current = viewOf({ agreementSignatureSaved: true, canDecline: true });

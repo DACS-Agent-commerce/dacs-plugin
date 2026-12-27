@@ -426,7 +426,7 @@ for (const auto of [false, true]) {
       ] : []),
     ];
     for (const c of cases) {
-      const view = { status: 'agreement_pending', autoAdvance: { requiresSignature: c.signs }, ...(!c.signs ? { delivery: { state: 'issued' } } : {}), evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } } };
+      const view = { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: c.signs }, ...(!c.signs ? { delivery: { state: 'issued' } } : {}), evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } } };
       const switched = embeddedWallet({ profile });
       const change = () => setWallet(h, { provider: switched.provider });
       const first = embeddedWallet({ profile, answer: async () => { if (first.calls.length === c.onSign) change(); return { success: true, data: 'TEST-signature' }; } });
@@ -724,7 +724,7 @@ test('purchase walletSign steps with a wait before the request refuse a switched
     },
     {
       name: 'signAgreement agreement signature after /agreement/plan wait',
-      initial: { status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
+      initial: { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
       button: 'Sign the DACS Agreement',
       onApi(path, h, switched) {
         if (path.endsWith('/agreement/plan')) {
@@ -737,7 +737,7 @@ test('purchase walletSign steps with a wait before the request refuse a switched
     },
     {
       name: 'signAgreement anchor signature after agreement walletSign wait',
-      initial: { status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
+      initial: { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
       button: 'Sign the DACS Agreement',
       onApi(path) {
         if (path.endsWith('/agreement/plan')) {
@@ -829,7 +829,7 @@ for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while
   const profile = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
   for (const [name, change] of CHANGES.filter(([changed]) => changed !== step.accepts)) {
     const first = embeddedWallet({ profile }), other = embeddedWallet({ profile }), ext = extensionWallet();
-    const view = { status: step.status, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: step.stage } } };
+    const view = { id: 'TEST', status: step.status, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: step.stage } } };
     let changing = true, approval = null;
     const h = portalHarness(view, async (path, _body, enrich) => {
       if (path.endsWith('/agreement/plan')) view.evidence.protocol.stage = 'agreement-signing';

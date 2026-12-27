@@ -212,18 +212,20 @@ export async function runStart({
   }
   // The server's word right before the wallet is asked for the Agreement signature. Without its yes the wallet is not asked, and the
   // purchase stays as it is for the next click.
-  async function confirmAgreement(intent) {
+  async function confirmAgreement(intent, draft) {
+    const agreement = { id, wallet: address, termsHash: started.termsHash, contentHash: started.terms.listing.contentHash, draft };
     let reply = null;
     try {
       reply = await boundedJson(`/portal/api/purchase/${encodeURIComponent(id)}/wallet-check`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, intent }),
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, intent, agreement }),
         maxBytes: MAX_BYTES, deadlineMs: WALLET_CHECK_DEADLINE_MS, accept: acceptWalletCheck, credentials: 'same-origin',
       });
     } catch { /* No answer is no yes. */ }
     const answered = reply && acceptWalletCheck(reply.json, { status: reply.status });
     if (answered && reply.status === 200 && reply.json.id === id) return;
     const code = answered && isErrorStatus(reply.status) ? reply.json.error : 'wallet_check_failed';
-    const text = PAUSES.has(code) ? 'This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps after the pause.'
+    const text = code === 'recovery_held' ? 'This purchase is on hold. Check the linked wallet and the saved purchase before trying again.'
+      : PAUSES.has(code) ? 'This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps after the pause.'
       : code === 'seller_suspended' ? 'The seller steps of this purchase are paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on after “Re-check DACS steps”.'
         : 'The server did not confirm that this purchase still waits for your signature, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps.';
     throw await withSavedView(Object.assign(new Error(text), { code, notAsked: true }));
@@ -349,7 +351,7 @@ export async function runStart({
 
     async function signAndFinish(draft) {
       log(`Agreement checked: deliverable ${sellerTextLine(approved.agreement.deliverable.hash)}.`);
-      await confirmAgreement(recordId);
+      await confirmAgreement(recordId, draft);
       stillLive();
       const sigRes = await withStageSubmit(
         (submit) => gate.signAgreement(draft, { submit }),

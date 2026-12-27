@@ -197,3 +197,22 @@ test('while the purchase cannot be read after a failed Agreement request, the pa
   if (h.button(SIGN)) await h.click(h.button(SIGN));
   assert.equal(h.asked('sign'), 1);
 });
+
+test('the Agreement waits for a matching passive answer and a deliberate retry', async () => {
+  for (const check of [lost, () => refusal('writes_suspended'), () => refusal('recovery_held'),
+    () => ({ ok: true, data: {} }), () => ({ ok: true, data: { id: 'other', ready: true } })]) {
+    const server = agreement(), h = open(server, { answers: { 'agreement/plan': () => ({ ok: true, data: PLAN }) } });
+    server.check = check;
+    await h.start();
+    await h.click(h.button(SIGN));
+    assert.deepEqual([h.asked('sign'), h.steps().includes('agreement/sign'), server.reports], [0, false, []]);
+    assert.match(h.log(), /paused|hold|unknown|not confirm/i);
+    assert.deepEqual(h.checks[0].agreement, { id: 'TEST', wallet: '0x' + '1'.repeat(64), termsHash: 'TEST-terms-hash',
+      contentHash: 'x', agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement' });
+    server.check = null;
+    await flush();
+    assert.equal(h.checks.length, 1);
+    await h.click(h.button(SIGN));
+    assert.deepEqual([h.asked('sign'), h.steps().filter(step => step === 'agreement/sign').length], [1, 1], h.log());
+  }
+});
