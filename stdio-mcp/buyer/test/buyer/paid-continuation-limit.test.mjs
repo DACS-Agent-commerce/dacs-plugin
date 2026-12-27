@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
-import { createFactoryWorld, DEM } from '../helpers/factory-world.mjs';
+import { createFactoryWorld, DEM, observed } from '../helpers/factory-world.mjs';
 
 const { DACS_SELLER_HTTP_PATHS } = await import('@kynesyslabs/dacs/wire');
+const { isPaidContinuation } = await import('../../src/runtime.mjs');
 const { SpendLedger } = await import('../../dist/spend.js');
 const { OUTWARD_REFUSALS } = await import('../../src/seller-output.mjs');
 
@@ -29,6 +30,9 @@ let paidTpl = null;
 
 before(async t => {
   let dropPayment = true;
+  // The factory clock and approval guard both read performance.now during a wallet pass.
+  const now = performance.now.bind(performance);
+  t.mock.method(performance, 'now', () => now() / 10);
   const seed = await createFactoryWorld(t, {
     async onNode(event, world) {
       if (event === 'broadcastTx' && dropPayment && world.node.broadcasts === 2) world.node.isLost = true;
@@ -37,10 +41,12 @@ before(async t => {
       if (dropPayment && name === 'getTransactionStatus' && world.node.broadcasts >= 2) throw new TypeError('fetch failed');
     },
   });
-  const { purchaseId, status } = await (await seed.factory.get()).adapter.buy(seed.request);
+  const { adapter, readers } = await seed.factory.get();
+  const { purchaseId, status, outcome } = await adapter.buy(seed.request);
+  const recent = readers.history(purchaseId).slice(-4).map(({ seq, type, data }) => ({ seq, type, stage: data?.stage, reason: data?.reason }));
   await Promise.allSettled(seed.visits);
   await seed.factory.close();
-  assert.ok(['payment_handoff', 'broadcast_reported', 'payment_uncertain'].includes(status), `unexpected status: ${status}`);
+  assert.ok(['payment_handoff', 'broadcast_reported', 'payment_uncertain'].includes(status), `unexpected status: ${status} (${outcome.code}, ${outcome.cause}), pages ${seed.links.length}, broadcasts ${seed.node.broadcasts}, history ${JSON.stringify(recent)}`);
   dropPayment = false;
   seed.node.isLost = false;
   const snap = seed.saved(), dir = join(templateRoot, 'paid');
@@ -76,7 +82,36 @@ async function unpaidAnchoredWorld(t) {
   return { w, purchaseId };
 }
 
-for (const [label, applyLimit] of [
+test('a paid continuation without a daily limit builds with zero spending allowance', async t => {
+  const { w, purchaseId } = await clonePaidWorld(t);
+  const before = snapshotEffects(w);
+  const { factory } = w.openFactory({ changes: { dailyCapOs: undefined } });
+  const { adapter } = await factory.get({ purchaseId });
+  assert.equal(observed.calls.createKeystoreWalletActions.at(-1).args[0].config.dailyCapOs, 0n);
+  assert.equal(observed.calls.buildPurchaseService.at(-1).args[0].buyerMandateCapOs, '0');
+  assert.deepEqual(snapshotEffects(w), before);
+  const resumed = await adapter.resume({ purchaseId }, { isJustOpened: true });
+  assert.deepEqual([resumed.purchaseId, resumed.status], [purchaseId, 'settled_verified']);
+  const paid = snapshotEffects(w), reserved = w.reserved();
+  await assert.rejects(adapter.buy({ ...w.request, newPurchase: true }), { code: 'purchase_budget_cap_exceeded' });
+  assert.deepEqual(snapshotEffects(w), paid);
+  assert.deepEqual(w.reserved(), reserved);
+  await factory.close();
+});
+
+for (const dailyCapOs of [undefined, -1n]) {
+  test(`recordsOnly requires a valid limit for a paid purchase with dailyCapOs ${dailyCapOs}`, async t => {
+    const { w, purchaseId } = await clonePaidWorld(t);
+    const before = snapshotEffects(w);
+    const { factory, config } = w.openFactory({ changes: { dailyCapOs }, seams: { recordsOnly: true } });
+    assert.equal(await isPaidContinuation(config, { purchaseId }), true);
+    await assert.rejects(factory.get({ purchaseId }), { code: 'purchase_limit_invalid' });
+    assert.deepEqual(snapshotEffects(w), before);
+    await factory.close();
+  });
+}
+
+for (const [label, applyLimit, invalidSetting] of [
   ['lowered below used', w => setLimit(w, 1n)],
   ['used up', w => {
     const used = Object.values(daysOf(w)).reduce((s, v) => s + BigInt(v), 0n);
@@ -84,6 +119,10 @@ for (const [label, applyLimit] of [
   }],
   ['zero saved limit', w => setLimit(w, 0n)],
   ['zero configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = '0'; }],
+  ['no configured limit', w => { delete w.env.DEMOS_DAILY_CAP_DEM; }, true],
+  ['a malformed configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = 'abc'; }, true],
+  ['a negative configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = '-1'; }, true],
+  ['a comma in the configured limit', w => { w.env.DEMOS_DAILY_CAP_DEM = '1,5'; }, true],
 ]) {
   for (const [formName, argsOf] of [['by purchaseId', id => ({ purchaseId: id })], ['by repeated order', (_id, w) => w.request]]) {
     test(`paid purchase continues with ${label} (${formName})`, async t => {
@@ -96,6 +135,11 @@ for (const [label, applyLimit] of [
       assert.equal(res.structuredContent.purchaseId, purchaseId);
       assert.equal(res.structuredContent.status, 'settled_verified', JSON.stringify(res.structuredContent));
       assert.equal(res.structuredContent.verified, undefined, 'must run live readback, not return cold saved view');
+      if (invalidSetting) {
+        const fresh = await call('dacs_buy', { ...w.request, new_purchase: true });
+        assert.equal(fresh.isError, true);
+        assert.deepEqual(fresh.structuredContent, { code: 'purchase_limit_invalid', message: OUTWARD_REFUSALS.purchase_limit_invalid });
+      }
       const afterEffects = snapshotEffects(w);
       assert.equal(afterEffects.links, beforeEffects.links, 'no approval page opened');
       assert.equal(afterEffects.transactions, beforeEffects.transactions, 'no transaction signed');

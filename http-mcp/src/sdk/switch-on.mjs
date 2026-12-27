@@ -1384,7 +1384,18 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     AND lane_stage='signed' AND approved_hash=? AND lease_hash IS NOT NULL AND confirmed_hash IS NULL`);
   // Record an unresolved cancel once. Re-read the payment under the lock in case another action finished it.
   const keepPaymentHeld = ({ accountId, operationId }, { refusal, answer }) => transaction(db, () => {
-    const operation = ops.get(accountId, operationId), { id, status } = operation;
+    const unreadable = error => {
+      const code = error?.code;
+      logger.warn('purchase_recovery_lane_unreadable', { operationId, code: typeof code === 'string' && /^[\w-]{1,64}$/.test(code) ? code : 'unknown' });
+    };
+    let operation;
+    try { operation = ops.get(accountId, operationId); }
+    catch (error) {
+      unreadable(error);
+      // Recheck only the buyer's saved operation under this lock. Its current status is required.
+      operation = ops.get(accountId, operationId);
+    }
+    const { id, status } = operation;
     if (!paymentIsOut(status)) {
       if (answer) {
         const release = answer.walletRelease ? { walletRelease: answer.walletRelease } : {};
@@ -1394,20 +1405,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       }
       throw refusal;
     }
-    let coords = null, coordsRead = false;
-    try { coords = coordinates.get(id); coordsRead = true; } catch { /* Unreadable coordinates keep the payment held. */ }
-    if (answer && coordsRead) {
-      let unsigned = false;
-      if (!coords?.reportedTxHash) {
-        try { unsigned = signedLane({ operationId, kind: 'pay' }) === 'unsigned'; } catch { /* Unreadable relay records keep the payment held. */ }
+    let message = paymentKeptText(id);
+    try {
+      const coords = coordinates.get(id);
+      if (answer && (coords?.reportedTxHash || signedLane({ operationId, kind: 'pay' }) === 'unsigned')) return { ...answer, operation };
+      if (coords?.payloadHash && leasedPayment.get(id, accountId, coords.payloadHash)) {
+        message = `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
       }
-      if (coords?.reportedTxHash || unsigned) return { ...answer, operation };
+    } catch (error) {
+      unreadable(error);
     }
-    let leased = false;
-    if (coords?.payloadHash) {
-      try { leased = Boolean(leasedPayment.get(id, accountId, coords.payloadHash)); } catch { /* Unreadable relay records keep the payment held. */ }
-    }
-    const message = leased ? `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.` : paymentKeptText(id);
     return { ...answer, cancelled: false, message, operation: status === 'payment_uncertain' ? operation
       : ops.transition(id, status, 'payment_uncertain', { data: { reason: 'cancel refused: nothing on record proves that this payment can no longer be made; readback only' } }) };
   });
@@ -1490,7 +1497,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
     readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs,
-    endWithdrawn: id => delivery.endWithdrawn(id), isAsking: id => delivery.isAsking(id), awaitsFetch: id => delivery.awaitsFetch(id) });
+    endWithdrawn: id => delivery.endWithdrawn(id), isAsking: id => delivery.isAsking(id) });
   const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped: () => (stoppedNow ?? stopped)?.(), now,
     readRestartProof: id => recoveryReaders.readRestartProof(id),
     coordinates, deliveryOf: () => delivery, signedLaneOf: () => signedLane,

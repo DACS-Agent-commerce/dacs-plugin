@@ -192,7 +192,7 @@ export function installedBridge(world, held, id = 'purchase', journal = held.jou
 export function rethrowProtocolUnavailable(error) {
   if (error instanceof OperationError && error.code === 'dacs_protocol_unavailable' && error.cause === undefined && error.details === undefined &&
       error.message === 'source-bound DACS protocol purchases are not configured on this server; nothing was prepared') {
-    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.2', { cause: error });
+    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.3', { cause: error });
   }
 }
 

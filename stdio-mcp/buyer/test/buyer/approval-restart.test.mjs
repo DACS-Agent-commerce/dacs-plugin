@@ -9,7 +9,7 @@ import {after, before, test} from 'node:test';
 import {setTimeout as wait} from 'node:timers/promises';
 import {createTestnetReader} from '../../src/admission.mjs';
 import {paymentWriteCard, renewedApprovalCard} from '../../src/page.mjs';
-import {CREATE_COST, createWorld, DEM, makePurchase, MINUTE, NOW, refuses, sendsOnce, startFixture, stopsAt} from './signer-world.mjs';
+import {CREATE_COST, createWorld, DEM, makePurchase, MINUTE, NOW, refuses, startFixture, stopsAt} from './signer-world.mjs';
 
 const SPENT = 'approval_write_spent', CHANGED = 'approval_binding_changed', LOCKED = 'journal_locked';
 const OTHER = '0x' + '7'.repeat(64);
@@ -68,12 +68,20 @@ async function claimed(w, owner, {view, shown}) {
   await w.claim(owner, shown);
   return {shown, permit};
 }
+// This process has no start time and this fixture has no wallet rows to prove a withdrawal.
+async function heldClaim(w, owner, sent) {
+  await stopsAt(w, sent, 'sign', 'unavailable', () => {});
+  await refuses(w, 'approval_write_unproven', () => w.guard.withdrawPreparedWrite(owner, {
+    ...PAYMENT, operationId: purchase.id, refusal: 'unavailable',
+  }));
+  assert.equal((await w.guard.retained(PAYMENT)).writeState, 'issued');
+}
 /** Require the guard to refuse an issued payment again, also with a preview of this process. The wallet prepares none, so it is made here. */
 async function refusesAgain(w) {
   const {content, writeState} = await w.guard.retained(PAYMENT);
   assert.equal(writeState, 'issued');
   await pay(w, async (owner, input) => {
-    const fresh = altered({...input, content}, place => { declared({connectionId: ownConnection(w)})(place); place.details.referenceBlock = 9; });
+    const fresh = altered({...input, content}, declared({connectionId: ownConnection(w)}));
     for (const call of [w.refresh, w.claim, w.record]) await refuses(w, SPENT, () => call(owner, fresh));
   });
 }
@@ -83,6 +91,14 @@ async function fileAppears(path, signal) {
 
 /** What one process does. The answer goes back to the parent as JSON. `stop(answer)` ends the process right there, with its lock still held. */
 const PHASES = {
+  async proofClock(w) {
+    await w.journal.withLock(owner => w.preparePaid(owner, purchase, 'payment'));
+    await pay(w, async owner => {
+      const input = await w.input(purchase, 'approval-proof');
+      w.onFence = () => { w.uptime = 9500; };
+      await refuses(w, 'approval_expired', () => w.sign(owner, input), {journal: false});
+    });
+  },
   async approve(w) {
     await w.journal.withLock(owner => w.preparePaid(owner, purchase, 'payment'));
     return pay(w, async (owner, input) => {
@@ -105,7 +121,7 @@ const PHASES = {
       if (stopAfter === 'refresh') await stop(savedSlots(w));
       const sent = await claimed(w, owner, run);
       if (stopAfter === 'claim') await stop(run.shown);
-      await sendsOnce(w, sent);
+      await heldClaim(w, owner, sent);
       return {shown: run.shown, slots: savedSlots(w), claims: w.trace.filter(step => step === 'claim').length, decisions: w.decisions};
     });
   },
@@ -119,6 +135,7 @@ const PHASES = {
   /** Refuse every other payment than the approved one, on the page too, and then take the approved one. */
   async compare(w) {
     await pay(w, async (owner, input) => {
+      await refuses(w, 'unavailable', () => w.guard.startPaymentClock(owner, purchase.id));
       w.node({height: 2});
       const kept = await w.guard.retained(input), fresh = w.decide(await w.preview(input)), renewed = shown => renewedApprovalCard(cardOf(kept), cardOf(shown));
       const {connectionId: reader} = await createTestnetReader({rpcUrl: w.owner.currentLocal().endpoint, fetchImpl: fetch}).getContext();
@@ -154,16 +171,16 @@ const PHASES = {
       const run = await refreshed(w, owner, input, 2);
       fs.writeFileSync(at('holding'), '');
       await fileAppears(at('refused'));
-      await sendsOnce(w, await claimed(w, owner, run));
+      await heldClaim(w, owner, await claimed(w, owner, run));
     });
-    fs.writeFileSync(at('sent'), '');
+    fs.writeFileSync(at('claimed'), '');
   },
   async second(w, {at}) {
     fs.writeFileSync(at('ready'), '');
     await fileAppears(at('holding'));
     await refuses(w, LOCKED, () => pay(w, () => assert.fail('the step opened')));
     fs.writeFileSync(at('refused'), '');
-    await fileAppears(at('sent'));
+    await fileAppears(at('claimed'));
     await refusesAgain(w);
   },
   /** Two client sessions in one process: the second must take a fresh preview as well, and from then on the first can do nothing. */
@@ -172,7 +189,7 @@ const PHASES = {
     assert.notEqual(ownConnection(next), ownConnection(w));
     await pay(next, async (owner, input) => {
       for (const call of [next.claim, next.refresh]) await refuses(next, SPENT, () => call(owner, run.shown));
-      await sendsOnce(next, await claimed(next, owner, await refreshed(next, owner, input, 3)));
+      await heldClaim(next, owner, await claimed(next, owner, await refreshed(next, owner, input, 3)));
     });
     await pay(w, async owner => { for (const call of [w.claim, w.refresh]) await refuses(w, SPENT, () => call(owner, run.shown)); });
     return paymentStates(savedSlots(w));
@@ -197,7 +214,7 @@ const PHASES = {
     });
     return paymentStates(savedSlots(w));
   },
-  /** A kept payment after a restart passes the owner check, refuses its refresh when the clocks move apart during the wait, and goes on once in a new step. */
+  /** A kept payment after a restart passes the owner check, refuses its refresh when the clocks move apart during the wait, and can refresh again in a new step. */
   async clocksFence(w) {
     await w.journal.withLock(async owner => {
       await refuses(w, 'purchase_lane_owner_required', () => w.guard.requireOpenApproval({purchaseId: purchase.id, approval: 2}));
@@ -218,11 +235,11 @@ const PHASES = {
       w.reset();
     }
     await pay(w, async (owner, input) => {
-      await sendsOnce(w, await claimed(w, owner, await refreshed(w, owner, input, 2)));
+      await heldClaim(w, owner, await claimed(w, owner, await refreshed(w, owner, input, 2)));
     });
     return paymentStates(savedSlots(w));
   },
-  /** A gap that opens during the save of a renewed payment stops that step and its process, while a later process can still refresh it. */
+  /** A gap that opens during the save of a renewed payment stops that step, while a later step of the same process can still refresh it. */
   async clocksSave(w) {
     let fresh;
     await pay(w, async (owner, input) => {
@@ -236,7 +253,8 @@ const PHASES = {
       for (const phase of ['sign', 'confirmTx', 'broadcastTx']) await refuses(w, 'approval_write_unclaimed', () => w.guard.finalCheck({phase}));
     });
     await pay(w, async owner => {
-      for (const call of [w.refresh, w.claim]) await refuses(w, SPENT, () => call(owner, fresh));
+      await refuses(w, SPENT, () => w.claim(owner, fresh));
+      await w.refresh(owner, fresh);
     });
     return paymentStates(savedSlots(w));
   },
@@ -247,6 +265,7 @@ const PHASES = {
       const run = await refreshed(w, owner, input, 2), sent = await claimed(w, owner, run);
       shown = run.shown;
       await stopsAt(w, sent, 'sign', 'unavailable', () => { w.now = NOW - 6_000; });
+      assert.equal(w.refusal.cause?.code, 'clock_gap');
       w.reset();
       for (const phase of ['sign', 'confirmTx', 'broadcastTx']) await refuses(w, 'unavailable', () => w.guard.finalCheck({phase}));
     });
@@ -329,18 +348,26 @@ if (process.argv[2] === 'phase') {
   before(async () => {
     fixture = await startFixture(import.meta.url, 'testnet-tp1');
     approved = join(fixture.dir, 'approved');
-    fs.mkdirSync(approved);
-    assert.equal((await phase('approve', approved)).content.content.referenceBlock, 1);
+    fs.mkdirSync(approved, {mode: 0o700});
+    const details = (await phase('approve', approved)).content.content;
+    assert.equal(Object.hasOwn(details, 'referenceBlock'), false);
+    assert.deepEqual([details.amountOs, details.to, details.nonce], [purchase.approval2.priceOs, purchase.approval2.payee, 1]);
   });
   after(() => fixture?.close());
 
-  test('a payment approved before a restart is claimed with a fresh preview of the new process and sent once', async () => {
+  test('the first save starts the payment clock and the proof checks it after the network observation', async () => {
+    const dir = join(fixture.dir, 'proof-clock');
+    fs.mkdirSync(dir, {mode: 0o700});
+    await phase('proofClock', dir);
+  });
+
+  test('a fresh claim after restart stays issued without a signature or proof of withdrawal', async () => {
     const dir = restarted('restart'), before = sends();
     const {shown, slots} = await phase('pay', dir);
     assert.deepEqual(paymentStates(slots), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved'});
-    assert.equal(sends(), before + 1);
+    assert.equal(sends(), before);
     await phase('readBack', dir, {shown});
-    assert.equal(sends(), before + 1);
+    assert.equal(sends(), before);
   });
 
   test('after a restart every other payment than the approved one is refused, and so is a preview of another connection', async () => {
@@ -355,34 +382,36 @@ if (process.argv[2] === 'phase') {
     assert.equal(sends(), before);
   });
 
-  test('a stop between the save of the fresh preview and its claim goes on once after the next restart', async () => {
+  test('a saved preview can be renewed after another restart with signing held', async () => {
     const dir = restarted('stopped'), before = sends(), {signal, answer} = await start('pay', dir, {stopAfter: 'refresh'}).ended;
     assert.equal(signal, 'SIGKILL');
     assert.deepEqual(paymentStates(answer), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
     await removeLock(dir);
     const {slots} = await phase('pay', dir, {height: 3});
     assert.deepEqual(paymentStates(slots), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved', [renewedSlot(2)]: 'approved'});
-    assert.equal(sends(), before + 1);
+    assert.equal(sends(), before);
   });
 
   test('an approval that ended during the restart opens no step', async () => {
     assert.deepEqual(await phase('expired', restarted('expired')), {[SLOT]: 'approved'});
   });
 
-  test('a second server on the same keystore is refused while the first one pays, and finds the payment issued afterwards', async t => {
+  test('a second server on the same keystore is refused while the first holds the payment step, and finds the payment issued afterwards', async t => {
     const dir = restarted('servers'), before = sends(), second = start('second', dir), waiting = new AbortController();
     t.after(() => { waiting.abort(); second.child.kill(); });
-    await Promise.race([fileAppears(join(dir, 'ready'), waiting.signal), second.ended]);
+    try {
+      await Promise.race([fileAppears(join(dir, 'ready'), waiting.signal), second.ended.then(() => assert.fail('the second process ended before it was ready'))]);
+    } finally { waiting.abort(); }
     const first = start('first', dir);
     t.after(() => first.child.kill());
     await Promise.all([first.ended, second.ended]);
-    assert.equal(sends(), before + 1);
+    assert.equal(sends(), before);
   });
 
-  test('a second client session in the same process takes its own fresh preview, and only one of the two sessions pays', async () => {
+  test('a second client session in the same process takes its own fresh preview, and the claim stays issued without signing', async () => {
     const before = sends();
     assert.deepEqual(await phase('sessions', restarted('sessions')), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved', [renewedSlot(2)]: 'approved'});
-    assert.equal(sends(), before + 1);
+    assert.equal(sends(), before);
   });
 
   test('a step that has already tried to claim its write refuses refresh even if the saved slot carries another connection', async () => {
@@ -391,17 +420,17 @@ if (process.argv[2] === 'phase') {
     assert.equal(sends(), before);
   });
 
-  test('a kept payment renewed after a restart refuses when the two clocks move apart, and sends once only in a fresh step', async () => {
+  test('a kept payment renewed after a restart refuses when the two clocks move apart, and a fresh step still needs the original start time', async () => {
     const fenceDir = restarted('clocks-fence'), beforeFence = sends();
     assert.deepEqual(await phase('clocksFence', fenceDir), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved'});
-    assert.equal(sends(), beforeFence + 1);
+    assert.equal(sends(), beforeFence);
 
     const saveDir = restarted('clocks-save'), beforeSave = sends();
     assert.deepEqual(await phase('clocksSave', saveDir), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
     assert.equal(sends(), beforeSave);
     const {slots} = await phase('pay', saveDir, {height: 3});
     assert.deepEqual(paymentStates(slots), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved', [renewedSlot(2)]: 'approved'});
-    assert.equal(sends(), beforeSave + 1);
+    assert.equal(sends(), beforeSave);
 
     const sendDir = restarted('clocks-send'), beforeSend = sends();
     const {shown, slots: sendSlots} = await phase('clocksBeforeSend', sendDir);
@@ -411,7 +440,7 @@ if (process.argv[2] === 'phase') {
     assert.equal(sends(), beforeSend);
   });
 
-  test('a claim refused before its save gets a new approval in a new process and is paid once', async () => {
+  test('a claim refused before its save can be renewed and claimed once in a new process with signing held', async () => {
     const dir = restarted('claim-refused'), before = sends();
     const first = await phase('claimRefused', dir);
     assert.equal(first.claims, 0);
@@ -421,9 +450,9 @@ if (process.argv[2] === 'phase') {
     assert.equal(second.claims, 1);
     assert.equal(second.decisions, 1);
     assert.deepEqual(paymentStates(second.slots), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved', [renewedSlot(2)]: 'approved'});
-    assert.equal(sends(), before + 1);
+    assert.equal(sends(), before);
     const third = await phase('readBack', dir, {shown: second.shown});
     assert.equal(first.claims + second.claims + third.claims, 1);
-    assert.equal(sends(), before + 1);
+    assert.equal(sends(), before);
   });
 }

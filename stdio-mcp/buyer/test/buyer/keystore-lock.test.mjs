@@ -24,7 +24,7 @@ async function startNode(t) {
   const seen = [], sent = new Map(), held = new Map();
   const ok = response => ({result: 200, response, require_reply: false, extra: ''});
   const reads = {
-    getNetworkInfo: () => ok({forks: {osDenomination: {activated: true}}}),
+    getNetworkInfo: () => ok({nodeVersion: {version: '0.9.8'}, forks: {osDenomination: {activated: true}}}),
     getNetworkParameters: () => ok({networkFee: 1, rpcFee: 1, additionalFee: 0}),
     getLastBlockNumber: () => ok(100),
     getAddressNonce: () => ok(3),
@@ -163,8 +163,10 @@ for (const version of [1, 2]) {
     const refused = await w.startPurchaseServer(w.key + '.never-written');
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /^Buyer startup refused: This keystore has a purchase journal of an earlier version/m);
-    for (const part of [`move ${journal} and ${initialized} aside together`, `with ${base}.purchase-approvals.json if it exists`,
-      `Leave ${base}.purchase-only in place`]) assert.ok(refused.stderr.includes(part), refused.stderr);
+    const include = ['.purchase-approvals.json', '.purchases.sqlite', '.purchases.sqlite-wal', '.purchases.sqlite-shm',
+      '.wallet-journal.sqlite', '.wallet-journal.sqlite-wal'].map(suffix => base + suffix).join(', ') + ` and ${base}.wallet-journal.sqlite-shm whenever present.`;
+    for (const part of [`Move ${journal} and ${initialized} aside together.`, `Include ${include}`,
+      `Leave ${base}.purchase-only and ${base}.purchase-budget in place.`]) assert.ok(refused.stderr.includes(part), refused.stderr);
     assert.equal(refused.stderr.includes(PASSPHRASE), false);
     assert.equal(readFileSync(journal, 'utf8'), content, 'the old journal is unchanged');
     assert.deepEqual([existsSync(initialized), existsSync(w.lock)], [true, false]);

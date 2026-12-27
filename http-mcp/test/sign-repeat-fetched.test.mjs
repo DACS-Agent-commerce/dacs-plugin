@@ -56,8 +56,15 @@ test('a request that no wallet fetched, of a purchase with a saved suspension, i
     : 'The DACS Agreement was refused or could not be bound to these terms. Nothing was paid.';
   if (action.endsWith('re-check')) assert.deepEqual([answer.http, answer.status, answer.evidence.protocol.next], [200, status, next]);
   else assert.deepEqual([answer.error, answer.message], ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.']);
-  assert.equal((await w.fetchRequest()).delivery?.state ?? 'refused', pending ? 'claimed' : 'refused', pending ? 'the matching request stays usable after the pause ends' : 'no wallet gets the request');
-  if (pending) assert.equal(await nextPurchase(w), 'create');
+  const fetch = await w.fetchRequest();
+  assert.equal(fetch.delivery?.state ?? 'refused', 'refused', 'no wallet gets the request');
+  if (pending) {
+    assert.equal(fetch.error, 'claim_conflict');
+    assert.equal(await nextPurchase(w), 'create');
+    const ended = await w.post('decline', { page: 'agreement' });
+    assert.deepEqual([ended.status, ended.walletRelease, w.sent()], ['cancelled', { state: 'free', purchaseId: w.purchase.id }, [0, 0]]);
+    assert.equal(w.purchase.history('cancelled').length, 1);
+  }
 });
 
 for (const state of ['fetched, nothing reported', 'the signed record is stored', 'broadcast, not visible', 'broadcast and visible']) {

@@ -77,7 +77,7 @@ export async function createProductionOpenerWorld(t, { inputs = {}, saved } = {}
   /** What the buyer signs to approve the payment. The saved purchase of this world has no terms hash, so its challenge names none. */
   function challenge() {
     const { seller, listingPin: { listingId, version, contentHash }, challenge: saved, payee, terms: { price } } = world.readOperation(PURCHASE);
-    return { ...saved, purpose: 'approve-purchase', address: world.address, binding: { operation: PURCHASE, seller, payee, amount: `${price.amount} DEM`, 'amount-os': price.amountOs, listing: `${listingId}@v${version}`, 'listing-hash': contentHash } };
+    return { ...saved, purpose: 'approve-purchase', address: world.address, expiresAt: new Date(world.clock.now() + 60_000).toISOString(), binding: { operation: PURCHASE, seller, payee, amount: `${price.amount} DEM`, 'amount-os': price.amountOs, listing: `${listingId}@v${version}`, 'listing-hash': contentHash } };
   }
   async function payStep(owner, { limitOs = LIMIT, stepLimitOs = limitOs, bind = true, last = 'permit', to = world.readOperation(PURCHASE).payee, amountOs = String(world.priceOs) } = {}) {
     fees.limitOs = stepLimitOs;
@@ -86,7 +86,9 @@ export async function createProductionOpenerWorld(t, { inputs = {}, saved } = {}
     const { stillCovers } = world.openStep(owner, { stages: ['payment'] });
     if (bind) await bindPayment(owner);
     await writeEntry(owner);
-    const deadlineAt = world.clock.now() + STEP_MS, guarded = world.guard.beginStep(owner, { purchaseId: PURCHASE, operationId: PURCHASE, deadlineAt, approval: 2, stillCovers });
+    const deadlineAt = world.clock.now() + STEP_MS;
+    world.guard.startPaymentClock(owner, PURCHASE);
+    const guarded = world.guard.beginStep(owner, { purchaseId: PURCHASE, operationId: PURCHASE, deadlineAt, approval: 2, stillCovers });
     const wallet = await walletFor(owner, { ...step({ stages: ['payment'], approval: 2, deadlineAt }), stillCovers });
     const originalRequest = paymentRequest(to, amountOs);
     const material = { feeCeilingOs: limitOs, transactionSummary: { from: world.address, to, amountOs, network, networkBinding: { network, chainIdentity, pinVersion, ...world.currentLocal() } } };

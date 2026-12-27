@@ -38,7 +38,10 @@ const ACTS = ['page.prepare', 'wallet.request', 'adapter.walletFor', 'service.ap
 const actsOf = world => Object.fromEntries(ACTS.map(name => [name, world.count(name)])), NO_ACTS = Object.fromEntries(ACTS.map(name => [name, 0]));
 const paidPages = world => world.pages.map(({ kind }) => kind).filter(kind => kind.startsWith('pay'));
 /** The view of a held purchase: that of the status tool with the hold's own code and text. */
-const heldView = async (world, id, code, message) => ({ ...plain(await world.buyer.status(id)), outcome: { class: 'unknown', code, retry: 'none', transportInvoked: null }, next: 'none', message });
+const heldView = async (world, id, code, message) => {
+  const view = plain(await world.buyer.status(id));
+  return { ...view, labels: { ...view.labels, status: 'Open the approval link to review the exact terms before you approve the payment.' }, outcome: { class: 'unknown', code, retry: 'none', transportInvoked: null }, next: 'none', message };
+};
 
 test('in the process that made the purchase dacs_buy with its ID asks once and pays once', async t => {
   const world = await createPayWorld(t), { id } = await world.startAnchored(), { calls, buy, resume, status } = await serve(t, world), start = world.effects(), before = await standing(world, id);
@@ -72,16 +75,18 @@ test('a no to the continued payment is shown with the text of a no to the first 
   assert.deepEqual([outcome.code, paidPages(world), JSON.parse(shown.content[0].text)], ['order_recorded_never_paid', ['pay-approval'], shown.structuredContent]);
 });
 
-test('a question that was asked already is not asked again, and both forms of the answer have its exact text', async t => {
+test('a question that was asked already is not asked again, and both forms of the answer have its exact text while the client cannot end the purchase', async t => {
   const world = await createPayWorld(t), { id } = await world.startAnchored(), { calls, resume } = await serve(t, world);
   world.on('service.issueApprovalChallenge', unreachable);
+  world.on('service.cancel', unreachable);
   await resume(id);
   world.on('service.issueApprovalChallenge');
   assert.deepEqual(paidPages(world), ['pay-approval']);
   const before = await standing(world, id), acts = actsOf(world), expected = await heldView(world, id, 'approval_write_spent', `${APPROVAL_ASKED_HELD_TEXT} ${KEPT}`);
   for (const turn of [1, 2]) {
     expectResult(await resume(id), expected);
-    assert.deepEqual([await standing(world, id), actsOf(world)], [before, acts], turn);
+    // Each call tries once more to end the purchase, and nothing else.
+    assert.deepEqual([await standing(world, id), actsOf(world)], [before, { ...acts, 'service.cancel': acts['service.cancel'] + turn }], turn);
   }
   assert.deepEqual(calls, Array(3).fill(['resume', { purchaseId: id }]));
 });

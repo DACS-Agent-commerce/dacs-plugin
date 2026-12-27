@@ -12,7 +12,7 @@ const HELD_CLAIM = { writeState: 'claimed', heldStep: 'anchor-readback-unavailab
 test('an order record whose request started stays held with an older copy of the purchase journal, at the start and at a later release', async t => {
   const failing = (extra, fail) => given => { given.node.onCall = call => { if (call.extra === extra) fail(given); }; }, lost = () => { throw new TypeError('fetch failed'); };
   for (const [name, [before, status]] of Object.entries({
-    'the confirmation got no answer': [failing('confirmTx', lost), 'agreement_rejected'],
+    'the confirmation got no answer': [failing('confirmTx', lost), 'agreement_pending'],
     'the confirmation was answered and the broadcast was not asked for': [failing('confirmTx', given => given.stop('kill')), 'agreement_pending'],
     'the broadcast got no answer': [failing('broadcastTx', lost), 'agreement_pending'],
   })) await t.test(name, async t => {
@@ -22,6 +22,8 @@ test('an order record whose request started stays held with an older copy of the
       given.on('guard.startSending', (run, { phase }) => { if (phase === 'confirmTx') copy = readFileSync(given.journalFile); return run(); });
     } });
     assert.equal(saved.writeState, 'issued');
+    assert.deepEqual(saved.held, BOTH);
+    assert.deepEqual([world.effects().signatures, world.node.included.length], [1, 0]);
     await world.close();
     writeFileSync(world.journalFile, copy);
     const again = await reopen(t, home), held = stillHeld({ ...HELD_CLAIM, status });
@@ -29,6 +31,7 @@ test('an order record whose request started stays held with an older copy of the
     assert.equal(await again.journal.withLock(owner => again.reconciliation.release(owner, id)), false);
     assert.deepEqual([await standing(again, id), sentOf(again.effects())], [held, NOTHING]);
     await assertBlocksNext(again, id);
+    assert.deepEqual(await standing(again, id), held);
     await again.close();
   });
 });

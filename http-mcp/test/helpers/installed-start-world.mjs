@@ -97,7 +97,7 @@ export async function installedStart(t, { askWaitMs } = {}) {
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId))
       ? await releaseUnsentAgreement({ act: (name, args) => service[name](args), end, delivery, signedLane, ops, accountId, wallet: buyer.address, now: clock.now, pathHeld: () => false, stopped: () => world.stop.on }) : null };
   }
-  const starts = createStartIntents({ purchases, accounts, now: clock.now, endWithdrawn: id => delivery.endWithdrawn(id), awaitsFetch: id => delivery.awaitsFetch(id), paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
+  const starts = createStartIntents({ purchases, accounts, now: clock.now, endWithdrawn: id => delivery.endWithdrawn(id), paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
     readPurchase: (id, token) => ops.getByHandoff(id, token), admittedBindingFor: async operation => Object.freeze({ state: 'admitted', wallet: operation.terms.buyer.wallet }) });
   const stopSync = createStopFileCheckSync({ dataDir: dir, logger }), stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: dir, now: clock.now, logger });
   stopGuard.start();

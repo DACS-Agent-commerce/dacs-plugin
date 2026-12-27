@@ -1,8 +1,7 @@
 // The checks that decide whether a purchase may start or go on. They sign, send and write nothing, and open no page, key or wallet.
 import { CREATE_STORAGE_RESERVE_OS, isOfflineWalletAgreement, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { claimIdentity, LISTING_ID, normalizeVersion } from './directory.mjs';
-import { isUnsentOnly } from './approval-records.mjs';
-import { archivableStages, purchaseRoom } from './journal.mjs';
+import { archivableStages, purchaseRoom, sentNothing, withheldOrder } from './journal.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 import { markRefusalProof } from './seller-output.mjs';
@@ -60,12 +59,12 @@ export function purchaseInput(args, flag) {
 /** What a person reads when an earlier paid write of purchase `id` blocks the wallet. `paying` is true in a payment step. */
 export function walletBlockedText(id, stage, paying) {
   const [blocked, freed, unsent] = stage === 'payment'
-    ? [`an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new payment can start from this wallet.`, 'that it was paid, restart this server to free the wallet.', 'this version cannot free the wallet.']
-    : [`purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet.`, 'what happened to it, the wallet is free again.',
+    ? [`an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new purchase or payment can start from this wallet.`, 'that it was paid, restart this server to free the wallet.', 'this version cannot free the wallet.']
+    : [`purchase ${id}. Its order record may or may not have been sent, so no new purchase or payment can start from this wallet.`, 'what happened to it, try again. A contested archived order keeps this wallet blocked even after a restart.',
       'restart this server and try again: the wallet is free if the saved records prove that.'];
   return `This wallet is blocked by ${blocked} Check it with dacs_purchase_status and that purchase ID. If the network shows ${freed} `
     + `If it was never sent, ${unsent} You can buy with another wallet. `
-    + (paying ? "Nothing was signed or paid for this purchase's payment. The fee for starting it was already spent." : 'Nothing was signed or paid for this new request.');
+    + (paying ? 'No payment was signed or sent for this purchase. The fee for starting it was already spent.' : 'Nothing was signed or paid for this new request.');
 }
 
 /** The text for a refusal of these checks that a person can act on, made from its closed code and details and never from its message.
@@ -87,7 +86,8 @@ const MARKS = { payment: 'payment', anchor: 'agreementAnchor' };
 
 /** The purchase and stage whose paid write may have left and is not settled yet, or null. `except` is left out. Only the saved journal
  * decides: a closed approval, elapsed time and a refused settlement prove nothing. */
-function blockingWrite({ entries, useIntents = {}, settlementIntents = [] }, except) {
+function blockingWrite(snapshot, except) {
+  const { entries, useIntents = {}, settlementIntents = [] } = snapshot;
   const ids = [...new Set([...Object.keys(entries), ...Object.keys(useIntents)])].filter(id => id !== except).sort();
   const settled = (id, stage) => (stage === 'anchor' && entries[id]?.agreementAnchor === 'done')
     || settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done');
@@ -96,12 +96,20 @@ function blockingWrite({ entries, useIntents = {}, settlementIntents = [] }, exc
       const slot = useIntents[each]?.[name];
       // Only a slot saved as approved is not claimed yet. One without a state, or with another one, counts as claimed. An unsent order record
       // is closed last, once its purchase has ended and the client gave the wallet back.
-      const isFree = slot?.writeState === 'approved' || (slot?.writeState === 'unsent' && slot.closed);
+      const isFree = slot?.writeState === 'approved' || (slot?.writeState === 'unsent' && slot.closed)
+        || (stage === 'anchor' && withheldOrder(snapshot, each, slot)?.contested === false);
       return entries[each]?.[MARKS[stage]] === 'issued' || (slot && !isFree && !settled(each, stage));
     });
     if (id) return { id, stage };
   }
   return null;
+}
+/** Read the journal and check the sealed proof of each withheld order that has left it. */
+export async function readForWrite(journal, paying) {
+  const snapshot = await journal.read();
+  const id = snapshot.withheldOrders?.length ? journal.archivedBlock(snapshot)?.id : null;
+  if (id) refuse('purchase_wallet_blocked', walletBlockedText(id, 'anchor', paying), { blockingPurchaseId: id, stage: 'anchor', paying });
+  return snapshot;
 }
 function requireFreeWallet(snapshot, paying, except) {
   const blocking = blockingWrite(snapshot, except);
@@ -128,7 +136,7 @@ function unusedPurchaseId({ active, entries = {}, approvals = {}, useIntents = {
 export function approvalRecordHasRoom(snapshot, isDayOver = () => false) {
   const id = unusedPurchaseId(snapshot);
   const movable = new Set(Object.keys(snapshot.approvals ?? {}).filter(each => archivableStages(snapshot, each, id) !== null
-    && (!isUnsentOnly(snapshot, each) || isDayOver(each))));
+    && (!sentNothing(snapshot, each) || isDayOver(each))));
   if (!movable.size) return purchaseRoom(snapshot, id).room;
   const drop = map => Object.fromEntries(Object.entries(map).filter(([each]) => !movable.has(each)));
   return purchaseRoom({
@@ -153,14 +161,14 @@ export function createPurchaseGates({ service, journal, assertPayeeAllowed, lane
   return Object.freeze({
     /** Before a new purchase: the wallet has no unsettled paid write and the journal has room. Takes the wallet lock for one read. */
     beforeNew: () => journal.withLock(async () => {
-      const snapshot = await journal.read();
+      const snapshot = await readForWrite(journal, false);
       requireFreeWallet(snapshot, false);
       let released;
       const isDayOver = id => { try { return (released ??= lane.releasedStages())(id, true) !== null; } catch { return false; } };
       if (!approvalRecordHasRoom(snapshot, isDayOver)) throw markRefusalProof(new OperationError('approval_record_full', 'approval_record_full'), 'before-approval');
     }),
     /** The same wallet check in a step of `purchaseId`, which alone is left out. The caller holds the lock. `paying` picks the text. */
-    async freeFor(purchaseId, { paying } = {}) { requireFreeWallet(await journal.read(), paying === true, purchaseId); },
+    async freeFor(purchaseId, { paying } = {}) { requireFreeWallet(await readForWrite(journal, paying === true), paying === true, purchaseId); },
     /** Throws purchase_charge_cap when the storage reserve and both network fees together pass the ceiling for one purchase. */
     async cost() {
       const total = BigInt(CREATE_STORAGE_RESERVE_OS) + 2n * await readPaymentNetworkFeeOs(service);

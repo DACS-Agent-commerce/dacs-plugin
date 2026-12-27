@@ -214,7 +214,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, di
     const ledger = new SpendLedger(join(dir, 'budget'), 2000n * DEM, day);
     const lane = createReservationLane({ledger, journal, clock: day});
     const guard = createApprovalGuard({
-      journal: observed, lane: {...lane, egressAllowed(scope) { w.onEgress?.(); return lane.egressAllowed(scope); }}, guards: createGuards({stateDir, keystorePath}), clock: {now: () => w.now}, monotonic: () => w.elapsed,
+      journal: observed, lane: {...lane, egressAllowed(scope) { w.onEgress?.(); return lane.egressAllowed(scope); }}, guards: createGuards({stateDir, keystorePath}), clock: {now: () => w.now}, monotonic: () => w.elapsed, uptime: () => w.uptime ?? 0,
       admission: {
         async bind() { w.trace.push('bind'); return admission.bind(); },
         fences: {async beforeSignature(saved) {
@@ -242,9 +242,9 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, di
   await w.reopen();
 
   /** Issue the page's one-use selection for exactly this renewal. */
-  w.select = ({purchaseId, operationId, payload, message}) => {
+  w.select = ({purchaseId, operationId, payload, message, expiresAt}) => {
     const selection = Object.freeze({});
-    selections.set(selection, json({payload, message, sessionPublicKey: payload.sessionPublicKey, purchaseId, operationId}));
+    selections.set(selection, json({payload, message, sessionPublicKey: payload.sessionPublicKey, purchaseId, operationId, expiresAt}));
     return selection;
   };
   w.approve = async request => {
@@ -546,8 +546,12 @@ export async function startRows(file, activation) {
     async run(index) {
       const reply = next();
       child.send(index);
-      const {error} = await Promise.race([reply, exited]);
-      if (error) throw new Error(error);
+      const {error, message} = await Promise.race([reply, exited]);
+      if (error) {
+        const failure = new Error(message ?? error);
+        if (message) failure.stack += '\n' + error;
+        throw failure;
+      }
     },
     async stop() {
       child.kill();
@@ -563,9 +567,12 @@ export function serveRows(rows) {
     const cleanups = [];
     // Deep enough to show the last cause of a failed node read.
     const describe = failure => inspect(failure, {depth: 8});
-    let error = null;
-    try { await rows[index].run({after: cleanup => cleanups.push(cleanup)}); } catch (failure) { error = describe(failure); }
+    let error = null, message;
+    try { await rows[index].run({after: cleanup => cleanups.push(cleanup)}); } catch (failure) {
+      error = describe(failure);
+      if (failure?.code === 'ERR_ASSERTION') message = failure.message;
+    }
     for (const cleanup of cleanups.reverse()) try { await cleanup(); } catch (failure) { error ??= describe(failure); }
-    process.send({error});
+    process.send({error, message});
   });
 }

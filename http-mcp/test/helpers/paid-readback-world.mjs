@@ -20,7 +20,7 @@ const reply = (response, headers) => Response.json({ result: 200, response, requ
 export const PAID_BLOCK = 41;
 
 /**
- * tp1Node() with the answers `status`, `tx` and `block` for one payment. `asked` lists the payment reads, `sent` every
+ * tp1Node() with the answers `status`, `tx` and `block` for one payment, and `networkInfo` when it is set. `asked` lists the payment reads, `sent` every
  * confirm or broadcast, `headers` are put on each answer of a payment read, and `during(message, signal)` runs before each.
  */
 export function paymentNode(options) {
@@ -31,7 +31,8 @@ export function paymentNode(options) {
       node.sent.push(call.extra);
       throw new Error(`the node was asked for ${call.extra}`);
     }
-    const answers = { getTransactionStatus: () => node.status, getTxByHash: () => node.tx, ...(data?.blockNumber === node.block?.number ? { getBlockByNumber: () => node.block } : {}) };
+    const answers = { getTransactionStatus: () => node.status, getTxByHash: () => node.tx, ...(data?.blockNumber === node.block?.number ? { getBlockByNumber: () => node.block } : {}),
+      ...(node.networkInfo ? { getNetworkInfo: () => node.networkInfo } : {}) };
     if (!node.status || !Object.hasOwn(answers, message)) return base(input, init);
     node.asked.push(message);
     await node.during?.(message, init.signal);
@@ -62,7 +63,7 @@ export const includedAnswers = (signed, blockNumber = PAID_BLOCK) => ({ status: 
 /**
  * Starts the app, prepares one purchase of a linked buyer and puts it where its payment is out. `reported: false` leaves
  * the hash unreported, as after a lost broadcast answer; `retained: false` keeps no signed copy in the journal, `retained: 'lane'` only the wallet lane's. `signed`
- * replaces the payment, `terms` changes the saved terms, and `delivery` stands in for the client's step after settlement,
+ * replaces the payment, and its payer is then linked in place of the buyer's own wallet; `terms` changes the saved terms, and `delivery` stands in for the client's step after settlement,
  * so `deliveries` counts how often that step starts. Resolves the world with `signed`, `verify()` (the page's recheck),
  * `state()`, what is kept of the purchase and of its wallet, `outcomes()`, the logged outcomes of the check after a restart,
  * `restart(after)`, which restarts the app, calls `after` and resolves the next outcome, and `secondServer(logs)`, which
@@ -82,8 +83,12 @@ export async function paidPurchase(t, { node = paymentNode(), reported = true, r
   } };
   const purchaseClientNamespace = sessionProtocolClient(base, { recheck });
   const w = await admittedSessionWorld(t, { node, settings, configure, ...(nodeWalletNamespace ? { nodeWalletNamespace } : {}), appOptions: { purchaseClientNamespace, ...(fetchImpl ? { fetchImpl } : {}) } });
-  const buyer = await w.linkBuyer(), { prepared, journal, sourceCapability } = await w.openSession(buyer);
-  const services = () => w.h.app.services, { accountId, wallet } = buyer, operationId = prepared.id;
+  const services = () => w.h.app.services, buyer = await w.linkBuyer();
+  if (given) {
+    w.h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(buyer.wallet);
+    services().accounts.linkWallet({ accountId: buyer.accountId, address: buyer.wallet = given.content.from, challengeId: 'recorded-payer' });
+  }
+  const { prepared, journal, sourceCapability } = await w.openSession(buyer), { accountId, wallet } = buyer, operationId = prepared.id;
   const terms = changeTerms?.(prepared.terms) ?? prepared.terms;
   const signed = given ?? signedPayment({ wallet: buyer.user.wallet, payee: SELLER.address, amountOs: prepared.terms.price.amountOs });
   const state = { ...services().ops.get(accountId, operationId).state };

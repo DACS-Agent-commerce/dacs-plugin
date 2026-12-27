@@ -57,6 +57,9 @@ const USED_ARCHIVES = [
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-VBFJw5YuPrxDycdZAyoKwlCdKHYe0PN/X81CpLjnhMHZNbrO7MoFXTvrbIoFo3nwU5SJ4CcQSl6/CwSdCFEfsQ==' },
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-wibqx7zlEgB8oRI1opPWfeKY0PRF2QGjQYvej531ETvBi+weNQ2QGMiv4f3IT3hdp1/IlSDpT5tJRO6eUygSNg==' },
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-8YXPO9PUpFpZhZ5y1PkbnTX+IgWnT9th7ppLV+SaLaPCyHPDX+xfTPwQkcn8ZLuUf5ZhJv7JizisqTBnfSyWYQ==' },
+  { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.2', sha512: 'sha512-zGrFQ0zxrmqwu5HCRr+IVd3JVTuzoDiliOrZBS1vOM5pEjxMZVWTO3gs79U7f+a4V5XBJwU7iR+RFwn2mGzyUg==' },
+  { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.2', sha512: 'sha512-lHcHbJfmMtCTfYtyz3yV6jX/56hFBhC3ep7h1gh8BhlhEya/CGBeFb5LzS4ANjxDyHhB4eAjo9MWXXJPG26FfQ==' },
+  { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.2', sha512: 'sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w==' },
 ];
 
 const readLock = (file) => JSON.parse(readFileSync(path.join(REPO_ROOT, file), 'utf8'));

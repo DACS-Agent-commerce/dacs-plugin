@@ -134,12 +134,14 @@ test('a repeat after the saved time that ends a purchase says that its amounts a
     assert.deepEqual([later.view.status, later.saved.held, world.readers.operation(id).status], ['expired', [], 'expired']);
     assert.doesNotMatch(later.view.message, /still counts/);
   });
-  await t.test('an order record that was claimed and never sent, and the client rejected the Agreement', async t => {
+  await t.test('the deadline before signing leaves both amounts reserved through a single cancellation', async t => {
     const run = await begun(t, { ...REAL, before: FAULTS.deadline }), { world, id, first } = run;
-    assert.deepEqual([first.view.status, await standing(world, id)], ['agreement_rejected', released('agreement_rejected')]);
+    assert.deepEqual([first.view.status, await standing(world, id), sentOf(world.effects())], ['cancelled', released('cancelled'), NOTHING]);
     assertSaysKept(first.view);
-    const { view } = await repeated(run);
-    assert.deepEqual([view.status, view.next, await standing(world, id)], ['agreement_rejected', 'none', released('agreement_rejected')]);
+    const before = await world.saved(id);
+    const { view, saved } = await repeated(run);
+    assert.deepEqual([saved.held, saved.slots, saved.approval1], [BOTH, before.slots, before.approval1]);
+    assert.deepEqual([view.status, view.next, await standing(world, id), sentOf(world.effects())], ['cancelled', 'none', released('cancelled'), NOTHING]);
     assertSaysKept(view);
   });
 });

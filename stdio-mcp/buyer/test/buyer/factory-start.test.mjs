@@ -15,6 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { disableUsedStorages } from '../helpers/async-storages.mjs';
 import { runEntry } from '../helpers/entry-child.mjs';
+import { NODE_VERSION } from '../helpers/node-version.mjs';
 import { doubles } from '../helpers/purchase-doubles.mjs';
 
 process.env.NODE_ENV = 'test';
@@ -41,7 +42,7 @@ const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
 const { parts } = await import('../helpers/factory-parts.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
-const { unclaimedText } = await import('../helpers/start-answers.mjs');
+const { CLAIMED_TEXT, unclaimedText } = await import('../helpers/start-answers.mjs');
 const { KEPT } = await import('../helpers/start-checks.mjs');
 const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
 const { party } = await import('./purchase-world.mjs');
@@ -70,7 +71,12 @@ function copyPrivate(from, to) {
 }
 const savedFiles = realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-saved-')));
 after(() => rmSync(savedFiles, { recursive: true, force: true }));
-const settle = promise => Promise.resolve(promise).then(value => ({ code: null, value }), error => ({ code: error?.code ?? error?.name, message: error?.message, error }));
+const settle = promise => Promise.resolve(promise).then(value => ({ code: null, value }), error => {
+  // Keep the original error for checks and give the diagnostic a stable label for its purchase.
+  const id = error?.details?.blockingPurchaseId;
+  const message = error?.code === 'purchase_wallet_blocked' && id ? error.message.replaceAll(id, '<blocking purchase>') : error?.message;
+  return { code: error?.code ?? error?.name, message, error };
+});
 
 /** Derive a deterministic buyer keystore through the client's own wallet loader (never preloading demosdk). */
 async function createBuyerKeystore(dir, fetchImpl, clock, keystorePath) {
@@ -271,7 +277,7 @@ async function createFactoryWorld(t, {
     if (message === 'getAddressNonce') return reply(url, accepted(node.nonce));
     if (message === 'getAddressInfo') return reply(url, accepted({ balance: String(10n ** 20n) }));
     if (message === 'getNetworkParameters') return reply(url, accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }));
-    if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
+    if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, nodeVersion: NODE_VERSION, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
     if (message === 'getStorageProgram') {
       const offer = offers.find(({ locator }) => locator === data?.storageAddress);
       return reply(url, accepted(offer ? { storageAddress: offer.locator, owner: SELLER.address, data: offer.listing } : null));
@@ -560,12 +566,37 @@ test('a real purchase runs through createPurchaseFactory up to the confirmed pay
   assert.equal(readdirSync(w.dir).includes('buyer.keystore.purchase-lock'), false);
 });
 
-test('a new block right after the claim of an order record ends that purchase in the real factory, and the next one goes through', async t => {
+const claimsOf = w => Object.values(JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).useIntents ?? {}).map(slots => slots['1:anchor-create']?.writeState);
+/**
+ * Add a block right before each of these reads of the height, counted from the claim of the first order record. The wallet reads the height for
+ * the bytes it signs, and the client reads it again before the key. When the two differ, the client takes a fresh height one more time.
+ */
+function addBlocksAt(w, ...reads) {
+  let count = 0;
+  w.node.onMessage = message => {
+    if (message !== 'getLastBlockNumber' || claimsOf(w)[0] !== 'claimed' || !reads.includes(++count)) return;
+    w.node.height++;
+    if (count === reads.at(-1)) w.node.onMessage = null;
+  };
+}
+for (const [when, read] of [['before the wallet reads', 1], ['after the wallet read', 2]]) {
+  test(`one new block ${when} the height for an order record is taken, and the purchase is made once`, async t => {
+    const w = await createFactoryWorld(t), { adapter } = await w.factory.get();
+    addBlocksAt(w, read);
+    const { code, value, message } = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.deepEqual([code, value?.status, claimsOf(w), w.node.onMessage], [null, 'settled_verified', ['issued'], null], message);
+    assert.deepEqual([w.sigs.transactions, w.node.confirms, w.node.broadcasts], [2, 2, 2], 'one order record and one payment');
+  });
+}
+
+test('a new block at both tries of an order record ends that purchase in the real factory, and the next one goes through', async t => {
   const w = await createFactoryWorld(t), { adapter } = await w.factory.get(), sent = () => [w.sigs.transactions, w.node.confirms, w.node.broadcasts];
-  const claims = () => Object.values(JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).useIntents ?? {}).map(slots => slots['1:anchor-create']?.writeState);
-  w.node.onMessage = () => { if (claims()[0] === 'claimed') { w.node.onMessage = null; w.node.height++; } };
+  const claims = () => claimsOf(w);
+  addBlocksAt(w, 2, 4);
   const first = await settle(adapter.buy(w.request));
-  assert.deepEqual([first.code, first.value?.status, first.value?.next, claims(), sent(), w.node.onMessage], [null, 'agreement_rejected', 'none', ['unsent'], [0, 0, 0], null], first.message);
+  assert.deepEqual([first.code, first.value?.status, first.value?.next, claims(), sent(), w.node.onMessage], [null, 'cancelled', 'none', ['unsent'], [0, 0, 0], null], first.message);
+  assert.ok(first.value.message.includes(' Its order record was not sent to the network. ') && first.value.message.endsWith(KEPT), first.value.message);
   const next = await settle(adapter.buy({ ...w.request, newPurchase: true }));
   assert.deepEqual([next.code, next.value?.status, claims().sort(), sent()], [null, 'settled_verified', ['issued', 'unsent'], [2, 2, 2]], next.message);
   await Promise.allSettled(w.visits);
@@ -910,7 +941,7 @@ test('a lock file that is replaced during the last node read before a signature 
   });
   // For each signature: what the node was sent before it, then the class and the code of the answer, the status and the client's node logins.
   const LOST = 'purchase_lane_owner_required', started = [0, 'unknown', LOST, 'agreement_pending', 0];
-  const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_rejected', 2],
+  const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_pending', 2],
     [1, 'unknown', LOST, 'awaiting_approval', 4], [1, 'unknown', LOST, 'payment_handoff', 6], [2, 'suspended', 'writes_stopped', 'settled_verified', 8]];
   for (const [count, [sent, ...shown]] of stops.entries()) await t.test(count < 7 ? `the lock file is replaced before signature ${count + 1}` : 'the lock file is replaced before the question about the delivery', async t => {
     let lock = null;
@@ -930,11 +961,12 @@ test('a lock file that is replaced during the last node read before a signature 
     // The answer is the view of the purchase. It says that the amount stays reserved, unless the payment is made.
     const { purchaseId, outcome, status, message } = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([outcome.class, outcome.code, status, w.logins.count], shown, inspect(answer.value));
-    assert.equal(message, count === 7 ? null : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
+    // Before the fifth signature the order record is already claimed.
+    assert.equal(message, count === 7 ? null : count === 4 ? CLAIMED_TEXT : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
     assert.match(purchaseId, /^pur_/);
   });
   // The cheap look at the names of the keystore: before a message, the CREATE and the payment.
-  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, KEPT], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
+  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, CLAIMED_TEXT], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
     let second = null;
     const { w, answer } = await start(t, (world, number) => {
       if (number !== last[count][0]) return;
@@ -1848,7 +1880,7 @@ test('a seller that leaves the operator list between the two checks keeps the pu
   const { structuredContent: view } = await (await toolsOf(t, w))('dacs_buy', w.request);
   await Promise.allSettled(w.visits);
   assert.deepEqual([view.outcome?.class, view.status, view.next, view.message], ['unknown', 'agreement_pending', 'none', unclaimedText(endOf(w, view.purchaseId))], inspect(view));
-  assert.ok(view.outcome.code.text.includes(`"${MISMATCH}"`), inspect(view.outcome));
+  assert.equal(view.outcome.code, 'buyer_operation_refused', inspect(view.outcome));
   assert.deepEqual([w.seller.requests, w.sigs, w.node.confirms, w.node.broadcasts, w.links.length], [['begin'], { messages: 1, transactions: 0 }, 0, 0, 1]);
   assert.deepEqual(stagesOf(w), BOTH_KEPT);
 });

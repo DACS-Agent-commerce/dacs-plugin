@@ -135,7 +135,7 @@ test('registered buy and status use the adapter boundary and only the adapter wr
   // The coordinate check of the verified Listing is the only thing wrong here.
   for (const coordinateCheck of ['missing', 'failed']) {
     const { fixture, run } = await openFiles(t), { bought, order, events, operations, effects } = await run('flow', { fixtureFaults: { coordinateCheck } });
-    assert.deepEqual([bought, names(order), events, operations, effects], [{ answer: refusal('listing_mismatch'), touched: { listing: 1, byKey: 1, verifier: 1 }, reads: 0 }, ['read', 'verify'], [], 0, 0]);
+    assert.deepEqual([bought, names(order), events, operations, effects], [{ answer: refusal('listing_mismatch', { message: plainRefusal('listing_mismatch') }), touched: { listing: 1, byKey: 1, verifier: 1 }, reads: 0 }, ['read', 'verify'], [], 0, 0]);
     assert.equal((await fixture.inspect()).operations, 0);
   }
 });
@@ -206,7 +206,7 @@ test('registered buy refuses a resolved non-purchasable Listing before preparati
 test('a buy whose listing id, version or seller alone differs from the verified Listing is refused before Approval 1', async t => {
   for (const change of ['listingId', 'version', 'seller']) {
     const { bought, order, events, operations, effects } = await runRole(t, 'flow', { change });
-    assert.deepEqual([bought, order, events, operations, effects], [{ answer: refusal('listing_mismatch'), touched: { listing: 1, byKey: 1, verifier: 1 }, reads: 0 }, [['read', LISTING], ['verify', { ...LISTING, fresh: true }]], [], 0, 0], change);
+    assert.deepEqual([bought, order, events, operations, effects], [{ answer: refusal('listing_mismatch', { message: plainRefusal('listing_mismatch') }), touched: { listing: 1, byKey: 1, verifier: 1 }, reads: 0 }, [['read', LISTING], ['verify', { ...LISTING, fresh: true }]], [], 0, 0], change);
   }
   const { bought, events } = await runRole(t, 'flow', { change: 'nothing' });
   assert.deepEqual([bought.answer, events], [SEAM, PAGE]);

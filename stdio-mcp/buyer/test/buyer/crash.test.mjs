@@ -11,11 +11,13 @@ import { fileURLToPath } from 'node:url';
 import { createFactoryWorld } from '../helpers/factory-world.mjs';
 import { atOrderRecord } from '../helpers/journal-cuts.mjs';
 
+const { PURCHASE_PASS_WINDOW_MS } = await import('../../src/step-wallet.mjs');
+
 const CHILD = fileURLToPath(new URL('../helpers/crash-child.mjs', import.meta.url)), STOP = 'STOP in the state folder';
 const read = result => JSON.parse(result.content[0].text), later = () => new Promise(resolve => setTimeout(resolve, 100));
 const loseAnswer = wanted => ({ onNode(event) { if (event === wanted) throw new TypeError('fetch failed'); } });
 const CONFIRMED = ['p1 signed', 'p1 confirm-started', 'p1 confirm-acknowledged'], STARTED = [...CONFIRMED, 'p2 signed', 'p2 dispatch-started'];
-const UNKNOWN = ['agreement_pending', 'unknown', 'purchase_in_progress'], REFUSED = ['agreement_rejected', 'readback-only', 'agreement_rejected'];
+const UNKNOWN = ['agreement_pending', 'unknown', 'purchase_in_progress'];
 // Nothing was asked of the node yet, so the repeated call ends the purchase. Its reserved amounts stay.
 const ENDED = ['cancelled', 'readback-only', 'ended_record_unknown'];
 
@@ -25,24 +27,25 @@ const ENDED = ['cancelled', 'readback-only', 'ended_record_unknown'];
  */
 const CUTS = {
   'P1, a kill after the signature and before its record': { kill: 'signature', records: [], effects: [6, 1, 0, 0], view: ENDED },
-  'P2, a disk that refuses the record of the signature': { record: ['signed', () => {}, { fails: true }], records: [], effects: [7, 1, 0, 0], view: REFUSED },
+  'P2, a disk that refuses the record of the signature': { record: ['signed', () => {}, { fails: true }], records: [], effects: [7, 1, 0, 0], view: ENDED },
   'P3, a kill after the record of the signature': { kill: 'signed', records: ['p1 signed'], effects: [7, 1, 0, 0], view: ENDED },
-  'P4, a stop after the record of the signature': { record: ['signed', world => world.raise(STOP)], records: ['p1 signed', 'p1 signed-held writes_stopped'], effects: [7, 1, 0, 0], view: REFUSED },
+  'P4, a stop after the record of the signature': { record: ['signed', world => world.raise(STOP)], records: ['p1 signed', 'p1 signed-held writes_stopped'], effects: [7, 1, 0, 0], view: ['agreement_pending', 'unknown', 'buyer_operation_refused'], afterStop: ENDED },
   'P5, a kill after the record of the intent to send': { kill: 'dispatch-started', records: STARTED, effects: [8, 1, 1, 0], view: UNKNOWN },
   'P6, a send whose answer is lost': { world: loseAnswer('broadcastTx'), records: [...STARTED, 'p2 dispatch-unknown effect_failed'], effects: [8, 1, 1, 1], view: UNKNOWN },
   'P7, a kill after the send and before its answer': { kill: 'send', records: STARTED, effects: [8, 1, 1, 1], view: UNKNOWN },
   'P8, a kill after the answer of the check and before the intent to send': { kill: 'confirm-acknowledged', records: CONFIRMED, effects: [7, 1, 1, 0], view: UNKNOWN },
-  'P9, a check whose answer is lost': { world: loseAnswer('confirmTx'), records: ['p1 signed', 'p1 confirm-started', 'p1 confirm-unknown effect_failed'], effects: [7, 1, 1, 0], view: REFUSED },
+  'P9, a check whose answer is lost': { world: loseAnswer('confirmTx'), records: ['p1 signed', 'p1 confirm-started', 'p1 confirm-unknown effect_failed'], effects: [7, 1, 1, 0], view: UNKNOWN },
 };
 
-/** Run the purchase in a process of its own until it is killed at `moment`. The files stay in a folder of this test. */
-async function killedAt(t, moment) {
+/** The child ends at the requested record, or returns the purchase result in the elapsed-time control. */
+async function runChild(t, moment, elapsed) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'crash-'))), file = join(home, 'saved.json'), env = { ...process.env, TMPDIR: home };
   delete env.NODE_TEST_CONTEXT;
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const [signal, log] = await new Promise(resolve => execFile(process.execPath, [CHILD, moment, file], { env, timeout: 60_000, signal: t.signal },
+  const [signal, log] = await new Promise(resolve => execFile(process.execPath, [CHILD, moment, file, ...(elapsed ? [String(elapsed)] : [])], { env, timeout: 60_000, signal: t.signal },
     (error, _stdout, stderr) => resolve([error?.signal ?? error, stderr])));
-  assert.equal(signal, 'SIGKILL', log);
+  if (elapsed) assert.equal(signal, null, log);
+  else assert.equal(signal, 'SIGKILL', log);
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
@@ -51,11 +54,11 @@ async function cutHere(t, { world: options, record: [state, act, how] = [], view
   const world = await createFactoryWorld(t, options);
   let cuts = 0;
   if (state) atOrderRecord(t.mock, state, () => { cuts++; act(world); }, how);
-  const { status, outcome } = read(await (await world.serverTools())('dacs_buy', world.request));
+  const { purchaseId, status, outcome } = read(await (await world.serverTools())('dacs_buy', world.request));
   await Promise.allSettled(world.visits);
   await world.closeServer();
   assert.deepEqual([cuts, status, outcome.class, outcome.code], [state ? 1 : 0, ...view]);
-  return JSON.parse(JSON.stringify(world.saved()));
+  return { ...JSON.parse(JSON.stringify(world.saved())), purchaseId };
 }
 
 /** What the files say: every record of the client's journal, and the two reserved amounts. */
@@ -63,7 +66,7 @@ const evidenceOf = async world => ({ records: await world.records(), reserved: w
 
 describe('nine crash cuts of an order retain exact signed and dispatch evidence through the composed keystore signer', () => {
   for (const [name, cut] of Object.entries(CUTS)) test(name, async t => {
-    const saved = cut.kill ? await killedAt(t, cut.kill) : await cutHere(t, cut), [, , confirms, broadcasts] = cut.effects;
+    const saved = cut.kill ? await runChild(t, cut.kill) : await cutHere(t, cut), [, , confirms, broadcasts] = cut.effects;
     assert.deepEqual([saved.signed.messages, saved.signed.transactions, saved.node.confirms, saved.node.broadcasts, saved.blocks.length], [...cut.effects, broadcasts]);
 
     const world = await createFactoryWorld(t, { from: saved }), before = await evidenceOf(world), order = before.records.filter(({ kind }) => kind === 'create');
@@ -80,20 +83,20 @@ describe('nine crash cuts of an order retain exact signed and dispatch evidence 
       isUnchanged('while the lock is there');
       rmSync(lock);
     }
-    let purchaseId;
+    let purchaseId = saved.purchaseId;
     const isAsked = cut.records.includes('p1 confirm-started'), isReadOnly = async when => {
-      const isStopped = existsSync(world.markers[STOP]);
+      const isStopped = existsSync(world.markers[STOP]), expected = cut.afterStop ? (isStopped ? UNKNOWN : cut.afterStop) : cut.view;
       for (let round = 0; round < 2; round++) {
         const again = read(await call('dacs_buy', world.request));
         purchaseId ??= again.purchaseId;
         const views = [...isStopped ? [] : [again], ...purchaseId ? [read(await call('dacs_purchase_status', { purchaseId }))] : []], shown = ({ purchaseId: id, status, outcome }) => [id, status, outcome?.class, outcome?.code, outcome?.transportInvoked];
         if (isStopped) assert.equal(again.code, 'writes_stopped', when);
-        for (const view of views) assert.deepEqual(shown(view), [purchaseId, ...cut.view, null], when);
+        for (const view of views) assert.deepEqual(shown(view), [purchaseId, ...expected, null], when);
         if (!purchaseId) continue;
         // Continuing it by its ID holds an order that the node was asked about, and shows every other one as it is.
         const continued = read(await call('dacs_buy', { purchaseId }));
         if (isStopped) assert.equal(continued.code, 'writes_stopped', when);
-        else assert.deepEqual(shown(continued), [purchaseId, ...isAsked ? [cut.view[0], 'unknown', 'purchase_reconciliation_incomplete'] : cut.view, null], when);
+        else assert.deepEqual(shown(continued), [purchaseId, ...isAsked ? [expected[0], 'unknown', 'purchase_reconciliation_incomplete'] : expected, null], when);
       }
       await later();
       isUnchanged(when);
@@ -104,4 +107,14 @@ describe('nine crash cuts of an order retain exact signed and dispatch evidence 
     await world.closeServer();
     assert.deepEqual(await evidenceOf(world), before, 'the records and the amounts are as the cut left them');
   });
+});
+
+test('the confirmation acknowledgement requires a live pass after the signed record', async t => {
+  const elapsed = PURCHASE_PASS_WINDOW_MS + 1;
+  const result = await runChild(t, 'confirm-acknowledged', elapsed);
+  assert.equal(result.shift, elapsed);
+  assert.deepEqual(result.records, ['signed', 'confirm-started', 'confirm-unknown effect_failed'], JSON.stringify(result));
+  const { transactions, confirms, broadcasts } = result.effects;
+  assert.deepEqual([transactions, confirms, broadcasts], [1, 0, 0], JSON.stringify(result));
+  assert.deepEqual([result.status, result.code], ['cancelled', 'ended_record_unknown'], JSON.stringify(result));
 });

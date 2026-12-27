@@ -5,7 +5,7 @@ import { canonicalize, isPurchaseOperationId, networkIdentityLabel, normalizeDem
 import { escapeHtml as esc } from '../dist/approval.js';
 import { osToDem } from '../dist/amount.js';
 import { printable } from '../dist/confirm-text.js';
-import { hasExactly, withinFeeCeiling, WRITES } from './approval-paid-writes.mjs';
+import { hasExactly, hasWriteDetails, withinFeeCeiling, WRITES } from './approval-paid-writes.mjs';
 import { MAX_SIGN_BYTES, reapprovalBinding, repeatsPreview } from './approval-records.mjs';
 
 /** Refusal shown when an approval has reached its deadline. */
@@ -141,7 +141,7 @@ const paidWriteCard = (kind, input) => checkedCard(() => {
   const {purchaseId, operationId, content: preview, feeCeilingOs, chargedOs} = input, {method, address, purpose, content} = preview;
   const {debit, networkBinding, ...members} = content, {totalDem, totalOs, note, ...parts} = debit, write = WRITES[kind], isCreate = kind === 'anchor-create';
   demand(hasExactly(input, ['purchaseId', 'operationId', 'content', 'feeCeilingOs', 'chargedOs']) && hasExactly(preview, ['method', 'address', 'purpose', 'content']));
-  demand(hasExactly(content, write.details) && hasExactly(debit, write.debit));
+  demand(hasWriteDetails(content, write) && hasExactly(debit, write.debit));
   demand(hasExactly(networkBinding, [...BINDINGS[kind], ...PUBLICATIONS.filter(name => isCreate && Object.hasOwn(networkBinding, name))]));
   demand(isPurchaseOperationId(purchaseId) && operationId === purchaseId && method === 'sendTransaction' && address === content[isCreate ? 'wallet' : 'from']);
   demand(Object.entries(members).every(([name, value]) => COUNTS.includes(name) ? Number.isSafeInteger(value) && value >= 0 : typeof value === 'string'));
@@ -181,20 +181,30 @@ export const paymentWriteCard = input => paidWriteCard('payment', input);
  * saved state is `approved`). Both cards come from the builders above, for the same write of the same purchase, and may differ only as the
  * guard's refresh allows. Anything else, the same preview included, throws approval_card_invalid.
  */
-export const renewedApprovalCard = (previous, card) => checkedCard(() => {
+export const renewedApprovalCard = (previous, card, options) => checkedCard(() => {
   const before = paidCards.get(previous), after = paidCards.get(card), old = before.preview.content, fresh = after.preview.content;
-  demand(before.kind === after.kind && before.purchaseId === after.purchaseId && !after.isRenewed && previous.digest !== card.digest);
+  const isHeightRefused = options?.heightRefused === true;
+  demand(!isHeightRefused || after.kind === 'payment');
+  demand(before.kind === after.kind && before.purchaseId === after.purchaseId && !after.isRenewed && (isHeightRefused || previous.digest !== card.digest));
   demand(repeatsPreview(after.kind, before.preview, after.preview));
   const costsChanged = old.debit.totalOs !== fresh.debit.totalOs || old.feeCeilingOs !== fresh.feeCeilingOs;
   const connectionChanged = old.networkBinding.connectionId !== fresh.networkBinding.connectionId;
+  const hadHeight = Object.hasOwn(old, 'referenceBlock'), hasHeight = Object.hasOwn(fresh, 'referenceBlock');
   const blockChanged = old.referenceBlock !== fresh.referenceBlock;
+  const heightChanged = hadHeight !== hasHeight;
   const reason = costsChanged
-    ? (after.kind === 'payment' ? 'The network fee changed. This payment was not signed or sent. Please check the new amount.' : 'The network fee changed. Nothing was sent. Please check the new amount.')
+    ? (after.kind === 'payment'
+      ? `The network fee changed${heightChanged ? ' and the wallet preview format changed' : ''}. This payment was not signed or sent. Please check the new amount.`
+      : `The network fee changed${heightChanged ? ' and the wallet preview format changed' : ''}. Nothing was sent. Please check the new amount.`)
+    : heightChanged
+      ? `The wallet preview format changed${connectionChanged ? ' and the connection changed' : ''}. ${after.kind === 'payment' ? 'This payment was not signed or sent.' : 'Nothing was sent.'} Please check the new preview.`
+    : isHeightRefused
+      ? 'The block height was too old before your earlier approval was used. This payment was not signed or sent. Please check the preview again.'
     : connectionChanged && blockChanged ? 'The connection changed and the network moved on before your earlier approval was used. This payment was not signed or sent.'
     : connectionChanged ? 'The connection changed before your earlier approval was used. This payment was not signed or sent.'
     : 'The network moved on before your earlier approval was used. This payment was not signed or sent.';
   const rows = [['Why this page opened again', `${reason} This is a new approval. The earlier one no longer counts.`],
-    ['Earlier block height', String(old.referenceBlock)], ['Block height now', String(fresh.referenceBlock)],
+    ...(hadHeight && hasHeight ? [['Earlier block height', String(old.referenceBlock)], ['Block height now', String(fresh.referenceBlock)]] : []),
     ...(costsChanged ? [['Earlier total with fees', `${old.debit.totalDem} DEM`], ['Total with fees now', `${fresh.debit.totalDem} DEM`]] : []), ...card.rows];
   const renewed = Object.freeze({headline: `New approval needed: ${card.headline}`, rows, digest: card.digest});
   paidCards.set(renewed, {...after, isRenewed: true});
@@ -220,7 +230,7 @@ const renewalOf = input => checkedCard(() => {
     ['Money', 'No money moves. This only renews the key of the seller session.']];
   demand(showsAll(rows));
   const isShown = offered => canonicalize(offered.payload) === payloadText && offered.message === message && offered.sessionPublicKey === sessionPublicKey &&
-    offered.purchaseId === purchaseId && offered.operationId === operationId;
+    offered.purchaseId === purchaseId && offered.operationId === operationId && offered.expiresAt === expiresAt;
   return {card: Object.freeze({headline: 'RENEW the seller session key', rows, digest}), operationId, expiresAt, isStopped: stopGuard(stopped), isShown};
 });
 /** The use of each selection that a renewal page issued, by the selection itself. */
@@ -254,7 +264,8 @@ const MAX_LIFETIME = 300_000, POLL_MS = 25, BODY_TIMEOUT = 10_000, MAX_CHARS = 8
 const CANCELLED = 'approval_cancelled';
 const hashToken = token => createHash('sha256').update(token).digest();
 
-function cardPage(c, token) {
+function cardPage(c, token, deadline) {
+  const timing = paidCards.get(c)?.kind === 'payment' ? `<p>Sign before ${new Date(deadline).toISOString()}. Later approvals cannot be used.</p>` : '';
   const table = pairs => pairs.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join(''), rows = table(c.rows);
   const seller = c.untrusted?.length ? `
 <h2>Text from the seller (not checked, shown for reference only)</h2><table>${table(c.untrusted.map(([k, v]) => [k, v.slice(0, MAX_PART)]))}</table>` : '';
@@ -264,7 +275,7 @@ td{padding:6px 4px;border-bottom:1px solid #8884;vertical-align:top;overflow-wra
 button{font-size:18px;padding:12px 20px;margin:8px 8px 0 0;border-radius:8px;border:0;cursor:pointer}
 .ok{background:#1a7f37;color:#fff}.no{background:#cf222e;color:#fff}</style></head>
 <body><h1>Demos wallet approval</h1><p><b>${esc(c.headline)}</b></p><table>${rows}
-<tr><td>digest</td><td><code>${esc(c.digest.slice(0, 16))}</code></td></tr></table>${seller}
+<tr><td>digest</td><td><code>${esc(c.digest.slice(0, 16))}</code></td></tr></table>${timing}${seller}
 <form method="post" action="/a/${token}/approve" style="display:inline"><button class="ok" type="submit">Approve</button></form>
 <form method="post" action="/a/${token}/deny" style="display:inline"><button class="no" type="submit">Deny</button></form>
 <p>Approve only if this is exactly what you asked for. If you did not ask for it, press Deny.</p></body></html>`;
@@ -323,7 +334,7 @@ function serve(active, req, res) {
   }
   const [, token, action] = match;
   if (req.method === 'GET' && !action) {
-    try { return send(res, 200, cardPage(entry.card, token)); }
+    try { return send(res, 200, cardPage(entry.card, token, entry.deadline)); }
     catch { return send(res, 400, 'Bad request'); }
   }
   if (req.method !== 'POST' || !action || action === 'ack') return send(res, 405, 'Method not allowed');
@@ -369,7 +380,7 @@ export function createPageApproval({now = Date.now} = {}) {
     }
     const before = failure();
     if (before) throw Error(before);
-    const entry = {card, failure};
+    const entry = {card, failure, deadline};
     holds.add(entry);
     try {
       listener ??= listen();

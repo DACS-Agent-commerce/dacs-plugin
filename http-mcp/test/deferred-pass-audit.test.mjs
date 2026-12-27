@@ -14,7 +14,7 @@ const frozen = readFileSync(new URL('./fixtures/' + frozenFile, import.meta.url)
 const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
 const baseline = JSON.parse(frozen).rows;
 const delivery = baseline.filter(row => row.card === 'P41d');
-const removed = [delivery[3], delivery[4], delivery[5], delivery[6]];
+const removed = [delivery[3], delivery[4], delivery[5], delivery[6], delivery[7]];
 const transitions = baseline.filter(row => row.file === 'test/agreement-create-evidence.test.mjs');
 const browser = baseline.filter(row => row.card === 'P42aa2b');
 const BROWSER_GROUP_1_KEYS = new Set([

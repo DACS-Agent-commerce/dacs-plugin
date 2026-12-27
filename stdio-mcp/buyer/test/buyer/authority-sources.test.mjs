@@ -202,9 +202,9 @@ test('a saved job gives only its own purchase and its own Listing, before and af
   for (const phase of ['first', 'restarted']) {
     const {purchases} = s.sources, writes = () => s.world.store.db.prepare('SELECT total_changes() AS n').get().n, before = writes();
     for (const [job, seller, pin] of jobs) {
-      const {accountId, terms, state} = s.world.readers.operation(job.id), {listingId, version, contentHash: hash, anchor} = pin;
+      const {accountId, status, expiresAt, terms, state} = s.world.readers.operation(job.id), {listingId, version, contentHash: hash, anchor} = pin;
       const found = purchases.findByJobId(job.jobId);
-      assert.deepEqual(found, {accountId, terms, state}, phase);
+      assert.deepEqual(found, {accountId, status, expiresAt, terms, state}, phase);
       assert.deepEqual([found.terms.listing, found.terms.seller.claim], [{listingId, version, contentHash: hash, anchor}, seller.claim]);
       assert.deepEqual(await s.opens(async () => assert.deepEqual(shown(await s.entries(seller, job.jobId)), [current(seller)])), opening(pin), phase);
       assert.deepEqual(await s.opens(() => s.admit([own, seller.claim], job.jobId)), opening(pin), phase);

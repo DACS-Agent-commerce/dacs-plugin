@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { sellerData } from '../../src/seller-output.mjs';
+import { OUTWARD_REFUSALS, sellerData } from '../../src/seller-output.mjs';
 import { LISTING } from '../helpers/admitted-inputs.mjs';
 import { refusal, runRole } from '../helpers/server-runs.mjs';
 
@@ -44,7 +44,7 @@ test('the installed held client projects profile_not_admitted as a non-purchasab
   // The same copy with its switch open passes that point: it goes on to read the Directory, which has no such Listing.
   const open = await runRole(t, 'otherClient', { shown, client: clientCopy(t, 'testnet-tp1') });
   for (const order of [open.shownBy, open.boughtBy]) assert.deepEqual(order, [...CHECKED, ['directory']]);
-  assert.deepEqual([open.seen.answer, open.bought.answer], [{ code: 'listing_mismatch', isError: true }, refusal('listing_mismatch')]);
+  assert.deepEqual([open.seen.answer, open.bought.answer], [{ code: 'listing_mismatch', isError: true }, refusal('listing_mismatch', { message: OUTWARD_REFUSALS.listing_mismatch })]);
 });
 
 test('with the default held activation buy refuses funded_purchase_unavailable before the client verifier or any approval', async t => {

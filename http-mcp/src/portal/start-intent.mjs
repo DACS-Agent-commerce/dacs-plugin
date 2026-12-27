@@ -97,10 +97,9 @@ function readBody(action, body) {
  * the parts of a server with SDK purchases on and refuses not_configured without one: `chain`'s nonce reader, `readPurchase` and
  * `admittedBindingFor` of the same composition as `purchases`, and the installed `paidWriteFeeCeilingOs`.
  * `endWithdrawn(id)` ends a withdrawn purchase that no wallet fetched and resolves whether it is over; a new Start asks it first.
- * `awaitsFetch(id)` says whether the saved Agreement request only waits for its wallet.
  */
 export function createStartIntents({ purchases, accounts, chain = null, reservedStartId, readPurchase = null, admittedBindingFor = null, paidWriteFeeCeilingOs = null,
-  endWithdrawn = null, isAsking = null, awaitsFetch = null, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
+  endWithdrawn = null, isAsking = null, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
   const records = new Map();
   // Evicting a Start must never make its old id available again in this process.
   const reservedTaken = new Set();
@@ -465,8 +464,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const { row, plan: reached } = step.read();
       step.guard();
       if (saved(row).sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there, or “No, end this purchase” if no wallet fetched the request. Do not sign again.');
-      // A request that only waits for its wallet goes on from the page, also after an attempt that the client refused.
-      if (authorizationRefused(saved(row)) && awaitsFetch?.(row.id) !== true) throw new OperationError('intent_refused', 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase”. Do not sign again.');
+      if (authorizationRefused(saved(row))) throw new OperationError('intent_refused', 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase”. Do not sign again.');
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

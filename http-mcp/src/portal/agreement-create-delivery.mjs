@@ -258,17 +258,15 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       : !live(operation, start) || (pass?.body.expiresAt ?? row.claim_expires_at) <= now() ? 'expired' : null;
     return reason ? { ok: false, reason } : { ok: true };
   }
-  // A saved record that does not read as one whole request is `delivery_unbound`. After a refused authorization, or while a call
-  // for the purchase runs, it is a conflict.
+  // A refused authorization permits readback and ending the order only.
   function requireMatchingRequest(operation, row) {
     const protocol = JSON.parse(operation.state)?.protocol;
-    if (row.terms_hash !== operation.terms_hash || row.wallet !== JSON.parse(operation.terms).buyer.wallet) fail('claim_conflict');
+    if (authorizationRefused(protocol) || row.terms_hash !== operation.terms_hash || row.wallet !== JSON.parse(operation.terms).buyer.wallet) fail('claim_conflict');
     if (protocol?.walletAnchorClaimed) {
       const claims = createClaims.all(operation.id);
       if (!claims.length || claims.some(({ data }) => JSON.parse(data).requestHash !== row.request_hash)) fail('claim_conflict');
-      if (authorizationRefused(protocol) && (row.state !== 'issued' || claims.length !== 1)) fail('claim_conflict');
       if (!releaseRecord({ accountId: operation.account_id, operationId: operation.id }).complete) {
-        fail(authorizationRefused(protocol) || [...asking].some(call => call.operationId === operation.id) ? 'claim_conflict' : 'delivery_unbound');
+        fail([...asking].some(call => call.operationId === operation.id) ? 'claim_conflict' : 'delivery_unbound');
       }
     }
   }

@@ -986,14 +986,6 @@
     {
       "plugin": "stdio-mcp",
       "file": "buyer/src/approval-guard.mjs",
-      "kind": "computed-member",
-      "detail": "[PROOF]({material: {challengeFields: fields}, operation, approved}) { return same(fields, approved.challenge) && challengeApproved(fields, operation, approved) … sha256:9e8a1c36f17d5708096cb20d8582e07661f04a4461897c5855e9cc113699712e",
-      "count": 1,
-      "reason": "check of the purchase proof, under the kind held in the constant PROOF"
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/approval-guard.mjs",
       "kind": "computed-member-call",
       "detail": "CHECKS[kind]({material, request, operation, saved: operation.state.protocol, approved, renewal})",
       "count": 1,
@@ -1508,7 +1500,7 @@
       "file": "buyer/src/engine-pay.mjs",
       "kind": "computed-member-read",
       "detail": "slots[PAY_SLOT]",
-      "count": 1,
+      "count": 2,
       "reason": "saved use of the payment approval, under the fixed name '2:payment'; the value is data read from the journal"
     },
     {
