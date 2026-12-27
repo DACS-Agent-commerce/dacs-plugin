@@ -23,7 +23,11 @@ test('one click claims, saves, signs and sends one Agreement CREATE, reports it,
   assert.deepEqual([d.signEvents.length, d.node.confirms.length, d.node.broadcasts.length, w.dialogs.length], [1, 1, 1, 1]);
   // The page alone saved the record: the issued one before the broadcast, the accepted one after it.
   const names = createPosts(d, p.id).map(([name]) => name);
-  assert.deepEqual(names.filter((name) => name !== 'journal'), ['challenge', 'claim', 'result', 'view']);
+  assert.deepEqual(names.filter((name) => name !== 'journal'), [
+    'challenge', ...Array(6).fill('wallet-check'), 'claim', 'wallet-check', 'wallet-check', 'result', 'view',
+  ]);
+  const checks = d.purchaseRequests.filter(({ path }) => step(path) === 'wallet-check');
+  assert.deepEqual(checks.map(({ body }) => JSON.parse(body).signature.step), [...Array(6).fill('createClaim'), 'agreementCreate', 'agreementCreate']);
   assert.ok(createPosts(d, p.id).every(([, status]) => status === 200), JSON.stringify(createPosts(d, p.id)));
   const record = await saved(d, p.id), [transaction] = d.node.broadcasts, puts = d.journalRequests.filter(({ op }) => op === 'put');
   assert.deepEqual(puts.map(({ body }) => JSON.parse(body).record.stage), ['broadcast-started', 'broadcast-accepted']);
@@ -141,22 +145,43 @@ test('a lost claim answer leaves the delivery claimed, and neither that click no
 });
 
 test('two tabs that start the same purchase at once receive the request once, and make one signature and one send', async (t) => {
-  // The second tab has no channel to the first one, so neither ends the other's Start and both go on to the claim.
+  // The tabs share the wallet and each receives its own challenge under the same Start.
   const { BroadcastChannel } = globalThis;
   delete globalThis.BroadcastChannel;
   const module = await import('../public/portal-intent/start.mjs?tab=2').finally(() => { globalThis.BroadcastChannel = BroadcastChannel; });
   const d = await createDirectDriver(t), p = await d.seedPurchase();
   const first = await openServedPage(t, d), second = await openServedPage(t, d, { module });
-  const settled = await Promise.allSettled([first.click(p), second.click(p)]), told = JSON.stringify(settled);
-  // Both claims are answered; one answer has the request and its capabilities, the other one names the claimed delivery only.
+  // Let the server issue both challenges before either tab asks about its signature.
+  const pageFetch = globalThis.fetch, both = Promise.withResolvers();
+  let received = 0;
+  globalThis.fetch = async (input, init) => {
+    const response = await pageFetch(input, init);
+    if (String(input instanceof Request ? input.url : input).endsWith('/agreement-create/challenge')) {
+      if (++received === 2) both.resolve();
+      await both.promise;
+    }
+    return response;
+  };
+  const click = tab => tab.click(p).finally(both.resolve);
+  const settled = await Promise.allSettled([click(first), click(second)]), told = JSON.stringify(settled);
+  globalThis.fetch = pageFetch;
+  const challenges = d.h.app.db.prepare("SELECT id FROM challenges WHERE json_extract(binding, '$.operation') = ? ORDER BY rowid").all(p.id);
+  assert.equal(received, 2);
+  const checks = d.purchaseRequests.filter(({ path }) => step(path) === 'wallet-check');
+  const refused = checks.filter(({ status }) => status !== 200);
+  assert.deepEqual(refused.map(({ status, body, answer }) => [status, JSON.parse(body).signature.step, JSON.parse(answer).error]), [[409, 'createClaim', 'invalid_state']]);
   const claims = d.purchaseRequests.filter(({ path }) => path.endsWith('/agreement-create/claim'));
-  assert.deepEqual(claims.map(({ answer }) => Object.keys(JSON.parse(answer)).sort().join()).sort(), ['delivery', 'delivery,journalCapability,relayAccess,request'], told);
+  assert.deepEqual(claims.map(({ answer }) => Object.keys(JSON.parse(answer)).sort().join()), ['delivery,journalCapability,relayAccess,request'], told);
+  const current = JSON.parse(claims[0].body).challengeId;
+  assert.deepEqual([JSON.parse(refused[0].body).signature.challengeId, current], challenges.map(({ id }) => id));
+  assert.deepEqual(checks.filter(({ status }) => status === 200).map(({ body }) => JSON.parse(body).signature.challengeId), [...Array(6).fill(current), undefined, undefined]);
   assert.deepEqual([settled.filter(({ value }) => value?.outcome === 'submitted').length, d.signEvents.length, d.node.broadcasts.length], [1, 1, 1], told);
   const { value, reason } = settled.find((r) => r.value?.outcome !== 'submitted');
-  assert.deepEqual([value?.outcome, value?.code, reason], ['readback_only', 'claim_answer_mismatch', undefined], told);
+  assert.deepEqual([value, reason?.code, reason?.notAsked, reason?.viewRead, reason?.view?.id], [undefined, 'invalid_state', true, true, p.id], told);
+  assert.equal(reason.message, 'The saved step, purchase or wallet link changed or expired. Your wallet was not asked to sign. Check the saved purchase. The signature claim stays held. Do not repeat this request. Check the saved purchase before a new Start.');
   const later = await first.click(p);
   assert.deepEqual([later.outcome, later.code], ['readback_only', 'claim_already_made']);
-  assert.deepEqual([d.purchaseRequests.filter(({ path }) => path.endsWith('/agreement-create/claim')).length, d.signEvents.length, d.node.broadcasts.length], [2, 1, 1]);
+  assert.deepEqual([d.purchaseRequests.filter(({ path }) => path.endsWith('/agreement-create/claim')).length, d.signEvents.length, d.node.broadcasts.length], [1, 1, 1]);
 });
 
 test('a claimed purchase without a saved claim opens the information dialog only, and returns the recovery answer', async (t) => {
