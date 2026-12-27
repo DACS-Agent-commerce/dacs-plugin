@@ -325,6 +325,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const stopMiddleware = stopGuard ? stopGuard.middleware({ formatError, authorize: createStopOwner({ purchases, operations, accounts, now }) }) : (_req, _res, next) => next();
   if (stopGuard) router.post(GUARDED_EFFECT_ROUTES, stopMiddleware);
   if (stopGuard && startIntents) router.post(GUARDED_START_ROUTES, stopMiddleware);
+  // A signature answers an earlier click. Only a fresh click can resume a saved pause.
+  const checkSignature = (req, route) => {
+    const purchase = actionPurchase(req);
+    if (!purchase) return;
+    const step = { operationId: purchase.id, route, automatic: true };
+    stopGuard?.afterAuthorization(step);
+    if (purchase.state?.protocol?.sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps are paused. Check the saved purchase.');
+    if (stopGuard) req.clicked = step;
+  };
   const resumeExplicit = (req, route) => {
     if (!stopGuard) return null;
     const operation = actionPurchase(req);
@@ -861,10 +870,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // The client refuses a handoff in its answer too, without a throw: nothing was offered then, and the pause stays.
   const wasTaken = ({ payload, refused }) => Boolean(payload || !refused);
   router.post('/portal/api/purchase/:id/approve', json, api(async (req, _res, callClient) => {
-    const resume = resumeExplicit(req, 'approve'), proof = paymentProof(req, 'approve');
+    checkSignature(req, 'approve');
+    const proof = paymentProof(req, 'approve');
     const result = await callClient(req.params.id, req.body?.token, () => purchases.approve({ operationId: req.params.id, token: req.body?.token, challengeId: String(req.body?.challengeId ?? ''), signature: String(req.body?.signature ?? '') }));
     const extra = handoffAnswer(req, result, proof);
-    if (wasTaken(result)) resume?.taken();
     return purchaseView(result.operation, extra);
   }));
   router.post('/portal/api/purchase/:id/handoff', json, api(async (req, _res, callClient) => {
@@ -1019,10 +1028,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return purchaseView(r.operation, { signRequest: { kind: 'agreement', ...r.request } });
   }));
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req, _res, callClient) => {
-    const resume = resumeExplicit(req, 'agreement/sign');
-    const r = await askClient(id(req), () => callClient(id(req), token(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) })), () => savedOnly(req), () => meetStop(id(req), 'agreement/sign', resume));
-    const onlyRead = r.verification?.outcome === 'readback_only';
-    if (r.verification && !isEnded(r.operation)) { if (!onlyRead) resume?.kept(); } else resume?.taken();
+    checkSignature(req, 'agreement/sign');
+    const r = await askClient(id(req), () => callClient(id(req), token(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) })), () => savedOnly(req), () => checkSignature(req, 'agreement/sign'));
     return purchaseView(r.operation);
   }));
   router.post('/portal/api/purchase/:id/completion/request', json, api(async (req, _res, callClient) => {
