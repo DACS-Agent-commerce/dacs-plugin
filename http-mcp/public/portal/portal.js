@@ -893,7 +893,9 @@ async function purchaseFlow(id) {
     let held = null, active = true;
     const approval = () => {
       sameWallet();
-      return active && (view.expiresAt === undefined || Date.parse(view.expiresAt) > signatureTime(view))
+      return active && (view.expiresAt === undefined || Date.parse(view.expiresAt) > signatureTime(view)
+        || (view.status === 'settled_verified' && (step === 'bundle' || step === 'bundleAnchor')
+          && Number.isFinite(Date.parse(view.expiresAt)) && view.linkExpiresAt !== undefined))
         && (view.linkExpiresAt === undefined || Date.parse(view.linkExpiresAt) > signatureTime(view));
     };
     const check = async () => {
