@@ -13,7 +13,8 @@ test('the delegation caps the guard and wallet while the client can still issue 
   const { id, operation } = await world.startAnchored(), end = operation.state.protocol.sessionDelegation.payload.expiresAt;
   world.events.length = 0;
   const effects = world.effects();
-  world.clock.now = () => end - 420_000;
+  // One millisecond before the seven minutes that a payment needs. At the seven minutes themselves no page opens any more.
+  world.clock.now = () => end - 420_001;
   world.on('readers.operation', read => ({ ...read(), expiresAt: new Date(end + 60_000).toISOString() }));
   const owners = [], trace = [];
   world.on('journal.withLock', (lock, callback) => lock(async owner => {
