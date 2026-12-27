@@ -64,6 +64,7 @@ import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { purchaseLinkAccess } from '../operations.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
+import { leaseNeverUsed } from '../wallet/lease-return.mjs';
 import { createConfirmedCopyReader, createPaymentClose, createSignedLaneReader, createSignedRelayAdmission, hasPayGrant } from '../wallet/signed-relay-admission.mjs';
 import { assertJournalRoom } from '../wallet/relay-journal-room.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
@@ -1409,7 +1410,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     try {
       const coords = coordinates.get(id);
       if (answer && (coords?.reportedTxHash || signedLane({ operationId, kind: 'pay' }) === 'unsigned')) return { ...answer, operation };
-      if (coords?.payloadHash && leasedPayment.get(id, accountId, coords.payloadHash)) {
+      if (coords?.payloadHash && leasedPayment.get(id, accountId, coords.payloadHash)
+        && !leaseNeverUsed(db, { operationId, kind: 'pay' })) {
         message = `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
       }
     } catch (error) {

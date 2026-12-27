@@ -61,7 +61,7 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close, fai
     && (ended === null || (leased && Number.isSafeInteger(ended) && ended >= givenBack)), 'grant_differs');
   if (grant.lane_stage === 'unsigned') {
     need(!close, 'lane_unsigned');
-    need(grant.expires_at > 0 && grant.first_signed_phase === null && grant.signed_at === null && !leased && !confirmed
+    need(givenBack === null && grant.expires_at > 0 && grant.first_signed_phase === null && grant.signed_at === null && !leased && !confirmed
       && grant.confirmed_canonical_hash === null && !rows.length, 'grant_differs');
     return;
   }

@@ -4,7 +4,7 @@ import * as createLimits from '../../public/portal/agreement-create-limits.mjs';
 import { transaction } from '../store/database.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { assertSameContext } from '../sdk/purchase-recovery.mjs';
-import { leaseNeverUsed } from './lease-return.mjs';
+import { createLeaseReturn, leaseNeverUsed } from './lease-return.mjs';
 import { createHandoutMarks, paymentHandedOut } from './payment-handout-mark.mjs';
 import { AUTH_LIMIT, AUTH_RETENTION_MS, paymentAgrees, relayRecord } from './relay-record.mjs';
 import { osString, readConfirmedPaymentCopy, saveConfirmedPaymentCopy } from './confirmed-payment-copy.mjs';
@@ -568,72 +568,47 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     });
   }
 
-  // The committed return bars every signed call before the client is asked. Only the original holder can return its lease.
-  function returnedGrant(key, leaseHash, at) {
-    const row = grantByHash.get(key);
-    requireRelay(row && isHash(leaseHash) && row.lease_hash === leaseHash && row.confirmed_hash === null
-      && row.confirmed_canonical_hash === null && accounts.walletOwner(row.wallet) === row.account_id);
-    const record = relayRecord(db, row.operation_id, row.kind, { at, returning: true });
-    requireRelay(record.lane === 'signed' && record.grant.capability_hash === key);
-    return row;
-  }
-
-  async function endLease(grant) {
-    const { capability_hash: key, wallet: address, lease_hash: leaseHash } = grant;
-    const ended = { givenBack: true, ended: true };
-    if (grant.lease_ended_at !== null) return ended;
-    let reason = 'unreadable';
-    try {
-      const answer = await registeredNativeTransport.giveBackLease({ address, leaseHash });
-      if (exactly(answer, ['ended']) && answer.ended === true) {
-        return transaction(db, () => {
-          const at = now(), current = returnedGrant(key, leaseHash, at);
-          requireRelay(current.given_back_at === grant.given_back_at);
-          if (current.lease_ended_at === null) {
-            requireRelay(db.prepare(`UPDATE signed_relay_grants SET lease_ended_at=max(?,given_back_at)
-              WHERE capability_hash=? AND given_back_at=? AND lease_ended_at IS NULL`).run(at, key, grant.given_back_at).changes === 1);
-          }
-          return ended;
-        });
-      }
-      if (answer?.ended === false && ['in-use', 'signed', 'lane-busy', 'unreadable'].includes(answer.reason)) reason = answer.reason;
-    } catch { /* The saved return stays pending for the next request or restart. */ }
-    // A concurrent retry may have completed while this request was waiting for the client.
-    try {
-      const current = grantByHash.get(key);
-      if (current?.lease_hash === leaseHash && current.given_back_at === grant.given_back_at
-        && Number.isSafeInteger(current.lease_ended_at) && current.lease_ended_at >= grant.given_back_at) return ended;
-    } catch { /* Without a readable end, report only the committed return. */ }
-    return { givenBack: true, ended: false, reason };
-  }
+  // The page supplies a readback capability. Restart can only finish an already saved return.
+  const returns = typeof registeredNativeTransport.giveBackLease === 'function' && createLeaseReturn({
+    db, now, giveBackLease: input => registeredNativeTransport.giveBackLease(input),
+    checkGrant(row, { key, address, leaseHash, fromPage }) {
+      requireRelay(row.capability_hash === key && isHash(leaseHash) && row.lease_hash === leaseHash
+        && row.wallet === address && accounts.walletOwner(address) === row.account_id
+        && row.confirmed_hash === null && row.confirmed_canonical_hash === null);
+      if (fromPage) {
+        const link = capability.get(key);
+        requireRelay(link && link.wallet === address && link.account_id === row.account_id && link.operation_id === row.operation_id
+          && link.phases.split(',').includes('readback'));
+      } else requireRelay(row.given_back_at !== null);
+      const record = relayRecord(db, row.operation_id, row.kind, { at: now(), returning: true });
+      requireRelay(record.lane === 'signed' && record.grant.capability_hash === key);
+    },
+  });
 
   const beginReturn = guarded(({ access, address, leaseHash }) => {
     requireRelay(!db.isTransaction && validAccess(access));
-    requireRelay(typeof registeredNativeTransport.giveBackLease === 'function', 'give_back_unavailable');
-    return transaction(db, () => {
-      const key = access.capabilityHash, link = capability.get(key), at = now();
-      requireRelay(link && link.wallet === address && link.account_id === access.accountId && link.operation_id === access.operationId
-        && link.phases.split(',').includes('readback'));
-      const grant = returnedGrant(key, leaseHash, at);
-      requireRelay(grant.wallet === address && grant.operation_id === link.operation_id && grant.account_id === link.account_id);
-      if (grant.given_back_at === null) {
-        requireRelay(db.prepare(`UPDATE signed_relay_grants SET given_back_at=?, expires_at=min(expires_at, ?) WHERE capability_hash=? AND given_back_at IS NULL
-          AND confirmed_hash IS NULL AND confirmed_canonical_hash IS NULL`).run(at, at, key).changes === 1);
-        return grantByHash.get(key);
-      }
-      return grant;
-    });
+    requireRelay(returns, 'give_back_unavailable');
+    const { capabilityHash: key, accountId, operationId } = access;
+    const input = { accountId, operationId, kind: grantByHash.get(key)?.kind, key, address, leaseHash, fromPage: true };
+    requireRelay(returns.giveBack(input).givenBack);
+    return input;
   });
 
+  async function endLease(input) {
+    try {
+      const answer = await returns.endLease(input);
+      if (answer.ended) return { givenBack: true, ended: true };
+      if (answer.reason !== 'unknown' && answer.reason !== 'grant-unreadable') return { givenBack: true, ...answer };
+    } catch { /* The committed return is still pending. */ }
+    return { givenBack: true, ended: false, reason: 'unreadable' };
+  }
+
   async function resumeLeaseReturns() {
-    if (typeof registeredNativeTransport.giveBackLease !== 'function') return;
-    const pending = db.prepare(`SELECT capability_hash, lease_hash FROM signed_relay_grants
+    if (!returns) return;
+    const pending = db.prepare(`SELECT account_id AS accountId, operation_id AS operationId, kind,
+      capability_hash AS key, wallet AS address, lease_hash AS leaseHash FROM signed_relay_grants
       WHERE given_back_at IS NOT NULL AND lease_ended_at IS NULL`).all();
-    for (const row of pending) {
-      try {
-        await endLease(transaction(db, () => returnedGrant(row.capability_hash, row.lease_hash, now())));
-      } catch { /* An unreadable holder stays held. */ }
-    }
+    for (const input of pending) await endLease(input);
   }
 
   function currentAuthorization({ access, requestHash, nativeTransport }) {

@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as installedClient from '@kynesyslabs/dacs-client';
 
+const { createLeaseReturn } = await import('../src/wallet/lease-return.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 
@@ -53,6 +54,16 @@ test('an unproven cancel refusal on a payment with a recorded signature lease re
   assert.deepEqual(refusals, [{ code: 'ERR_SQLITE_ERROR', errcode: 1811, message: 'native_payment_cancel_unproven' }]);
   assert.deepEqual([answer.isError, answer.status, answer.cancelled], [false, 'payment_uncertain', false]);
   assert.equal(answer.text, `Not cancelled: the wallet may already have started signing or sending this payment, so it may be on its way. ${a.id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`);
+
+  const returns = createLeaseReturn({ db, giveBackLease: async () => ({ ended: true }) });
+  const lane = { accountId: w.buyer.accountId, operationId: a.id, kind: 'pay' };
+  assert.deepEqual(returns.giveBack(lane), { givenBack: true });
+  trigger = true;
+  assert.deepEqual(await cancelTool(w, a), answer, 'the client still holds the lease');
+  assert.deepEqual(await returns.endLease(lane), { ended: true });
+  trigger = true;
+  assert.deepEqual(await cancelTool(w, a), { ...answer,
+    text: `Not cancelled: nothing shows that this payment was never sent. ${a.id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.` });
   db.exec('DROP TRIGGER temp.test_unproven');
   assert.equal(w.status(a), 'payment_uncertain');
   await assert.rejects(w.prepare('next'), { code: 'unresolved_payment', details: { operationId: a.id, status: 'payment_uncertain' } });

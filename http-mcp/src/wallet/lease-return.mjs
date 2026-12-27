@@ -44,8 +44,8 @@ export function leaseNeverUsed(db, lane) {
  * also when it is asked again, or `{ ended: false, reason }`. Both steps take `{ accountId, operationId, kind }` and answer the same
  * when they are repeated. Invalid dependencies and invalid input throw TypeError, database errors throw, and nothing is saved then.
  */
-export function createLeaseReturn({ db, giveBackLease, now = Date.now } = {}) {
-  if (![db?.prepare, giveBackLease, now].every(fn => typeof fn === 'function')) throw new TypeError('lease_return_input_invalid');
+export function createLeaseReturn({ db, giveBackLease, checkGrant = () => {}, now = Date.now } = {}) {
+  if (![db?.prepare, giveBackLease, checkGrant, now].every(fn => typeof fn === 'function')) throw new TypeError('lease_return_input_invalid');
   const giveBackGrant = db.prepare(`UPDATE signed_relay_grants SET given_back_at=?, expires_at=min(expires_at, ?)
     WHERE capability_hash=? AND given_back_at IS NULL AND expires_at>0`);
   const signatureAdmitted = db.prepare("SELECT 1 FROM signed_relay_auth WHERE capability_hash=? AND phase='signature' LIMIT 1");
@@ -58,7 +58,10 @@ export function createLeaseReturn({ db, giveBackLease, now = Date.now } = {}) {
     if (db.isTransaction) throw new Error('lease_return_misplaced');
     return () => {
       const grant = laneGrant(db, input);
-      return grant?.account_id === input.accountId ? grant : null;
+      if (grant?.account_id !== input.accountId) return null;
+      // The signed relay checks its holder and the saved evidence inside each transaction.
+      checkGrant(grant, input);
+      return grant;
     };
   }
 
@@ -95,14 +98,16 @@ export function createLeaseReturn({ db, giveBackLease, now = Date.now } = {}) {
     if (grant.lease_hash === null) return { ended: false, reason: 'never-leased' };
     let answer = null;
     try { answer = await giveBackLease({ address: grant.wallet, leaseHash: grant.lease_hash }); } catch {}
-    if (!hasOnly(answer, ['ended']) || answer.ended !== true) {
-      return { ended: false, reason: hasOnly(answer, ['ended', 'reason']) && answer.ended === false && CLIENT_REASONS.includes(answer.reason) ? answer.reason : 'unknown' };
-    }
     return transaction(db, () => {
-      if (endGrant.run(now(), grant.capability_hash, grant.lease_hash, grant.given_back_at).changes === 1) return { ended: true };
-      // Another request may have saved the same answer first.
+      // A concurrent return may have ended this same lease while the client was answering.
       const saved = current();
-      return saved?.capability_hash === grant.capability_hash && saved.lease_hash === grant.lease_hash && saved.lease_ended_at !== null
+      if (saved?.capability_hash !== grant.capability_hash || saved.lease_hash !== grant.lease_hash
+        || saved.given_back_at !== grant.given_back_at || saved.wallet !== grant.wallet) return { ended: false, reason: 'grant-unreadable' };
+      if (saved.lease_ended_at !== null) return { ended: true };
+      if (!hasOnly(answer, ['ended']) || answer.ended !== true) {
+        return { ended: false, reason: hasOnly(answer, ['ended', 'reason']) && answer.ended === false && CLIENT_REASONS.includes(answer.reason) ? answer.reason : 'unknown' };
+      }
+      return endGrant.run(now(), grant.capability_hash, grant.lease_hash, grant.given_back_at).changes === 1
         ? { ended: true } : { ended: false, reason: 'grant-unreadable' };
     });
   }

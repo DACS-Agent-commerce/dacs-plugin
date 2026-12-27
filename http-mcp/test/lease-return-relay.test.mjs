@@ -105,3 +105,18 @@ test('the relay record of a lane reads both times, and a payment closes with its
   }
   assert.deepEqual([read(), read(true)], ['signed', 'signed']);
 });
+
+test('a grant returned before binding has an unknown lane and accepts no bind', async t => {
+  const db = openDatabase(':memory:'), now = Date.now, id = 'order';
+  t.after(() => db.close());
+  const admission = admissionOver(db, { accounts: closeParts(db, { now }).accounts, now });
+  const buyer = await otherBuyer({ db, now, id, admission, network: 'testnet' });
+  const pay = payGrant({ db, now, admission }, buyer);
+  const returns = createLeaseReturn({ db, giveBackLease: async () => assert.fail('no lease was issued') });
+  const ask = { accountId: buyer.accountId, operationId: id, kind: 'pay' };
+  assert.equal(relayRecord(db, id, 'pay').lane, 'unsigned');
+  assert.deepEqual(returns.giveBack(ask), { givenBack: true });
+  assert.deepEqual(await returns.endLease(ask), { ended: false, reason: 'never-leased' });
+  assert.throws(() => pay.bind(), { code: 'relay_access_denied', causeCode: 'lease_given_back' });
+  assert.deepEqual(relayRecord(db, id, 'pay'), { lane: 'unknown', cause: 'grant_differs' });
+});

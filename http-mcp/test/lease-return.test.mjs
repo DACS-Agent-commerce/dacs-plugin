@@ -456,7 +456,7 @@ test('only an affirmative end answer completes a return', async t => {
   for (const reason of ['signed', 'in-use', 'lane-busy', 'unreadable']) {
     assert.deepEqual(await giveBack(() => ({ ended: false, reason })), { givenBack: true, ended: false, reason });
   }
-  for (const value of [undefined, true, { ended: 1 }, { ended: true, reason: 'signed' }, { ended: false, reason: 'other' }]) {
+  for (const value of [undefined, true, { ended: 1 }, { ended: true, reason: 'signed' }, { ended: false, reason: 'other' }, { ended: false, reason: 'signed', extra: true }]) {
     assert.deepEqual(await giveBack(() => value), { givenBack: true, ended: false, reason: 'unreadable' });
     assert.equal(grant().lease_ended_at, null);
   }
