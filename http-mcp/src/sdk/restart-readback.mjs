@@ -794,6 +794,8 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
   const recoveryRow = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
   const deliveryByOp = db.prepare(`SELECT d.*, g.confirmed_hash, g.confirmed_canonical_hash FROM agreement_create_deliveries d
     JOIN signed_relay_grants g ON g.operation_id = d.operation_id AND g.kind = 'create' AND g.approved_hash = d.request_hash
+      AND g.lane_stage = 'signed' AND g.account_id = d.account_id AND lower(g.wallet) = lower(d.wallet)
+      AND (SELECT count(*) FROM signed_relay_grants WHERE operation_id = d.operation_id AND kind = 'create') = 1
     WHERE d.operation_id = ?`);
   const blockingRows = BLOCKING_ROWS.map(([sql, detail]) => [db.prepare(`${sql} LIMIT 1`), detail]);
   const opEvents = db.prepare('SELECT type, data FROM operation_events WHERE operation_id = ? ORDER BY seq');

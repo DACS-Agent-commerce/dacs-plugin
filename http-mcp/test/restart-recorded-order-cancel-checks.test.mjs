@@ -64,7 +64,7 @@ async function recordedOrder(w, key, status = 'awaiting_approval') {
   return { ...order, req, receipt, op, nativeLane };
 }
 
-function makeCancel(w, order, entriesFn) {
+function makeCancel(w, order, entriesFn, savedDelivery) {
   const { db, services: { ops, accounts, coordinates, switchOn: { currentBindingDigest, delivery, signedLane } } } = w.h.app;
   const held = new Map([[order.id, 'recovery_readback_only']]);
   return {
@@ -72,7 +72,7 @@ function makeCancel(w, order, entriesFn) {
     cancel: createRestartCancel({
       db, ops, accounts, held, starts: null, currentBindingDigest, stopped: () => false, now: Date.now,
       journalOf: () => ({ entries: async () => entriesFn(), withWalletLock: (_k, fn) => fn() }),
-      coordinates, deliveryOf: () => delivery, signedLaneOf: () => signedLane,
+      coordinates, deliveryOf: () => savedDelivery ?? delivery, signedLaneOf: () => signedLane,
     }),
   };
 }
@@ -287,6 +287,48 @@ test('a signed eb row of a kind other than create and native refuses', async (t)
     });
   }
 });
+
+async function checkSavedCreate(t, change) {
+  const w = await startToDeliveryWorld(t, { settings: MANY });
+  const order = await recordedOrder(w, 'create-proof');
+  await w.restartApp();
+  const { db, services: { switchOn: { delivery }, clientJournal } } = w.h.app;
+  const args = { accountId: w.buyer.accountId, operationId: order.id, wallet: w.buyer.wallet };
+  // Keep the delivery reader's answer fixed to exercise the restart reader's own database checks.
+  const saved = delivery.releaseRecord(args);
+  db.prepare('DELETE FROM relay_capabilities WHERE operation_id = ?').run(order.id);
+  const entries = await clientJournal.entries();
+  let reads = 0;
+  const { cancel, held } = makeCancel(w, order, () => { reads++; return entries; }, { releaseRecord: () => saved });
+  assert.equal(await cancel.canCancelRecorded(args), true);
+  assert.equal(reads, 1);
+  change(db, order);
+  const before = databaseRows(db);
+  assert.equal(await cancel.canCancelRecorded(args), false);
+  assert.equal(reads, 1);
+  await assert.rejects(cancel(args), { code: 'recovery_held' });
+  assert.equal(held.get(order.id), 'recovery_readback_only');
+  assert.equal(w.status(order), 'awaiting_approval');
+  assert.equal(databaseRows(db), before);
+}
+
+for (const [name, change] of [
+  ['no grant', "DELETE FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create'"],
+  ['a second grant', `INSERT INTO signed_relay_grants
+    (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at)
+    SELECT '${HASH_B}', operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at
+    FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create'`],
+  ['another account', "UPDATE signed_relay_grants SET account_id = 'other' WHERE operation_id = ? AND kind = 'create'"],
+  ['another wallet', "UPDATE signed_relay_grants SET wallet = '0x' || lower(hex(zeroblob(32))) WHERE operation_id = ? AND kind = 'create'"],
+  ['an unsigned grant', `UPDATE signed_relay_grants SET lane_stage = 'unsigned', first_signed_phase = NULL, signed_at = NULL
+    WHERE operation_id = ? AND kind = 'create'`],
+]) {
+  test(`recorded order stays held with ${name} for the CREATE request`, t => checkSavedCreate(t, (db, order) => {
+    if (name === 'no grant') db.prepare(`DELETE FROM signed_relay_auth WHERE capability_hash IN
+      (SELECT capability_hash FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create')`).run(order.id);
+    assert.equal(db.prepare(change).run(order.id).changes, 1);
+  }));
+}
 
 for (const column of ['confirmed_hash', 'confirmed_canonical_hash']) {
   test(`recorded cancellation checks the CREATE grant's ${column} against the signed transaction`, async (t) => {
