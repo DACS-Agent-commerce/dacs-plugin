@@ -304,7 +304,7 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
       },
       async open(intent) {
         recordId = intent.record;
-        return { record: recordId, expiresAt: world.clock.at + HOUR, agreement: { deliverable: { hash: 'h' } } };
+        return { record: recordId, expiresAt: world.clock.at + HOUR, listing: intent.listing, termsHash: intent.termsHash, agreement: { deliverable: { hash: 'h' } } };
       },
       async signDelegation(_payload, { message, submit }) {
         return { submitted: await submit(world.signature(message)) };

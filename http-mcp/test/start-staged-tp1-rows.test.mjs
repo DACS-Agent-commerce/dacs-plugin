@@ -162,8 +162,8 @@ test('Start calls gate.beginStart before any digest or stage 2 request and opens
   const origOpen = w.gate.open;
   const gate = {
     ...w.gate,
-    beginStart(wallet) {
-      issuedFence = origBegin(wallet);
+    beginStart(wallet, check) {
+      issuedFence = origBegin(wallet, check);
       events.push('beginStart');
       return issuedFence;
     },
