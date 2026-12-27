@@ -763,7 +763,7 @@ function recordedOrderJournalProblem(entries, order) {
  * as any purchase later than prepared. `readRestartProof(id)` (purchase-recovery.mjs) gives the refusal of a paused purchase its words;
  * without it that text says that nothing is known.
  */
-export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce, readRestartProof = () => ({}), coordinates = null, deliveryOf = () => null, signedLaneOf = () => null }) {
+export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce, readRestartProof = () => ({}), coordinates = null, deliveryOf = null, signedLaneOf = null }) {
   const cancelPayment = closePayment && payerNonce ? createRestartPaymentCancel({ db, ops, closePayment, payerNonce,
     openSource: (journal, entries, terms) => failureSources.get(held)?.(db, journal, entries, terms) }) : null;
   const pausedRow = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
@@ -906,7 +906,7 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       }
       const { jobId } = terms.protocol, p = state.protocol;
       if (typeof jobId !== 'string' || !jobId) refuse('the job id of this purchase is unknown');
-      if (RECORDED_ORDER_STATUSES.has(row.status) && p.stage === 'seller-committed') {
+      if (coordinates && deliveryOf && signedLaneOf && RECORDED_ORDER_STATUSES.has(row.status) && p.stage === 'seller-committed') {
         const order = readRecordedOrder({ accountId, operationId, wallet, row, events, terms, state });
         if (!order) refuse('the saved records do not prove that nothing was paid or handed out for this recorded order');
         if (lockedLane !== order.nativeLane) refuse('the purchase changed while cancelling');
