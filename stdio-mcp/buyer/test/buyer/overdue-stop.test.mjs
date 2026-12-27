@@ -17,6 +17,8 @@ test('a stop while reading an overdue order ends the Listing check before inspec
   let stopped = false;
   const buyer = createBuyerAdapter({
     ...ports, getListing: assert.fail, clock: { now: () => 1 },
+    // The wallet's own journal has no order on hold.
+    journal: { ...ports.journal, read: async () => ({ entries: {} }) },
     guards: { effectsStopped: () => stopped, effectsStoppedReason: () => 'kill' },
     purchasesOf: () => orders,
     readers: { ...ports.readers, operation(id) {
