@@ -95,6 +95,21 @@ test('purchase clocks and link flags have checked values in every view', () => {
   assert.throws(() => closed(HOSTILE.instruction), /expected true/);
 });
 
+test('purchase answers reserve the payment review for fixed text', async () => {
+  const view = 'portal:POST ' + purchasePath + '/view';
+  const review = 'A payment was found for purchase pur_example and needs to be checked. Do not pay again.';
+  await worlds(async world => {
+    world.fixture.shown = { status: world.operation.status, paymentReview: HOSTILE.instruction };
+    const body = await world.post('view');
+    assert.equal(body.paymentReview, HOSTILE.instruction);
+    assert.throws(() => classify([], view, body, 'answer'), /unclassified: .*#answer\.paymentReview$/);
+  }, ['default']);
+  for (const row of SURFACES.filter(row => row.id.startsWith('portal:POST ' + purchasePath + '/') && row.fixed.includes('answer.serverNow'))) {
+    classify([], row.id, { paymentReview: review }, 'answer');
+    assert.throws(() => classify([], row.id, { paymentReview: HOSTILE.markup }, 'answer'), /#answer\.paymentReview$/);
+  }
+});
+
 test('both closing views and paused reads list the members they return', () => {
   for (const start of ['return answerView(operation, { linkClosed: true,', 'return purchaseView(result.operation, { verification: result.verification ?? null, poll:']) {
     assert.match(edited(routes, start, start.replace('{ ', '{ echo: operation.id, ')), /#answer\.echo$/);
