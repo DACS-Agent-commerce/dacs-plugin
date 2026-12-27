@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { flush } from './helpers/portal-auto-dom.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { matchingPayment } from './helpers/approved-record.mjs';
+import { purchasePageRoute } from './helpers/purchase-page-route.mjs';
 
 const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: 'b'.repeat(64), methods: ['sendTransaction'] };
 const DOMAIN = { mode: 'public-chain-read', network: PINNED.network, chainIdentity: PINNED.chainIdentity };
@@ -14,7 +16,7 @@ const NO_WORD = 'The server did not confirm that this purchase still waits for i
 const never = () => new Promise(() => {});
 
 /** A page over a server that hands a native payment out once. `server.check` answers the check, and `server.read` a read of the purchase. */
-async function open(native, { page = 'plain', view = {}, startIntent } = {}) {
+async function open(native, { page = 'plain', view = {}, startIntent, fixture, token } = {}) {
   const server = { check: null, read: null, handoffs: 0, reports: [], suspension: null,
     view: { status: 'approved', evidence: { protocol: { stage: 'agreement-anchored', ...(native ? { nativePayment: {} } : {}) } }, ...view } };
   const h = portalHarness(server.view, async (path, body, enrich) => {
@@ -28,10 +30,16 @@ async function open(native, { page = 'plain', view = {}, startIntent } = {}) {
     if (step === 'protocol/recheck') { server.rechecked = body; server.view.sellerSuspension = null; }
     if (step === 'report') { server.reports.push(body); server.view.status = 'broadcast_reported'; }
     return { ok: true, data: enrich(structuredClone(server.view)) };
-  }, { page, domain: DOMAIN, profile: PINNED, pageSdk: Boolean(startIntent), onCheck: () => server.check?.() });
+  }, { page, domain: DOMAIN, profile: PINNED, pageSdk: Boolean(startIntent), fixture, token, onCheck: count => server.check?.(count) });
   const { fetch } = h.context, waits = [];
   h.context.fetch = (path, options) => (path.endsWith('/view') && server.read ? server.read() : fetch(path, options));
   // The page's 10 second limit ends when the test says so.
+  h.context.AbortSignal = { timeout(ms) {
+    assert.equal(ms, LIMIT_MS);
+    const controller = new AbortController();
+    waits.push(() => controller.abort());
+    return controller.signal;
+  } };
   h.context.setTimeout = (run, ms, ...given) => (ms === LIMIT_MS ? { limit: waits.push(() => run(...given)) } : setTimeout(run, ms, ...given));
   h.context.clearTimeout = timer => { if (!timer?.limit) clearTimeout(timer); };
   if (startIntent) { h.context.fakeStart = startIntent; vm.runInContext('startIntent = fakeStart', h.context); }
@@ -69,10 +77,22 @@ for (const page of ['plain', 'hooked']) for (const native of [true, false]) {
   });
 }
 
-test('a native payment is kept while the server is asked, so a drawing of the page in between still has it', async () => {
-  const p = await open(true);
-  let answer;
-  p.server.check = () => new Promise(resolve => { answer = resolve; });
+test('a native payment is kept while the server is asked, so a drawing of the page in between still has it', async t => {
+  const address = '0x' + '1'.repeat(64), id = 'TEST';
+  const terms = { buyer: { wallet: address }, listing: { listingId: id, version: 1, contentHash: 'x' },
+    seller: { claim: 'TEST-seller', payee: '0x' + '7'.repeat(64) }, price: { amount: '1', amountOs: '1000000000' },
+    domain: DOMAIN, network: DOMAIN.network, rail: 'demos-native:DEM', approvalExpiresAt: Date.now() + 100000 };
+  const fixture = { id, terms, termsHash: 'TEST-terms-hash', address };
+  const route = await purchasePageRoute(t, { ...fixture, status: 'payment_handoff', payload: matchingPayment(terms, address, { nonce: 7 }) });
+  const p = await open(true, { fixture, token: route.token });
+  const { promise, resolve: answer } = Promise.withResolvers();
+  t.after(answer);
+  p.server.check = async count => {
+    if (count === 1) await promise;
+    const response = await route.fetch('/portal/api/purchase/TEST/wallet-check', { method: 'POST',
+      headers: { 'content-type': 'application/json' }, body: JSON.stringify(p.h.checks[count - 1]) });
+    return { ok: response.ok, status: response.status, data: await response.json() };
+  };
   const { clicked } = await p.click(p.named(SEND)[0]);
   p.h.context.redraw = { ...structuredClone(p.server.view) };
   p.h.window.fire('storage', { key: 'dacs:payment:TEST' });
@@ -82,6 +102,7 @@ test('a native payment is kept while the server is asked, so a drawing of the pa
   await clicked;
   await flush();
   assert.deepEqual([p.sent(), p.named(SEND).length], [1, 0], p.log());
+  assert.deepEqual(p.h.checks.map(body => body.signature.step), ['payment', 'payment']);
 });
 
 test('a kept payment whose purchase cannot be read in time asks no wallet and stays', async () => {
