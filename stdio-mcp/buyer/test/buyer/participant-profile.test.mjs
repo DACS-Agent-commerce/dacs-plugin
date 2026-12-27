@@ -14,11 +14,11 @@ function checkResult(view) {
   for (const word of [PROFILE, DETAIL]) assert.ok(!JSON.stringify(result).includes(word));
 }
 
-test('the local participant check keeps its internal code and gives the buyer a closed refusal code', async t => {
+test('the local participant check gives the buyer the general refusal code and holds the purchase', async t => {
   const run = await runStart(t, { before(world) {
     world.on('service.agreementIdentity', async () => { throw new WireError(PROFILE, 500, DETAIL); });
   } });
-  assertHeld(run, { code: PROFILE, writeState: null });
+  assertHeld(run, { code: 'buyer_operation_refused', writeState: null });
   assert.deepEqual([run.view.outcome.class, run.view.outcome.transportInvoked, run.effects.sellerRequests, sentOf(run.effects)], ['unknown', null, 1, NOTHING]);
   checkResult(run.view);
 });

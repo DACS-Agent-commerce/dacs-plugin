@@ -1688,7 +1688,7 @@ Files: 1713 (verbatim 335, edited 240, changed here 158, added 980).
 | `stdio-mcp/buyer/test/buyer/paid-preview-resume.test.mjs` | `52826261133a09c48e727d744291db8490d4f276` | added: test paid previews, ended purchases and order records of the desktop buyer |
 | `stdio-mcp/buyer/test/buyer/paid-preview-stop.test.mjs` | `8ce528bf376abdf65c21e92174101e1a9f0321e1` | added: test a stop while a payment without a block height is asked about again |
 | `stdio-mcp/buyer/test/buyer/paid-preview.test.mjs` | `5debed9ae317b800ea3f62f8b1a39041f9a0e205` | added: test paid previews, ended purchases and order records of the desktop buyer |
-| `stdio-mcp/buyer/test/buyer/participant-profile.test.mjs` | `7df66d3b0aebf91e05a364a19f6f9abea4df1515` | added: checks the local participant profile result and a seller refusal using the same code in both tool representations |
+| `stdio-mcp/buyer/test/buyer/participant-profile.test.mjs` | `ceb78f36c3d10daa4b452ab3c6333e9ed130d68c` | added: checks the local participant profile result and a seller refusal using the same code in both tool representations |
 | `stdio-mcp/buyer/test/buyer/pay-approval-content.test.mjs` | `dd8cb30185a6e5206f2e06104c9c6d58be354425` | added: compare native transfer approvals across blocks and check amount, recipient, nonce, fee and expiry |
 | `stdio-mcp/buyer/test/buyer/pay-approval-inputs.test.mjs` | `acd569a4f2fd28427ac07e28c3bc7e7c8c08bb27` | added: recheck the payment planner's inputs and the approval deadline across a new block |
 | `stdio-mcp/buyer/test/buyer/pay-claim-content.test.mjs` | `6051c769cadd5d88715bc830710213e0adda98f1` | added: check wallet entry and debit readback for changes to a claimed transfer |
