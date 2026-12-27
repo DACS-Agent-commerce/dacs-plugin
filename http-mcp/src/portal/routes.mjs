@@ -1163,7 +1163,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
           verification: { outcome: held.outcome, ...(held.retryAfterMs != null ? { retryAfterMs: held.retryAfterMs } : {}) }, recheckHeld: true };
       }
       if (!isResume && purchasePathHeld() && readbackOnly(operation)) {
-        const read = await purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id });
+        const read = await callClient(operation.id, token(req), () => purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id }));
         return { ...read, recheckHeld: true };
       }
       if (recordedHash) {

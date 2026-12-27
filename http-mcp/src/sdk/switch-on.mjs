@@ -1315,7 +1315,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       if (current?.transportRefusal && !ended) throw current.transportRefusal;
       const input = { operationId: args.operationId, accountId, wallet, effect: name };
       const marks = { plain: name === 'protocolRecheck' && args.resume === undefined && args.resumeSuspensionId === undefined, resume: name === 'protocolRecheck' && args.resume === true };
-      if (!current && !ended && canOpenSession(input, marks)) {
+      const opens = !current && !ended && canOpenSession(input, marks);
+      if (opens) {
         const opened = WITHDRAWABLE_ACTIONS.has(name)
           ? await withWithdrawalGuard({ db, accountId, operationId: input.operationId, invoke: () => openRecord(accountId, wallet) })
           : await openRecord(accountId, wallet);
@@ -1324,7 +1325,11 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
         if (opened.transportRefusal) throw opened.transportRefusal;
       }
-      decision = admitEffect(input, begin ? undefined : marks);
+      try { decision = admitEffect(input, begin ? undefined : marks); } catch (error) {
+        // A payment that was handed out while the session of its cancel opened gets no grant any more, also when the cancel is refused.
+        if (opens && name === 'cancel') closeHandout(args.operationId);
+        throw error;
+      }
     } else {
       const current = lookup(accountId, wallet);
       if (current?.transportRefusal) throw current.transportRefusal;

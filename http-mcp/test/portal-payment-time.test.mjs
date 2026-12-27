@@ -65,7 +65,7 @@ async function render(t, view, paymentNote = null) {
   } finally {
     for (const [name, original] of saved.reverse()) {
       if (original) Object.defineProperty(globalThis, name, original);
-      else delete globalThis[name];
+      else Reflect.deleteProperty(globalThis, name);
     }
   }
 }

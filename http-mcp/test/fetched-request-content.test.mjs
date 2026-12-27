@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { createFetchedRequestCheck, proveRequestSpent } from '../src/sdk/fetched-request.mjs';
 import { deliveryWorld } from './helpers/create-delivery-world.mjs';
+import { testCreateAdmission } from './helpers/create-grant.mjs';
 
 const pins = { network: 'testnet', chainIdentity: 'c1'.repeat(32) };
 const planned = 7, storageAddress = 'stor-' + 'a'.repeat(40), payee = '0x' + '7'.repeat(64);
@@ -38,7 +39,8 @@ async function purchase(t, { project, ...options }) {
   await w.send({ ...w.request, transaction: { content } });
   const operationId = 'purchase', start = w.start();
   assert.ok(delivery.bindStart({ operationId, start }));
-  delivery.claim({ operationId, start, consume() {}, mintRelay() {} });
+  const { mintRelay } = testCreateAdmission({ ...w, now: w.clock.now });
+  delivery.claim({ operationId, start, consume() {}, mintRelay: () => mintRelay(operationId, start.expiresAt) });
   const fetched = delivery.unsignedRequest(operationId);
   assert.ok(fetched);
 
