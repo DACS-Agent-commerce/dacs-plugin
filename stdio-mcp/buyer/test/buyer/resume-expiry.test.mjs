@@ -35,3 +35,17 @@ test('the delegated payment stops at expiry and the client keeps its margin befo
   assert.deepEqual([world.count('service.cancel'), world.readers.operation(id).status, (await world.saved(id)).entry.payment], [1, 'cancelled', 'failed']);
   assert.deepEqual([ledger, world.effects()], [files[1], effects]);
 });
+
+test('the client checks the delegation margin before returning the wallet message', async t => {
+  const world = await createPayWorld(t);
+  let identity;
+  world.on('service.agreementIdentity', (run, { operationId }) => {
+    const end = world.readers.operation(operationId).state.protocol.sessionBegin.scope.expiresAt;
+    world.advance(end - 8 * 60_000 - world.clock.now());
+    identity = run();
+    return identity;
+  });
+  await world.buy();
+  await assert.rejects(identity, { code: 'seller_delegation_expiring' });
+  assert.equal(world.count('service.agreementDelegation'), 0);
+});
