@@ -18,7 +18,7 @@ const UNSENT = /sent nothing|nothing was (signed|sent|paid)|never requested|not 
 
 function page({ auto = false, initial = 'approved', shared = tabStorage(), locks = tabLocks(shared), onRequest, onHandoff } = {}) {
   const h = portalHarness({ status: initial, evidence }, (path, body, enrich) => {
-    if (path.endsWith('/challenge')) return { ok: true, data: { challengeId: 'TEST', expiresAt: Date.now() + 60000 } };
+    if (path.endsWith('/challenge')) return { ok: true, data: { challengeId: 'TEST', expiresAt: new Date(Date.now() + 60000).toISOString() } };
     const data = enrich({ status: 'payment_handoff', evidence });
     if (/\/(approve|handoff)$/.test(path)) {
       onHandoff?.(data);
@@ -315,7 +315,7 @@ test('the kept payment holds the check through refresh, wallet request and repor
   for (const auto of [false, true]) {
     const { h, events, checked } = await keptPage(auto);
     await h.click(SEND);
-    assert.deepEqual(events, [['view', true], ['wallet-check', true], ['sendTransaction', true], ['report', true]]);
+    assert.deepEqual(events, [['view', true], ['wallet-check', true], ['wallet-check', true], ['sendTransaction', true], ['report', true]]);
     assert.equal(checked(), false);
     assert.deepEqual([h.routes(), h.methods()], [['handoff', 'report'], ['sendTransaction']]);
   }

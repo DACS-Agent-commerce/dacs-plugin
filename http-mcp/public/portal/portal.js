@@ -414,17 +414,19 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk, evid
     requireSameWallet(checked, checkedAddress, approved?.payer ?? checkedAddress, approved && approvedTerms(approved));
     try { beforeAsk?.(); } catch (error) { throw Object.assign(error, { notAsked: true }); }
   };
-  const send = async () => {
-    if (proof && noted) proof.pending = () => {
-      const note = paymentNotes.read(id);
-      return note && note.nonce === nonce && note.txHash === null;
-    };
+  const refresh = async () => {
     if (noted && kind === 'payment') {
       if (typeof effect?.approvalRefresh !== 'function' || await effect.approvalRefresh() !== true) {
         throw Object.assign(new Error('Payment stays held. Check the saved purchase. Do not pay again.'), { notAsked: true });
       }
       requireSameWallet(checked, checkedAddress, approved.payer, approvedTerms(approved));
     }
+  };
+  const send = async () => {
+    if (proof && noted) proof.pending = () => {
+      const note = paymentNotes.read(id);
+      return note && note.nonce === nonce && note.txHash === null;
+    };
     if (proof) proof.asked = true;
     const res = await checked.request(request);
     if (proof && noted && res?.success === false && res.data?.lease) proof.lease = { state: res.data.lease, nonce };
@@ -455,7 +457,7 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk, evid
     if (noted) paymentNotes.write(id, { nonce, txHash });
     return txHash;
   };
-  if (noted) return paymentNotes.once(id, nonce, send, check, evidence);
+  if (noted) return paymentNotes.once(id, nonce, send, check, evidence, refresh);
   paymentNotes.refuseNoted(id);
   check();
   return send();
@@ -1243,15 +1245,19 @@ async function purchaseFlow(id) {
       await confirmSignature(view, 'payment', { payload: view.payload });
     } catch (error) { failure = error; }
     if (!failure && provider === checked && address === checkedAddress) { keptPayment = null; return; }
+    return keepUnasked(view, failure, checkedAddress);
+  };
+  const keepUnasked = async (view, failure, checkedAddress) => {
+    const native = Boolean(view.evidence?.protocol?.nativePayment);
+    const saved = await answerSoon('view').catch(() => null);
     const code = failure?.code ?? 'wallet_check_failed', paused = code === 'seller_suspended' || (code !== 'seller_refused' && STOP_REFUSALS.has(code));
     // The re-check lifts a saved pause of a native payment. The request that hands any other payment out lifts it itself.
     const byRecheck = code === 'seller_suspended' || (native && code === 'writes_suspended');
-    const error = !failure ? walletChanged(checkedAddress) : Object.assign(new Error(paused
+    const held = code === 'recovery_held' && (!saved || saved.recoveryHeld || saved.linkChanged || saved.linkReadbackOnly);
+    const error = !failure || code === 'wallet_changed' ? walletChanged(checkedAddress) : Object.assign(new Error(paused
       ? `This purchase is paused, so your wallet was not asked for the payment; keep this page open: the payment stays ready here, and you can send it ${byRecheck ? 'after “Re-check DACS steps”' : 'after the pause'}.`
-      : code === 'recovery_held' ? 'This purchase is on hold, so your wallet was not asked for the payment. Do not pay again. Check the purchase status in ChatGPT.'
+      : held ? 'This purchase is on hold, so your wallet was not asked for the payment. Do not pay again. Check the purchase status in ChatGPT.'
       : 'The server did not confirm that this purchase still waits for its payment, so your wallet was not asked for it; you can try again.'), { code, notAsked: true, viewRead: true });
-    const saved = failure ? await answerSoon('view').catch(() => null) : null;
-    const held = code === 'recovery_held';
     keptPayment = { view, reason: error.message, held, byRecheck: byRecheck && !saved, again: !held && !native && failure !== null };
     render(saved ?? view);
     throw error;
@@ -1778,16 +1784,16 @@ async function purchaseFlow(id) {
         matchApproved(approvedRecord(), view.payload, address);
         return true;
       } catch (error) {
-        held = new Error(`${error.state ?? error.message} Payment stays held. Do not pay again. Check the saved purchase.`);
+        held = error;
         return false;
       }
     };
-    let txHash = null;
+    let txHash = null, walletAsked = false;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload, { effect: { operationId: id, purpose: 'payment', approvalRefresh }, beforeAsk() { needAgreementTime(view); } });
+      txHash = await walletSend(view.payload, { effect: { operationId: id, purpose: 'payment', approvalRefresh }, beforeAsk() { needAgreementTime(view); walletAsked = true; } });
     } catch (error) {
-      if (held) { render(view); throw held; }
+      if (held && !walletAsked) return keepUnasked(view, held, askedAddress);
       const reported = await reportWalletError(view, error);
       if (proof?.lease) {
         // The notice speaks of the wallet that was asked.

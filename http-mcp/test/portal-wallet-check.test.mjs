@@ -289,3 +289,79 @@ test('only a completed signature check authorizes a prompt and a late answer has
     }
   }
 });
+
+for (const page of ['plain', 'auto-advance']) {
+  for (const reason of ['writes_suspended', 'writes_stopped', 'recovery_held', 'invalid_state', 'wallet_changed', 'lost']) {
+    test(`${page} payment checks ${reason} under the lock and keeps one handoff for a fresh click`, async () => {
+      const server = payment(true), h = open(server, { page });
+      let signatures = 0, locked = false;
+      const locks = h.context.navigator.locks;
+      h.context.navigator.locks = { request: (key, options, work) => locks.request(key, options, async lock => {
+        if (key !== 'dacs:payment:TEST') return work(lock);
+        locked = Boolean(lock);
+        try { return await work(lock); } finally { locked = false; }
+      }) };
+      const wallet = h.context.fakeProvider, request = wallet.request;
+      wallet.request = async req => {
+        if (req.method === 'sendTransaction' && await req.effect.approvalRefresh()) signatures++;
+        return request(req);
+      };
+      let underLock;
+      server.check = () => {
+        if (h.checks.length !== 2) return;
+        underLock = locked;
+        server.view.sellerSuspension = { id: 'TEST-suspension' };
+        if (reason === 'lost') return lost();
+        if (reason === 'wallet_changed') { wallet.writeProfile = () => ({ ...PINNED, network: 'OTHER' }); return; }
+        return refusal(reason);
+      };
+      try {
+        await h.start();
+        await h.click(h.named(SEND));
+        assert.equal(underLock, true);
+        assert.deepEqual([h.wallet, h.shared.notes(), h.storage.getItem('dacs:auto:TEST:payment'), server.reports], [[], [], null, []]);
+        assert.equal(h.steps().at(-1), 'view');
+        assert.ok(h.named('Re-check DACS steps'), h.text());
+        assert.doesNotMatch(h.text(), /may have been sent/);
+        wallet.writeProfile = () => PINNED;
+        server.view.sellerSuspension = null;
+        await h.click(h.named(SEND));
+        assert.deepEqual([signatures, h.asked('sendTransaction'), h.steps().filter(step => step === 'handoff').length], [1, 1, 1], h.log());
+        assert.equal(h.named(SEND), undefined);
+      } finally { h.destroy(); }
+    });
+  }
+}
+
+for (const source of ['prior attempt', 'concurrent same nonce', 'concurrent other nonce', 'saved hash', 'wallet error', 'unknown answer']) {
+  test(`a payment note stays for a ${source}`, async () => {
+    const server = payment(true), h = open(server, { page: 'auto-advance' });
+    const key = 'dacs:payment:TEST', note = JSON.stringify({ nonce: source === 'concurrent other nonce' ? 8 : 7, txHash: source === 'saved hash' ? 'b'.repeat(64) : null });
+    let calls = 0;
+    const asked = ['wallet error', 'unknown answer'].includes(source);
+    h.context.fakeProvider.request = async ({ method, effect }) => {
+      if (method !== 'sendTransaction') return { success: false };
+      calls++;
+      await effect.approvalRefresh();
+      if (source === 'wallet error') throw Object.assign(new Error('TEST'), { notAsked: true });
+      return { success: false, error: { code: 'outcome_unknown' } };
+    };
+    server.check = () => {
+      if (source === 'prior attempt' && h.checks.length === 1) h.shared.setItem(key, note);
+      if (!asked && h.checks.length === 2) {
+        h.shared.setItem(key, note);
+        if (source !== 'saved hash') return refusal('writes_suspended');
+      }
+      if (calls) return refusal('writes_stopped');
+    };
+    try {
+      await h.start();
+      await h.click(h.named(SEND));
+      assert.equal(calls, Number(asked));
+      assert.equal(h.shared.getItem(key), note);
+      assert.equal(h.named(SEND), undefined);
+      if (asked) assert.equal(h.storage.getItem('dacs:auto:TEST:payment'), 'asked');
+      if (source === 'unknown answer') assert.equal(server.reports.length, 1);
+    } finally { h.destroy(); }
+  });
+}
