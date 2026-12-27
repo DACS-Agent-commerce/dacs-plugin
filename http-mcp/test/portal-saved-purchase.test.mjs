@@ -16,7 +16,7 @@ import { signedPageAgreement } from './helpers/purchase-page-agreement.mjs';
 import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 import { savedPurchase } from './helpers/saved-purchase.mjs';
 import { saveSessionEnd } from './helpers/session-end.mjs';
-import { postJson, purchaseArgs, recordingClient, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { postJson, purchaseArgs, recordingClient, saveRow, switchOnHarness } from './helpers/switch-on-world.mjs';
 
 separateConnections();
 
@@ -122,18 +122,18 @@ test('a purchase whose payment is unclear is never shown as unpaid, failed or ex
 const OVER = (id) => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}.`;
 const RECORDED = (id) => `The order of this purchase is recorded on the network, but its payment was not approved in time. Do not pay for it. Keep your order number: ${id}.`;
 const FETCHED = 'A wallet already fetched the Agreement request for this purchase.';
-function saveRequest(h, { id, operation }, request, claimed) {
+function saveRequest(h, { id, operation, deliveryId: delivery, startId }, request, claimed) {
   const { db, services: { ops } } = h.app, { terms, accountId: buyer } = operation, { wallet } = terms.buyer;
   const value = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement',
     network: terms.network, owner: 'did:demos:agent:' + wallet.slice(2), jobId: terms.protocol.jobId, transaction: { content: ['TEST request'] } };
   const { state = 'issued', hash = agreementRequestHash(value), accountId = buyer, step } = request;
-  const delivery = 'delivery-' + id, at = new Date().toISOString(), expires = Date.now() + 600000;
+  const at = new Date().toISOString(), expires = Date.now() + 600000;
   db.prepare(`INSERT INTO agreement_create_deliveries (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, fee_ceiling_os, state, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, '1', ?, ?)`).run(delivery, id, accountId, wallet, operation.termsHash, value.kind, Buffer.from(canonicalize(value)), hash, state, at);
   if (claimed) ops.record(id, 'protocol_wallet_anchor_claimed', { requestHash: hash });
   if (state === 'claimed') {
     db.prepare(`UPDATE agreement_create_deliveries SET start_record_id=?,claim_expires_at=?,journal_capability_hash=?,claimed_at=? WHERE operation_id=?`)
-      .run('start-' + id, String(expires), sha256Hex(delivery), at, id);
+      .run(startId, String(expires), sha256Hex(delivery), at, id);
     db.prepare(`INSERT INTO signed_relay_grants (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at)
       VALUES (?,?,?,?,'create',?,'claim',?)`).run(sha256Hex('grant-' + id), id, accountId, wallet, hash, expires);
   }
@@ -176,7 +176,8 @@ test('each saved state of an open purchase reads expired after its window only w
     const signed = protocol.stage ? signedPageAgreement(user.wallet, args) : {};
     const state = { ...args.state, protocol: { ...args.state.protocol, ...protocol, ...signed } };
     const { operation, handoffToken: token } = h.app.services.ops.createIdempotent({ ...args, status, state });
-    const purchase = { id: operation.id, token, operation };
+    const ids = saveRow(h, { operationId: operation.id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet });
+    const purchase = { id: operation.id, token, operation, ...ids };
     if (request) saveRequest(h, purchase, request, protocol.walletAnchorClaimed);
     // A purchase that asks for its payment has a saved end of the seller session.
     if (status === 'awaiting_approval') saveSessionEnd(db, purchase.id);
@@ -257,7 +258,8 @@ test('with the automatic page a purchase whose outcome is unknown asks for no si
     const { id, token, operation } = savedPurchase(h, user, { key: `auto ${hours}`, approvalExpiresAt: hoursFromNow(hours) });
     // An Agreement that is not signed yet, whose saved fetch says that a wallet may have it.
     h.app.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...operation.state, protocol: { ...operation.state.protocol, walletAnchorClaimed: true } }), id);
-    saveRequest(h, { id, operation }, { state: 'claimed' }, true);
+    const ids = saveRow(h, { operationId: id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet });
+    saveRequest(h, { id, operation, ...ids }, { state: 'claimed' }, true);
     // The page opens with the first and then keeps asking the second.
     seen[hours] = [];
     for (const route of ['view', 'auto/recheck']) {
