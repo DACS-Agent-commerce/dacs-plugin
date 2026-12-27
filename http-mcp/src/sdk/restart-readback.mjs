@@ -527,7 +527,8 @@ function parseCreateOrderFacts({ operationId, accountId, wallet, row, terms, sta
   if (receipt.state !== 'finalized' || receipt.observationDisposition !== 'established' || receipt.writer !== writer
     || !text(logicalAddress) || !HEX_64.test(createHash ?? '') || !Number.isSafeInteger(createNonce) || createNonce < 1) return null;
   if (!deliveryRow || deliveryRow.state !== 'claimed' || deliveryRow.account_id !== accountId || deliveryRow.wallet !== wallet
-    || deliveryRow.terms_hash !== row.terms_hash) return null;
+    || deliveryRow.terms_hash !== row.terms_hash || deliveryRow.confirmed_hash !== createHash
+    || !HEX_64.test(deliveryRow.confirmed_canonical_hash ?? '')) return null;
   let request;
   try { request = JSON.parse(Buffer.from(deliveryRow.request_bytes).toString('utf8')); } catch { return null; }
   if (!plainObject(request) || agreementRequestHash(request) !== deliveryRow.request_hash) return null;
@@ -544,6 +545,7 @@ function parseCreateOrderFacts({ operationId, accountId, wallet, row, terms, sta
   return {
     operationId, jobId, wallet, network, chainIdentity, payee: payee.toLowerCase(), amountOs: String(amountOs),
     writer, logicalAddress, createHash, createNonce, contentHash: request.contentHash, envelopeHash: request.envelopeHash,
+    confirmedCanonicalHash: deliveryRow.confirmed_canonical_hash,
     programName: reqOp.programName, storageAddress: reqOp.storageAddress, reqDataCanon,
     nativeLane: nativeWalletLaneKey({ network, chainIdentity }, wallet),
     createWalletKey: `sr2/wallet/${walletLane({ network, chainIdentity, address: wallet })}`,
@@ -562,8 +564,9 @@ function isOwnCreateTx(tx, order) {
   if (op.metadata?.logicalAddress !== order.logicalAddress || op.metadata?.contentHash !== order.contentHash
     || op.metadata?.envelopeHash !== order.envelopeHash || op.metadata?.artifactKind !== 'Agreement') return false;
   if (canonicalSafe(op.data) !== order.reqDataCanon) return false;
-  const contentJson = safeJson(c);
-  return contentJson !== null && sha256Hex(contentJson) === order.createHash;
+  const contentJson = safeJson(c), signed = canonicalSafe(tx);
+  return contentJson !== null && sha256Hex(contentJson) === order.createHash
+    && signed !== null && sha256Hex(signed) === order.confirmedCanonicalHash;
 }
 
 function isOwnObservedCreate(key, value, order) {
@@ -771,7 +774,9 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
   const confirmedHashOf = createConfirmedHashReader({ db });
   const handoutMarks = createHandoutMarks({ db, now });
   const recoveryRow = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
-  const deliveryByOp = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
+  const deliveryByOp = db.prepare(`SELECT d.*, g.confirmed_hash, g.confirmed_canonical_hash FROM agreement_create_deliveries d
+    JOIN signed_relay_grants g ON g.operation_id = d.operation_id AND g.kind = 'create' AND g.approved_hash = d.request_hash
+    WHERE d.operation_id = ?`);
   const blockingRows = BLOCKING_ROWS.map(([sql, detail]) => [db.prepare(`${sql} LIMIT 1`), detail]);
   const opEvents = db.prepare('SELECT type, data FROM operation_events WHERE operation_id = ? ORDER BY seq');
   const failedPayment = db.prepare("SELECT reported_tx_hash, observation, verified_at FROM write_coordinates WHERE operation_id = ?");

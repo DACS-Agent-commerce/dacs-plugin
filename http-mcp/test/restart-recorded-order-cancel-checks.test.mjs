@@ -8,7 +8,7 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { contentHash } from '@kynesyslabs/dacs';
+import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
@@ -288,6 +288,23 @@ test('a signed eb row of a kind other than create and native refuses', async (t)
   }
 });
 
+for (const column of ['confirmed_hash', 'confirmed_canonical_hash']) {
+  test(`recorded cancellation checks the CREATE grant's ${column} against the signed transaction`, async (t) => {
+    const w = await startToDeliveryWorld(t, { settings: MANY });
+    const order = await recordedOrder(w, 'confirmation');
+    await w.restartApp();
+    assert.equal((await w.route(order, 'view')).body.canDecline, true);
+    const { db } = w.h.app;
+    assert.equal(db.prepare(`UPDATE signed_relay_grants SET ${column} = ? WHERE operation_id = ? AND kind = 'create' AND ${column} <> ?`)
+      .run(HASH_B, order.id, HASH_B).changes, 1);
+    const before = databaseRows(db);
+    const answer = await w.buyer.user.call('cancel_wallet_handoff', { operationId: order.id });
+    assert.equal(answer.value.error, 'recovery_held');
+    assert.equal(databaseRows(db), before);
+    assert.equal((await w.route(order, 'view')).body.canDecline, undefined);
+  });
+}
+
 test('real finished sr2/wallet and sr2/adapter rows from CREATE recheck pass recorded-order cancel', async (t) => {
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000);
   const node = createNode(clock);
@@ -331,18 +348,18 @@ test('real finished sr2/wallet and sr2/adapter rows from CREATE recheck pass rec
 
   // The fetch and the send leave the claimed row with its relay grant and admissions.
   const capabilityHash = sha256Hex('create-capability'), sentAt = Date.now();
+  const buyerSigner = asSigner('buyer', buyer.user.wallet);
+  const baseRecord = await signedCreateRecord(buyerSigner, capturedRequest, '1000000000');
+  const signedCreate = baseRecord.signedTransaction, lane = baseRecord.lane;
   const { start_id: startId } = db.prepare('SELECT start_id FROM purchase_session_recovery WHERE operation_id = ?').get(operationId);
   db.prepare("UPDATE agreement_create_deliveries SET state = 'claimed', claimed_at = ?, start_record_id = ?, claim_expires_at = ?, journal_capability_hash = ? WHERE operation_id = ?")
     .run(new Date(clock.now()).toISOString(), startId, String(sentAt + 600_000), sha256Hex('journal-capability'), operationId);
   db.prepare(`INSERT INTO signed_relay_grants SELECT ?, operation_id, account_id, wallet, 'create', request_hash, 'claim', ?, 'signed', 'bind', ?, ?, ?, ?, NULL, NULL
-    FROM agreement_create_deliveries WHERE operation_id = ?`).run(capabilityHash, sentAt + 600_000, sentAt, sha256Hex('lease'), HASH_B, HASH_B, operationId);
+    FROM agreement_create_deliveries WHERE operation_id = ?`).run(capabilityHash, sentAt + 600_000, sentAt, sha256Hex('lease'), signedCreate.hash, sha256Hex(canonicalize(signedCreate)), operationId);
   for (const phase of ['bind', 'signature', 'confirmTx', 'broadcast', 'broadcastTx']) {
     db.prepare('INSERT INTO signed_relay_auth VALUES (?, ?, ?, ?, ?)').run(sha256Hex(phase), capabilityHash, HASH_B, phase, sentAt);
   }
 
-  const buyerSigner = asSigner('buyer', buyer.user.wallet);
-  const baseRecord = await signedCreateRecord(buyerSigner, capturedRequest, '1000000000');
-  const signedCreate = baseRecord.signedTransaction, lane = baseRecord.lane;
   const networkBinding = await sourceCapability.observeBinding();
   const nativeLane = nativeWalletLaneKey({ network: NETWORK, chainIdentity: CHAIN }, wallet);
   const nativeRow = { hash: signedCreate.hash, nonce: signedCreate.content.nonce, stage: 'broadcast-accepted', signedTransaction: signedCreate, networkBinding };
