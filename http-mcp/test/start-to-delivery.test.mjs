@@ -9,6 +9,7 @@ import { join } from 'node:path';
 
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
 const { pageWallet } = await import('./helpers/page-wallet.mjs');
+const { until } = await import('./helpers/paid-readback-world.mjs');
 const { fetchRequest, releaseWorld, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
 const { tokenFrom } = await import('./helpers/flows.mjs');
@@ -389,6 +390,9 @@ test('after a restart a cancel ends a handed-out payment only when nothing was s
       w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run(hash, order.id);
     }, async after({ w, order }) {
       assert.deepEqual(await w.cancelTool(order), { error: 'recovery_held' });
+      // Let startup readback finish before showing the payment to the next cancel and the page recheck.
+      await until(() => w.h.logs.map((line) => JSON.parse(line))
+        .some(({ event, operationId }) => event === 'purchase_restart_readback' && operationId === order.id));
       w.node.applied.set(payment.hash, payment);
     } });
     const { w, p, order, answer } = kept;
