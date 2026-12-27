@@ -93,8 +93,10 @@ export function shownPurchase({ ops, delivery, signedLane = null, accountId, ope
   }
   if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) {
     if ((status === 'agreement_pending' || (ENDED.has(status) && protocol?.walletAnchorClaimed && !protocol.walletAnchorReceipt))
-      && !isAnchored(operation) && fetchState(delivery, { accountId, operationId }) === 'unreadable') {
-      return { status, outcomeUnknown: true, request: 'unreadable', timeOver: false, ...provable() };
+      && !isAnchored(operation)) {
+      const request = fetchState(delivery, { accountId, operationId });
+      if (request === 'unreadable') return { status, outcomeUnknown: true, request, timeOver: false, ...provable() };
+      if (status === 'agreement_pending' && protocol?.stage === 'agreement-signing' && request !== 'absent') return { status, delivery: request };
     }
     return { status };
   }

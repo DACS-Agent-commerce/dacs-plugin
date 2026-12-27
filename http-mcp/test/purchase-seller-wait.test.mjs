@@ -4,6 +4,7 @@ import { sha256Hex } from '@kynesyslabs/dacs';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createOperationStore } from '../src/operations.mjs';
+import { shownPurchase } from '../src/sdk/unsent-agreement.mjs';
 import { config, ctx, logger, setup } from './fixtures/mcp-seller-content.mjs';
 
 test('preparation replay and purchase reads describe the same saved proposal beyond the seller answer window', async t => {
@@ -67,5 +68,28 @@ test('tools describe incomplete Agreement signature records as unknown', async t
     const answer = await server._registeredTools.prepare_purchase.handler({ idempotencyKey: 'TEST' }, ctx);
     assert.match(answer.content[0].text, /Agreement signature status is unknown/);
     assert.doesNotMatch(answer.structuredContent.protocol.next, /signature is saved|seller has not answered|sign the Agreement/i);
+  }
+});
+
+test('the saved order determines the Agreement guidance across purchase tools', async t => {
+  const { operation, services } = setup({ current: true });
+  const server = createMcpServerFactory({ config, services, logger })();
+  t.after(() => server.close());
+  operation.status = 'agreement_pending';
+  operation.expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const planned = { draft: {} }, signatures = { agreement: 'TEST-signed' };
+  let saved;
+  const delivery = { releaseRecord: ({ operationId }) => ({ operationId, complete: true, delivery: saved }) };
+  services.shownPurchase = args => shownPurchase({ ...args, ops: { get: () => operation }, delivery, now: Date.now });
+  for (const state of ['issued', 'claimed', 'retired']) for (const record of [{ planned, signatures }, { planned }, { signatures }, { signatures: {} }]) {
+    operation.state.protocol = { stage: 'agreement-signing', ...record };
+    saved = { state, requestHash: 'a'.repeat(64) };
+    for (const [name, args] of [['prepare_purchase', { idempotencyKey: 'TEST' }], ['get_purchase_status', { operationId: operation.id }], ['verify_deal', { operationId: operation.id }]]) {
+      const answer = await server._registeredTools[name].handler(args, ctx);
+      for (const text of [answer.content[0].text, answer.structuredContent.next, answer.structuredContent.protocol.next]) {
+        assert.match(text, record.planned && record.signatures ? /saved order status/i : /signature status is unknown/i);
+        assert.doesNotMatch(text, /seller has not answered|nothing signed|review and sign|TEST-signed/iu);
+      }
+    }
   }
 });
