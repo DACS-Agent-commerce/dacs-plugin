@@ -417,10 +417,15 @@ test('a retired request with release unavailable explains the result of a check'
   createDelivery.forOperation = () => ({ state: 'claimed', retirement: 'retired' });
   createDelivery.unsignedRequest = () => null;
   const view = await read();
-  assert.deepEqual(view.delivery, { state: 'claimed', retirement: 'retired', canProveUnused: false, canReleaseRetired: false });
+  assert.deepEqual(view.delivery, { state: 'claimed', retirement: 'retired', canProveUnused: false, canReleaseRetired: true });
   delete createDelivery.unsignedRequest;
-  assert.deepEqual((await read()).delivery, { state: 'claimed', retirement: 'retired', canReleaseRetired: false });
-  const text = await render(t, view);
+  assert.deepEqual((await read()).delivery, { state: 'claimed', retirement: 'retired', canReleaseRetired: true });
+  const current = await render(t, view);
+  const notice = 'A wallet already fetched the Agreement request for this purchase. That request can no longer be included. Nothing new is offered to sign here.';
+  assert.equal(current.split(notice + ' Check this page again.').length, 2);
+  assert.doesNotMatch(current, /Another transaction|The wallet stays locked/);
+  const text = await render(t, { ...view, delivery: { ...view.delivery, canReleaseRetired: false } });
+  assert.equal(text.split(notice + ' Check this page again to see the recorded status. The wallet stays locked.').length, 2);
   assert.match(text, /Check this page again to see the recorded status. The wallet stays locked\./);
   assert.doesNotMatch(text, /Another transaction/);
 });

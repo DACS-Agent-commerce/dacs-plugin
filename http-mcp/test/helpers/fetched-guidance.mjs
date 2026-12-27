@@ -1,5 +1,5 @@
-// The installed client keeps the plan at handoff-issued after retirement.
-export const supportsRetired = false;
+// Expected capability of the pinned client on a proven retired request.
+export const supportsRetired = true;
 export const feeAdvice = 'If the request was never recorded, this version cannot free the wallet yet. Do not pay a fee to try to free it.';
 export const numberUsed = supportsRetired
   ? 'If the request was never recorded, any other transaction from this wallet uses up the account number of that request. Once that happens, check'
