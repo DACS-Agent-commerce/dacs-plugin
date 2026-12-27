@@ -319,6 +319,7 @@ for (const [name, change] of [
     (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at)
     SELECT '${HASH_B}', operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at
     FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create'`],
+  ['another approved hash', `UPDATE signed_relay_grants SET approved_hash = '${HASH_B}' WHERE operation_id = ? AND kind = 'create'`],
   ['another account', "UPDATE signed_relay_grants SET account_id = 'other' WHERE operation_id = ? AND kind = 'create'"],
   ['another wallet', "UPDATE signed_relay_grants SET wallet = '0x' || lower(hex(zeroblob(32))) WHERE operation_id = ? AND kind = 'create'"],
   ['an unsigned grant', `UPDATE signed_relay_grants SET lane_stage = 'unsigned', first_signed_phase = NULL, signed_at = NULL
