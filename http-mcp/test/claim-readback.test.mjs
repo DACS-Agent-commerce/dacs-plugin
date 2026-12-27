@@ -12,6 +12,7 @@ import { endAgreement, endRetired, releaseUnsentAgreement, shownPurchase, wallet
 import { createSignedLaneReader, hasPayGrant } from '../src/wallet/signed-relay-admission.mjs';
 import { outcomeUnknownText, walletReleaseText, purchaseEndedText } from '../src/sdk/purchase-refusals.mjs';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
+import { readsClaimedCreate } from './helpers/switch-on-world.mjs';
 import { openInstalledPurchases } from './helpers/installed-purchases.mjs';
 import { deliveryWorld } from './helpers/create-delivery-world.mjs';
 import { NETWORK_INFO, signedTransfer } from './helpers/spent-request.mjs';
@@ -292,7 +293,7 @@ test('the installed client continues a recorded order from its retained wallet j
 });
 
 test('the installed client reads the same plan and holds its wallet on a retired claim', async t => {
-  const { purchase, page, id, owned, clock, journal, ops, service, signedLane, makeDelivery } = await installedClaim(t);
+  const { purchase, page, id, owned, clock, journal, ops, service, db, protocol, signedLane, makeDelivery } = await installedClaim(t);
   page.answers.push({ success: false, error: { code: 'outcome_unknown' } });
   let checks = 0;
   const delivery = makeDelivery({
@@ -313,12 +314,21 @@ test('the installed client reads the same plan and holds its wallet on a retired
   await delivery.askClient({ operationId: id, journal, ask: purchase.recheck, readBack: purchase.read });
   assert.equal(checks, 1);
   assert.equal(purchase.status(), 'agreement_pending');
+  const held = () => {
+    assert.equal(walletHolder({ ops, accountId: owned.accountId, wallet: purchase.read().terms.buyer.wallet }), id);
+    assert.equal(createRecoveryRows({ db, now: clock.now }).get(id).state, 'active');
+  };
+  held();
   assert.equal(delivery.releaseRecord(owned).complete, false);
   assert.equal(purchase.history(claimed).length, 1);
   await delivery.askClient({ operationId: id, journal, ask: purchase.recheck, readBack: purchase.read });
   assert.equal(checks, 2);
   assert.equal(delivery.releaseRecord(owned).delivery.state, 'retired');
-  await assert.rejects(service.retireUnsentAgreementPlan(owned), { code: 'agreement_delivery_unproven' });
+  const code = readsClaimedCreate(protocol) ? 'agreement_handoff_issued' : 'agreement_delivery_unproven';
+  await assert.rejects(service.retireUnsentAgreementPlan(owned), { code });
+  assert.equal(purchase.status(), 'cancelled');
+  assert.equal(purchase.history('cancelled').length, 1);
+  held();
   assert.equal((await journal.get('sr2/adapter/' + purchase.history(claimed)[0].planId)).stage, 'handoff-issued');
   assert.deepEqual(page.sent, []);
 });
