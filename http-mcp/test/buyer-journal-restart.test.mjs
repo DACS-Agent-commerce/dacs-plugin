@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -119,6 +119,42 @@ async function opening(dir, previous, firstRead) {
 if (process.argv[2] === 'open') {
   process.stdout.write(JSON.stringify(await opening(process.argv[3], JSON.parse(process.argv[4]), process.argv[5])));
 } else {
+  test('a journal with copied entries and a distinct identity keeps the saved purchase pending', async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'journal-copy-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const client = await import('@kynesyslabs/dacs-client');
+    const { approvalRenewalOf } = await import(new URL('./dacs/protocol-purchases.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
+    const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
+    const { openServer, wallet } = await import('./helpers/buyer-journal.mjs');
+    const first = await openServer(dir, { namespace: withSeller(client) });
+    const journal = first.services.clientJournal, accountId = first.link(wallet);
+    let id, entries;
+    try {
+      ({ id } = await first.prepare(accountId, wallet, 'original'));
+      const { protocol } = await first.reopen(id);
+      const { operation } = await protocol.sessionBeginRequest(first.services.ops.get(accountId, id), wallet);
+      assert.ok(operation.state.protocol.sessionBegin.approvalSnapshot.recoveryDigest);
+      await journal.put('fixture', { id });
+      entries = await journal.entries();
+    } finally { await first.close(); }
+    renameSync(journal.path, join(dir, 'original.sqlite'));
+    const copy = openDurableWalletJournal({ path: journal.path, mode: 'create' });
+    try {
+      for (const [key, value] of entries) await copy.put(key, value);
+    } finally { copy.close(); }
+    const next = await openServer(dir, { namespace: withSeller(client) });
+    try {
+      const session = await next.reopen(id);
+      assert.notEqual(session.journal.journalId, journal.journalId);
+      assert.deepEqual(await session.journal.entries(), entries);
+      const snapshot = () => next.services.ops.get(accountId, id);
+      const before = snapshot();
+      assert.throws(() => approvalRenewalOf(session.protocol, before), { code: 'approval_scope_changed' });
+      assert.deepEqual(snapshot(), before);
+      assert.deepEqual(await session.journal.entries(), entries);
+    } finally { await next.close(); }
+  });
+
   for (const firstRead of ['same', 'restart']) test(`open and paid purchases across two restarts, first delivery read on ${firstRead === 'same' ? 'the original connection' : 'a new connection'}`, t => {
     const dir = mkdtempSync(join(tmpdir(), 'buyer-journal-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));

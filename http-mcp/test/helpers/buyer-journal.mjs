@@ -9,7 +9,7 @@ import { LISTING, SELLER, fixtureVerifier } from './admitted-session.mjs';
 import { NODE_ORIGIN, switchedOn, tp1Node } from './switch-on-world.mjs';
 
 export const wallet = '0x' + '1'.repeat(64);
-export async function openServer(dataDir, { namespace = client, beforeProtocol, node = tp1Node() } = {}) {
+export async function openServer(dataDir, { namespace = client, nodeWalletNamespace, beforeProtocol, node = tp1Node() } = {}) {
   const config = switchedOn()(loadConfig({ DACS_DATA_DIR: dataDir, DACS_PUBLIC_ORIGIN: 'https://app.example.test',
     DACS_OAUTH_COOKIE_KEYS: randomBytes(32).toString('hex'), DACS_CHAIN_RPC_URL: NODE_ORIGIN }));
   const sessions = [], writes = [], signatures = [];
@@ -20,7 +20,7 @@ export async function openServer(dataDir, { namespace = client, beforeProtocol, 
     sessions.push({ protocol, binding: options.admission.binding, journal: options.dacsProtocol.walletAgreement.journal });
     return protocol;
   } };
-  const app = await createApp({ config, purchaseClientNamespace, listingVerifierFactory: () => fixtureVerifier(),
+  const app = await createApp({ config, purchaseClientNamespace, nodeWalletNamespace, listingVerifierFactory: () => fixtureVerifier(),
     logger: createLogger({ level: 'debug', sink() {} }),
     walletBridgeNamespace: { createPurchaseWalletBridge() { signatures.push('wallet'); assert.fail('unexpected wallet request'); } },
     fetchImpl(input, init) {
