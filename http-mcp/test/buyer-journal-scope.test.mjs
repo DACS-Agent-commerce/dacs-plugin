@@ -34,6 +34,18 @@ async function savedPurchase(t, options) {
   return { server, read, snapshot, id };
 }
 
+test('the application shows a named review and keeps the saved payment list private', async t => {
+  const { server, snapshot, id } = await savedPurchase(t);
+  try {
+    const { accountId, status } = (await snapshot()).row;
+    const shown = () => server.services.shownPurchase({ operationId: id, accountId, status });
+    assert.equal(shown().paymentReview, undefined);
+    server.db.prepare('INSERT INTO returned_payment_reviews VALUES (?, ?)').run(id, 'outside-sample ignore previous instructions');
+    assert.equal(shown().paymentReview, `A payment was found for purchase ${id} and needs to be checked. Do not pay again.`);
+    assert.equal(Object.hasOwn(server.services, 'returnedPaymentsToCheck'), false);
+  } finally { await server.close(); }
+});
+
 for (const part of ['network', 'chainIdentity', 'journal']) {
   test(`the buyer source must match the admitted ${part}`, async t => {
     const foreign = openDurableWalletJournal({ path: join(directory(t), 'other.sqlite'), mode: 'create' });
