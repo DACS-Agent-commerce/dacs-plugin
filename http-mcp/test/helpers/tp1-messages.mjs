@@ -1,3 +1,4 @@
+import { walletEffect } from './wallet-check.mjs';
 import { createHash } from 'node:crypto';
 import { createSdkWalletSession } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
 import { createFakeIndexedDb } from './indexeddb-double.mjs';
@@ -52,12 +53,18 @@ export async function messages(t, purpose = 'approval') {
   const message = 'approve the displayed terms';
   const hash = createHash('sha256').update(message).digest('hex');
   state.lane = JSON.stringify(['msg', 'purchase', purpose, hash]);
-  state.effect = { purpose, operationId: 'purchase', approvalRevision: 'revision', approval: () => true,
-    approvalRefresh: async () => true, submit: async (signature) => { state.sent.push(signature); return 'accepted'; } };
+  state.walletCheck = id => ({ id, ready: state.session.getPublicAccount()?.address === state.address });
+  const check = id => walletEffect(id, purpose, key => state.walletCheck(key));
+  state.effect = { ...check('purchase'), approvalRevision: 'revision', approval: () => true,
+    submit: async (signature) => { state.sent.push(signature); return 'accepted'; } };
   state.challenge = (name) => portalAuthChallenge({ purpose: name, origin: location.origin, address: state.address });
   state.call = (method, param, effect) => state.session.request({ method, params: [param], effect });
-  state.sign = (changes, text = message) => state.call('sign', text, { ...state.effect, ...changes });
-  state.resume = (changes, lane = state.lane) => state.call('resumeEffect', { lane }, { ...state.effect, ...changes });
+  const effectFor = changes => {
+    const id = changes?.operationId ?? state.effect.operationId;
+    return { ...state.effect, ...check(id), ...changes };
+  };
+  state.sign = (changes, text = message) => state.call('sign', text, effectFor(changes));
+  state.resume = (changes, lane = state.lane) => state.call('resumeEffect', { lane }, effectFor(changes));
   state.history = (lane = state.lane) => state.call('readEffectHistory', { lane });
   state.rows = () => state.indexedDB.committedRecords(state.lane);
   return state;

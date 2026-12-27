@@ -1,3 +1,4 @@
+import { walletEffect } from './wallet-check.mjs';
 import assert from 'node:assert/strict';
 import { createPublicKey, verify } from 'node:crypto';
 import './tp1-messages.mjs';
@@ -209,7 +210,9 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
     w.session = await w.tab();
   };
   await w.reload();
-  const effect = w.effect = { operationId: 'purchase', approval: () => false };
+  w.walletCheck = id => ({ id, ready: !w.declined });
+  w.effectFor = id => ({ ...walletEffect(id, create ? 'agreementCreate' : 'payment', key => w.walletCheck(key)), approval: () => false });
+  const effect = w.effect = w.effectFor('purchase');
   if (create) w.limits = TEST_FEE_LIMIT;
   w.send = (options = effect, session = w.session) => session.request({ method: 'sendTransaction', params: [request], effect: options }, w.limits);
   w.resume = () => w.session.request({ method: 'resumeEffect', params: [{ lane }], effect: { ...effect, approval: () => true } });

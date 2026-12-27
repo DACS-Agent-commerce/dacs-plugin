@@ -47,8 +47,8 @@ async function receiver(t, w, faults) {
 // Another tab can use the wallet: the lane that ended did not keep the wallet lock.
 async function checkWalletFree(w) {
   const tab = await w.tab();
-  const signed = await tab.request({ method: 'sign', params: ['approve the terms'], effect: { operationId: 'message', purpose: 'approval',
-    approvalRevision: 'revision', approval: () => true, approvalRefresh: async () => true, submit: async () => 'accepted' } });
+  const signed = await tab.request({ method: 'sign', params: ['approve the terms'], effect: { ...w.effectFor('message'), purpose: 'approval',
+    approvalRevision: 'revision', approval: () => true, submit: async () => 'accepted' } });
   assert.equal(signed.success, true, JSON.stringify(signed.error));
 }
 
@@ -120,12 +120,12 @@ test('a later clock or replay refusal never turns an unknown payment into an uns
     // Refused by this wallet's own clock, then by the relay.
     const rows = clockRows(w), wallet = JSON.stringify(w.demos.getAddress()), last = rows.get(wallet);
     rows.set(wallet, Date.now() + 200_000);
-    const clock = await w.send({ ...w.effect, operationId: 'next' });
+    const clock = await w.send(w.effectFor('next'));
     if (kind === 'pay') assert.deepEqual([clock.error.code, clock.data.state], ['wallet_auth_clock', 'held']);
     else assert.equal(clock.success, false);
     rows.set(wallet, last);
     w.phase = () => Response.json({ error: 'wallet_auth_replayed' }, { status: 409 });
-    assert.equal((await w.send({ ...w.effect, operationId: 'next' })).success, false);
+    assert.equal((await w.send(w.effectFor('next'))).success, false);
     for (const restart of [false, true]) {
       if (restart) await w.reload();
       const again = await w.send();
@@ -156,7 +156,7 @@ test('a signed CREATE is posted at most twice, once to confirm and once to broad
     assert.equal(history.data.hash, w.signed.hash);
     assert.equal((await w.send()).success, false);
     // A lost broadcast answer holds the wallet's nonce against every other CREATE too.
-    if (lost === 'broadcastTx') assert.equal((await w.send({ ...w.effect, operationId: 'other' })).error.code, 'outcome_unknown');
+    if (lost === 'broadcastTx') assert.equal((await w.send(w.effectFor('other'))).error.code, 'outcome_unknown');
     assert.deepEqual([w.inputs.length, w.posts.length], reached);
     w.restore();
   }

@@ -490,7 +490,7 @@ test('TP-1 Agreement CREATE provider wiring commits the signed record before con
 test('transaction consent shows the review hold and only checked payment and binding fields', async (t) => {
   for (const kind of ['create', 'pay']) {
     const w = await wallet(t, kind);
-    const result = await w.send({ operationId: 'purchase', purpose: 'untrusted text', approval: () => false });
+    const result = await w.send({ ...w.effect, operationId: 'purchase', purpose: 'untrusted text', approval: () => false });
     assert.equal(result.success, true, JSON.stringify(result.error));
     assert.match(w.prompts[0].purpose, /The external security review is on hold\./);
     assert.doesNotMatch(JSON.stringify(w.prompts), /untrusted text/);
@@ -563,7 +563,7 @@ test('an uncertain journal write withholds CREATE and prevents another signature
   assert.equal(w.rows().at(-1).kind, 'broadcast-withheld');
   assert.equal(w.sent, undefined);
   await w.reload();
-  const refused = await w.send({ operationId: 'other' });
+  const refused = await w.send(w.effectFor('other'));
   assert.equal(refused.error.code, 'outcome_unknown');
   assert.deepEqual([refused.data.hash, refused.data.nonce], [w.signed.hash, 1]);
   assert.equal(w.events.filter(e => e === 'sign').length, 1);
@@ -578,7 +578,7 @@ test('a failed acceptance write keeps the issued nonce after reload', async (t) 
   assert.equal((await w.send()).error.code, 'outcome_unknown');
   assert.equal(w.journal.get(w.nonceLane).stage, 'broadcast-started');
   await w.reload();
-  assert.equal((await w.send({ operationId: 'other' })).error.code, 'outcome_unknown');
+  assert.equal((await w.send(w.effectFor('other'))).error.code, 'outcome_unknown');
   assert.equal(w.events.filter(e => e === 'send').length, 1);
 });
 
@@ -837,7 +837,7 @@ test('a node that does not answer the block height gets no signature', async (t)
     const again = await w.send();
     assert.deepEqual([again.success, again.error.code, again.data.state], [false, 'eb_lane_not_empty', 'withheld'], 'the same operation is not signed later');
     assert.deepEqual([w.inputs, w.confirms, w.sent], [[], [], undefined]);
-    assert.equal((await w.send({ operationId: 'other' })).success, true, 'another operation is signed once the node answers');
+    assert.equal((await w.send(w.effectFor('other'))).success, true, 'another operation is signed once the node answers');
     assert.equal(w.signed.content.reference_block, 41);
     w.restore();
   }
@@ -882,7 +882,7 @@ test('a chain already seen active cannot return to bare hash signing', async (t)
   checkStages(w, await w.send());
   w.inputs.length = w.events.length = 0;
   w.network.forks.signatureDomain.activated = false;
-  assert.equal((await w.send({ operationId: 'other' })).error.code, 'eb_inner_bytes_mismatch');
+  assert.equal((await w.send(w.effectFor('other'))).error.code, 'eb_inner_bytes_mismatch');
   assert.ok(w.events.includes('sign'));
   assert.deepEqual(w.inputs, []);
 });
@@ -927,7 +927,7 @@ test('the consent revision binds signed network fields and excludes a refreshed 
   checkStages(w, await w.send());
   const revision = w.rows()[0].approvalRevision;
   w.binding.endpoint = 'https://other.invalid/';
-  assert.equal((await w.send({ operationId: 'other' })).success, true);
+  assert.equal((await w.send(w.effectFor('other'))).success, true);
   const next = w.indexedDB.committedRecords(JSON.stringify(['pay', 'other', 1]));
   assert.equal(next[0].approvalRevision, revision);
 });
@@ -1115,7 +1115,7 @@ for (const kind of ['pay', 'create']) {
       tx.content.chainIdentity = 'different';
       observed = revision(tx.content);
     };
-    const result = await w.send({ operationId: 'purchase', approvalRevision: postSign });
+    const result = await w.send({ ...w.effect, operationId: 'purchase', approvalRevision: postSign });
     assert.equal(observed, postSign);
     assert.equal(result.error.code, 'eb_inner_content_mismatch');
     assert.deepEqual(w.inputs, []);
@@ -1127,7 +1127,7 @@ for (const kind of ['pay', 'create']) {
     w.atInner = null;
     assert.equal((await w.send()).error.code, 'eb_lane_not_empty');
     assert.deepEqual(w.inputs, []);
-    assert.equal((await w.send({ operationId: 'other' })).success, true);
+    assert.equal((await w.send(w.effectFor('other'))).success, true);
     const other = w.indexedDB.committedRecords(w.lane.replace('purchase', 'other'));
     assert.equal(signedRow(other).approvalRevision, approved);
   });
