@@ -113,6 +113,7 @@ test('buyer guide says how the wallet lock, a second name and a mounted keystore
     '`dacs_buy` then says in a fixed text without a path that the wallet is in use (`journal_locked`, while `<keystore>.purchase-lock` is there) or that the keystore file has more than one name (`keystore_hard_linked`).',
   ]) assert.ok(status!.includes(sentence), sentence);
   for (const sentence of [
+    'A wrong path in `DEMOS_KEYSTORE` can also give `keystore_address_unavailable`.',
     'To use the keystore in a container or on another computer, mount its whole folder, never the single file, and never use a copy of the file beside the original.',
     'A wallet file that is mounted on its own has two places and so two locks: both can sign at the same time, and each counts a daily limit of its own.',
   ]) assert.ok(limits!.includes(sentence), sentence);
@@ -123,7 +124,7 @@ test('buyer guide says when a wrong password shows, how long a close waits and w
   const guide = read(GUIDE).replace(/\s+/g, ' ');
   for (const sentence of [
     'A wrong keystore password shows only after your first approval, with the code `keystore_unlock_failed`.',
-    'The purchase then ends. Nothing is signed, sent or paid, and its amounts are free again.',
+    'The purchase then ends. Nothing is signed, sent or paid. Its amounts are free again if the saved records prove that nothing can still be paid.',
     'The ended purchase still counts toward the number of purchases allowed that UTC day.',
     'Correct the password, and start a new purchase with `new_purchase: true`.',
     'Damaged encrypted data can also give `keystore_unlock_failed`.',
@@ -139,6 +140,19 @@ test('buyer guide says when a wrong password shows, how long a close waits and w
     'Before you move any file, look on the chain whether the last payment went out. Do not buy the same thing again until you know.',
   ]) assert.ok(guide.includes(sentence), sentence);
   assert.doesNotMatch(guide, /password is refused before the first approval/);
+});
+
+test('the buyer guide keeps the wallet files together during a move', () => {
+  const saved = sectionBody(read(GUIDE), 'Saved purchases')?.replace(/\s+/g, ' ');
+  assert.ok(saved?.includes('To move a wallet, move its whole folder.'));
+  assert.ok(saved.includes('Keep `<keystore>.purchases.sqlite-wal` and `<keystore>.purchases.sqlite-shm` with the database whenever they are present, also after a hard stop.'));
+  assert.ok(saved.includes('Include `<keystore>.purchase-approvals.json` whenever it exists.'));
+});
+
+test('the design note explains which writes block a new purchase', () => {
+  const restart = sectionBody(read(DESIGN_NOTE), 'What a restart does')?.replace(/\s+/g, ' ');
+  assert.ok(restart?.includes('An `approved` write has not been claimed and does not by itself block a new purchase.'));
+  assert.ok(restart.includes('A closed `unsent` order frees the wallet. If the wallet history shows at a later start that its confirmation was answered or its broadcast started, that purchase stays held.'));
 });
 
 test('buyer signing seam is present in the checker document and design note and linked files are packed', () => {
@@ -191,13 +205,16 @@ test('the buyer guide names the one way to continue a purchase, and says that it
   const text = read(GUIDE).replace(/\s+/g, ' ');
   for (const sentence of [
     'Buying is still switched off (`STDIO_PURCHASE_ACTIVATION` is `held`), and so is continuing a purchase.',
-    'A later `dacs_buy` with the `purchaseId` alone continues that purchase, as far as its saved records allow. No purchase view offers it.',
-    'No view offers to continue a purchase, so `next` is always `none` and `retry` never names a continuation.',
+    'A later `dacs_buy` with the `purchaseId` alone continues that purchase, as far as its saved records allow. Only the retry answer sets `next: \'resume\'`. A clock hold says it in its message.',
+    'Only the retry answer after a temporary error before the payment is signed sets `next: \'resume\'` and `retry: \'resume\'`. A clock hold before the Pay page says in its message that you can call `dacs_buy` again.',
     '`dacs_buy` with its `purchaseId` alone reads a payment that may be out on the network again and pays nothing for it.',
     'it continues no purchase. Only a `dacs_buy` with its `purchaseId` alone does that.',
     '| `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`), or `purchaseId` alone to continue one purchase;',
     'To continue one purchase, give `dacs_buy` its `purchaseId` alone, with no other field.',
     'A held purchase is not continued before the time that its message names.',
+    'Time asleep counts toward the signing deadline.',
+    'After a temporary error, if the message invites another call, call `dacs_buy` again now with that `purchaseId` alone.',
+    'If a lock or a stop keeps a declined purchase open, the answer names the purchase and its saved end. You will not be asked again for that purchase.',
     'No tool cancels a purchase on request.',
   ]) assert.ok(text.includes(sentence), sentence);
   // The guide keeps the paragraph next to the table of the tools.
@@ -286,6 +303,8 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   assert.equal(opening, 'These rules apply to the purchase flow once funded purchases open.');
   assert.deepEqual([...bullets.keys()], [
     'Repeat calls of the same Listing.',
+    'Unconfirmed recorded orders.',
+    'When the window closes.',
     'Starting a second purchase.',
     'Reading versus continuing.',
     'The seller receipt before Pay.',
@@ -295,7 +314,17 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   const repeatBullet = bullets.get('Repeat calls of the same Listing.');
   assert.equal(
     repeatBullet,
-    'Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status and does not continue the purchase. Only while its payment may be out does a repeat read the saved transaction on the network again. A purchase that is not paid stays open for 30 minutes. After that, each call for the same Listing, with or without `new_purchase: true`, first ends the purchases of that Listing whose saved records prove that nothing can still be paid for them, unless the daily limit refuses the call. That frees the amounts of such a purchase only if the records also prove that its order record was never given out for sending; all other amounts still count for their day. If a stop cut such a release off halfway, that call finishes it, once and on the same proof. A purchase that may still be paid, or whose records do not match for any other reason, stays as it is.',
+    'Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status and does not continue the purchase. Only while its payment may be out does a repeat read the saved transaction on the network again. The purchase window lasts 30 minutes. After that, subject to the order hold below, each call for the same Listing, with or without `new_purchase: true`, first ends the purchases of that Listing whose saved records prove that nothing can still be paid for them, unless the daily limit refuses the call. That frees the amounts of such a purchase only if the records also prove that its order record was never given out for sending; all other amounts still count for their day. If a stop cut such a release off halfway, that call finishes it, once and on the same proof. A purchase that may still be paid, or whose records do not match for any other reason, stays as it is.',
+  );
+
+  assert.equal(
+    bullets.get('Unconfirmed recorded orders.'),
+    "If the client cannot confirm the recorded order before the approval challenge, at handoff or at the wallet check, the wallet stays blocked for every Listing, including after a restart. Use `dacs_purchase_status` with the saved `purchaseId` to see the hold. Before the transfer is handed out, the message includes the UTC deadline. This also works for an order started with `new_purchase: true`. Both the order record and payment amounts count toward their original day's limit, even after the hold ends.",
+  );
+
+  assert.equal(
+    bullets.get('When the window closes.'),
+    "Time alone leaves the hold in place. A new purchase of any Listing checks the saved records again. Before the transfer has been handed out, the client can end the order on proof that it cannot be paid. A repeat of the original Listing can also record expiry before approval. Only a saved ending shows `order_recorded_never_paid`. A stop, missing proof or unavailable store leaves the order on hold. At the wallet check the client has already handed out the transfer. This version cannot end the hold on this unconfirmed order. You can buy with another wallet. The refusal identifies the blocking purchase when its records are readable.",
   );
 
   const secondBullet = bullets.get('Starting a second purchase.');
@@ -325,10 +354,10 @@ test('buyer guide says when an unpaid purchase ends and what then becomes of its
   const guide = read(GUIDE), flat = (heading: string) => (sectionBody(guide, heading) ?? '').replace(/\s+/g, ' ');
   for (const [heading, text] of [
     ['Held purchases', 'release a lock that a stopped server left in the client\'s journal (see Locks, step 3), and restart. This frees the wallet only if the saved records prove it.'],
-    ['Held purchases', 'A purchase that has started and is not paid yet keeps both amounts charged. The call that ends it after its 30 minutes frees them only if the saved records prove that its order record was never given out for sending (see [Repeat purchases and the seller receipt](#repeat-purchases-and-the-seller-receipt)).'],
-    ['Held purchases', 'If a stop cut off the release of its amounts, the next call for the same Listing after its 30 minutes finishes that release. Every other mismatch stays held. It also holds that release while it belongs to another purchase of the same wallet.'],
-    ['Limits and cost', 'A release that a stop cut off is finished by the next call for the same Listing, once the 30 minutes of that purchase are over. For any other mismatch, a person can resolve one mismatched stage per call'],
-    ['Saved purchases', 'A purchase that is not paid stays open for 30 minutes, and the next call for the same Listing then ends it. After 24 hours it can no longer be paid at all. Time alone frees none of its amounts: [Repeat purchases and the seller receipt](#repeat-purchases-and-the-seller-receipt) says when they are free again. While its payment may be out, only the network\'s own answer for that payment lowers what is held for it.'],
+    ['Held purchases', 'A purchase that has started and is not paid yet keeps both amounts charged. The call that ends it after its 30 minutes frees them only if the saved records prove that nothing can still be paid and that its order record was never given out for sending (see [Repeat purchases and the seller receipt](#repeat-purchases-and-the-seller-receipt)).'],
+    ['Held purchases', 'If a stop cut off the release of its amounts, the next call for the same Listing after its 30 minutes finishes that release if the saved records prove that nothing can still be paid. Every other mismatch stays held. It also holds that release while it belongs to another purchase of the same wallet.'],
+    ['Limits and cost', 'A release that a stop cut off is finished by the next call for the same Listing, once the 30 minutes of that purchase are over and the saved records prove that nothing can still be paid. For any other mismatch, a person can resolve one mismatched stage per call'],
+    ['Saved purchases', 'A purchase that is not paid stays open for 30 minutes, and the next call for the same Listing then ends it if the saved records prove that nothing can still be paid. After 24 hours it can no longer be paid at all. Time alone frees none of its amounts: [Repeat purchases and the seller receipt](#repeat-purchases-and-the-seller-receipt) says when they are free again. While its payment may be out, only the network\'s own answer for that payment lowers what is held for it.'],
   ]) assert.ok(flat(heading).includes(text), text);
   assert.doesNotMatch(guide, /closes after 24 hours/);
 });
@@ -362,7 +391,7 @@ test('buyer guide states the seller receipt range rule, single Start reservation
   const receiptBullet = bullets.get('The seller receipt before Pay.');
   assert.equal(
     receiptBullet,
-    "Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay follows in the same `dacs_buy` call, once the seller has confirmed the recorded order. A later call for the Listing never starts it. One with the `purchaseId` alone can, only on the server that started the purchase and only if Pay was not asked for before (see [Tools](#tools)).",
+    "Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay follows in the same `dacs_buy` call, once the seller has confirmed the recorded order. A later call for the Listing never starts it. On the server that started the purchase, a call with the `purchaseId` alone can start Pay if that server has not asked yet or continue it with a valid saved approval (see [Tools](#tools)).",
   );
 
   assert.doesNotMatch(guide, /\bbuyerMandateCapOs\b/);

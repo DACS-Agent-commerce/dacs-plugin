@@ -271,7 +271,7 @@ async function createFactoryWorld(t, {
     if (message === 'getAddressNonce') return reply(url, accepted(node.nonce));
     if (message === 'getAddressInfo') return reply(url, accepted({ balance: String(10n ** 20n) }));
     if (message === 'getNetworkParameters') return reply(url, accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }));
-    if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
+    if (message === 'getNetworkInfo') return reply(url, accepted({ chainId: 1, nodeVersion: { version: '0.9.8' }, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }));
     if (message === 'getStorageProgram') {
       const offer = offers.find(({ locator }) => locator === data?.storageAddress);
       return reply(url, accepted(offer ? { storageAddress: offer.locator, owner: SELLER.address, data: offer.listing } : null));
@@ -1848,7 +1848,7 @@ test('a seller that leaves the operator list between the two checks keeps the pu
   const { structuredContent: view } = await (await toolsOf(t, w))('dacs_buy', w.request);
   await Promise.allSettled(w.visits);
   assert.deepEqual([view.outcome?.class, view.status, view.next, view.message], ['unknown', 'agreement_pending', 'none', unclaimedText(endOf(w, view.purchaseId))], inspect(view));
-  assert.ok(view.outcome.code.text.includes(`"${MISMATCH}"`), inspect(view.outcome));
+  assert.equal(view.outcome.code, 'buyer_operation_refused', inspect(view.outcome));
   assert.deepEqual([w.seller.requests, w.sigs, w.node.confirms, w.node.broadcasts, w.links.length], [['begin'], { messages: 1, transactions: 0 }, 0, 0, 1]);
   assert.deepEqual(stagesOf(w), BOTH_KEPT);
 });

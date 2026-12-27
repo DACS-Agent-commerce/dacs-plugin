@@ -214,7 +214,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, di
     const ledger = new SpendLedger(join(dir, 'budget'), 2000n * DEM, day);
     const lane = createReservationLane({ledger, journal, clock: day});
     const guard = createApprovalGuard({
-      journal: observed, lane: {...lane, egressAllowed(scope) { w.onEgress?.(); return lane.egressAllowed(scope); }}, guards: createGuards({stateDir, keystorePath}), clock: {now: () => w.now}, monotonic: () => w.elapsed,
+      journal: observed, lane: {...lane, egressAllowed(scope) { w.onEgress?.(); return lane.egressAllowed(scope); }}, guards: createGuards({stateDir, keystorePath}), clock: {now: () => w.now}, monotonic: () => w.elapsed, uptime: () => w.uptime ?? 0,
       admission: {
         async bind() { w.trace.push('bind'); return admission.bind(); },
         fences: {async beforeSignature(saved) {
@@ -242,9 +242,9 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, di
   await w.reopen();
 
   /** Issue the page's one-use selection for exactly this renewal. */
-  w.select = ({purchaseId, operationId, payload, message}) => {
+  w.select = ({purchaseId, operationId, payload, message, expiresAt}) => {
     const selection = Object.freeze({});
-    selections.set(selection, json({payload, message, sessionPublicKey: payload.sessionPublicKey, purchaseId, operationId}));
+    selections.set(selection, json({payload, message, sessionPublicKey: payload.sessionPublicKey, purchaseId, operationId, expiresAt}));
     return selection;
   };
   w.approve = async request => {

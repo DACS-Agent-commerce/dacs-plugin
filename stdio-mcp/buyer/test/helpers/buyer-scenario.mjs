@@ -70,7 +70,7 @@ const roles = {
     const { b, operation: { id } } = await start(world), usual = await b.buyer.status(id), refuse = name => () => { throw Error(`${name} was called`); };
     for (const name of ['balance', 'fee', 'nonce', 'identity']) world.fixture.chainState[name] = refuse(name);
     const calls = Object.fromEntries(['prepare', 'cancel'].map(name => [name, refuse(name)])), c = openBuyer(world, { ports: { service: calls, protocol: { supportsMode: refuse('protocol') }, getListing: refuse('listing'), walletFor: refuse('wallet'),
-      guard: { beginStep: refuse('guard'), reapproval: refuse('guard') }, lane: { coverage: refuse('lane'), registerStep: refuse('lane') }, reconciliation: { requireReconciled: refuse('reconciliation'), heldStep: () => null },
+      guard: { beginStep: refuse('guard'), reapproval: refuse('guard'), paymentClockReady: refuse('guard') }, lane: { coverage: refuse('lane'), registerStep: refuse('lane') }, reconciliation: { requireReconciled: refuse('reconciliation'), heldStep: () => null },
       journal: { withLock: refuse('journal'), read: refuse('journal'), isLive: refuse('journal') }, page: { prepare: refuse('page') }, terminal: { acquire: refuse('terminal') }, verifier: { verify: refuse('verifier') },
       assertPayeeAllowed: refuse('payee'), ledger: { checkPurchase: refuse('ledger') } } }), before = { ...world.fixture.counts };
     const view = await c.buyer.status(id);
@@ -567,7 +567,7 @@ const roles = {
       otherSteps[step] = { aSame: JSON.stringify(map(world.readers.operation(idA))) === JSON.stringify(stripError(preA.answer)),
         cSame: JSON.stringify(map(world.readers.operation(idC))) === JSON.stringify(stripError(preC.answer)),
         dSame: JSON.stringify(map(world.readers.operation(idD))) === JSON.stringify(stripError(preD.answer)),
-        eSame: JSON.stringify(map(world.readers.operation(idE))) === JSON.stringify(stripError(preE.answer)) };
+        eView: map(world.readers.operation(idE)) };
     }
 
     // Construction and unbound port refusals.

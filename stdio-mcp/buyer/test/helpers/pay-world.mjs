@@ -126,9 +126,9 @@ function kindOfCard(card) {
  * Create a full Pay test world over the real installed client, guard, lane, journal, reconciliation and shipped Pay driver.
  */
 export async function createPayWorld(t, {
-  home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
+  home, startAt = START, uptime = () => 0, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
   sellerPaymentAnswer = null, mandateCapOs = null, feeCeilingOs = CEILING_OS,
-  receiptFeeCeilings = null, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false, paymentReads,
+  receiptFeeCeilings = null, receiptMaximumOs, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false, paymentReads,
 } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(join(tmpdir(), 'pay-world-'))), began = performance.now(), listings = new Map();
   let offset = 0, stopReason = null, readers = null, isClosed = false;
@@ -177,7 +177,7 @@ export async function createPayWorld(t, {
     },
   };
   const seller = createStartSeller({
-    party: SELLER, listings, binding, currentLocal, clock, origin: SELLER_ORIGIN,
+    party: SELLER, listings, binding, currentLocal, clock, origin: SELLER_ORIGIN, receiptMaximumOs,
     committed(jobId, { hash, content }) {
       const { data, storageAddress, metadata } = content.data[1];
       const saved = {
@@ -354,7 +354,7 @@ export async function createPayWorld(t, {
   const assertPayeeAllowed = payee => { if (payee !== allowed.payee) throw new OperationError('purchase_payee_not_allowed', 'the address is not on the list'); };
   const rawGuard = createApprovalGuard({
     journal, lane, guards, admission: createAdmission({ binding, currentLocal, clock, guards }),
-    clock, monotonic: elapsed, binding, currentLocal, isSimulated: () => false,
+    clock, monotonic: elapsed, uptime, binding, currentLocal, isSimulated: () => false,
     readOperation: id => readers.operation(id), consumeApprovedSelection, assertPayeeAllowed,
     walletRows: createWalletRows({ durableJournal, walletIdentity }),
   });
@@ -397,7 +397,7 @@ export async function createPayWorld(t, {
   const options = {
     accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers),
     getListing, walletFor: tracedWalletFor, guard, lane, reconciliation, journal: traced('journal', journal),
-    page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, isSellerAdmitted: async () => true,
+    page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, openStarts: built.openStarts, isSellerAdmitted: async () => true,
   };
   Object.assign(options, ports(options));
   adapterClient.onRead = () => { events.push({ name: 'client.readAnchorReservedWriteId', args: [] }); };

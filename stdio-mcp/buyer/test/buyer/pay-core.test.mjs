@@ -14,6 +14,12 @@ const { OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs } = await
 const payPages = world => world.pages.filter(p => p.kind === 'pay-approval' || p.kind === 'payment');
 const rowOf = (card, label) => card.rows.find(([k]) => k === label)?.[1];
 const coded = code => new OperationError(code, code);
+function fixQuestionTime(world) {
+  const now = world.clock.now, start = now();
+  world.clock.now = () => start;
+  world.on('page.prepare', run => { world.clock.now = now; return run(); });
+  return start;
+}
 
 let sharedTpl = null, midnightTpl = null;
 const getTpl = t => sharedTpl ??= createAnchoredTemplate(t);
@@ -37,7 +43,7 @@ test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid
     const anchored = await world.startAnchored();
     const limitOs = paymentFeeCeilingOs(anchored.operation, PAID_WRITE_FEE_CEILING_OS);
     const beforeBroadcasts = world.node.broadcasts, beforeSigs = world.rig.counts().signatures;
-    const res = await world.pay(anchored);
+    const start = fixQuestionTime(world), res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.status, 'settled_verified');
     assert.equal(world.node.broadcasts, beforeBroadcasts + 1);
@@ -55,7 +61,8 @@ test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid
     assert.ok(rowOf(qPage.card, 'Fee limit for this write').includes(String(BigInt(limitOs) / DEM)));
     const delegationExp = anchored.operation.state.protocol.sessionDelegation.payload.expiresAt;
     const expectedCap = Math.min(anchored.deadlineAt, delegationExp);
-    assert.equal(qPage.expiresAt, expectedCap);
+    assert.equal(qPage.expiresAt, Math.min(expectedCap, start + 300_000) - 60_000);
+    assert.equal(rowOf(qPage.card, 'Signing deadline'), `Sign before ${new Date(qPage.expiresAt).toISOString()}. Later approvals cannot be used.`);
     const saved = await world.saved(anchored.id);
     assert.equal(JSON.parse(saved.approval2.binding).expiresAt, expectedCap);
     const [[approveArg]] = world.argsOf('service.approve');
@@ -67,25 +74,27 @@ test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid
   await t.test('requested deadline past delegation expiry is capped at delegation expiry', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     const delegationExp = anchored.operation.state.protocol.sessionDelegation.payload.expiresAt;
-    const res = await world.pay({ ...anchored, deadlineAt: delegationExp + 600_000 });
+    const start = fixQuestionTime(world), res = await world.pay({ ...anchored, deadlineAt: delegationExp + 600_000 });
     assert.equal(res.code, null, res.message);
     const qPage = world.pages.find(p => p.kind === 'pay-approval');
-    assert.equal(qPage.expiresAt, delegationExp);
+    assert.equal(qPage.expiresAt, Math.min(delegationExp, start + 300_000) - 60_000);
     assert.equal(JSON.parse((await world.saved(anchored.id)).approval2.binding).expiresAt, delegationExp);
   });
 
   await t.test('unrenderable payQuestionCard fact refuses approval_card_invalid before any page', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-    let checkCount = 0;
-    world.on('lane.checkBudget', async run => { checkCount++; return run(); });
+    // The hash changes after the check of the order record, which needs the right one.
+    let recordChecked = false;
+    world.on('protocol.readIssued', async run => { const issued = await run(); recordChecked = true; return issued; });
     world.on('readers.operation', run => {
       const op = run();
-      if (checkCount >= 1 && op?.id === anchored.id) {
+      if (recordChecked && op?.id === anchored.id) {
         return { ...op, state: { ...op.state, protocol: { ...op.state.protocol, agreement: { ...op.state.protocol.agreement, anchorReceipt: { ...op.state.protocol.agreement.anchorReceipt, transactionRef: { value: '\u0007bad' } } } } } };
       }
       return op;
     });
     const res = await world.pay(anchored);
+    assert.equal(recordChecked, true);
     assert.equal(res.code, 'approval_card_invalid');
     assert.equal(payPages(world).length, 0);
     assert.equal(world.node.broadcasts, 0);
@@ -105,29 +114,31 @@ test('1: both approvals, payQuestionCard, capped deadline, approval_card_invalid
 });
 
 test('4/5 wired Pay: first Pay refusal preserves Start, earlier same-frame dispatch, and broadcast mark', async t => {
-  await t.test('row 1: first Pay challenge recheck definite error maps unknown and offers no continuation and preserves Start', async t => {
+  await t.test('row 1: the challenge refusal is unknown until cancellation confirms the unpaid order', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     const startHistory = world.readers.history(anchored.id);
     assert.ok(startHistory.some(e => e.type === 'protocol_agreement' && e.data?.outcome === 'anchored'));
     assert.ok(startHistory.some(e => e.type === 'protocol_commitment' && e.data?.outcome === 'verified'));
-    let payVerifyCalls = 0;
+    let payVerifyCalls = 0, pending;
     const seenFresh = [];
     world.verifierState.override = async req => {
       payVerifyCalls++;
       seenFresh.push(req.fresh);
       if (payVerifyCalls === 2) {
-        throw Object.assign(new OperationError('peer_operation_mismatch', 'peer_operation_mismatch'), { answerClass: 'definite' });
+        const error = Object.assign(new OperationError('peer_operation_mismatch', 'peer_operation_mismatch'), { answerClass: 'definite' });
+        pending = world.payDriverPorts.mapPurchaseView(world.readers.operation(anchored.id), { clientResult: error });
+        throw error;
       }
       return undefined;
     };
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
-    assert.equal(res.value.outcome.class, 'unknown');
-    assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
-    assert.equal(res.value.outcome.code, 'peer_operation_mismatch');
+    assert.deepEqual([pending.outcome.class, pending.outcome.code, pending.outcome.retry, pending.next], ['unknown', 'buyer_operation_refused', 'none', 'none']);
+    assert.deepEqual([res.value.outcome.class, res.value.outcome.code, res.value.outcome.retry, res.value.next], ['readback-only', 'order_recorded_never_paid', 'none', 'none']);
+    assert.equal(world.readers.operation(anchored.id).status, 'cancelled');
     assert.deepEqual(seenFresh, [true, undefined]);
     assert.equal(world.count('guard.recordApproval2'), 0);
-    assert.equal(world.count('service.cancel'), 0);
+    assert.equal(world.count('service.cancel'), 1);
     assert.equal(world.node.broadcasts, 0);
     assert.deepEqual((await world.saved(anchored.id)).held, ['anchor', 'payment']);
   });
@@ -149,7 +160,7 @@ test('4/5 wired Pay: first Pay refusal preserves Start, earlier same-frame dispa
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.outcome.class, 'unknown');
     assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
-    assert.equal(res.value.outcome.code, 'peer_operation_mismatch');
+    assert.equal(res.value.outcome.code, 'buyer_operation_refused');
     assert.deepEqual(seenFresh, [true, undefined, true]);
     assert.equal(world.count('service.cancel'), 0);
     assert.equal(world.node.broadcasts, 0);
@@ -168,7 +179,7 @@ test('4/5 wired Pay: first Pay refusal preserves Start, earlier same-frame dispa
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.outcome.class, 'unknown');
     assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
-    assert.equal(res.value.outcome.code, 'peer_operation_mismatch');
+    assert.equal(res.value.outcome.code, 'buyer_operation_refused');
     assert.equal(world.node.broadcasts, 1, 'one payment broadcast; no resend');
   });
 });
@@ -204,7 +215,7 @@ test('7 & 17 (Pay-only): midnight rollover runs once after Approval 2 answer, ha
     assert.equal((doc.moves ?? []).length, 0);
   });
 
-  await t.test('arm 3: full cap on new day refuses purchase_budget_cap_exceeded and second pay refuses approval_write_spent', async t => {
+  await t.test('arm 3: full cap on new day ends the purchase with purchase_budget_cap_exceeded and a second pay changes nothing', async t => {
     const { world, anchored } = await openFromTemplate(t, await getMidnightTpl(t), {
       limitOs: 500n * DEM,
       answer(page, w) {
@@ -217,15 +228,17 @@ test('7 & 17 (Pay-only): midnight rollover runs once after Approval 2 answer, ha
     });
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
-    assert.equal(res.value.outcome.code, 'purchase_budget_cap_exceeded');
+    assert.deepEqual([res.value.outcome.code, res.value.outcome.cause], ['order_recorded_never_paid', 'purchase_budget_cap_exceeded']);
     assert.deepEqual([res.value.outcome.retry, res.value.next], ['none', 'none']);
     assert.equal(world.count('guard.recordApproval2'), 0);
     assert.equal(world.count('service.issueApprovalChallenge'), 0);
-    assert.equal(world.count('service.cancel'), 0);
-    assert.equal((await world.saved(anchored.id)).entry.payment, 'approved');
+    assert.equal(world.count('service.cancel'), 1);
+    const ended = await world.saved(anchored.id);
+    assert.deepEqual([ended.entry.payment, ended.held], ['failed', ['anchor', 'payment']]);
     world.ledger.setUserLimit(500n * DEM);
     const again = await world.pay(anchored);
-    assert.equal(again.value.outcome.code, 'approval_write_spent');
+    assert.equal(again.value.outcome.code, 'order_recorded_never_paid');
+    assert.equal(world.count('service.cancel'), 1);
     assert.deepEqual([again.value.outcome.retry, again.value.next], ['none', 'none']);
     assert.equal(world.pages.filter(p => p.kind === 'pay-approval').length, 1);
   });
@@ -457,14 +470,14 @@ test('33p-1 & 33p-4: immediate N-SRC payment bind before preview, fail-closed on
     assert.ok(order.lastIndexOf('lane.bindReservedWrite') < order.indexOf('wallet.preparePaidWrite'));
   });
 
-  await t.test('bindReservedWrite failure refuses purchase_reservation_unbound with zero payment bytes and debit kept', async t => {
+  await t.test('bindReservedWrite failure ends the purchase with purchase_reservation_unbound, zero payment bytes and debit kept', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
     world.on('lane.bindReservedWrite', (run, owner, req) => {
       if (req.stage === 'payment') throw coded('purchase_reservation_invalid');
       return run();
     });
     const res = await world.pay(anchored);
-    assert.equal(res.value.outcome.code, 'purchase_reservation_unbound');
+    assert.deepEqual([res.value.outcome.code, res.value.outcome.cause], ['order_recorded_never_paid', 'purchase_reservation_unbound']);
     assert.equal(world.count('wallet.preparePaidWrite'), 0);
     assert.equal(world.count('service.nativePaymentLane'), 0);
     assert.equal(world.node.broadcasts, 0);
@@ -683,15 +696,16 @@ test('Agreement terms.deadline: no wallet call after deadline in Pay (pre-Pay an
   await t.test('crosses Agreement deadline directly before Pay wallet send', async t => {
     const tpl = await getTpl(t);
     const { world, anchored } = await openFromTemplate(t, tpl);
-    withShortDeadline(world, anchored.id, 5_000);
+    withShortDeadline(world, anchored.id, 65_000);
     const beforeBcasts = world.node.broadcasts;
     world.on('guard.claimPreparedWrite', async (run, owner, input) => {
       const out = await run();
-      if (input.kind === 'payment') world.advance(6_000);
+      if (input.kind === 'payment') world.advance(66_000);
       return out;
     });
     const res = await world.pay(anchored);
     assert.notEqual(res.value?.status, 'settled_verified');
+    assert.equal(world.count('guard.claimPreparedWrite'), 1);
     assert.equal(world.node.broadcasts, beforeBcasts, 'zero payment broadcasts when Agreement deadline passes directly before wallet.request');
   });
 });

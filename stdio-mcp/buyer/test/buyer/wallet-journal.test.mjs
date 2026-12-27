@@ -6,6 +6,7 @@ import fs, {existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rm
 import {registerHooks, syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {DatabaseSync} from 'node:sqlite';
 import {setImmediate} from 'node:timers/promises';
 import {isDeepStrictEqual} from 'node:util';
@@ -21,6 +22,7 @@ import {writeBlocker} from '../../dist/config.js';
 import {purchase} from './settlement-fixture.mjs';
 import {openStoredWallet, openStore} from './store-fixture.mjs';
 
+const journalChild = fileURLToPath(new URL('./fixtures/wallet-journal-child.mjs', import.meta.url));
 const terms = {price: {amount: '1'}, payee: '0x' + 'a'.repeat(64)};
 const record = {status: 'agreement_anchored'};
 const entry = reservation => ({
@@ -167,7 +169,7 @@ test('an earlier journal refuses the wallet with a message that says what to do'
   const wallet = setup(t), original = await wallet.journal().open();
   const code = 'purchase_journal_unreadable';
   const key = realpathSync(wallet.key);
-  const message = `This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${key}.purchases.json and ${key}.purchase-initialized aside together, with ${key}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${key}.purchase-only in place: it stops the other server from signing with this keystore.`;
+  const message = `This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers. Check on the chain whether the last payment went out. Do not buy the same thing again until you know. Move ${key}.purchases.json and ${key}.purchase-initialized aside together. Include ${key}.purchase-approvals.json, ${key}.purchases.sqlite, ${key}.purchases.sqlite-wal, ${key}.purchases.sqlite-shm, ${key}.wallet-journal.sqlite, ${key}.wallet-journal.sqlite-wal and ${key}.wallet-journal.sqlite-shm whenever present. Keep the files together. Leave ${key}.purchase-only and ${key}.purchase-budget in place. The purchase-only marker stops the other server from signing with this keystore. Then start this server again.`;
   const id = randomUUID(), purchases = {[id]: record};
   for (const earlier of [{version: 1, purchases}, {version: 2, purchases}, {version: 2, purchases, active: id, entries: {[id]: {...entry(id), payment: 'issued'}}}, {version: 2}]) {
     writeFileSync(wallet.file, JSON.stringify({...original, ...earlier}));
@@ -204,13 +206,7 @@ test('a stop between the journal and the fence keeps both servers from signing',
   const {stateDir, key, file, open} = setup(t), lock = key + '.purchase-lock', marker = key + '.purchase-only';
   const other = () => writeBlocker({keystorePath: key, network: 'testnet', writesEnabled: true, rpcIsKnownTestnet: true, confirmChannels: ['tty']});
   assert.equal(other(), null);
-  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', `
-    import {createKeystoreWalletActions} from '${new URL('../../src/wallet.mjs', import.meta.url)}';
-    const [, keystorePath, stateDir] = process.argv;
-    await createKeystoreWalletActions({stateDir, admitTestnet: () => true,
-      config: {network: 'testnet', writesEnabled: true, stateDir, keystorePath, dailyCapOs: 1n},
-      settlementEvidence: () => process.kill(process.pid, 'SIGKILL')});
-  `, key, stateDir], {encoding: 'utf8', timeout: 30_000});
+  const child = spawnSync(process.execPath, [journalChild, 'fence', key, stateDir], {encoding: 'utf8', timeout: 30_000});
   assert.equal(child.signal, 'SIGKILL', child.stderr);
   assert.equal(JSON.parse(readFileSync(file)).revision, 0);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -234,7 +230,6 @@ const RECONCILE = 'purchase_wallet_journal_missing_reconciliation_required', rec
   return true;
 };
 const invalid = field => coded('purchase_composition_invalid', {details: {field}});
-const source = name => JSON.stringify(new URL(`../../src/${name}`, import.meta.url).href);
 
 /** One keystore, its purchase journal and the path of its wallet journal. `open()` does what a start does, under one wallet lock. */
 async function sendWorld(t, {opened = true} = {}) {
@@ -259,17 +254,7 @@ async function sendWorld(t, {opened = true} = {}) {
 }
 /** A start in its own process that dies directly before or after the name is saved. The wallet lock it held stays behind. */
 function dieAtCommit({key, path}, when) {
-  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', `
-    import {createPurchaseJournal, readWalletJournalIdentity, recordWalletJournalIdentity} from ${source('journal.mjs')};
-    import {openWalletJournal} from ${source('wallet-journal.mjs')};
-    const [, keystorePath, path, when] = process.argv, journal = createPurchaseJournal({keystorePath}), die = () => process.kill(process.pid, 'SIGKILL');
-    await journal.open();
-    await journal.withLock(owner => openWalletJournal({path, journalIdentity: readWalletJournalIdentity(journal, owner).id, async recordIdentity(id) {
-      if (when === 'before') die();
-      await recordWalletJournalIdentity(journal, owner, id);
-      die();
-    }}));
-  `, key, path, when], {encoding: 'utf8', timeout: 30_000});
+  const child = spawnSync(process.execPath, [journalChild, 'identity', key, path, when], {encoding: 'utf8', timeout: 30_000});
   assert.equal(child.signal, 'SIGKILL', child.stderr);
 }
 
@@ -568,11 +553,7 @@ test('the largest journal records reopen whole and an extra byte leaves them unc
 /** A process that dies while it holds the lane. Its lock row stays, and `isProvable: false` also removes its lease file. */
 function dieInLane({dir, path}, journalId, isProvable) {
   const holders = join(dir, 'holders'), before = new Set(readdirSync(holders));
-  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', `
-    import {openDurableWalletJournal} from ${JSON.stringify(import.meta.resolve('@kynesyslabs/dacs-client/wallet/durable-journal'))};
-    const [, path, expectedJournalId, lane] = process.argv;
-    await openDurableWalletJournal({path, mode: 'open', expectedJournalId}).withWalletLock(lane, () => process.kill(process.pid, 'SIGKILL'));
-  `, path, journalId, LANE], {encoding: 'utf8', timeout: 30_000});
+  const child = spawnSync(process.execPath, [journalChild, 'lane', path, journalId, LANE], {encoding: 'utf8', timeout: 30_000});
   assert.equal(child.signal, 'SIGKILL', child.stderr);
   if (!isProvable) for (const name of readdirSync(holders)) if (!before.has(name)) rmSync(join(holders, name));
 }
@@ -596,14 +577,22 @@ test("an abandoned lock row is listed and released only through the journal's ow
   }
 });
 
-/** Loads the recovery readers with `text` as the client package they import. */
-async function readersWith(t, text) {
+// Load a fresh client fixture for each set of exports.
+async function readersWith(t, members) {
+  const fixture = !members.withCheckedOperationHistory ? 'journal-passive-only'
+    : !members.verifyDealPassive ? 'journal-history-only' : 'journal-client';
+  const url = new URL(`./fixtures/${fixture}.mjs?${randomUUID()}`, import.meta.url).href;
   const hook = registerHooks({resolve(specifier, context, next) {
     const [, url] = context.parentURL?.split('?client=') ?? [];
     return url && specifier === '@kynesyslabs/dacs-client' ? {url: decodeURIComponent(url), shortCircuit: true} : next(specifier, context);
   }});
   t.after(() => hook.deregister());
-  return import(`../../src/wallet-journal.mjs?client=${encodeURIComponent(`data:text/javascript,${encodeURIComponent(text)}`)}`);
+  globalThis.recordedClient = members;
+  try {
+    return await import(`../../src/wallet-journal.mjs?client=${encodeURIComponent(url)}`);
+  } finally {
+    delete globalThis.recordedClient;
+  }
 }
 
 test('the history port and the passive verification port call the installed SDK with the exact service, account and operation', async t => {
@@ -614,9 +603,7 @@ test('the history port and the passive verification port call the installed SDK 
 
   // The installed functions, with a note of what they were given.
   const calls = [], closing = new AbortController(), port = name => (...args) => { calls.push([name, ...args]); return client[name](...args); };
-  globalThis.recordedClient = {withCheckedOperationHistory: port('withCheckedOperationHistory'), verifyDealPassive: port('verifyDealPassive')};
-  t.after(() => { delete globalThis.recordedClient; });
-  const recorded = await readersWith(t, 'export const {withCheckedOperationHistory, verifyDealPassive} = globalThis.recordedClient;');
+  const recorded = await readersWith(t, {withCheckedOperationHistory: port('withCheckedOperationHistory'), verifyDealPassive: port('verifyDealPassive')});
   // The journal's own name of the purchase differs from the client's, so a mixed-up ID shows.
   const saved = {operation: name => name === 'mine' ? world.readers.operation(id) : null, history: name => name === 'mine' ? world.readers.history(id) : []};
   const inputs = {readers: saved, durableJournal: walletJournal, walletIdentity: {network, chainIdentity, address}, service, accountId, closeSignal: closing.signal};
@@ -677,10 +664,10 @@ test('recovery readers need every input and both functions of the installed clie
   for (const [field, values] of Object.entries(wrong)) for (const value of values) assert.throws(() => createRecoveryReaders({...inputs, [field]: value}), invalid(field), field);
   assert.throws(() => createRecoveryReaders(), invalid('readers'));
 
-  const good = {withCheckedOperationHistory: '() => {}', verifyDealPassive: '() => {}'}, text = members => `export const other = 1${Object.entries(members).map(([name, value]) => `, ${name} = ${value}`).join('')};`;
-  for (const name of Object.keys(good)) for (const [kind, members] of Object.entries({missing: {...good, [name]: undefined}, malformed: {...good, [name]: "'yes'"}})) {
-    const made = await readersWith(t, text(Object.fromEntries(Object.entries(members).filter(([, value]) => value))));
+  const good = {withCheckedOperationHistory: () => {}, verifyDealPassive: () => {}};
+  for (const name of Object.keys(good)) for (const [kind, members] of Object.entries({missing: {...good, [name]: undefined}, malformed: {...good, [name]: 'yes'}})) {
+    const made = await readersWith(t, members);
     assert.throws(() => made.createRecoveryReaders(inputs), invalid(name), `${kind} ${name}`);
   }
-  assert.ok((await readersWith(t, text(good))).createRecoveryReaders(inputs));
+  assert.ok((await readersWith(t, good)).createRecoveryReaders(inputs));
 });

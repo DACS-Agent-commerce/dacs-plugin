@@ -250,9 +250,10 @@ row('an approval whose expiresAt is missing, NaN, a string, negative or unsafe r
     }
     await refuses(w, 'approval_expired', () => w.guard.recordApproval1(owner, makePurchase({expiresAt: NOW}).approval1));
   });
-  await everyKind(w, async ({purchase, sign}) => {
-    w.now = purchase.approval1.expiresAt - 1;
-    w.elapsed = MINUTE - 1;
+  await everyKind(w, async ({purchase, sign, kind}) => {
+    const margin = approvalOf(kind) === 2 ? 1001 : 1;
+    w.now = purchase.approval1.expiresAt - margin;
+    w.elapsed = MINUTE - margin;
     await sign();
   }, () => ({purchase: makePurchase({expiresAt: NOW + MINUTE}), deadlineAt: LATE}));
   await everyKind(w, async ({purchase, sign}) => {
@@ -1615,9 +1616,9 @@ row('a node login for another request, a closed pass, no pass or any text is ref
 row('a claimed write whose approval expires during its send makes no later node login, signature or send', async t => {
   const expiresAt = NOW + 5_000;
   await stopsSends(t, 'approval_expired', ({w}) => { w.now = expiresAt; }, [['anchor-create', 'confirmTx'], ['payment', 'broadcastTx']], {expiresAt});
-  await everyPaid(t, async ({w, owner, input}) => {
+  await everyPaid(t, async ({w, owner, input, kind}) => {
     const run = await w.runPaid(owner, input);
-    w.now = expiresAt - 1;
+    w.now = expiresAt - (kind === 'payment' ? 1001 : 1);
     await sendsOnce(w, run);
   }, () => ({purchase: makePurchase({expiresAt})}));
 });
@@ -2582,6 +2583,21 @@ async function onlyReadsBack(w, purchase, shown, writeState) {
   }));
   w.reset();
 }
+/** Take a payment that was never claimed over in a new step of the same process: only its refresh passes, and nothing is signed or sent. */
+async function takesOver(w, purchase, shown) {
+  w.node({height: 7});
+  const fresh = altered(shown, (copy, details) => { details.referenceBlock = 7; }), acts = () => ({...w.effects(), journal: null}), before = acts();
+  await w.journal.withLock(owner => w.step(owner, purchase, shown.approval, async () => {
+    for (const call of [() => w.claim(owner, shown), () => w.record(owner, shown), () => w.record(owner, fresh)]) await refuses(w, SPENT, call);
+    await refusesPhases(w, UNCLAIMED);
+    await w.refresh(owner, fresh);
+    await refusesPhases(w, UNCLAIMED);
+  }));
+  assert.deepEqual(acts(), before);
+  assert.deepEqual([(await w.guard.retained(fresh)).writeState, (await w.guard.retained(fresh)).content], ['approved', fresh.content]);
+  w.reset();
+  return fresh;
+}
 const failedSend = async (w, {shown, permit}, code, used) => {
   const {transactionSignatures, dispatches} = w.effects(), answer = await w.send(shown.originalRequest, permit, shown.material.feeCeilingOs), after = w.effects();
   assert.deepEqual([answer.success, answer.error.code], [false, code]);
@@ -2614,9 +2630,11 @@ row('A write that may have been signed is only read back', async t => {
       await refuses(w, SPENT, () => w.record(owner, shown));
     }, {purchase});
     w.reset();
-    await onlyReadsBack(w, purchase, shown, writeState(kind));
+    const isKept = kind === 'payment' && writeState(kind) === 'approved';
+    if (isKept) shown = await takesOver(w, purchase, shown);
+    else await onlyReadsBack(w, purchase, shown, writeState(kind));
     await w.reopen();
-    await onlyReadsBack(w, purchase, shown, writeState(kind));
+    await (isKept ? takesOver(w, purchase, shown) : onlyReadsBack(w, purchase, shown, writeState(kind)));
   }
 });
 

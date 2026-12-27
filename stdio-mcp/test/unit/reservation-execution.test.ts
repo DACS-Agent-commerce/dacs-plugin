@@ -165,6 +165,11 @@ test('submit: a lost execution readback leaves the payment pending, the reservat
   await pendingAfterRestart(t, 'lost');
 });
 
+test('submit: a failed status without a block keeps the reservation open, ends its own wait and sends nothing again', async (t) => {
+  const restarted = await pendingAfterRestart(t, 'failed without a block');
+  assert.equal(restarted.wallet.broadcasts.length, 0);
+});
+
 for (const outcome of ['confirmed', 'failed', 'failed status'] as const) {
   test(`submit: a late ${outcome} reply keeps the reservation open after restart without another send`, async (t) => {
     const restarted = await pendingAfterRestart(t, outcome);
@@ -172,7 +177,7 @@ for (const outcome of ['confirmed', 'failed', 'failed status'] as const) {
   });
 }
 
-async function pendingAfterRestart(t: TestContext, outcome: 'lost' | 'confirmed' | 'failed' | 'failed status') {
+async function pendingAfterRestart(t: TestContext, outcome: 'lost' | 'confirmed' | 'failed' | 'failed status' | 'failed without a block') {
   // The SDK accepts the send. Each poll loses its execution reply or receives a terminal answer too late.
   const sdk = { send: 0, confirm: 0 };
   t.mock.method(Demos.prototype, 'connect', async () => true);
@@ -185,6 +190,7 @@ async function pendingAfterRestart(t: TestContext, outcome: 'lost' | 'confirmed'
   t.mock.method(Demos.prototype, 'confirm', async () => { sdk.confirm++; return {}; });
   t.mock.method(Demos.prototype, 'broadcast', async () => { sdk.send++; return { result: 200 }; });
   t.mock.method(Demos.prototype, 'nodeCall', async () => {
+    if (outcome === 'failed without a block') return { state: 'failed' };
     if (outcome !== 'failed status') return { state: 'included', blockNumber: 7 };
     t.mock.timers.setTime(Date.now() + 10_001);
     return { state: 'failed' };
@@ -210,15 +216,17 @@ async function pendingAfterRestart(t: TestContext, outcome: 'lost' | 'confirmed'
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse(NOW) });
   // the MCP client's own request timeout runs on the mocked clock too; the wait is 60 s plus its last poll
   const call = h.client.callTool({ name: 'demos_tx_submit', arguments: { prepared_id: prepared.json.prepared_id, confirmation_code: h.channel.last().code } }, undefined, { timeout: 600_000 });
-  const { value: submitted } = await settle(t, call);
+  const { value: submitted, elapsedMs } = await settle(t, call);
+  // The wait ends by its own limit, whatever the node keeps answering.
+  if (outcome === 'failed without a block') assert.ok(elapsedMs <= 62_000, `ended at ${elapsedMs} ms, the limit is 60 s`);
   t.mock.timers.reset();
   const text = (submitted.content as Array<{ text: string }>).map((c) => c.text).join('\n');
   assert.equal(JSON.parse(text).status, 'pending');
-  assert.match(text, outcome === 'failed status' ? /inclusion not observed/ : /execution not established/);
+  assert.match(text, outcome.startsWith('failed ') ? /inclusion not observed/ : /execution not established/);
   assert.match(text, /do not resubmit/);
   assert.equal(sdk.send, 1);
   assert.equal(sdk.confirm, 0);
-  if (outcome === 'failed status') {
+  if (outcome.startsWith('failed ')) {
     assert.equal(rpc.calls, 0);
   } else {
     assert.ok(rpc.calls > 0, 'the execution was read over the RPC');

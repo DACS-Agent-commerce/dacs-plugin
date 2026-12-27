@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { assertHeld, BOTH, coded, finished, KEPT, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { begun } from '../helpers/start-repeat.mjs';
+import { OUTWARD_REFUSALS } from '../../src/seller-output.mjs';
+import { assertHeld, atDispatch, BOTH, coded, finished, KEPT, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { CEILING_OS, createStartWorld, DEM, PRICE_OS, SELLER, settle } from '../helpers/start-world.mjs';
 import { unclaimedText } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
@@ -205,11 +207,11 @@ test('a stop before Start or during the Agreement exchange leaves no new wallet 
 test('a first authenticated Start refusal is refused but one after an earlier request is unknown', async t => {
   await t.test('the first request', async t => {
     const run = await runStart(t, { before: refuseBegin });
-    assert.deepEqual([run.view?.outcome.class, run.view?.outcome.code], ['refused', 'context_generated_at']);
+    assert.deepEqual([run.view?.outcome.class, run.view?.outcome.code], ['refused', 'buyer_operation_refused']);
   });
   await t.test('the second request', async t => {
     const run = await runStart(t, { before(world) { world.seller.refuse('bootstrap', REFUSAL); } });
-    assertHeld(run, { code: 'context_generated_at', writeState: null });
+    assertHeld(run, { code: 'buyer_operation_refused', writeState: null });
     assert.equal(sentOf(run.effects).signatures, 0);
     // Every call of the client has a history mark of its own, taken directly before it.
     const names = run.world.names(), since = names.indexOf('guard.beginStep'), calls = names.map((name, i) => [name, names[i - 1]]).slice(since).filter(([name]) => name.startsWith('service.agreement'));
@@ -220,10 +222,82 @@ test('a first authenticated Start refusal is refused but one after an earlier re
 test('rail authority drift during approval refuses before any simulated Start', async t => {
   // Start uses only the terms that were saved and shown, so another rail authority in the Listing changes nothing for it.
   const { world, view, effects } = await runStart(t, { before: refuseBegin, answer(page, given) { given.rail.authorityBasis = 'pa2'; return 'approve'; } });
-  assert.deepEqual([world.count('host.getListing'), view?.outcome.code, effects.sellerRequests, world.count('lane.reserveForPurchase')], [1, 'context_generated_at', 1, 1]);
+  assert.deepEqual([world.count('host.getListing'), view?.outcome.code, effects.sellerRequests, world.count('lane.reserveForPurchase')], [1, 'buyer_operation_refused', 1, 1]);
   await t.test('another saved text than the shown one', async t => {
     const run = await runStart(t, { answer(page, given) { given.changeSaved(protocol => { protocol.sessionBegin.buyerProofMessage += ' '; }); return 'approve'; } });
     assert.deepEqual([run.answer.code, ran(run.world), run.saved.reservations], ['approval_prompt_mismatch', {}, []]);
     assertUntouched(run);
   });
+});
+
+test('an unmatched reservation takes precedence over recorded order guidance', async t => {
+  const run = await runStart(t, { before(world) {
+    world.on('reconciliation.heldStep', () => world.newest()?.state.protocol.agreement?.anchorReceipt ? 'unmatched-reservation' : null);
+  } });
+  assert.deepEqual([run.view?.outcome.code, run.saved.held], ['purchase_held_unmatched', BOTH]);
+  assert.equal(run.view.message, OUTWARD_REFUSALS.purchase_held_unmatched);
+});
+
+test('expiry while saving the first approval identifies the purchase before any debit', async t => {
+  const run = await runStart(t, { before(world) {
+    world.on('guard.recordApproval1', save => {
+      world.advance(Date.parse(world.newest().expiresAt) - world.clock.now() + 1);
+      return save();
+    });
+  } });
+  assert.deepEqual([run.saved.held, run.world.count('guard.recordApproval1'), run.world.count('lane.reserveForPurchase')], [[], 1, 0]);
+  assert.deepEqual([run.view?.outcome.code, run.view?.purchaseId, run.view?.outcome.transportInvoked], ['approval_expired', run.id, false]);
+  assert.deepEqual(sentOf(run.effects), NOTHING);
+});
+
+test('a stop during the Listing lookup ends the overdue check before the next read', async t => {
+  const { world, id } = await begun(t);
+  world.advance(Date.parse(world.newest().expiresAt) - world.clock.now() + 1);
+  let looks = 0;
+  world.on('reconciliation.heldStep', (read, pid) => { if (pid === id) looks++; return read(); });
+  const buyer = createBuyerAdapter({ ...world.options, purchasesOf(request) {
+    const rows = world.options.purchasesOf(request);
+    world.stop('kill');
+    return rows;
+  } });
+  const before = world.count('journal.withLock');
+  const answer = await settle(buyer.buy(world.requestOf(undefined, { newPurchase: true })));
+  assert.deepEqual([looks, world.count('journal.withLock'), answer.code], [0, before, 'writes_stopped']);
+});
+
+test('a closed unsent order keeps both amounts without another cleanup lock', async t => {
+  const { world, id, saved } = await runStart(t, { before(w) { atDispatch(w, () => { throw coded('approval_declined'); }); } });
+  assert.deepEqual([saved.writeState, saved.slots['1:anchor-create'].closed, saved.approval1.closed, saved.held], ['unsent', true, true, BOTH]);
+  world.advance(Date.parse(world.newest().expiresAt) - world.clock.now() + 1);
+  world.on('host.getListing', () => { throw coded('directory_unavailable'); });
+  const before = world.count('journal.withLock');
+  await world.buy(undefined, { newPurchase: true });
+  assert.deepEqual((await world.saved(id)).held, BOTH);
+  // A new purchase still checks the wallet and journal capacity under their lock.
+  assert.equal(world.count('journal.withLock'), before + 1);
+  await world.buy();
+  assert.equal(world.count('journal.withLock'), before + 1);
+
+  for (const missing of ['approval', 'order', 'state']) {
+    world.on('journal.read', async read => {
+      const snapshot = structuredClone(await read());
+      if (missing === 'approval') delete snapshot.approvals[id][1];
+      if (missing === 'order') delete snapshot.useIntents[id]['1:anchor-create'];
+      if (missing === 'state') delete snapshot.useIntents[id]['1:anchor-create'].writeState;
+      return snapshot;
+    });
+    const locks = world.count('journal.withLock');
+    await world.buy(undefined, { newPurchase: true });
+    assert.ok(world.count('journal.withLock') > locks + 1, missing);
+    assert.deepEqual((await world.saved(id)).held, BOTH);
+  }
+});
+
+test('expiry after reservation keeps both amounts and the outcome uncertain', async t => {
+  const run = await runStart(t, { before(world) {
+    world.on('guard.beginStep', () => { throw coded('approval_expired'); });
+  } });
+  assert.deepEqual([run.view?.purchaseId, run.saved.held, run.world.count('service.cancel')], [run.id, BOTH, 0]);
+  assert.deepEqual([run.view.outcome.class, run.view.outcome.transportInvoked], ['unknown', null]);
+  assert.deepEqual(sentOf(run.effects), NOTHING);
 });

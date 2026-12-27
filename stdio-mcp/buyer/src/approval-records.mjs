@@ -361,7 +361,8 @@ const spent = 'approval_write_spent';
 const slotClosed = 'approval_slot_closed';
 const same = (left, right) => canonicalize(left) === canonicalize(right);
 
-function purchaseRecords(section, id) {
+/** The saved approvals and slots of one purchase in a section, each empty when nothing is saved. */
+export function purchaseRecords(section, id) {
   if (!isPurchaseOperationId(id)) refuse(badBinding);
   return {records: section.approvals?.[id] ?? {}, slots: section.useIntents?.[id] ?? {}};
 }

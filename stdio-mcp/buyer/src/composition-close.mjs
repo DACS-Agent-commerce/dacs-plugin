@@ -60,6 +60,7 @@ const invalid = field => refusal('purchase_composition_invalid', {field});
  *   records. A journal that fails to close is tried once more. A failure stops nothing: the promise rejects at the end with
  *   purchase_close_incomplete, `details.failed` and the cause.
  * - unwind(error) is for a construction that failed. It closes everything newest first, never arms `exit`, and rejects with that same error.
+ *   With onStuck it also reports completed close failures and sets a nonzero exit code if needed.
  */
 export function createCloser({delay = wait, partDelay = wait, exit, onStuck} = {}) {
   for (const [field, value] of Object.entries({delay, partDelay, ...(onStuck === undefined ? {exit} : {onStuck})})) if (typeof value !== 'function') throw invalid(field);
@@ -122,7 +123,7 @@ export function createCloser({delay = wait, partDelay = wait, exit, onStuck} = {
         // Each pending close accounts for one timeout. Report other unwind failures before a retry.
         if (!allowExit && failures.length > stuck.size) {
           noteRefusal('close', failure);
-          process.exitCode = 1;
+          process.exitCode = Number(process.exitCode) || 1;
         }
       } else if (allowExit) scheduleStuckExit(() => stuck.size, exit);
       throw failure;

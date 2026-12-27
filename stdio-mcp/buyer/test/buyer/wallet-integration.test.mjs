@@ -2171,7 +2171,7 @@ const heldStatusView = id => ({
   labels: {network: networkIdentityLabel(STATUS_DOMAIN), status: PURCHASE_STATUS_HELP.awaiting_approval},
   next: 'none',
   message: 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for '
-    + 'it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.',
+    + 'it, and any amount still reserved for it stays reserved. Keep the records and see "Limits and cost" in the buyer guide. Do not buy it again.',
 });
 
 test('an unmatched purchase stays held after a restart, a day change and a status call', async t => {
@@ -2315,7 +2315,9 @@ test('a ledger that lacks only the day move of another purchase refuses every ne
   });
 
   await t.test('its own repair', async t => {
-    await putBack(t, 45n * dem, [A]);
+    const newer = await putBack(t, 45n * dem, [A]);
+    await refuses(w, () => move(w), withheld);
+    fs.writeFileSync(w.buyerFile, newer);
     await move(w);
     assert.equal(charged(w), total);
     await w.wallet.journal.withLock(() => w.wallet.lane.coverage({purchaseId: A, stage: 'payment'}));
