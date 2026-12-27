@@ -219,9 +219,13 @@ test('recorded cancellation requires an approval matching the purchase status, t
     ['approved', 'invalid approval date', (db, id) => {
       assert.equal(db.prepare("UPDATE approvals SET approved_at = 'invalid' WHERE operation_id = ?").run(id).changes, 1);
     }],
+    ['approved', 'approval date without a time', (db, id) => {
+      assert.equal(db.prepare("UPDATE approvals SET approved_at = '2026-01-01' WHERE operation_id = ?").run(id).changes, 1);
+    }],
     ['approved', 'different challenge purpose', changeChallenge('purpose = ?', PURPOSES.LOGIN)],
     ['approved', 'different challenge account', changeChallenge('account_id = ?', 'other')],
     ['approved', 'invalid challenge consumption date', changeChallenge('consumed_at = ?', 'invalid')],
+    ['approved', 'challenge consumption date without a time', changeChallenge('consumed_at = ?', '2026-01-01')],
     ['approved', 'missing challenge consumption date', changeChallenge('consumed_at = ?', null)],
     ['approved', 'challenge consumed by a different purchase', changeChallenge('consumed_by = ?', 'other')],
     ['approved', 'challenge bound to a different wallet', changeChallenge("binding = json_set(binding, '$.address', ?)", '0x' + HASH_B)],
