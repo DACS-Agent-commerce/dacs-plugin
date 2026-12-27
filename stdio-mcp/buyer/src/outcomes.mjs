@@ -1,11 +1,12 @@
 // What an answer, a refusal or a saved purchase means for the buyer. Nothing here sends, signs, saves or releases anything, and no words
 // of an error or a seller are passed on.
+import { WireError } from '@kynesyslabs/dacs/wire';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { gateRefusalText } from './purchase-gates.mjs';
 import { isReserved } from './journal.mjs';
 import { HOST_STOPS as STOPS } from './purchase-store.mjs';
 import { isEntryIssued, UNSENT } from './reservation-lane.mjs';
-import { carryRefusalProof, fixedRefusalText, isSellerAnswer, OUTWARD_REFUSALS } from './seller-output.mjs';
+import { blockedWalletDetails, carryRefusalProof, fixedRefusalText, isPaymentRetry, isSellerAnswer, markPaymentRetry, OUTWARD_REFUSALS, WIRE_CHECK_CODES } from './seller-output.mjs';
 
 /** Every class an outcome can have. */
 export const OUTCOME_CLASSES = Object.freeze(['result', 'progress', 'unknown', 'suspended', 'held', 'readback-only', 'not-started', 'refused']);
@@ -16,9 +17,15 @@ const ANSWERS = Object.freeze({
   'not-sent': ['not-started', 'explicit-new', false], definite: ['refused', 'none', true], 'failed-bootstrap': ['refused', 'explicit-new', true],
 });
 /** Whether `given` carries one of the client's ten answer classes. An error, a caller's words and an unknown class do not. */
-export const isClientAnswer = given => typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass);
+export function isClientAnswer(given) {
+  try { return typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass); } catch { return false; }
+}
+/** Whether the client's own check of what a seller sent raised this error. It has a status as a seller's answer has, but its code is the check's own. */
+export function isOwnCheck(error) {
+  try { return error instanceof WireError && error.answerClass === undefined && WIRE_CHECK_CODES.includes(error.code); } catch { return false; }
+}
 const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove', HELD_UNMATCHED = 'purchase_held_unmatched';
-const isHeldUnmatched = given => given?.code === 'purchase_reconciliation_incomplete' && given?.step === 'unmatched-reservation' && !isSellerAnswer(given);
+const isHeldUnmatched = given => !isSellerAnswer(given) && given?.code === 'purchase_reconciliation_incomplete' && given?.step === 'unmatched-reservation';
 const DELEGATION_ENDS = ['seller_delegation_expiring', 'seller_delegation_expiring_payment_unresolved', 'seller_delegation_expired'];
 // The client's own words for why an answer is missing or a purchase is suspended. No other word becomes a cause.
 const CAUSES = [...STOPS, 'seller_stopped', 'explicit_resume_required', 'operation_suspended', 'profile_not_admitted',
@@ -54,7 +61,7 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const answer = isClientAnswer(given) ? ANSWERS[given.answerClass] : null;
   // The client's own refusal, without a class, was raised on this computer.
   const isUnsent = given instanceof OperationError && given.answerClass === undefined && !hasEarlier;
-  const code = codeOf(answer ? { code: given.code } : given), transportInvoked = answer ? answer[2] : isUnsent ? false : null;
+  const code = answer?.[0] === 'refused' || (!answer && isSellerAnswer(given) && !isOwnCheck(given)) ? REFUSED : codeOf(answer ? { code: given.code } : given), transportInvoked = answer ? answer[2] : isUnsent ? false : null;
   const outcome = (cls, itsCode, retry, more) => Object.freeze({ class: cls, code: itsCode, ...more, retry, transportInvoked });
 
   if (heldStep === 'unmatched-reservation' || isHeldUnmatched(given)) return Object.freeze({ class: 'held', code: HELD_UNMATCHED, retry: 'none', transportInvoked: null });
@@ -80,7 +87,36 @@ const PAYMENT_TRACES = ['protocol_native_wallet_guard_issued', 'protocol_native_
 const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never paid. This purchase has ended. The seller was not paid. `
   + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.';
 /** What a person reads when a payment ended before its signature, with proof, and none of the ending texts fits. */
+export const CLOCK_HELD_TEXT = 'This purchase is held because the payment clock is unavailable. This call paid nothing to the seller. You can call dacs_buy again with this purchaseId alone on the same server.';
+export const UNCONFIRMED = Object.freeze(['commitment_unverified', 'agreement_unverified']);
+const RECHECK_STAGE = new Map([['awaiting_approval', 'pre-approval'], ['approved', 'handoff'], ['payment_handoff', 'wallet-native-lane-read']]);
+export const isRecheckStage = status => RECHECK_STAGE.has(status);
+/** Only the last client recheck for the current stage can hold this order. */
+export function recheckReason({ status }, history) {
+  const stage = RECHECK_STAGE.get(status);
+  const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
+  return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
+}
+
+export const ORDER_HOLD_LABEL = 'The recorded order is on hold.';
+export function sayOrderHold(view, expiresAt) {
+  const end = Date.parse(expiresAt);
+  const window = Number.isSafeInteger(end) && new Date(end).toISOString() === expiresAt ? `From ${expiresAt} (UTC), it` : 'It';
+  const message = view.status === 'payment_handoff'
+    ? 'This version cannot end the hold on this unconfirmed order. You can buy with another wallet.'
+    : `The recorded order is unconfirmed. ${window} can end only with proof that payment is impossible.`;
+  return telling(Object.freeze({ ...view, message, labels: Object.freeze({ ...view.labels, status: ORDER_HOLD_LABEL }) }), message);
+}
+const PAYMENT_RETRY_TEXT = 'The payment was not signed. Nothing was paid to the seller. Call dacs_buy again now with this purchaseId alone.';
+export function sayPaymentRetry(view) {
+  const outcome = Object.freeze({ ...view.outcome, retry: 'resume' });
+  markPaymentRetry(outcome);
+  const approvals = Object.freeze({ ...view.approvals, 2: 'open' });
+  return Object.freeze({ ...view, outcome, approvals, next: 'resume', message: PAYMENT_RETRY_TEXT });
+}
 export const UNSIGNED_PAYMENT_TEXT = 'The payment was not signed or sent.';
+/** Shown with the result of a payment whose signing time ended. */
+export const PAYMENT_EXPIRED_TEXT = 'The time to sign the payment ran out.';
 /** The network fee kept changing: the purchase ended, or it could not be ended yet. */
 export const FEE_CHANGED_TEXT = `The network fee changed three times before the payment was sent. ${UNSIGNED_PAYMENT_TEXT}`;
 export const FEE_CHANGED_OPEN_TEXT = `${FEE_CHANGED_TEXT} This purchase is still open. A new purchase (new_purchase: true) ends it first if it can.`;
@@ -95,10 +131,12 @@ export const endingTexts = id => Object.freeze([
   `Purchase ${id} ran out of time and has ended. Nothing was paid.`,
 ]);
 /** Every other text that a payment which was not made can show for one purchase ID. */
-export const unpaidTexts = id => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`)];
+export const unpaidTexts = (id, view) => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`),
+  ...(view?.cause === 'approval_expired' ? (view.ending === 'order_recorded_never_paid' ? endingTexts(id).slice(0, 2) : [UNSIGNED_PAYMENT_TEXT])
+    .flatMap(text => [`${PAYMENT_EXPIRED_TEXT} ${text}`, `${PAYMENT_EXPIRED_TEXT} ${text} ${KEPT}`]) : [])];
 /**
  * Whether a view offers to continue its purchase. It would then offer it for every open step, also for a paid purchase whose delivery is not
- * complete and for a Start that did not finish and still has time. `resume` only shows these two, so no view offers it.
+ * complete and for a Start that did not finish and still has time. Only the retry answer sets `next: 'resume'`; a clock hold says it in its message.
  */
 export const CAN_CONTINUE = false;
 /** What the view of a Start says about its order record, and last about an amount that stays reserved. */
@@ -106,18 +144,23 @@ export const ORDER_RECORDED = 'The order is recorded on the network. Nothing is 
 /** The same while the seller has not confirmed the recorded order, by a refusal or without an answer. */
 export const ORDER_UNCONFIRMED = 'The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. Nothing is paid.';
 export const PAGE_ENDED = `The page ended without an answer. The order record was not sent. Nothing was paid.${CAN_CONTINUE ? '' : ' Resuming this purchase is not available yet.'}`;
-export const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
+export const KEPT = 'The reserved amount still counts toward the daily limit of the day it is counted for.';
 /** How a Start that sent nothing ended, by the code of the refusal on this computer that ended it, and for every other reason. */
 export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
   approval_expired: 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.',
   keystore_unlock_failed: 'The keystore password did not open the wallet, so this purchase has ended. Its order record was not sent to the network. Nothing was paid.' });
 export const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** Every fixed text about an amount that stays reserved, for one purchase ID and outcome code. The sentences of a Start are in `startOwnTexts`. */
-export const keptTexts = (id, code) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_OPEN_TEXT, fixedRefusalText(code, null)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
+export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT,
+  code === 'unavailable' && CLOCK_HELD_TEXT, isPaymentRetry(source?.outcome) && PAYMENT_RETRY_TEXT, fixedRefusalText(code, source)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
 /** Whether a message names the reserved amount itself: the fixed text of a held purchase, and an ending text of a payment page that was not approved. */
 const namesAmount = message => message === plainRefusal(HELD_UNMATCHED) || message.endsWith(` ${KEPT_AMOUNT_TEXT}`);
 /** A view whose message says last that an amount stays reserved, once. */
-export const withKept = view => Object.freeze({ ...view, message: !view.message ? KEPT : namesAmount(view.message) ? view.message : `${view.message} ${KEPT}` });
+export function withKept(view) {
+  const message = !view.message ? KEPT : namesAmount(view.message) ? view.message : `${view.message} ${KEPT}`;
+  const shown = carryRefusalProof(Object.freeze({ ...view, message }), view);
+  return startTexts.has(view) ? telling(shown, message) : shown;
+}
 /** The same view while `isReserved`. The amount of a paid purchase is spent and not reserved. */
 export const nameKept = (view, isReserved) => isReserved && view.status !== 'settled_verified' ? withKept(view) : view;
 /** How a cancelled or expired purchase ended, `{code, text}`, or null without proof that no payment was signed or sent. */
@@ -133,12 +176,29 @@ export function endingOf({ id, status, state }, history) {
 }
 
 const NOT_FINISHED = 'has not finished its start', RECORD_SLOT = '1:anchor-create', PAY_SLOT = '2:payment';
+/** The saved wallet requests of one purchase, by slot. */
+const slotsOf = (useIntents, id) => useIntents[id] ?? {};
 const freeFrom = endsAt => `From ${endsAt} (UTC) on, it does not block a new purchase.`;
 /** The answers that carry a text about one Start, each with exactly that text, and the refusals of the client that name an open Start. */
 const startTexts = new WeakMap(), openStarts = new WeakMap();
+/** A refusal about the local purchase which must be resolved first. */
+export function orderOnHold(id) {
+  const refusal = new OperationError('unresolved_payment', 'unresolved_payment', { operationId: id });
+  openStarts.set(refusal, { id, message: `Purchase ${id} is on hold. Check its saved status before starting another purchase.` });
+  return refusal;
+}
 /** The own text of this very answer, as a list. A copy of the answer has none, so neither a changed answer nor a seller's one has. */
 export const ownStartTexts = answer => startTexts.has(answer) ? [startTexts.get(answer)] : [];
 const telling = (answer, message) => { startTexts.set(answer, message); return answer; };
+/** A first decision that left its purchase open. Only the saved, canonical end can be named. */
+export function sayOpenDecision(view, { id, expiresAt }, declined, now) {
+  const end = Date.parse(expiresAt);
+  if (!Number.isSafeInteger(end) || new Date(end).toISOString() !== expiresAt || !Number.isFinite(now)) return view;
+  const decision = declined ? `You declined purchase ${id}.` : `Purchase ${id} did not start.`;
+  const window = now < end ? `It stays open until ${expiresAt} (UTC).` : `Its saved end of ${expiresAt} (UTC) has passed.`;
+  const message = `${decision} ${window} You will not be asked again for this purchase.`;
+  return telling(Object.freeze({ ...view, message }), message);
+}
 /**
  * What the saved records prove about a Start that has not finished, `{endsAt}`, or null while a payment can exist. `snapshot` is the wallet's
  * purchase journal, read after the purchase and its history. No payment can exist while the client has the purchase as agreement_pending and
@@ -146,7 +206,7 @@ const telling = (answer, message) => { startTexts.set(answer, message); return a
  * record was claimed or recorded, because a record that may have been sent can block the wallet for longer.
  */
 function unfinishedStart({ id, status, expiresAt, state }, history, { entries = {}, approvals = {}, useIntents = {} }) {
-  const { nativePaymentLaneIssued, walletAnchorClaimed, agreement } = state?.protocol ?? { nativePaymentLaneIssued: true }, slots = useIntents[id] ?? {}, record = slots[RECORD_SLOT];
+  const { nativePaymentLaneIssued, walletAnchorClaimed, agreement } = state?.protocol ?? { nativePaymentLaneIssued: true }, slots = slotsOf(useIntents, id), record = slots[RECORD_SLOT];
   if (status !== 'agreement_pending' || nativePaymentLaneIssued === true || approvals[id]?.[2] || slots[PAY_SLOT] || ![undefined, 'approved'].includes(entries[id]?.payment)
     || !Array.isArray(history) || !history.length || history.some(entry => ['payment_handoff', ...PAYMENT_TRACES].includes(entry?.type))) return null;
   const isUnclaimed = !agreement && walletAnchorClaimed !== true && (!record || record.writeState === 'approved') && !isEntryIssued({ entries }, id);
@@ -165,9 +225,18 @@ export async function sayStart(view, read) {
   const { purchaseId, message, status, outcome } = view, isPageEnded = message === `${PAGE_ENDED} ${KEPT}`;
   const isEndedUnknown = outcome.code === 'ended_record_unknown' && message === endingTexts(purchaseId)[2];
   const isUnfinished = status === 'agreement_pending' && outcome.code !== STOPPED && (message === KEPT || isPageEnded);
-  if (!isEndedUnknown && !isUnfinished) return view;
+  const checkOrder = isRecheckStage(status) && outcome.class === 'unknown' && view.labels?.status !== ORDER_HOLD_LABEL;
+  if (!isEndedUnknown && !isUnfinished && !checkOrder) return view;
   try {
     const { operation, history, snapshot } = await read(), say = text => telling(Object.freeze({ ...view, message: text }), text);
+    if (checkOrder) {
+      const slot = snapshot.useIntents?.[purchaseId]?.['2:payment'];
+      if (operation.id !== purchaseId || operation.status !== status || !recheckReason(operation, history)
+        || endingOf({ ...operation, status: 'cancelled' }, history)?.code !== 'order_recorded_never_paid'
+        || ['issued', 'done'].includes(snapshot.entries[purchaseId]?.payment) || (slot && slot.writeState !== 'approved')
+        || (status === 'payment_handoff' && !history.some(row => row.type === 'payment_handoff'))) return view;
+      return nameKept(sayOrderHold(view, operation.expiresAt), message === KEPT);
+    }
     if (isEndedUnknown) return isFreedUnsent(operation, snapshot) ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.`) : view;
     const start = unfinishedStart(operation, history, snapshot);
     if (!start || (isPageEnded && !start.endsAt)) return view;
@@ -176,28 +245,45 @@ export async function sayStart(view, read) {
     return say(`This purchase ${NOT_FINISHED}. ${start.endsAt ? `Nothing was paid. ${freeFrom(start.endsAt)}` : 'The seller was not paid.'} ${KEPT}`);
   } catch { return view; }
 }
-/** Note on the client's refusal of a new purchase which open Start it is about. Without the proof for that Start the refusal stays as it is. */
+/** What the saved records prove about a recorded order waiting for the seller or for its payment approval, `{endsAt, state}`, or null once payment may have begun. */
+function awaitingApproval({ id, status, expiresAt, state }, history, { entries = {}, approvals = {}, useIntents = {} }) {
+  const { nativePaymentLaneIssued, agreement } = state?.protocol ?? { nativePaymentLaneIssued: true }, slots = slotsOf(useIntents, id);
+  const isUnconfirmed = status === 'agreement_pending' && Boolean(agreement?.anchorReceipt) && entries[id]?.agreementAnchor === 'done';
+  if (!(status === 'awaiting_approval' || isUnconfirmed) || !agreement || nativePaymentLaneIssued === true || approvals[id]?.[2] || slots['2:payment']
+    || ![undefined, 'approved'].includes(entries[id]?.payment)
+    || !Array.isArray(history) || !history.length || history.some(entry => ['payment_handoff', ...PAYMENT_TRACES].includes(entry?.type))) return null;
+  const end = Date.parse(expiresAt);
+  return Number.isSafeInteger(end) && new Date(end).toISOString() === expiresAt ? { endsAt: expiresAt, state: isUnconfirmed ? 'is recorded and waiting for the seller' : 'is waiting for its payment approval' } : null;
+}
+/** Note on the client's refusal of a new purchase which open Start or awaiting-approval order it is about. Without the proof for it the refusal stays as it is. */
 export function nameOpenStart(refusal, { operation, history, snapshot }) {
   const { id } = operation, { endsAt } = unfinishedStart(operation, history, snapshot) ?? {};
-  if (endsAt) openStarts.set(refusal, { id, message: `Purchase ${id} ${NOT_FINISHED}, so no other purchase can start yet. Nothing was paid for it. ${freeFrom(endsAt)}${isReserved(snapshot, id) ? ` ${KEPT}` : ''}` });
+  if (endsAt) {
+    openStarts.set(refusal, { id, message: `Purchase ${id} ${NOT_FINISHED}, so no other purchase can start yet. Nothing was paid for it. ${freeFrom(endsAt)}${isReserved(snapshot, id) ? ` ${KEPT}` : ''}` });
+    return refusal;
+  }
+  const waiting = awaitingApproval(operation, history, snapshot);
+  if (waiting) openStarts.set(refusal, { id, message: `Purchase ${id} ${waiting.state} until ${waiting.endsAt} (UTC), so no other purchase can start yet. The order record fee was spent, and nothing was paid to the seller. Ordering the same Listing after ${waiting.endsAt} (UTC) ends it.${isReserved(snapshot, id) ? ` ${KEPT}` : ''}` });
   return refusal;
 }
 
 /** The fixed text of an outward refusal, or null. */
 export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(OUTWARD_REFUSALS, code) ? OUTWARD_REFUSALS[code] : null;
 
-/**
- * The closed code for a refusal of the wallet's spending ledger. The ledger gives a missing, a damaged and a used-up limit the same code.
- * Only the end of its own words tells them apart, and what it cannot tell apart counts as used up. Those words name files and go no further.
- */
+/** Only the local ledger distinguishes missing and damaged limits from an exhausted budget. */
 export function limitRefusal(error) {
   if (isSellerAnswer(error)) return REFUSED;
-  const code = codeOf(error), words = String(error?.message);
-  if (code !== 'purchase_budget_cap_exceeded' || !words.endsWith('; purchases are blocked')) return code;
-  return words.endsWith(' does not exist; purchases are blocked') ? 'purchase_limit_missing' : 'purchase_limit_damaged';
+  const code = codeOf(error);
+  if (code !== 'purchase_budget_cap_exceeded') return code;
+  const { limitCode } = error;
+  return limitCode === 'purchase_limit_missing' || limitCode === 'purchase_limit_damaged' ? limitCode : code;
 }
 
 const isOutward = code => Object.hasOwn(OUTWARD_REFUSALS, code);
+const DUPLICATE_LISTING_TEXT = 'The Listing appears twice in the directory, nothing was bought, try again later.';
+const duplicateListings = new WeakSet();
+/** Mark a local listing_mismatch caused by two matching directory rows. */
+export const markDuplicateListing = error => { duplicateListings.add(error); return error; };
 /**
  * The closed answer `{code, message?, blockingPurchaseId?, fields?}` of a tool for anything thrown. Seller answers always leave as
  * `buyer_operation_refused`. Whole-call fixed sentences leave only through the shared proof rule in `fixedRefusalText`.
@@ -208,9 +294,11 @@ export function toolRefusal(error) {
     if (isHeldUnmatched(error)) return { code: HELD_UNMATCHED, message: plainRefusal(HELD_UNMATCHED) };
     const open = openStarts.get(error);
     if (open) return telling({ code: 'purchase_in_progress', message: open.message, blockingPurchaseId: open.id }, open.message);
-    const { details } = error, code = codeOf(error);
+    const code = codeOf(error);
+    if (code === 'listing_mismatch' && duplicateListings.has(error)) return telling({ code, message: DUPLICATE_LISTING_TEXT }, DUPLICATE_LISTING_TEXT);
+    const details = code === 'purchase_wallet_blocked' ? blockedWalletDetails(error) : error.details;
     if (!(error instanceof OperationError || isOutward(code))) return { code: REFUSED };
-    const gateText = gateRefusalText(error), fixed = gateText ? null : fixedRefusalText(code, error), message = gateText ?? fixed;
+    const gateText = gateRefusalText({ code, details }), fixed = gateText ? null : fixedRefusalText(code, error), message = gateText ?? fixed;
     const out = { code, ...(message && { message }), ...(gateText && code === 'purchase_wallet_blocked' && { blockingPurchaseId: details.blockingPurchaseId }),
       ...(gateText && code === 'buy_input_invalid' && { fields: details.fields }) };
     return fixed ? carryRefusalProof(out, error) : out;

@@ -38,7 +38,7 @@ const pinOf = listing => ({ listingId: listing.listingId, version: listing.listi
  * - committed(jobId, anchored) is called when the seller commits, with the signed CREATE that the buyer sent it.
  * - sessionSecrets(jobId) is what only the two ends of a session know, `capability` and the seller's key `seed`, with the key's `publicKey`.
  */
-export function createStartSeller({ party, listings, binding, currentLocal, clock, origin, committed = () => {} }) {
+export function createStartSeller({ party, listings, binding, currentLocal, clock, origin, committed = () => {}, receiptMaximumOs }) {
   const sessions = new Map(), requests = [], refusals = new Map(), hooks = new Map(), own = { claim: party.claim, sign: party.sign };
   let described = {};
   const wire = () => ({ binding, local: currentLocal() });
@@ -114,7 +114,7 @@ export function createStartSeller({ party, listings, binding, currentLocal, cloc
     const anchored = JSON.parse(signedProjectionText), { data, metadata } = anchored.content.data[1];
     assert.deepEqual([sha256Hex(JSON.stringify(anchored.content)), contentHash(data), metadata.logicalAddress], [anchored.hash, session.agreementHash, fixedPriceAgreementLogicalAddress(jobId)]);
     committed(jobId, anchored);
-    return { status: 'committed', sellerReceipt: { agreementHash: session.agreementHash, reservedMaximumOs: String(BigInt(session.challengeScope.price.amountOs) + 2n * WRITE_FEES_OS) } };
+    return { status: 'committed', sellerReceipt: { agreementHash: session.agreementHash, reservedMaximumOs: receiptMaximumOs ?? String(BigInt(session.challengeScope.price.amountOs) + 2n * WRITE_FEES_OS) } };
   }
   const { context, contextChallenge, state, proposals, commitments } = DACS_SELLER_HTTP_PATHS;
   const commands = {

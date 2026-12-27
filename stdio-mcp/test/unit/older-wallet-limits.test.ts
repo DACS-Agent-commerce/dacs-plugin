@@ -14,6 +14,7 @@ import { agreementSigningPayload, attachSignature, buildOffer } from '../../src/
 import { SecretGuard } from '../../src/secrets.js';
 import { SpendLedger, reservationKey } from '../../src/spend.js';
 import { harness, keypair, readLedgerFile, ADDR_B, MNEMONIC, MockWallet, type Harness } from '../helpers.js';
+import { httpReply, mockExecutionRpc, rpcBody, RPC_URL } from '../execution-rpc.js';
 
 const DEM = 1_000_000_000n, NOW = '2026-10-05T12:00:00Z', DAY = '2026-10-05', FROM = '0x' + '11'.repeat(32);
 const SELLER = new MockWallet(keypair(31));
@@ -61,15 +62,19 @@ async function realWallet(t: TestContext) {
   t.mock.method(Demos.prototype, 'getAddress', () => FROM);
   t.mock.method(Demos.prototype, 'getNetworkInfo', async () => ({ forks: { osDenomination: { activated: true } } }));
   t.mock.method(Demos.prototype, 'pay', async (to: string, amount: bigint) => signed('native', to, String(amount)));
-  t.mock.method(Demos.prototype, 'confirm', async (tx: unknown) => {
+  let stored: unknown = null;
+  t.mock.method(Demos.prototype, 'confirm', async (tx: any) => {
     sdk.confirm++;
+    stored = { hash: tx.hash, blockNumber: 7, status: 'failed', content: tx.content };
     sdk.onConfirm?.();
     return { result: 200, response: { data: { valid: true, transaction: tx } } };
   });
   t.mock.method(Demos.prototype, 'broadcast', async () => { sdk.broadcast++; return { result: 200 }; });
   t.mock.method(Demos.prototype, 'signMessage', async () => { sdk.signMessage++; return { data: 'ab'.repeat(64) }; });
-  t.mock.method(Demos.prototype, 'nodeCall', async () => ({ state: 'failed' }));
-  return { sdk, wallet: await new DemosChain('http://127.0.0.1:1', new SecretGuard()).openWallet(MNEMONIC) };
+  // A failed transaction ends the wait only with its block and its stored copy, so the node names both.
+  t.mock.method(Demos.prototype, 'nodeCall', async () => ({ state: 'failed', blockNumber: 7 }));
+  mockExecutionRpc(t, async () => httpReply(rpcBody(stored)));
+  return { sdk, wallet: await new DemosChain(RPC_URL, new SecretGuard()).openWallet(MNEMONIC) };
 }
 
 const limitFile = (h: Harness) => join(h.config.stateDir, 'limits.json');

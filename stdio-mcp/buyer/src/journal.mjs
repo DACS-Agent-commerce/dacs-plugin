@@ -76,6 +76,10 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
   approvals: {optional: true, approvalSection: true},
   useIntents: {optional: true, approvalSection: true},
   approvalArchive: {kind: 'hash', optional: true},
+  withheldOrders: {optional: true, list: {fields: {
+    purchaseId: {kind: 'reservation'}, originalRequestHash: {kind: 'hash'}, artifactHash: {kind: 'hash'}, closedRevision: {kind: 'revision'},
+    contested: {kind: 'flag'},
+  }}},
   reservations: {optional: true, list: {fields: {
     ...stageFields, purchaseId: text, intentId: text, state: {kind: 'intentState'},
     parts: {fields: {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}},
@@ -202,7 +206,7 @@ const holderOf = document => Object.keys(document.entries).filter(id => holds(do
 /** Whether the journal itself shows an unfinished reservation, day move, settlement or resolution for purchase `id`. A linked reservation of a
  * purchase that sent nothing stays, and only the ledger knows its day. */
 function hasOpenAmount(document, id) {
-  const {reservations = [], moves = [], settlementIntents = [], resolutionAudit = []} = document, isUnsent = isUnsentOnly(document, id);
+  const {reservations = [], moves = [], settlementIntents = [], resolutionAudit = []} = document, isUnsent = sentNothing(document, id);
   const keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
   const released = stage => settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true);
   return reservations.some(row => row.purchaseId === id && (row.state === 'open' || (row.state === 'linked' && !isUnsent && !released(row.stage))))
@@ -210,13 +214,32 @@ function hasOpenAmount(document, id) {
     || settlementIntents.some(row => row.purchaseId === id && row.state === 'open')
     || !Array.isArray(resolutionAudit) || resolutionAudit.some(row => row.purchaseId === id && row.state === 'pending');
 }
+const sealedRecord = (sealed, purchaseId) => sealed[purchaseId];
+// Only a slot read from the sealed archive carries its first approval into this journal view.
+const archivedOrders = new WeakMap();
+/** A withheld confirmation belongs only to the exact closed order record and approval saved with it. */
+export function withheldOrder(document, id, slot) {
+  const archived = archivedOrders.get(slot);
+  const first = document.approvals?.[id]?.[1] ?? (archived && archived.id === id && archived.orders === document.withheldOrders ? archived.first : null);
+  return matchingProof(document, id, slot, first);
+}
+function matchingProof({withheldOrders = [], store, walletJournalId}, id, slot, first) {
+  if (!store?.identity || !walletJournalId || !first?.closed || !slot?.closed || slot.writeState !== 'issued') return null;
+  return withheldOrders.find(row => row.purchaseId === id && row.originalRequestHash === slot.originalRequestHash
+    && row.closedRevision === first.closedRevision) ?? null;
+}
+/** A withheld order counts as unsent only when it was the sole claimed write. */
+export function sentNothing(document, id) {
+  const order = document.useIntents?.[id]?.['1:anchor-create'];
+  return isUnsentOnly(document, id) || (withheldOrder(document, id, order)?.contested === false && closedStages(document, id)?.length === 1);
+}
 /** Whether the journal shows an amount that is reserved for purchase `id` and not released. */
 export const isReserved = ({reservations = [], settlementIntents = []}, id) => reservations.some(({purchaseId, stage, state}) => purchaseId === id && ['open', 'linked'].includes(state)
   && !settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true));
 /**
  * The closed paid stages of purchase `id` that the journal itself allows to move to the archive, or null.
  * Keeps `except`, the active purchase, any entry holding an issued write, any open or unreleased reservation, day move or settlement, and
- * any unfinished resolution. For a purchase that `isUnsentOnly` names, the ledger must show too that the day of its reservation is over.
+ * any unfinished resolution. For a purchase that sent nothing, the ledger must show too that the day of its reservation is over.
  */
 export function archivableStages(document, id, except) {
   if (id === except || document.active === id || holds(document.entries?.[id] ?? {}) || hasOpenAmount(document, id)) return null;
@@ -379,6 +402,7 @@ function keepRoom(next, {id, others, round}) {
 export function laneView(document) {
   const {revision, store, walletJournalId, entries, reservations = [], moves = [], settlementIntents = []} = document;
   const view = {revision, ...(store && {store}), ...(walletJournalId && {walletJournalId}), entries, reservations, moves, settlementIntents, resolutionAudit: []};
+  if (document.withheldOrders) view.withheldOrders = document.withheldOrders;
   if (Object.hasOwn(document, 'resolutionAudit')) {
     try { view.resolutionAudit = document.resolutionAudit ?? null; } catch { view.resolutionAudit = null; }
   }
@@ -534,7 +558,9 @@ async function withWalletLock(fs, {lock: lockPath, keystore}, fn) {
  *   largest rest. An open purchase never moves. Resolves how many moved. Refuses approval_archive_write_failed.
  * - archivedApproval(owner, purchaseId) returns the frozen {approvals, useIntents} of a moved purchase, or null.
  *   Both, and any new purchase in the approval maps, refuse approval_archive_missing, approval_archive_invalid or
- *   approval_archive_conflict while the archive is not the sealed one. Purchases still in the journal go on.
+ *   approval_archive_conflict while the archive is not the sealed one. Reading the journal alone needs no archive.
+ * - archivedBlock(document) returns {id} for an archived order without matching uncontested proof, or null.
+ *   Check it before a purchase or paid write, including a payment for an order still in the journal.
  * - updateUnderOwner(owner, mutator) queues a revision-checked update under the held lock.
  *   An uncertain commit disables owner reads and writes until the next acquisition.
  * - releaseIssuedPayment(owner, {purchaseId, to, expectedRevision, isProven}) moves that entry's payment from `issued` to `done`,
@@ -631,6 +657,19 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     const p = resolvePaths();
     if (uncertain) settle(p);
     return remember(readDocument(p));
+  }
+  function archivedBlock(document) {
+    let sealed;
+    for (const proof of document.withheldOrders ?? []) {
+      const id = proof.purchaseId;
+      if (Object.hasOwn(document.approvals ?? {}, id)) continue;
+      try { sealed ??= openArchive(resolvePaths(), document).sealed; } catch {
+        return {id};
+      }
+      const record = sealedRecord(sealed, id);
+      if (proof.contested || matchingProof(document, id, record?.useIntents?.['1:anchor-create'], record?.approvals[1]) !== proof) return {id};
+    }
+    return null;
   }
   async function update(mutator, options) {
     if (options !== undefined) {
@@ -780,7 +819,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
         const archive = openArchive(paths, document);
         const ids = Object.keys(document.approvals ?? {}).filter(id => {
           const stages = archivableStages(document, id, purchaseId);
-          return stages && isOver(id, stages, isUnsentOnly(document, id)) === true;
+          return stages && isOver(id, stages, sentNothing(document, id)) === true;
         });
         if (!ids.length) throw unchanged;
         const {text, members} = movedApprovals(document, archive, ids);
@@ -797,7 +836,10 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   }
   function archivedApproval(owner, purchaseId) {
     const {section, approvalArchive} = requireOwner(owner), {sealed} = openArchive(paths, {...section, approvalArchive});
-    return Object.hasOwn(sealed, purchaseId) ? deepFreeze(sealed[purchaseId]) : null;
+    if (!Object.hasOwn(sealed, purchaseId)) return null;
+    const record = deepFreeze(sealedRecord(sealed, purchaseId)), slot = record.useIntents?.['1:anchor-create'];
+    if (slot) archivedOrders.set(slot, {id: purchaseId, first: record.approvals[1], orders: liveView().withheldOrders});
+    return record;
   }
   async function withLock(fn, {owner} = {}) {
     if (owner !== undefined) { requireOwner(owner); return fn(owner); }
@@ -812,7 +854,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
       try { return await fn(active.owner); } finally { active = undefined; }
     });
   }
-  return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isLockLost, isInOwnerCallback, liveView, approvalView, updateApprovals,
+  return Object.freeze({open, read, archivedBlock, update, withLock, updateUnderOwner, isLive, isLockLost, isInOwnerCallback, liveView, approvalView, updateApprovals,
     archiveApprovals, archivedApproval, releaseIssuedPayment, withdrawPaymentClaim});
 }
 

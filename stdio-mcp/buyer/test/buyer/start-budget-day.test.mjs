@@ -84,7 +84,7 @@ test('a declined or expired order-record reservation ends with its budget day an
   });
 });
 
-test('a declined or expired order-record answer tells the buyer in plain words whether the amount still counts for the day it was reserved and never that something was paid', async t => {
+test('a declined or expired order-record answer tells the buyer in plain words whether the amount still counts for the day it is counted for and never that something was paid', async t => {
   const assertNoPaidClaim = message => {
     assert.match(message, /Nothing was paid\./);
     const withoutNegation = message.replaceAll(/Nothing was paid\./g, '');
@@ -103,7 +103,7 @@ test('a declined or expired order-record answer tells the buyer in plain words w
 
   await t.test('released unsent start before CREATE does not claim the amount still counts', async t => {
     const run = await runStart(t, { before(world) { world.seller.refuse('begin', REFUSAL); } });
-    assertUnsent(run, 'context_generated_at', { attempted: false });
+    assertUnsent(run, 'buyer_operation_refused', { attempted: false });
     assert.match(run.view.message, /not sent/i);
     assert.doesNotMatch(run.view.message, /still counts/i);
     assertNoPaidClaim(run.view.message);
@@ -329,13 +329,13 @@ test('a fixed Start sentence leaves unwrapped only in its own view state', async
       'the order is recorded': ['cancelled', 'agreement-anchored', 'refused', 'seller_unavailable', 'none'],
       'the purchase goes on': ['agreement_pending', 'agreement-signing', 'refused', 'seller_unavailable', 'none'],
       'the outcome is unknown': ['cancelled', 'agreement-signing', 'unknown', 'seller_unavailable', 'none'],
-      'an ending with a text of its own': ['cancelled', 'agreement-signing', 'refused', 'cancelled_unpaid', 'none'],
+      'an ending with a text of its own': ['cancelled', 'agreement-signing', 'readback-only', 'cancelled_unpaid', 'none'],
     }],
     // The time of the purchase itself ran out.
     [UNSENT_ENDED, ['expired', 'agreement-signing', 'refused', 'approval_expired', 'none'], {
       'the order is recorded': ['expired', 'agreement-anchored', 'refused', 'approval_expired', 'none'],
       'the outcome is unknown': ['expired', 'agreement-signing', 'unknown', 'approval_expired', 'none'],
-      'an ending with a text of its own': ['expired', 'agreement-signing', 'refused', 'expired_unpaid', 'none'],
+      'an ending with a text of its own': ['expired', 'agreement-signing', 'readback-only', 'expired_unpaid', 'none'],
     }],
   ]) for (const text of [sentence, `${sentence} ${KEPT}`]) {
     assert.equal(await messageOf(text, own), text);
@@ -391,7 +391,7 @@ test('registered buy leaves Start step fixed sentences unwrapped for their view 
       before(world) { world.seller.refuse('begin', { status: 409, error: 'approval_declined', message: DECLINED }); },
     });
     assert.equal(sellerRefused.status, 'cancelled');
-    assert.deepEqual([sellerRefused.outcome.class, sellerRefused.outcome.code, sellerRefused.outcome.retry], ['refused', 'approval_declined', 'none']);
+    assert.deepEqual([sellerRefused.outcome.class, sellerRefused.outcome.code, sellerRefused.outcome.retry], ['refused', 'buyer_operation_refused', 'none']);
     assert.equal(sellerRefused.message, UNSENT_ENDED);
     assert.doesNotMatch(JSON.stringify(sellerRefused), /You declined/);
 

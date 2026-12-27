@@ -11,6 +11,7 @@ import {osToDem} from '../dist/amount.js';
 import {reservationKey} from '../dist/spend.js';
 import {createApprovalTerminal} from './approval-terminal.mjs';
 import {createColdStatus} from './cold-status.mjs';
+import {isLimitRefusal} from './daily-limit.mjs';
 import {stepFeeCeilings} from './fee-ceilings.mjs';
 import {endingOf} from './outcomes.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
@@ -32,6 +33,7 @@ const TEXT = {
   status: 'The saved purchase cannot be read. Nothing was opened.',
   notice: 'Opening runs the same checks as starting the app. It can finish work already proved for any purchase, including recording a payment or freeing a reserved amount. '
     + 'Stopping does not undo that work. Your confirmation covers only the part shown below.',
+  limit: 'The daily limit check stopped this command. No records were opened for repair.',
   notYet: 'This version cannot open the wallet yet. Nothing was changed.',
   opening: 'Opening stopped. Earlier work may have completed. Close the app and check the records again.',
   notHeld: 'The opening check found no mismatch hold for this purchase. This command made no repair.',
@@ -303,6 +305,7 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
     const [purchaseId] = args, config = await orEnd(loadSettings, TEXT.settings), cold = await orEnd(() => createColdStatus(config, () => null)(purchaseId), TEXT.status);
     say(TEXT.notice);
     ports = await orEnd(() => deferSignals(() => openPorts(config)).catch(error => {
+      if (isLimitRefusal(error)) throw new Ending(withCode(TEXT.limit, error));
       // The factory names a missing setting before it opens anything, and no setting of this version gives these two.
       const field = error?.code === 'purchase_composition_invalid' && error.details?.field;
       throw ['approvalOrigin', 'trustedNode'].includes(field) && config[field] === undefined ? new Ending(withCode(TEXT.notYet, error)) : error;

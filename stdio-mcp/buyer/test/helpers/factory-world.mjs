@@ -149,7 +149,7 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
     getAddressNonce: url => reply(url, accepted(node.nonce)),
     getAddressInfo: url => reply(url, accepted({ balance: String(10n ** 20n) })),
     getNetworkParameters: url => reply(url, accepted({ networkFee: 1, rpcFee: 0, additionalFee: 0 })),
-    getNetworkInfo: url => reply(url, accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } })),
+    getNetworkInfo: url => reply(url, accepted({ chainId: 1, nodeVersion: { version: '0.9.8' }, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } })),
     getStorageProgram: (url, data) => reply(url, accepted(data?.storageAddress === locator ? { storageAddress: locator, owner: SELLER.address, data: listing } : null)),
     getParticipantEnrollmentProof: (url, { version, ...request }) => { assert.equal(version, 1); return reply(url, signEnrollmentAnswer({ request, block: ENROLL_BLOCK })); },
     searchStoragePrograms: (url, { query }) => reply(url, accepted(programs().filter(({ programName }) => programName === query).map(({ storageAddress, programName }) => ({ storageAddress, programName })))),

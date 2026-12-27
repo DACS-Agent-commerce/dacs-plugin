@@ -3,10 +3,13 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { startHarness } from './helpers/harness.mjs';
+import { publishListing, switchedOn, tp1Node } from './helpers/switch-on-world.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { fixtureListing, fixtureLocator, summaryFor } from './fixtures/listings.mjs';
-import { sellerValue } from './helpers/model-report.mjs';
+import { databaseRows } from './helpers/database-rows.mjs';
+import { renderedMessage, sellerValue } from './helpers/model-report.mjs';
 
 let h;
 let seller;
@@ -21,9 +24,9 @@ before(async () => {
 });
 after(async () => h.close());
 
-async function connect(opts = {}) {
+async function connect(server = h, opts = {}) {
   const client = new Client({ name: 'dacs-test', version: '0.0.1' });
-  const transport = new StreamableHTTPClientTransport(new URL(h.mcpUrl), opts);
+  const transport = new StreamableHTTPClientTransport(new URL(server.mcpUrl), opts);
   await client.connect(transport);
   return { client, transport };
 }
@@ -120,20 +123,63 @@ test('payment wording: instructions and purchase tools never present settled_ver
   await client.close();
 });
 
-test('get_listing independently verifies chain readback and labels simulation', async () => {
+async function assertListingOff() {
+  assert.equal(h.config.sdkPurchases, 'off');
   const { client } = await connect();
+  try {
+    const before = databaseRows(h.app.db);
+    const result = await client.callTool({ name: 'get_listing', arguments: { listingId: 'weather-report', version: 1, seller: seller.claim } });
+    assert.equal(result.isError, true);
+    assert.equal(result.structuredContent, undefined);
+    assert.equal(result.content.length, 1);
+    assert.deepEqual(JSON.parse(result.content[0].text), {
+      error: 'not_configured',
+      message: renderedMessage('listing verification is off while SDK purchases are off'),
+      details: { reason: 'sdk_purchases_off' },
+    });
+    assert.equal(databaseRows(h.app.db), before);
+    assert.deepEqual(h.chain.faults.rpcCalls, []);
+    assert.equal(h.chain.txs.size, 0);
+  } finally {
+    await client.close();
+  }
+}
+
+test('get_listing reports sdk_purchases_off by default without wallet activity', assertListingOff);
+
+test('get_listing independently verifies chain readback and labels simulation', async (t) => {
+  const node = tp1Node();
+  const rpcUrl = 'https://127.0.0.1:9';
+  // The scripted node serves the binding and storage reads. The local identity
+  // fixture supplies the simulation header observed by the same chain reader.
+  const read = await startHarness({
+    configure: (config) => switchedOn({ chain: { ...config.chain, rpcUrl } })(config),
+    fetchImpl(input, init) {
+      if (new URL(input).origin !== rpcUrl) return fetch(input, init);
+      if (init?.body && JSON.parse(init.body).method === 'gcr_routine') return fetch(read.chain.url, init);
+      return node.fetch(input, init);
+    },
+  });
+  t.after(() => read.close());
+  assert.equal(purchasePathHeld(), true);
+  const locator = publishListing(read, node, seller, listing);
+  await read.app.services.chain.getIdentities(seller.address);
+  const { client } = await connect(read);
+  t.after(() => client.close());
   const result = await client.callTool({ name: 'get_listing', arguments: { listingId: 'weather-report', version: 1, seller: seller.claim } });
   assert.equal(result.isError, undefined, JSON.stringify(result.content));
+  assert.ok(node.reads.includes(`storage-program ${locator}`));
   const v = result.structuredContent;
   assert.equal(v.transactable, true, JSON.stringify(v.checks));
   assert.equal(v.disposition, 'verified');
   assert.equal(v.price.amount, '2.5');
   assert.equal(v.price.amountOs, '2500000000');
   assert.equal(v.evidence.chainMode, 'simulated-fixture');
+  assert.ok(v.checks.some((c) => c.name === 'chain-anchor-owner-is-seller' && c.ok));
   assert.ok(v.checks.every((c) => c.ok));
   assert.equal(sellerValue(v.title), 'Weather report agent');
   assert.equal(result.content[0].text, 'Transactable: weather-report v1 for 2.5 DEM; every check passed (evidence mode simulated-fixture).');
-  await client.close();
+  await assertListingOff();
 });
 
 test('MCP Apps resources are listed with versioned URIs and empty CSP allowlists', async () => {

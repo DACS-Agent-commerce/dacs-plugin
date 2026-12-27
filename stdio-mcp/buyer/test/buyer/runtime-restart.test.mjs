@@ -94,7 +94,7 @@ test('a status read over plain HTTP never starts a payment and a new purchase re
   });
 });
 
-test('after a restart no session key of the buyer is on disk and nothing more is signed', async t => {
+test("after a restart the seller's private session key stays off disk and nothing more is signed", async t => {
   const hidden = hiddenPayment(), reads = [];
   const w = await countedWorld(t, { onRead(name, world) {
     if (world?.node.broadcasts === 2 && ['getTransactionStatus', 'getTxByHash'].includes(name)) reads.push(name);
@@ -106,12 +106,16 @@ test('after a restart no session key of the buyer is on disk and nothing more is
   const { purchaseId } = sent, { jobId } = readers.operation(purchaseId).terms.protocol;
   const { seed, publicKey } = w.sellers.at(-1).sessionSecrets(jobId);
   assert.equal(seed.length, 32);
+  const contains = (files, bytes) => files.some(file => file.includes(bytes) || file.includes(bytes.toString('hex').toUpperCase()) ||
+    ['hex', 'base64', 'base64url'].some(form => file.includes(bytes.toString(form).replace(/=+$/, ''))));
+  const hex = seed.toString('hex');
+  for (const form of [seed, hex, hex.toUpperCase(), seed.toString('base64').replace(/=+$/, ''), seed.toString('base64url')]) {
+    assert.ok(contains([Buffer.from(form)], seed), 'the scan recognizes each encoding of the session seed');
+  }
   function checkFiles() {
     const files = Object.keys(filesUnder(w.dir)).map(name => readFileSync(join(w.dir, name)));
-    const contains = bytes => files.some(file => file.includes(bytes) ||
-      ['hex', 'base64', 'base64url'].some(form => file.includes(bytes.toString(form).replace(/=+$/, ''))));
-    assert.ok(contains(publicKey), 'the files name the session public key');
-    assert.equal(contains(seed), false, 'the seller keeps the session private key');
+    assert.ok(contains(files, publicKey), 'the files name the session public key');
+    assert.equal(contains(files, seed), false, 'the seller keeps the session private key');
   }
   const effects = () => {
     const { openings, pages, messageSignatures, transactionSignatures, sellerRequests, directoryRequests, broadcasts } = w.effects();
