@@ -495,7 +495,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   function reserve(access, read, requestHash, authHash) {
     const sweptAt = transaction(db, () => {
       const { grant } = live(access, false, FINISH_SIGNED_PHASES.has(read.phase)), at = now(), key = grant.capability_hash;
-      if (read.phase !== 'bind') checkPurchase(grant);
+      checkPurchase(grant);
       requireFirst(grant, read.phase);
       const count = db.prepare('SELECT count(*) AS n FROM signed_relay_auth WHERE capability_hash=?').get(key);
       requireRelay(count.n < AUTH_LIMIT);
