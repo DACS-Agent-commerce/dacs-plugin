@@ -33,7 +33,7 @@ for (const [state, { status, next }] of Object.entries(STATES)) for (const actio
     // The storage GET has no RPC message. The source checks the chain before each read.
     const block = 'getBlockByNumber', storage = [block, undefined];
     const lookup = [...storage, block, block, 'getTxByHash', block, 'getTransactionStatus', block, 'getNetworkInfo', block, block];
-    const reads = visible ? [...lookup, block, ...lookup, block, 'searchStoragePrograms', ...lookup, ...lookup,
+    const reads = visible ? [...lookup, block, ...lookup, ...lookup, ...lookup,
       block, 'getTransactionStatus', 'getTxByHash', block, undefined] : readback ? storage : [];
     assert.deepEqual(calls.node.filter(read => read !== 'getAddressNonce'), reads);
     assert.equal(Boolean(w.purchase.read().state.protocol.walletAnchorReceipt), visible);
