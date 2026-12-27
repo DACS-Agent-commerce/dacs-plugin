@@ -105,16 +105,13 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, o
   route('claim', ['token', 'challengeId', 'signature', 'feeCeilingOs'], (req, operation) => {
     const retained = delivery.forOperation(operation.id), start = starts.current(operation.id);
     if (retained && req.body.feeCeilingOs !== retained.feeCeilingOs) fail('fee_limit_changed');
-    let resume;
-    const answer = delivery.claim({ operationId: operation.id, start,
+    return delivery.claim({ operationId: operation.id, start,
       consume: () => challenges.verifyAndConsume({ challengeId: req.body.challengeId, signature: req.body.signature,
         purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, expectedBinding: { ...binding(operation, start, retained), account: operation.accountId, address: start.wallet }, consumedBy: operation.id,
         beforeConsume: () => {
-          resume = stopGuard?.beginResume({ operationId: operation.id, route: 'agreement-create/claim', inTransaction: true });
+          stopGuard?.checkEffect({ operationId: operation.id, route: 'agreement-create/claim', automatic: true });
         } }),
       mintRelay: () => claimRelay(operation, start) });
-    if (answer.journalCapability) resume?.taken();
-    return answer;
   });
   route('pass', ['token', 'start', 'hash', 'history'], (req, operation) => {
     const retained = delivery.admitJournal({ operationId: operation.id, presented: req.get(CREATE_JOURNAL_HEADER) });

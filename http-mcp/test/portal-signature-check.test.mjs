@@ -27,6 +27,8 @@ async function portal(t) {
     state: { protocol: { stage: 'agreement-signing', planned: { draft, plan: { agreementHash: agreement.agreementHash }, agreementMessage: agreement.agreementMessage } } },
   } };
   const purchases = {
+    agreementPlan() { state.calls.push('agreement/plan'); throw new OperationError('invalid_state', 'TEST client'); },
+    completionCountersign() { state.calls.push('completion/countersign'); throw new OperationError('invalid_state', 'TEST client'); },
     agreementSubmit() { state.calls.push('agreement/sign'); throw new OperationError('invalid_state', 'TEST client'); },
     approve() { state.calls.push('approve'); throw new OperationError('invalid_state', 'TEST client'); },
     portalOperation(operationId, token) {
@@ -261,4 +263,23 @@ test('the payment check compares the stored handoff and reports no result', asyn
   w.generation = 'second';
   assert.equal((await check()).error, 'recovery_held');
   assert.deepEqual(w.calls, []);
+});
+
+test('signed plans and counter-signatures keep saved pauses until an explicit resume', async t => {
+  const w = await portal(t);
+  for (const [route, body] of [['agreement/plan', { signature: 'TEST' }], ['completion/countersign', { bundleSignature: 'TEST', anchorSignature: 'TEST' }]]) {
+    w.db.prepare('INSERT INTO stop_suspensions VALUES (?, ?, ?, ?)').run(id, past, 'stopped', 'TEST');
+    const saved = () => w.db.prepare('SELECT * FROM stop_suspensions').all();
+    const before = saved();
+    assert.equal((await w.post(body, route)).error, 'writes_suspended');
+    assert.deepEqual(w.calls, []);
+    assert.deepEqual(saved(), before);
+    w.db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ?').run(id);
+    w.operation.state.protocol.sellerSuspension = { id: 'TEST' };
+    assert.equal((await w.post(body, route)).error, 'seller_suspended');
+    assert.deepEqual(w.calls, []);
+    delete w.operation.state.protocol.sellerSuspension;
+    assert.equal((await w.post(body, route)).error, 'invalid_state');
+    assert.deepEqual(w.calls.splice(0), [route]);
+  }
 });

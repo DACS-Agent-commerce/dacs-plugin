@@ -1072,14 +1072,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return purchaseView(r.operation, { signRequest: { kind: 'identity-presentation', message: r.message, ...(r.delegation ? { delegation: r.delegation } : {}) } });
   }));
   router.post('/portal/api/purchase/:id/agreement/plan', json, api(async (req, _res, callClient) => {
-    const resume = resumeExplicit(req, 'agreement/plan');
+    checkSignature(req, 'agreement/plan');
     let r;
     try {
       r = await callClient(id(req), token(req), () => purchases.agreementPlan({ operationId: id(req), token: token(req), signature: sig(req.body?.signature), delegationSignature: req.body?.delegationSignature === undefined ? undefined : sig(req.body.delegationSignature) }));
     } catch (error) {
       throw planContextHeldError(error);
     }
-    resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'agreement', ...r.request } });
   }));
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req, _res, callClient) => {
@@ -1094,9 +1093,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return purchaseView(r.operation, { signRequest: { kind: 'completed-bundle', ...r.request } });
   }));
   router.post('/portal/api/purchase/:id/completion/countersign', json, api(async (req, _res, callClient) => {
-    const resume = resumeExplicit(req, 'completion/countersign');
+    checkSignature(req, 'completion/countersign');
     const r = await callClient(id(req), token(req), () => purchases.completionCountersign({ operationId: id(req), token: token(req), bundleSignature: sig(req.body?.bundleSignature), anchorSignature: sig(req.body?.anchorSignature) }));
-    resume?.taken();
     return purchaseView(r.operation);
   }));
   async function pausedRead(operation, tok, route) {

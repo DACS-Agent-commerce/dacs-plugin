@@ -34,7 +34,7 @@ async function claims(t) {
       events.push('consumed');
     } },
     relayAccess: { mint() { events.push('issued'); return {}; } },
-    stopGuard: { ...w.guard, beginResume(input) { events.push('pause'); return w.guard.beginResume(input); } },
+    stopGuard: { ...w.guard, checkEffect(input) { events.push('pause'); return w.guard.checkEffect(input); }, beginResume(input) { events.push('pause'); return w.guard.beginResume(input); } },
   }));
   const server = app.listen(0, '127.0.0.1');
   t.after(() => server.close());
@@ -55,6 +55,13 @@ test('a CREATE claim reads the pause only after the challenge signature is accep
   assert.deepEqual(w.rows(), [['order', 'agreement-create/challenge']]);
   assert.deepEqual(w.events, ['admitted']);
   w.events.length = 0;
+  const saved = w.rows();
+  assert.deepEqual(await w.post('accepted'), [409, 'writes_suspended']);
+  assert.deepEqual(w.rows(), saved);
+  assert.deepEqual(w.events.slice(-3), ['admitted', 'verified', 'pause']);
+  assert.equal(w.events.includes('issued'), false);
+  w.guard.beginResume({ operationId: 'order', route: 'agreement-create/challenge' }).taken();
+  w.events.length = 0;
   assert.deepEqual(await w.post('accepted'), [200, undefined]);
   assert.deepEqual(w.events, ['admitted', 'verified', 'pause', 'consumed', 'issued']);
   assert.deepEqual(w.rows(), []);
@@ -72,6 +79,13 @@ test('a stop at verified claim admission saves the pause outside the delivery tr
   assert.deepEqual(w.events, ['admitted', 'verified', 'pause']);
   w.remove();
   assert.throws(() => w.guard.afterAuthorization({ operationId: 'order', route: 'agreement-create/pass', automatic: true }), { code: 'writes_suspended' });
+  const saved = w.rows();
+  assert.deepEqual(await w.post('accepted'), [409, 'writes_suspended']);
+  assert.deepEqual(w.rows(), saved);
+  assert.deepEqual(w.events.slice(-3), ['admitted', 'verified', 'pause']);
+  assert.equal(w.events.includes('issued'), false);
+  w.guard.beginResume({ operationId: 'order', route: 'agreement-create/challenge' }).taken();
+  w.events.length = 0;
   assert.deepEqual(await w.post('accepted'), [200, undefined]);
   assert.equal(w.events.filter(event => event === 'issued').length, 1);
   assert.deepEqual(w.rows(), []);
