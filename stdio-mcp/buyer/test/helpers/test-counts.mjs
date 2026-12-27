@@ -41,11 +41,11 @@ function saveCounts() {
   save(path, counts);
 }
 
-/** Writes the zero counts and the empty list once for all hooks of this process. A file that is there already belongs to another process and is refused. */
+/** Writes the zero counts and the empty list once for all hooks of this process. A counts file or a request list that is there already belongs to another process and is refused. */
 export function openBuyerTestCounts() {
   if (path !== undefined) return;
   const named = process.env.DACS_BUYER_TEST_COUNTS;
-  if (process.env.NODE_ENV !== 'test' || !named || existsSync(named)) throw new Error('test counts refused');
+  if (process.env.NODE_ENV !== 'test' || !named || existsSync(named) || existsSync(`${named}.events`)) throw new Error('test counts refused');
   path = named;
   save(`${path}.events`, log);
   saveCounts();
@@ -57,10 +57,11 @@ export function countOrdinaryMessage() {
   saveCounts();
 }
 
-/** Counts one node request: with signed headers, as a `'confirm'` or `'broadcast'` of a transaction, as both or as neither. */
+/** Counts one node request: with signed headers, as a `'confirm'` or `'broadcast'` of a transaction, as both or as neither. Any other stage is refused and counts nothing. */
 export function countNodeRequest({authenticated, stage}) {
+  if (stage !== undefined && !Object.hasOwn(counts.dispatches, stage)) throw new Error('unknown stage of a node request');
   if (authenticated) counts.rpcAuthenticatedRequests++;
-  if (stage) counts.dispatches[stage]++;
+  if (stage !== undefined) counts.dispatches[stage]++;
   saveCounts();
 }
 

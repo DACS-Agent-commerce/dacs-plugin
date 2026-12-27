@@ -164,8 +164,9 @@ export async function harness(env: Record<string, string> = {}, opts: { beforeSe
   const now = () => nowMs;
   const approval = opts.approval ? new ApprovalServer('127.0.0.1', 0) : null;
   const gate = new ConfirmationGate([channel], config.confirmTtlMs, guard, opts.approval ? Date.now : now, approval, opts.codeFallback ?? true);
-  const ledger = new SpendLedger(stateDir, config.dailyCapOs, () => new Date(nowMs));
-  opts.beforeServer?.(stateDir, wallet);
+  // `env` may name another state folder: the ledger and the server use the same one.
+  const ledger = new SpendLedger(config.stateDir, config.dailyCapOs, () => new Date(nowMs));
+  opts.beforeServer?.(config.stateDir, wallet);
   const server = createServer({ config, guard, chain, gate, ledger, openWallet: opts.openWallet ?? (async () => wallet), now, persistReceipts: true, walletFactory: opts.walletFactory, proofFetcher: opts.proofFetcher, fetchImpl: opts.fetchImpl });
   const [ct, st] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'test', version: '0' });

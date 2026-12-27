@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { harness, ADDR_B, ADDR_C } from '../helpers.js';
+import { harness, readLedgerFile, ADDR_B, ADDR_C } from '../helpers.js';
 import { loadConfig, writeBlocker } from '../../src/config.js';
 
 test('spend cap is enforced before signing (wallet never asked to prepare)', async () => {
@@ -11,6 +12,19 @@ test('spend cap is enforced before signing (wallet never asked to prepare)', asy
   assert.equal(r.isError, true);
   assert.match(r.text, /cap/);
   assert.equal(h.wallet.prepares, 0, 'cap must be checked before the wallet signs anything');
+});
+
+test('the harness uses the state folder a test names for its ledger and its setup hook', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'named-state-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let prepared: string | undefined;
+  const h = await harness({ DEMOS_STATE_DIR: dir }, { beforeServer: (stateDir) => { prepared = stateDir; } });
+  assert.deepEqual([h.config.stateDir, prepared], [dir, dir]);
+  const a = await h.call('demos_tx_prepare', { to: ADDR_B, amount_dem: '1' });
+  const sent = await h.call('demos_tx_submit', { prepared_id: a.json.prepared_id, confirmation_code: h.channel.last().code });
+  assert.equal(sent.json.status, 'included');
+  assert.equal(Object.values(readLedgerFile(dir).days).reduce((sum, os) => sum + BigInt(os), 0n), h.ledger.spentToday());
+  assert.ok(h.ledger.spentToday() > 0n);
 });
 
 test('spend cap accumulates across confirmed writes and persists in the ledger', async () => {
