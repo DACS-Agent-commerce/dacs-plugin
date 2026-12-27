@@ -134,6 +134,10 @@ test('every answer branch has a fixture, including the report and evidence 503 a
   const purchaseViews = [...reached].filter(id => id.startsWith('portal:POST ' + purchasePath + '/') && id.includes('writesSuspended'));
   t.diagnostic(`${purchaseViews.length} purchase view shapes, including ${purchaseViews.filter(id => id.includes('walletHeld')).length} expired pauses`);
   for (const { id, branches, unreachable = [] } of SURFACES) if (branches) assert.deepEqual(branches.filter(label => !reached.has(id + '#' + label)), unreachable, 'fixtures: ' + id);
+  const check = 'portal:POST ' + purchasePath + '/wallet-check';
+  const checks = ['200-id,ready', '200-id,ready-1', '200-id,ready-2'];
+  assert.deepEqual(SURFACES.find(row => row.id === check).branches, checks);
+  for (const label of checks) assert.ok(reached.has(check + '#' + label), label);
   for (const answer of ['portal:error-body#' + '503-not_configured', 'portal:delivery-error#' + '503-not_configured', result + '#' + '503-error,message', result + '#' + '409-count,error']) assert.ok(reached.has(answer), answer);
   const delegation = 'const { p, plan: reached, result } = await step.call(\'agreementDelegation\', step.given);', answer = 'return advance(step.record, { stage: \'presentation\' }, { ';
   const step = purchasePath + '/intent/delegation';
