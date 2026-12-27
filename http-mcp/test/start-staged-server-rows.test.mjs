@@ -17,6 +17,7 @@ const { tp1WireProfile } = await import('../public/portal/tp1-profile.mjs');
 const { createChallengeService } = await import('../src/wallet/challenges.mjs');
 const { createRelayAccess } = await import('../src/wallet/relay-access.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
+const { testCreateAdmission } = await import('./helpers/create-grant.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { accountOf, loadedOn, openClientService, postJson, routedFetch, seedHandoffPurchase, tp1Node } = await import('./helpers/switch-on-world.mjs');
@@ -146,7 +147,9 @@ test('the base pass route accepts a Start record marked for recovery and refuses
   await world.start();
   world.saveThrough('signatures');
   const delivery = createAgreementCreateDelivery({ db: world.db, starts: world.starts, now, signedLane: createSignedLaneReader({ db: world.db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
-  const relayAccess = createRelayAccess({ db: world.db, now }), mintRelay = () => relayAccess.mint({ operationId: world.id, phases: ['rpc'], expiresAt: world.record().expiresAt });
+  const relayAccess = createRelayAccess({ db: world.db, now });
+  const { mintRelay: grantRelay } = testCreateAdmission({ db: world.db, relayAccess, accounts: world.accounts, delivery, now });
+  const mintRelay = () => grantRelay(world.id, world.record().expiresAt);
   Object.defineProperty(world, 'delivery', { get: () => delivery.forOperation(world.id) });
   await delivery.walletFactoryFor(world.id)({ anchorJournal: null }).request({ method: 'sendTransaction', params: [{ kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: world.row().terms.network, owner: world.wallet.claim,
     artifactKind: 'Agreement', jobId: JOB, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } }] }, TEST_FEE_LIMIT);
@@ -297,7 +300,7 @@ test('a failed Start leaves no plugin seller key to dispose', async (t) => {
     fail(world);
     assert.notEqual((await world.start()).status, 200);
     assert.deepEqual([world.record(), world.starts.current('TEST-other')], [null, other], 'only this request\'s record is gone');
-    assert.deepEqual(Object.keys(world.starts).sort(), ['admit', 'current', 'get', 'issue', 'mount', 'revoke'], 'a Start store holds records and nothing that signs');
+    assert.deepEqual(Object.keys(world.starts).sort(), ['admit', 'check', 'current', 'get', 'issue', 'mount', 'restarted', 'revoke'], 'a Start store holds records and nothing that signs');
     assert.deepEqual(Object.keys(other).sort(), ['accountId', 'arrival', 'expiresAt', 'id', 'operationId', 'renewal', 'resume', 'stage', 'termsHash', 'wallet']);
   }
 });

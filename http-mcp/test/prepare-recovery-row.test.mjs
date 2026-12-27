@@ -272,7 +272,7 @@ test('the text of an earlier version hides neither that a wallet may have the re
   }
   const first = await read(unknown), both = `${READ_ONLY} ${outcomeUnknownText(unknown.id)}`;
   assert.doesNotMatch(first.next + first.shown, /with No/);
-  assert.ok(first.next.startsWith(`${READ_ONLY} ${outcomeUnknownText(unknown.id, 'The purchase page')}`), first.next);
+  assert.ok(first.next.startsWith(`${READ_ONLY} ${outcomeUnknownText(unknown.id, true, { request: 'unreadable', chat: true })}`), first.next);
   assert.equal(first.evidence.next, both);
   assert.ok(first.shown.includes(both), first.shown);
   const second = await read(paid);

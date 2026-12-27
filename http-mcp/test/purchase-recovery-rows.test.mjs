@@ -176,6 +176,9 @@ test("a begin step reserves on an active row only, for the same link and binding
   const { h, seed, reserve, wallet, accountId } = await recoveryWorld(t), { accounts, switchOn } = h.app.services;
   const { createRecoveryGate, createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
   const args = seed(), ids = reserve(args), saved = recoveryRow(h, args.operationId), { db } = h.app;
+  // The release reads the purchase's payment record, so its terms have their own hash, as `prepare` saves them.
+  const { contentHash } = await import('@kynesyslabs/dacs');
+  db.prepare('UPDATE operations SET terms_hash = ? WHERE id = ?').run(contentHash(JSON.parse(db.prepare('SELECT terms FROM operations WHERE id = ?').get(args.operationId).terms)), args.operationId);
   // Every purchase counts as proven unfetched, which is what lets the release alone pass a held or closed row.
   const rows = createRecoveryRows({ db, provenUnfetched: () => true }), held = new Map();
   const gate = createRecoveryGate({ held, provenUnfetched: () => true,

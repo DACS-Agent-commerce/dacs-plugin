@@ -147,11 +147,25 @@ export async function makeStagedFixture({
     delegation: { status: 200, json: { challenge, challengeScope, identity: { bundle, message: identityMessage } } },
     presentation: { status: 200, json: { next: 'context', challengeScope } },
     context: { status: 200, json: { identity: { bundle }, challengeScope, context: { vetRefs }, agreement: { draft } } },
+    'wallet-check': { status: 200, json: { id: baseView.id, ready: true } },
     sign: { status: 200, json: { ...baseView, status: 'awaiting_approval', delivery } },
   };
 
   return { input, intent, delegation, scope, proofMessage, bundle, identityMessage, generatedAt, draft, plan, challenge, challengeScope, vetRefs, delivery, baseView, answers };
 }
+
+export const isWalletCheck = (url) => String(url).endsWith('/wallet-check');
+/**
+ * The server's answer to the check right before the wallet is asked: yes, or what `w.onCheck(body, count)` returns, a `{ status, json }`
+ * or an Error for a lost one. The bodies are kept in `w.checks`, apart from the Start's own requests.
+ */
+export const walletCheckFetch = (w) => async (url, init) => {
+  const body = JSON.parse(init.body);
+  (w.checks ??= []).push(body);
+  const reply = (await w.onCheck?.(body, w.checks.length)) ?? { json: { id: decodeURIComponent(String(url).split('/').at(-2)), ready: true } };
+  if (reply instanceof Error) throw reply;
+  return Response.json(reply.json, { status: reply.status ?? 200 });
+};
 
 /** Creates a recording gate + real boundedJson transport + fake clock for offline runStart tests. */
 export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHistory, onWorld, stage5, recheck = null, announce = null } = {}) {
@@ -163,6 +177,7 @@ export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHisto
     dialogs: [],
     signed: [],
     posts: [],
+    checks: [],
     boundedCalls: [],
     logs: [],
     waits: [],
@@ -226,6 +241,7 @@ export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHisto
   };
 
   w.boundedJson = (url, options) => {
+    if (isWalletCheck(url)) return boundedJson(url, { ...options, fetchImpl: walletCheckFetch(w) });
     w.boundedCalls.push({ url, maxBytes: options.maxBytes, deadlineMs: options.deadlineMs, credentials: options.credentials, acceptType: typeof options.accept });
     return boundedJson(url, { ...options, fetchImpl });
   };
@@ -268,6 +284,7 @@ export async function makeRealWalletStagedWorld(t, { needsProof = true, resumeKi
     dialogs: [],
     signed: [],
     posts: [],
+    checks: [],
     boundedCalls: [],
     logs: [],
     waits: [],
@@ -324,6 +341,7 @@ export async function makeRealWalletStagedWorld(t, { needsProof = true, resumeKi
   };
 
   w.boundedJson = (url, options) => {
+    if (isWalletCheck(url)) return boundedJson(url, { ...options, fetchImpl: walletCheckFetch(w) });
     w.boundedCalls.push({ url, maxBytes: options.maxBytes, deadlineMs: options.deadlineMs, credentials: options.credentials, acceptType: typeof options.accept });
     return boundedJson(url, { ...options, fetchImpl });
   };

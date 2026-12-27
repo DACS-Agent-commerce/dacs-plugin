@@ -2,12 +2,15 @@ import { randomBytes } from 'node:crypto';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
 import { transaction } from '../store/database.mjs';
+import { relayRecord } from '../wallet/relay-record.mjs';
+import { paymentHandedOut } from '../wallet/payment-handout-mark.mjs';
 import { sha256Hex } from '../util/ids.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from '../portal/agreement-create-lane.mjs';
 import { PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS } from './activation-seams.mjs';
 import { purchasePathHeld } from './purchase-hold.mjs';
 import { PAYMENT_OPEN_STATUSES, restartHeldText, earlierVersionText } from './purchase-refusals.mjs';
+import { REPORTED_HASH_SQL } from './restart-payment-cancel.mjs';
 
 /** The durable states of a purchase reservation, including the final write fence. */
 export const RECOVERY_STATES = Object.freeze(['active', 'recovering', 'recovered', 'terminal']);
@@ -31,12 +34,47 @@ export function bindingDigestOf({ profile, recordDigest, local: { endpoint, tran
 }
 
 const CHAIN_HEX = /^[0-9a-f]{64}$/;
+/** The time allowed for one observation of the node binding. */
+export const BINDING_DEADLINE_MS = 10_000;
 /** Returns whether saved purchase terms name the given network and chain identity and match their saved digest. */
 export function savedChainMatches(terms, termsHash, { network, chainIdentity } = {}) {
   if (!terms || typeof terms !== 'object' || Array.isArray(terms)) return false;
   if (!text(network) || typeof chainIdentity !== 'string' || !CHAIN_HEX.test(chainIdentity)) return false;
   if (!text(termsHash) || contentHash(terms) !== termsHash) return false;
   return terms.network === network && terms.domain?.network === network && terms.domain?.chainIdentity === chainIdentity;
+}
+
+// The exact closing question carries the proof only for its synchronous close or finish.
+const closeProofs = new WeakMap();
+
+/** Proves the server's chain for one held payment. Each reader checks its own copy of the saved terms. */
+export async function proveRestartPayment(held, { id, terms_hash: termsHash }, { chain, observeChain, cancelReads }) {
+  const pins = { network: chain.network, chainIdentity: chain.pinnedIdentity };
+  const control = new AbortController(), { signal } = control;
+  const timer = setTimeout(() => control.abort(), BINDING_DEADLINE_MS);
+  cancelReads?.add(control);
+  try {
+    const aborted = new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    const proven = await Promise.race([observeChain(signal), aborted]);
+    signal.throwIfAborted();
+    if (!proven) return null;
+  } catch (error) {
+    if (!signal.aborted && ['identity_mismatch', 'conflicting_identity', 'transport_mismatch'].includes(error?.code)) return null;
+    throw new OperationError('recovery_held', 'The check of the node did not finish. Try again. Do not pay again.', { cause: 'recovery_binding_changed' });
+  } finally {
+    clearTimeout(timer);
+    cancelReads?.delete(control);
+  }
+  function matches(operation) {
+    if (held.get(id) !== 'recovery_binding_changed' || operation.id !== id || operation.terms_hash !== termsHash) return false;
+    try { return savedChainMatches(JSON.parse(operation.terms), termsHash, pins); }
+    catch { return false; }
+  }
+  function close(action, input) {
+    closeProofs.set(input, matches);
+    try { return action(input); } finally { closeProofs.delete(input); }
+  }
+  return { matches, close };
 }
 
 /** Returns whether no gated action remains. A paid purchase can still need a countersignature. */
@@ -52,7 +90,9 @@ export function assertSameContext(row, current) {
   if (current.linkGeneration !== row.binding_generation) fail('recovery_generation_changed');
   const { delivery } = current;
   if (delivery && (delivery.id !== row.delivery_id || (delivery.startRecordId != null && delivery.startRecordId !== row.start_id))) fail('recovery_ids_changed');
-  if (current.bindingDigest !== row.startup_binding_digest) fail('recovery_binding_changed');
+  if (current.bindingDigest !== row.startup_binding_digest && !closeProofs.get(current.closeInput)?.(current.operation)) {
+    fail('recovery_binding_changed');
+  }
 }
 
 // The release signs and sends nothing, so it alone may pass for a purchase whose request is proven never fetched.
@@ -74,7 +114,6 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const byId = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
   const get = id => byId.get(id);
   const purchase = db.prepare("SELECT account_id, terms FROM operations WHERE id = ? AND kind = 'purchase'");
-  const payment = db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id = ?');
   const delivery = db.prepare('SELECT delivery_id, start_record_id FROM agreement_create_deliveries WHERE operation_id = ?');
   const insert = db.prepare(`INSERT INTO purchase_session_recovery
     (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
@@ -111,9 +150,10 @@ export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
         throw rowMissing();
       }
       const walletOwner = accounts.walletOwner(wallet), linkGeneration = accounts.walletLinkGeneration(wallet);
-      const unfetched = releases(effect, operationId, provenUnfetched), relinked = unfetched && !payment.get(operationId);
-      assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: relinked ? row.binding_generation : linkGeneration, bindingDigest: currentBindingDigest() });
-      if (row.state !== 'active' && !unfetched) fail('recovery_held', row.state);
+      const unfetched = releases(effect, operationId, provenUnfetched);
+      const releasable = unfetched && !paymentHandedOut(db, operationId) && relayRecord(db, operationId, 'pay', { at: now() }).lane === 'unsigned';
+      assertSameContext(row, { accountId, wallet, walletOwner, effect, linkGeneration: releasable ? row.binding_generation : linkGeneration, bindingDigest: currentBindingDigest() });
+      if ((unfetched || row.state !== 'active') && !releasable) fail('recovery_held', row.state);
       return { startId: row.start_id, deliveryId: row.delivery_id };
     });
   }
@@ -175,9 +215,14 @@ export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
       if ((marks?.plain === true || marks?.resume === true) && descriptor.mayRecheckBindingChanged?.(args) === true) return undefined;
     }
     if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) {
+      // A release names a changed wallet link before the hold. This only reads, and the hold below refuses every other release.
+      if (args.effect === 'retireUnsentAgreementPlan') {
+        try { descriptor.reserveEffectIds(args); } catch (error) { if (error?.code === 'recovery_generation_changed') throw error; }
+      }
       const nodeChanged = cause === 'recovery_binding_changed' && descriptor.isNodeChangedReadback?.(args) === true;
       let proof;
-      try { proof = descriptor.readRestartProof?.(args?.operationId); } catch { proof = undefined; }
+      const checkCancel = !purchasePathHeld() && (nodeChanged || cause === 'recovery_readback_only');
+      try { proof = descriptor.readRestartProof?.(args?.operationId, { checkCancel, nodeChanged }); } catch { proof = undefined; }
       throw new OperationError('recovery_held', restartHeldText({ ...proof, nodeChanged }), { cause });
     }
     return descriptor.reserveEffectIds(args);
@@ -213,6 +258,14 @@ export function createRecoveryReaders({ db, accounts, releaseRecord, signedLane,
   const delivery = db.prepare(`SELECT delivery_id, state, request_hash, start_record_id, request_bytes, wallet
     FROM agreement_create_deliveries WHERE operation_id = ?`);
   const paymentRow = db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id = ? LIMIT 1');
+  // The hint only invites a request. Cancellation checks the nonce, journal and grant under both locks.
+  const cancelGrant = db.prepare(`SELECT r.state, r.wallet, r.binding_generation FROM purchase_session_recovery r
+    JOIN operations o ON o.id = r.operation_id
+    JOIN signed_relay_grants g ON g.operation_id = r.operation_id AND g.account_id = r.account_id AND g.wallet = r.wallet
+    WHERE r.operation_id = ? AND r.account_id = ? AND r.state IN ('active', 'recovered')
+      AND g.kind = 'pay' AND g.issuer = 'handoff' AND g.lane_stage = 'signed' AND g.first_signed_phase = 'bind'
+      AND g.lease_hash IS NULL AND g.confirmed_hash IS NULL AND g.confirmed_canonical_hash IS NULL
+      AND NOT (${REPORTED_HASH_SQL})`);
   const events = db.prepare('SELECT seq, at, type FROM operation_events WHERE operation_id = ? ORDER BY seq LIMIT ?');
   const stages = db.prepare(`SELECT seq, kind,
     CASE WHEN json_type(body, '$.stage') = 'text' THEN json_extract(body, '$.stage') END AS stage FROM agreement_create_events
@@ -238,20 +291,29 @@ export function createRecoveryReaders({ db, accounts, releaseRecord, signedLane,
   }
   const orUnknown = read => { try { return read(); } catch { return null; } };
   function requestFetched(operationId, row) {
-    if (delivery.get(operationId)?.state === 'claimed') return true;
-    const record = releaseRecord({ accountId: row.account_id, operationId }), protocol = JSON.parse(row.state)?.protocol;
-    if (record?.complete !== true || !protocol || typeof protocol !== 'object') return null;
-    // The client sets its mark before it saves the request, so a mark without a saved request says nothing.
-    return record.delivery?.state === 'issued' || (record.delivery === null && !protocol.walletAnchorClaimed) ? false : null;
+    const record = releaseRecord({ accountId: row.account_id, operationId });
+    if (record?.complete !== true) return null;
+    if (record.delivery === null || record.delivery?.state === 'issued') return false;
+    if (record.delivery?.state === 'retired' && !delivery.get(operationId)) return null;
+    return ['claimed', 'retired'].includes(record.delivery?.state) ? true : null;
   }
   function paymentHandedOut(operationId, { status }) {
+    const lane = signedLane({ operationId, kind: 'pay' });
+    if (lane !== 'unsigned' && lane !== 'signed') return null;
     if (paymentRow.get(operationId) || PAYMENT_OPEN_STATUSES.includes(status) || status === 'settled_verified') return true;
-    return signedLane({ operationId, kind: 'pay' }) === 'unsigned' && hasPayGrant(db, operationId) === false ? false : null;
+    return lane === 'unsigned' && hasPayGrant(db, operationId) === false ? false : null;
   }
-  function readRestartProof(operationId) {
+  function readRestartProof(operationId, { checkCancel = false, nodeChanged = false } = {}) {
     const row = orUnknown(() => validRecoveryId(operationId) && purchase.get(operationId));
     if (!row) return { requestFetched: null, paymentHandedOut: null };
-    return { requestFetched: orUnknown(() => requestFetched(operationId, row)), paymentHandedOut: orUnknown(() => paymentHandedOut(operationId, row)) };
+    const proof = { requestFetched: orUnknown(() => requestFetched(operationId, row)), paymentHandedOut: orUnknown(() => paymentHandedOut(operationId, row)) };
+    if (checkCancel && proof.paymentHandedOut && ['payment_handoff', 'payment_uncertain'].includes(row.status) && orUnknown(() => {
+      const grant = cancelGrant.get(operationId, row.account_id);
+      return grant && (grant.state === 'recovered' || (nodeChanged && grant.state === 'active'))
+        && paymentRow.get(operationId) && accounts.walletOwner(grant.wallet) === row.account_id
+        && accounts.walletLinkGeneration(grant.wallet) === grant.binding_generation;
+    })) proof.canCancelPayment = true;
+    return proof;
   }
   return { readRetainedPurchase, readPurchaseHistory, readRestartProof };
 }

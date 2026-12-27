@@ -43,7 +43,7 @@ const protocolEvidence = ({ profile, jobId }) => ({
 
 /** Scripted `POST /portal/api/purchase/:id/view` answer carrying the exact fields of the server's `purchaseView`. */
 export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approval', termsHash = 'terms', terms = {}, evidence = {},
-  expiresAt = '2026-01-01T01:00:00.000Z', linkExpiresAt = '2026-01-01T01:00:00.000Z', delivery = null, sellerSuspension = null, writesSuspended = false } = {}) {
+  expiresAt = '2026-01-01T01:00:00.000Z', linkExpiresAt = '2026-01-01T01:00:00.000Z', delivery = null, sellerSuspension = null, writesSuspended = false, agreementSignatureSaved = false, agreementWaitingForSeller = false } = {}) {
   const net = terms.network ?? network;
   const rail = terms.rail ?? RAIL;
   const baseDomain = { network: net, rail, mode: 'public-chain-read', chainIdentity };
@@ -59,6 +59,7 @@ export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approv
     price: { ...PRICED.price, ...terms.price },
     preparedAt: terms.preparedAt ?? '2026-01-01T00:00:00.000Z',
     approvalExpiresAt: terms.approvalExpiresAt ?? expiresAt,
+    ...(status === 'awaiting_approval' ? { paymentPossibleUntil: Date.now() + 60_000 } : {}),
     ...(terms.protocol ? { protocol: { profile: AGREEMENT_PROFILE, jobId: null, ...terms.protocol } } : {}),
   };
   const builtEvidence = {
@@ -75,7 +76,7 @@ export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approv
     ...(builtTerms.protocol ? { protocol: protocolEvidence(builtTerms.protocol) } : {}),
     ...evidence,
   };
-  return { id, status, terms: builtTerms, termsHash, delivery, expiresAt, linkExpiresAt, sellerSuspension, writesSuspended, evidence: builtEvidence };
+  return { id, status, terms: builtTerms, termsHash, delivery, expiresAt, linkExpiresAt, sellerSuspension, writesSuspended, agreementSignatureSaved, agreementWaitingForSeller, evidence: builtEvidence };
 }
 
 /** The `terms` and `evidence` of a purchase prepared on the simulated fixture network, for `scriptedPurchaseView` and `openPortal`. */

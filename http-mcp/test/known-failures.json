@@ -293,13 +293,6 @@
     "class": "main-defect",
     "expect": "built-in session nonce read\n\n500 !== 200\n"
   },
-  {
-    "file": "test/purchase-decline-release.test.mjs",
-    "test": "any other refusal of the store during a cancel stays an error and changes nothing",
-    "reason": "P282 tracks the cancellation response to a store refusal for a handed-out payment.",
-    "class": "main-defect",
-    "expect": "TEST another refusal\n+ actual - expected\n\n  [\n+   false,\n+   'payment_handoff',\n+   false\n-   true,\n-   undefined,\n-   undefined\n  ]\n"
-  },
   {"file": "test/agreement-context-durable-vet.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P42aa replaces src/dacs/dem-delivery-context-consumer.mjs; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/dacs/dem-delivery-context-consumer.mjs"},
   {"file": "test/agreement-context-integration.browser.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P42aa replaces src/dacs/purchase-protocol.mjs; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/dacs/purchase-protocol.mjs"},
   {"file": "test/agreement-context-integration.test.mjs", "test": "[carry-over]", "reason": "This test awaits purchase-protocol.mjs from the purchase protocol integration.", "class": "carry-over", "expect": "src/dacs/purchase-protocol.mjs"},

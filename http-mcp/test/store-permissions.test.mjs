@@ -372,6 +372,7 @@ for (const suffix of ['', '-wal', '-shm', '-journal']) {
     const dir = folder(t), path = join(dir, 'state.sqlite');
     if (suffix) sharedFile(path, 'retained');
     fs.mkdirSync(path + suffix, { mode: 0o700 });
+    fs.chmodSync(path + suffix, 0o700);
     assert.throws(() => openDatabase(path), {
       code: 'state_database_permissions',
       message: 'The state database and its side files must be regular files.',

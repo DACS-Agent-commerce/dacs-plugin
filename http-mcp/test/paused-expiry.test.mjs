@@ -6,16 +6,19 @@ import { createOperationStore } from '../src/operations.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { endAgreement, shownPurchase } from '../src/sdk/unsent-agreement.mjs';
 import { earlierVersionText, NODE_CHANGED_TEXT } from '../src/sdk/purchase-refusals.mjs';
+import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
 import { purchasePause } from './helpers/purchase-pause.mjs';
 import { PUBLIC_ORIGIN, recordingLogger } from './helpers/relay-world.mjs';
 
 async function expired(t, { walletRelease, shown = {}, end = endAgreement, createDelivery, evidence = {} } = {}) {
   const { db, guard, rows, stop } = purchasePause(t), calls = [];
   const ops = createOperationStore({ db, handoffSecret: Buffer.alloc(32) });
-  db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(JSON.stringify({ buyer: { wallet: 'buyer' }, seller: {} }), 'order');
+  // The link of the page is still live; only the time to approve is over.
+  db.prepare('UPDATE operations SET terms = ?, handoff_expires_at = ? WHERE id = ?')
+    .run(JSON.stringify({ buyer: { wallet: 'buyer' }, seller: {} }), new Date(Date.now() + 900000).toISOString(), 'order');
   const read = () => ops.get('owner', 'order');
   let state = 'issued';
-  const delivery = { releaseRecord: () => ({ complete: true, delivery: { state } }) };
+  const delivery = { releaseRecord: ({ operationId }) => ({ complete: true, operationId, delivery: { state, requestHash: 'a'.repeat(64) } }) };
   const purchases = {
     portalOperation: read, portalEvidence: () => evidence,
     status: () => ({ operation: { ...read(), status: read().status === 'agreement_pending' ? 'expired' : read().status } }),
@@ -25,7 +28,7 @@ async function expired(t, { walletRelease, shown = {}, end = endAgreement, creat
     shownPurchase: args => ({ ...shownPurchase({ ...args, ops, delivery, now: Date.now }), ...shown }),
     endPurchase: async args => {
       calls.push(args.why);
-      return { ended: end({ ...args, db, ops, delivery, now: Date.now }), walletRelease };
+      return { ended: end({ ...args, db, ops, delivery, signedLane: createSignedLaneReader({ db }), now: Date.now }), walletRelease };
     },
   });
   const server = express().use(router).listen(0, '127.0.0.1');

@@ -52,8 +52,8 @@ export function tabLocks(shared){
   return managers.get(shared);
 }
 
-export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabStorage(),locks=tabLocks(shared),transport=null,token='TEST',reportView=false,auto=true,page=auto?'auto-advance':'plain',pageSdk=false,domain={mode:'simulated-fixture',network:'TEST'},protocol,profile,approval=true,fixture=null}={}){
-  const document=fakeDocument(),win=new Node('window'),clock=fakeClock(),requests=[],wallet=[];
+export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabStorage(),locks=tabLocks(shared),transport=null,token='TEST',reportView=false,auto=true,page=auto?'auto-advance':'plain',pageSdk=false,domain={mode:'simulated-fixture',network:'TEST'},protocol,profile,approval=true,fixture=null,onCheck=null}={}){
+  const document=fakeDocument(),win=new Node('window'),clock=fakeClock(),requests=[],wallet=[],checks=[];
   if(reportView)document.body.setAttribute('data-showcase-report-view','1');
   const portal=readFileSync(new URL('../../public/portal/portal.js',import.meta.url),'utf8'),source=page==='auto-advance'?autoAdvancePortalSource(portal):page==='hooked'?applyIntentHooks(fileURLToPath(new URL('../../public/portal/',import.meta.url))).get('portal.js').body.toString('utf8'):portal;
   const runnable=source.slice(0,source.indexOf('// ---------------- boot ----------------')).replace(/^import .*;$/gm,'').replaceAll("await import('/portal/","await load('/portal/");
@@ -63,13 +63,16 @@ export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabSto
   const termsHash=fixture?.termsHash??'TEST-terms-hash',address=fixture?.address??terms.buyer.wallet,approved={id,terms,termsHash,address};
   if(approval&&['approved','payment_handoff'].includes(initial?.status))saveApproval({storage:shared,...approved});
   const layers={transfer:'not-observed',dacsPurchase:'not-evidenced',service:'not-delivered',completedCopies:'not-exchanged',humanAcceptance:'not-recorded'};
-  const enrich=view=>({...view,terms,termsHash,evidence:{...view.evidence,...(view.status==='settled_verified'?{receipt:{txHash:'TEST-hash',verifiedAt:Date.now()}}:{}),...(view.evidence?.protocol?{protocol:{layers,...view.evidence.protocol}}:{})}});
+  const approvalTerms={paymentPossibleUntil:Date.now()+60_000,...terms};
+  const enrich=view=>({...view,terms:['awaiting_approval','approved'].includes(view.status)?approvalTerms:terms,termsHash,evidence:{...view.evidence,...(view.status==='settled_verified'?{receipt:{txHash:'TEST-hash',verifiedAt:Date.now()}}:{}),...(view.evidence?.protocol?{protocol:{layers,...view.evidence.protocol}}:{})}});
   enrich.payment=options=>matchingPayment(terms,terms.buyer.wallet,options);
   const answered=async(path,body)=>{
     const response=await answer(path,body,enrich);
     return path.endsWith('/challenge')&&response.data?.challengeId&&response.data.message===undefined?{...response,data:{...response.data,message:approvalMessage(approved)}}:response;
   };
-  const scripted=async(path,options)=>{requests.push({path,body:JSON.parse(options.body),deadline:options.signal});const response=path.endsWith('/view')?{ok:true,data:enrich(initial)}:await answered(path,JSON.parse(options.body));return{ok:response.ok,status:response.status??200,json:async()=>{if(response.brokenJson)throw new SyntaxError('TEST truncated result');return response.data;}};};
+  // The check right before the wallet is asked: yes, or what `onCheck(count)` answers. Its bodies are in `checks`, apart from `requests`.
+  const checked=async(path,body)=>{checks.push(body);const response=await onCheck?.(checks.length)??{ok:true,data:{id:decodeURIComponent(path.split('/').at(-2)),ready:true}};return{ok:response.ok,status:response.status??200,json:async()=>response.data};};
+  const scripted=async(path,options)=>{if(path.endsWith('/wallet-check'))return checked(path,JSON.parse(options.body));requests.push({path,body:JSON.parse(options.body),deadline:options.signal});const response=path.endsWith('/view')?{ok:true,data:enrich(initial)}:await answered(path,JSON.parse(options.body));return{ok:response.ok,status:response.status??200,json:async()=>{if(response.brokenJson)throw new SyntaxError('TEST truncated result');return response.data;}};};
   const context=vm.createContext({Node,document,renderShowcaseProgress,createPaymentNotes,neverLeftWallet,approvedPayment,approvedTerms,createApprovedPayments,matchApproved,matchTerms,sellerTextLine,navigator:{locks},createPurchaseAutoAdvance:options=>createPurchaseAutoAdvance({...options,...clock}),createPurchaseWalletIdle:options=>createPurchaseWalletIdle({...options,...clock,document}),
     window:win,location:{pathname:`/portal/purchase/${id}`,hash:`#t=${token}`},history:{replaceState(){}},sessionStorage:storage,localStorage:shared,URLSearchParams,URL,AbortSignal,Date,setTimeout,clearTimeout,
     fetch:transport??scripted});
@@ -78,5 +81,5 @@ export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabSto
   context.fakeProvider={isDacsEmbeddedWallet:true,writeProfile:()=>profile??{profile:'simulated-loopback',network:'TEST',evidenceMode:'simulated-fixture',methods:['sendTransaction']},...(profile?{setRelayAccess(){}}:{}),request:async req=>{wallet.push(req);return{success:true,data:req.method==='sign'?'TEST-signature':{hash:'a'.repeat(64)}};}};
   vm.runInContext(`provider=fakeProvider;walletSource='embedded';address=${JSON.stringify(address)};`,context);
   if(pageSdk!=='boot')vm.runInContext(`pageSdk=${JSON.stringify(pageSdk)}`,context);
-  return{document,window:win,clock,requests,wallet,context,storage,shared,payment:enrich.payment,start:(target=id)=>vm.runInContext(`purchaseFlow(${JSON.stringify(target)})`,context),destroy:()=>page==='auto-advance'&&vm.runInContext('purchaseAuto.destroy();purchaseIdle.destroy()',context)};
+  return{document,window:win,clock,requests,wallet,checks,context,storage,shared,payment:enrich.payment,start:(target=id)=>vm.runInContext(`purchaseFlow(${JSON.stringify(target)})`,context),destroy:()=>page==='auto-advance'&&vm.runInContext('purchaseAuto.destroy();purchaseIdle.destroy()',context)};
 }

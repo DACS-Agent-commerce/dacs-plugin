@@ -150,7 +150,7 @@ test('command line: the configured node\'s answer decides; unavailable authority
   assert.equal((await cli(domain, { DACS_CHAIN_RPC_URL: url })).status, 3);
 });
 
-test('command line: the purchase database must be at the store\'s schema version (4, as src/store/database.mjs writes it); 3 exits 2', async (t) => {
+test('command line: the purchase database must be at the store\'s schema version (5, as src/store/database.mjs writes it); 3 exits 2', async (t) => {
   const s = withTransfer(t, ACTIVE), setVersion = (value) => {
     const db = new DatabaseSync(s.databasePath);
     try { db.prepare("UPDATE meta SET value=? WHERE key='schema_version'").run(value); } finally { db.close(); }
@@ -159,7 +159,7 @@ test('command line: the purchase database must be at the store\'s schema version
   assert.equal(current.status, 0, current.stderr + current.stdout);
   setVersion('3');
   assert.equal((await exitWith(s, ACTIVE)).status, 2);
-  setVersion('4');
+  setVersion('5');
   assert.equal((await exitWith(s, ACTIVE)).status, 0);
 });
 

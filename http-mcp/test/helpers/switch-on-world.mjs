@@ -173,7 +173,8 @@ export const AGREEMENT_PROFILE = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
  * it while the purchase path is held: behind the hold no purchase gets further, so only an earlier server can have saved it.
  */
 export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', handoffExpiresAt = new Date(Date.now() + 3_600_000).toISOString(), jobId = null,
-  status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, terms = {}, state,
+  status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, terms = {},
+  state = status === 'awaiting_approval' && protocol === null ? { protocol: { sessionCommandCapability: { expiresAt: Date.parse(terms.approvalExpiresAt) } } } : undefined,
   row = !purchasePathHeld() || ['awaiting_approval', 'agreement_pending'].includes(status) }) {
   const { ops, accounts, switchOn } = h.app.services;
   const expiresAt = new Date(Date.now() + 3_600_000).toISOString();

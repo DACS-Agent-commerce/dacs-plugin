@@ -1,3 +1,4 @@
+import { supportsRetired } from './helpers/fetched-guidance.mjs';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,6 +24,7 @@ const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, MISORDERED_HIS
 const { HOUR, bridgeReads, openHeldTransport } = await import('./helpers/relay-world.mjs');
 const { clientAction } = await import('./helpers/switch-on-world.mjs');
 const { TEST_FEE_LIMIT } = await import('./helpers/fee-limits.mjs');
+const { recordCreateSigning } = await import('./fixtures/purchase-record.mjs');
 
 const bytes = value => Buffer.byteLength(canonicalize(value));
 const write = record => ({ op: 'put', lane: record.lane, record });
@@ -777,9 +779,11 @@ function expectedEvents(w, state, { hash, history } = neverSigned) {
 
 test('a never-dispatched CREATE is kept as a durable pending retirement, released only after the exact lane, absence and nonce proofs, retried without any signature, and a history with a possible dispatch is refused readback_only', async t => {
   const s = await retirementWorld(t, [SPENT]);
+  // A hashed retirement belongs to a leased CREATE lane, which refuses retirement as readback-only.
+  recordCreateSigning(s.db, s.operationId);
   for (let i = 0; i < 2; i++) {
-    assert.deepEqual(await s.retire(signed), pendingRetirement);
-    assert.deepEqual(s.events(), expectedEvents(s, 'pending', signed));
+    await refused(s.retire(signed), 'signed_relay_recovery_unavailable');
+    assert.deepEqual(s.events(), []);
     assert.deepEqual(s.spy.calls, []);
   }
   for (const [answers, answer] of [[null, pendingRetirement], [[null], pendingRetirement], [[SPENT], retired]]) {
@@ -798,15 +802,18 @@ test('a never-dispatched CREATE is kept as a durable pending retirement, release
   }
   assert.deepEqual(w.events(), []);
   w.retainPass();
-  await refused(w.retire({ ...signed, hash: 'ab'.repeat(32) }), 'readback_only');
-  await refused(w.retire(), 'readback_only');
+  // A retained pass carries a signature hash, which requires a leased CREATE lane and refuses retirement.
+  await refused(w.retire({ ...signed, hash: 'ab'.repeat(32) }), 'signed_relay_recovery_unavailable');
+  await refused(w.retire(), 'signed_relay_recovery_unavailable');
   assert.deepEqual(w.spy.calls, []);
   assert.equal(w.events().length, 1);
   for (const stage of ['broadcast-started', 'confirm-unknown', 'confirm-acknowledged', 'broadcast-accepted']) {
     const retained = await retirementWorld(t);
+    // A browser stage exists only on a leased CREATE lane, which refuses retirement as readback-only.
+    recordCreateSigning(retained.db, retained.operationId);
     retained.append('browser-stage', { hash: SIGNED_HASH, stage });
-    await refused(retained.retire(), 'readback_only');
-    await refused(retained.retire(signed), 'readback_only');
+    await refused(retained.retire(), 'signed_relay_recovery_unavailable');
+    await refused(retained.retire(signed), 'signed_relay_recovery_unavailable');
     assert.equal(retained.events().length, 1);
     assert.deepEqual(retained.spy.calls, []);
   }
@@ -860,6 +867,13 @@ test('a retire request whose history opens with signing-started is saved as pend
   for (const body of [{ ...neverSigned, history: startedHistory }, { ...signed, history: openedHistory }]) {
     // The nonce would prove the transaction absent, which only a request that never started signing may use.
     const w = await retirementWorld(t, [SPENT, SPENT]);
+    if (body.hash !== null) {
+      // A hashed retirement belongs to a leased CREATE lane, which refuses retirement as readback-only.
+      recordCreateSigning(w.db, w.operationId);
+      await refused(w.retire(body), 'signed_relay_recovery_unavailable');
+      assert.deepEqual([w.spy.calls, w.events()], [[], []]);
+      continue;
+    }
     assert.deepEqual(await w.retire(body), pendingRetirement);
     assert.deepEqual(await w.retire(body), pendingRetirement);
     assert.deepEqual([w.spy.calls, w.events()], [[], expectedEvents(w, 'pending', body)]);
@@ -874,12 +888,17 @@ test('a retire request whose history opens with signing-started is saved as pend
 test('an earlier retirement note that names a signature or non-empty history blocks a nonce proof and refuses readback_only, also during a read', async t => {
   for (const body of [{ ...neverSigned, history: startedHistory }, signed, { ...signed, history: openedHistory }]) {
     const w = await retirementWorld(t, [SPENT]);
+    if (body.hash !== null) {
+      // A hashed retirement belongs to a leased CREATE lane, which refuses retirement as readback-only.
+      // The injected spy does not check unsignedRequest, so the hashless retry calls it before delivery.retire refuses.
+      recordCreateSigning(w.db, w.operationId);
+      await refused(w.retire(body), 'signed_relay_recovery_unavailable');
+      await refused(w.retire(), 'signed_relay_recovery_unavailable');
+      assert.deepEqual([w.spy.calls, w.events()], [[w.operationId], []]);
+      continue;
+    }
     assert.deepEqual(await w.retire(body), pendingRetirement);
     await refused(w.retire(), 'readback_only');
-    if (body.hash !== null) {
-      await refused(w.retire({ ...neverSigned, history: startedHistory }), 'readback_only');
-      await refused(w.retire({ ...signed, hash: 'ab'.repeat(32) }), 'readback_only');
-    }
     assert.deepEqual([w.spy.calls, w.events()], [[], expectedEvents(w, 'pending', body)]);
     assert.deepEqual([w.health(), (await w.view()).retirement], ['pending-retirement', 'pending-retirement']);
   }
@@ -887,6 +906,15 @@ test('an earlier retirement note that names a signature or non-empty history blo
     const read = heldRead(), w = await retirementWorld(t, [read.read]);
     const empty = w.retire();
     await Promise.race([read.started, empty]);
+    if (body.hash !== null) {
+      // A hashed retirement belongs to a leased CREATE lane, which refuses retirement as readback-only.
+      recordCreateSigning(w.db, w.operationId);
+      await refused(w.retire(body), 'signed_relay_recovery_unavailable');
+      read.resolve(SPENT);
+      await refused(empty, 'signed_relay_recovery_unavailable');
+      assert.deepEqual(w.events(), []);
+      continue;
+    }
     assert.deepEqual(await w.retire(body), pendingRetirement);
     read.resolve(SPENT);
     await refused(empty, 'readback_only');
@@ -930,8 +958,8 @@ test('a retire request with a malformed history, a null hash beside a history, a
 test("the purchase view reports a CREATE delivery's retirement as null, pending-retirement or retired from its latest retirement event, and keeps it after a restart", async t => {
   const w = await retirementWorld(t, [null, SPENT]);
   const delivery = await w.view();
-  assert.deepEqual(Object.keys(delivery), ['id', 'state', 'feeCeilingOs', 'retirement', 'canProveUnused']);
-  assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', ...TEST_FEE_LIMIT, retirement: null, canProveUnused: true });
+  assert.deepEqual(Object.keys(delivery), ['id', 'state', 'feeCeilingOs', 'retirement', 'canProveUnused', 'canReleaseRetired']);
+  assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', ...TEST_FEE_LIMIT, retirement: null, canProveUnused: true, canReleaseRetired: supportsRetired });
   assert.deepEqual(await w.retire(), pendingRetirement);
   assert.equal((await w.view()).retirement, 'pending-retirement');
   assert.deepEqual(await w.retire(), retired);
@@ -1014,22 +1042,30 @@ test('a dispatch recorded during the nonce read prevents retirement', async t =>
   const read = heldRead(), w = await retirementWorld(t, [read.read]);
   const response = w.retire();
   await Promise.race([read.started, response]);
+  // A browser stage exists only on a leased CREATE lane, which refuses retirement as readback-only.
+  recordCreateSigning(w.db, w.operationId);
   w.append('browser-stage', { stage: 'broadcast-started', hash: SIGNED_HASH });
   read.resolve(SPENT);
-  await refused(response, 'readback_only');
+  await refused(response, 'signed_relay_recovery_unavailable');
   assert.deepEqual(w.events().map(event => event.kind), ['browser-stage']);
 });
 
 test('a retire request without a hash stays refused readback_only after a restart when an earlier retirement note named a hash or non-empty history', async t => {
   for (const body of [signed, { ...neverSigned, history: startedHistory }, { ...signed, history: openedHistory }]) {
     const w = await retirementWorld(t, [SPENT]);
+    if (body.hash !== null) {
+      // A hashed retirement belongs to a leased CREATE lane, which refuses retirement as readback-only.
+      // The injected spy does not check unsignedRequest, so the hashless retry calls it before delivery.retire refuses.
+      recordCreateSigning(w.db, w.operationId);
+      await refused(w.retire(body), 'signed_relay_recovery_unavailable');
+      await w.restart();
+      await refused(w.retire(), 'signed_relay_recovery_unavailable');
+      assert.deepEqual([w.spy.calls, w.events()], [[w.operationId], []]);
+      continue;
+    }
     assert.deepEqual(await w.retire(body), pendingRetirement);
     await w.restart();
     await refused(w.retire(), 'readback_only');
-    if (body.hash !== null) {
-      await refused(w.retire({ ...neverSigned, history: startedHistory }), 'readback_only');
-      await refused(w.retire({ ...signed, hash: 'ab'.repeat(32) }), 'readback_only');
-    }
     assert.deepEqual([w.spy.calls, w.events()], [[], expectedEvents(w, 'pending', body)]);
     assert.deepEqual([w.health(), (await w.view()).retirement], ['pending-retirement', 'pending-retirement']);
   }

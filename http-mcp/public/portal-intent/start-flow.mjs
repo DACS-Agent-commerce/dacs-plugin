@@ -106,10 +106,22 @@ const OVERTAKEN = /\b(?:again|continue|nothing|prepare)\b/i;
 // A signature that the wallet kept from an earlier Start: a later one may send it `again`, or this was its `last` send. Each holds for
 // the step that sends it; a later step says `earlier` while the wallet made no signature of its own in this Start.
 const KEPT_SENT = { earlier: 'Earlier in this start your wallet sent a signature it already had, and it does not sign or send it again in this start', again: 'Your wallet sent the signature it already had, and it does not sign or send it again in this start', last: 'Your wallet sent the signature it already had once more, and no further start in this browser signs or sends it' };
+const DIRECTS_TO_RECHECK = /open the saved purchase\b[^.;]*[“"]Re-check DACS steps[”"]/i;
+// The server's own stop and a pause it saved: the purchase stays as it is and goes on afterwards.
+const PAUSES = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
+const WALLET_CHECK_DEADLINE_MS = 10_000;
+const acceptWalletCheck = (json, { status } = {}) => (isErrorStatus(status) ? isErrorBody(json) : status === 200 && exactKeys(json, ['id', 'ready']) && json.ready === true);
 function refusedAfterSignature(status, json, sellerTextLine, keptSent) {
-  const reason = sellerTextLine(json.message).split(/(?<=[.;])\s+/).filter((part) => !OVERTAKEN.test(part)).join(' ').replace(/[\s.;]+$/, '');
+  const clean = sellerTextLine(json.message);
+  const recheck = json.error === 'seller_suspended' || DIRECTS_TO_RECHECK.test(clean);
+  const reason = clean.split(/(?<=[.;])\s+/).filter((part) => !OVERTAKEN.test(part) && !DIRECTS_TO_RECHECK.test(part)).join(' ').replace(/[\s.;]+$/, '');
   const shown = json.error === 'seller_refused' && /^[a-z0-9_]{1,64}$/.test(json.cause ?? '') ? json.cause : json.error;
-  return Object.assign(new Error(`The server refused this step (${shown})${reason && `: ${reason}`}. ${KEPT_SENT[keptSent] ?? 'Your wallet already made a signature in this start, and it does not sign or send it again in this start'}. Nothing was paid. End this purchase and prepare a new one.`),
+  // A Start that ran out and a step that waited too long behind another one end nothing.
+  const stands = json.error === 'purchase_busy' || (json.error === 'intent_refused' && clean.startsWith('this purchase start expired'));
+  const nextStep = PAUSES.has(json.error) ? 'This purchase is paused, and it goes on from its saved steps after the stop.'
+    : stands ? 'Open the saved purchase to see where it stands.'
+    : recheck ? 'Open the saved purchase and use “Re-check DACS steps”.' : 'End this purchase and prepare a new one.';
+  return Object.assign(new Error(`The server refused this step (${shown})${reason && `: ${reason}`}. ${KEPT_SENT[keptSent] ?? 'Your wallet already made a signature in this start, and it does not sign or send it again in this start'}. Nothing was paid. ${nextStep}`),
     { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
 }
 
@@ -160,18 +172,7 @@ export async function runStart({
         maxBytes: MAX_BYTES, deadlineMs, accept, credentials: 'same-origin',
       });
     } catch (error) {
-      if (signedSend) {
-        const failure = signedUnknown(stage, error);
-        if (error?.code === 'bounded_timeout' && typeof api === 'function') {
-          let cancel = () => {};
-          const view = await Promise.race([
-            Promise.resolve().then(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })).catch(() => null),
-            new Promise((resolve) => { cancel = setTimer(() => resolve(null), VIEW_READ_TIMEOUT_MS); }),
-          ]).finally(() => cancel());
-          if (view && typeof view === 'object' && view.id === id) failure.view = view;
-        }
-        throw failure;
-      }
+      if (signedSend) throw signedUnknown(stage, error);
       if (error?.code === 'bounded_timeout') {
         const msg = (stage === 'presentation' || stage === 'context')
           ? `Stage 3 timed out: outcome unknown; nothing is signed again. Check purchase ${id} status before starting again.`
@@ -198,6 +199,35 @@ export async function runStart({
     const err = Object.assign(new Error(`unexpected stage status ${reply.status}`), { code: 'bounded_shape', status: reply.status });
     throw isSignedSend(body) ? signedUnknown(stage, err) : err;
   }
+  // Gives `error` the purchase as it is saved now, read once, so that the page draws it before it offers a button again.
+  async function withSavedView(error) {
+    if (typeof api !== 'function') return error;
+    let cancel = () => {};
+    const view = await Promise.race([
+      Promise.resolve().then(() => api(`/portal/api/purchase/${encodeURIComponent(id)}/view`, { token })).catch(() => null),
+      new Promise((resolve) => { cancel = setTimer(() => resolve(null), VIEW_READ_TIMEOUT_MS); }),
+    ]).finally(() => cancel());
+    if (view && typeof view === 'object' && view.id === id) error.view = view;
+    return Object.assign(error, { viewRead: true });
+  }
+  // The server's word right before the wallet is asked for the Agreement signature. Without its yes the wallet is not asked, and the
+  // purchase stays as it is for the next click.
+  async function confirmAgreement(intent) {
+    let reply = null;
+    try {
+      reply = await boundedJson(`/portal/api/purchase/${encodeURIComponent(id)}/wallet-check`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, intent }),
+        maxBytes: MAX_BYTES, deadlineMs: WALLET_CHECK_DEADLINE_MS, accept: acceptWalletCheck, credentials: 'same-origin',
+      });
+    } catch { /* No answer is no yes. */ }
+    const answered = reply && acceptWalletCheck(reply.json, { status: reply.status });
+    if (answered && reply.status === 200 && reply.json.id === id) return;
+    const code = answered && isErrorStatus(reply.status) ? reply.json.error : 'wallet_check_failed';
+    const text = PAUSES.has(code) ? 'This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps after the pause.'
+      : code === 'seller_suspended' ? 'The seller steps of this purchase are paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on after “Re-check DACS steps”.'
+        : 'The server did not confirm that this purchase still waits for your signature, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps.';
+    throw await withSavedView(Object.assign(new Error(text), { code, notAsked: true }));
+  }
   let signatureStarted = false;
   // Preserves typed HTTP refusals (such as 409 write-fee-cap or session_gone_reapprove) thrown inside a signed submit callback.
   async function withStageSubmit(run, post) {
@@ -207,7 +237,7 @@ export async function runStart({
         // A submit without a signature sends none, so what is said of a kept one stays.
         const signed = sig !== undefined;
         if (signed) { signatureStarted = signatureMade = true; newlyMade ||= !kept; keptSent = kept; }
-        try { return await post(sig); } catch (error) { stageError = error; throw error; } finally { if (signed) keptSent = newlyMade ? undefined : 'earlier'; }
+        try { return await post(sig); } catch (error) { stageError = signed ? await withSavedView(Object.assign(error, { signatureSent: true })) : error; throw error; } finally { if (signed) keptSent = newlyMade ? undefined : 'earlier'; }
       });
     } catch (error) {
       throw stageError ?? error;
@@ -319,6 +349,8 @@ export async function runStart({
 
     async function signAndFinish(draft) {
       log(`Agreement checked: deliverable ${sellerTextLine(approved.agreement.deliverable.hash)}.`);
+      await confirmAgreement(recordId);
+      stillLive();
       const sigRes = await withStageSubmit(
         (submit) => gate.signAgreement(draft, { submit }),
         (agreementSignature) => postOk('sign', { token, intent: recordId, agreementSignature }, acceptSignFor, DEADLINE_SIGNED_MS),

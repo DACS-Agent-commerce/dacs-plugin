@@ -187,10 +187,7 @@ export function assertJournalRoom(args) {
   if (!room.ok) throw new OperationError(JOURNAL_FULL_CODE, JOURNAL_FULL_MESSAGE);
 }
 
-/**
- * The public part of the journal's state. The percentages are of the rows that are there. The warning also counts the room that open
- * purchases still need, and that number itself is left out.
- */
+/** Internal measurements. Only status, warning and percent go to the health route. */
 export function journalHealth(journal, db, now = Date.now) {
   try {
     const usage = readJournalUsage(journal);
@@ -199,7 +196,7 @@ export function journalHealth(journal, db, now = Date.now) {
       [usage.history.rows + reserved.historyRows, usage.maxRecords], [usage.history.bytes + reserved.historyBytes, usage.maxTotalBytes],
       [usage.native.rows + reserved.nativeRows, usage.maxRecords], [usage.native.bytes + reserved.nativeBytes, usage.maxTotalBytes],
     ].some(([used, max]) => used * 100 >= max * JOURNAL_WARN_PERCENT);
-    return { status: warning ? 'warning' : 'ok', warning, warnAtPercent: JOURNAL_WARN_PERCENT, ...usage };
+    return { status: warning ? 'warning' : 'ok', warning, warnAtPercent: JOURNAL_WARN_PERCENT, reserved, ...usage };
   } catch {
     return { status: 'warning', warning: true, warnAtPercent: JOURNAL_WARN_PERCENT, error: 'unreadable' };
   }
@@ -215,14 +212,21 @@ const READ_SPACING = 20;
  * it reads again only when the value is older than JOURNAL_HEALTH_MAX_AGE_MS. No purchase is decided on this value: `checkJournalRoom`
  * reads the journal itself each time.
  */
-export function createJournalHealth({ journalOf, db, now = Date.now }) {
-  let value = null, nextRead = 0;
+export function createJournalHealth({ journalOf, db, now = Date.now, onWarningChange }) {
+  let value = null, internal = null, nextRead = 0;
   return () => {
     const started = performance.now();
     if (value === null || started >= nextRead) {
-      value = journalHealth(journalOf(), db, now);
+      const wasWarning = internal?.warning ?? false;
+      const wasError = internal?.error;
+      internal = journalHealth(journalOf(), db, now);
+      const publicWarning = internal.error !== undefined || internal.percent >= JOURNAL_WARN_PERCENT;
+      value = { ...internal, status: publicWarning ? 'warning' : 'ok', warning: publicWarning };
       const ended = performance.now();
       nextRead = ended + Math.max(JOURNAL_HEALTH_MAX_AGE_MS, READ_SPACING * (ended - started));
+      if (internal.warning !== wasWarning || internal.error !== wasError) {
+        try { onWarningChange?.(internal); } catch {}
+      }
     }
     return value;
   };

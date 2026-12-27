@@ -10,10 +10,14 @@ const TEXTS = {
   journal_capacity: 'This server has no room to record this step. Nothing was signed or paid in this step. Cancel this purchase in ChatGPT.',
   signed_relay_payment_window_ended: 'The time for this payment is over. Nothing was signed or paid in this step. Cancel this purchase in ChatGPT and prepare a new one if you still want to buy.',
 };
+const AGREEMENT_TEXTS = {
+  relay_busy: "This server's connection to the network was in use. Nothing was signed or paid in this step. Check the purchase page again.",
+  journal_capacity: 'This server has no room to record this step. Nothing was signed or paid in this step. Check the purchase page again.',
+};
 const refuseAt = (w, phase, code) => { w.phase = name => (name === phase ? Response.json({ error: code, message: 'TEXT OF THE SERVER' }, { status: 409 }) : undefined); };
 
 for (const kind of ['pay', 'create']) {
-  for (const [code, text] of Object.entries(TEXTS)) {
+  for (const [code, text] of Object.entries(kind === 'create' ? AGREEMENT_TEXTS : TEXTS)) {
     test(`${kind}: ${code} at the bind says that nothing was signed or paid and how to go on`, async t => {
       const w = await transactionWallet(t, kind);
       refuseAt(w, 'bind', code);
@@ -35,6 +39,15 @@ for (const kind of ['pay', 'create']) {
     });
   }
 }
+
+test('create: a payment-window code at the bind returns the generic refusal', async t => {
+  const w = await transactionWallet(t, 'create');
+  refuseAt(w, 'bind', 'signed_relay_payment_window_ended');
+  const answer = await w.send();
+  assert.deepEqual([answer.success, answer.error, answer.data],
+    [false, { code: 'signed_relay_payment_window_ended', message: 'The wallet refused this request. Nothing was sent.' }, { lane: w.lane, state: 'held' }]);
+  assert.deepEqual([w.inputs, w.posts, w.rows()], [[], [], []]);
+});
 
 test('a code counts as a refusal of the bind only when the relay gave it there', () => {
   for (const code of Object.keys(TEXTS)) {

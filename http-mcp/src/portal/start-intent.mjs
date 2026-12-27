@@ -303,7 +303,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
           let result;
           try { result = await clientStep(record, token, name, more); } catch (caught) {
             const held = caught?.code === 'purchase_path_held' && purchasePathHeld();
-            const error = sessionError(caught, () => held || stopGuard?.stoppedNow() ? null : authenticated(id, token));
+            const error = sessionError(caught, () => held || stopGuard?.stoppedNow() ? null : authenticated(id, token), operation);
             // The client's own stop saves the pause, also when the stop is gone by now or a newer Start replaced this one.
             if (SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard?.commitObservation({ operationId: id, route: `intent/${action}`, cause: error.code });
             current();
@@ -423,9 +423,10 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }), checks('presentation')));
 
     router.post('/portal/api/purchase/:id/intent/context', json, api((req) => staged(req, 'context', async (step) => {
-      let { p, plan } = step.read();
+      let { row, p, plan } = step.read();
       step.need(plan?.next === 'context' || plan?.kind === 'accepted');
       step.guard();
+      unsuspended(row);
       if (plan.next && !p.contextAcceptance?.resolved && !contextUnknown(p)) ({ p, plan } = await step.call('agreementContextAccept'));
       if (plan?.next) {
         step.need(p.contextAcceptance?.resolved || contextUnknown(p));
@@ -436,30 +437,34 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         if (stored.agreementMessage || request.agreementHash !== undefined) step.need(request.agreementHash === stored.plan?.agreementHash);
       }
       step.need(plan?.kind === 'accepted');
+      // The calls above can take a while, so the seller's pause is read again before the draft to sign is given out.
+      unsuspended(step.read().row);
       return advance(step.record, { stage: 'sign' }, { identity: plan.identity, challengeScope: plan.challengeScope, context: plan.context, agreement: plan.agreement });
     }), checks('context')));
 
     router.post('/portal/api/purchase/:id/intent/sign', json, api((req) => staged(req, 'sign', async (step) => {
       function fits() {
-        const { p, plan } = step.read();
+        const { row, p, plan } = step.read();
         step.need(['accepted', 'signed'].includes(plan?.kind));
         step.signs(plan.kind === 'accepted', p.signatures?.agreement);
+        return row;
       }
       fits();
       step.guard();
       // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked. This step may have
       // waited for another call of the purchase, so the stop, the pause, the Start, the purchase and its saved signature are read again.
+      // As in `start`, this server's own stop and pause are told before a pause of the seller.
       // The delivery may finish with a saved answer without calling agreementSubmit.
       try {
-        await askClient(step.record.operationId, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); fits(); });
+        await askClient(step.record.operationId, () => step.call('agreementSubmit', step.given), step.read, () => { step.guard(); unsuspended(fits()); });
       } catch (error) {
         if (!SDK_STOP_CODES.has(error?.code) || isSellerRefusal(error)) step.guard();
         throw error;
       }
       const { row, plan: reached } = step.read();
       step.guard();
-      if (saved(row).sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there. Do not sign again.');
-      if (authorizationRefused(saved(row))) throw new OperationError('intent_refused', 'The Agreement outcome is unknown. Do not sign again. Use “Re-check DACS steps” or, if available, cancel this purchase.');
+      if (saved(row).sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there, or “No, end this purchase” if no wallet fetched the request. Do not sign again.');
+      if (authorizationRefused(saved(row))) throw new OperationError('intent_refused', 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase”. Do not sign again.');
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));
@@ -469,5 +474,16 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       ? res.status(409).json({ error: 'intent_refused', message: malformed('body').message }) : next(error)));
   }
 
-  return { mount, issue, admit, revoke, current: operationId => records.get(latest.get(operationId)) ?? null, get: recordId => records.get(recordId) ?? null };
+  /** What the page asks right before its wallet signs the Agreement: throws unless this Start is current, waits for that signature and no side paused the purchase. `owned` runs once the token does. Changes nothing. */
+  function check(operationId, token, recordId, owned) {
+    const { operation } = recordChecks(operationId, token, recordId, 'sign', owned);
+    if (CLOSED_STATUSES.has(operation.status) || saved(operation).bootstrapEnd) throw refused('this purchase is no longer open');
+    unsuspended(operation);
+    if (saved(operation).signatures) throw refused('the purchase already holds this signature');
+  }
+  /** Whether `start` refuses this purchase because its seller session began before this process. */
+  const restarted = (operation) => stepsSaved(saved(operation)) && !saved(operation).bootstrapEnd && !arrivals.has(operation.id)
+    && intentProfile(operation.terms, { sdk: true, sameWireProfile })?.kind === 'tp1';
+
+  return { mount, issue, admit, revoke, check, restarted, current: operationId => records.get(latest.get(operationId)) ?? null, get: recordId => records.get(recordId) ?? null };
 }

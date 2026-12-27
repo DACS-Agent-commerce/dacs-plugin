@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import express from 'express';
 import { transaction } from '../src/store/database.mjs';
@@ -33,6 +35,10 @@ function run() {
       const found = discoverSurfaces(world);
       await world.drive();
       if (!child && world.name === 'default') {
+        const passive = execFileSync(process.execPath, [fileURLToPath(new URL('./helpers/held-report-view.mjs', import.meta.url))], { timeout: 60000, encoding: 'utf8' });
+        const answers = passive.split('\n').filter(line => line.startsWith('HELD_REPORT '));
+        assert.equal(answers.length, 1);
+        for (const label of JSON.parse(answers[0].slice('HELD_REPORT '.length))) reached.add(label);
         const expiredPauses = await world.shapes();
         const pauses = () => [...world.reached].filter(id => id.includes('walletHeld'));
         assert.equal(pauses().length, 0, 'expired pauses have their own fixtures');
@@ -69,11 +75,30 @@ test('the inventory lists every retained surface that can carry outside text and
     [routes, 'delivery: deliveryView(operation.id)', "sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
     [routes, '{poll:{pending:polled.pending,afterMs:1000},', '{echo:req.body.echo,poll:{pending:polled.pending,afterMs:1000},', 'portal:POST ' + purchasePath + '/protocol/recheck#answer.echo'],
     [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
-    [routes, 'return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'branch:POST ' + purchasePath + '/view#' + '202-echo'],
+    [routes, 'return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status, shownView);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status, shownView);', 'branch:POST ' + purchasePath + '/view#' + '202-echo'],
     [routes, '{ details: savedField(error.details) }', "{ details: { ...savedField(error.details), sellerInstruction: 'outside' } }", 'unclassified: portal:error-body#error.details.sellerInstruction'],
   ];
   await checkMirror([]);
   for (const [file, find, replace, diagnostic] of mutants) await checkMirror([{ file, find, replace }], diagnostic);
+});
+
+test('purchase clocks and link flags have checked values in every view', () => {
+  const view = (field, value) => classify([], 'portal:POST ' + purchasePath + '/view', { [field]: value }, 'answer');
+  view('serverNow', 1000);
+  for (const bad of [HOSTILE.instruction, -1, 0.1, null]) assert.throws(() => view('serverNow', bad), /serverNow/);
+  for (const field of ['linkReadbackOnly', 'linkChanged', 'recoveryHeld']) {
+    view(field, true);
+    for (const bad of [HOSTILE.instruction, false, 1]) assert.throws(() => view(field, bad), /expected true/);
+  }
+  const closed = linkClosed => classify([], 'portal:POST ' + purchasePath + '/protocol/recheck', { linkClosed }, 'answer');
+  closed(true);
+  assert.throws(() => closed(HOSTILE.instruction), /expected true/);
+});
+
+test('both closing views and paused reads list the members they return', () => {
+  for (const start of ['return answerView(operation, { linkClosed: true,', 'return purchaseView(result.operation, { verification: result.verification ?? null, poll:']) {
+    assert.match(edited(routes, start, start.replace('{ ', '{ echo: operation.id, ')), /#answer\.echo$/);
+  }
 });
 
 test('every mounted route has a row, including routes mounted on a list of paths', async () => {
@@ -321,7 +346,9 @@ async function reports(world, expanding = false) {
     assert.equal(line.length, size === fit ? 131072 : 131073);
     delivery.deliverableRef.contentHash = contentHash(report);
     for (const tool of purchaseTools) {
-      const { structuredContent, content, isError } = await world.call(tool);
+      const { handoffExpiresAt } = world.operation;
+      delete world.operation.handoffExpiresAt;
+      const { structuredContent, content, isError } = await world.call(tool).finally(() => { world.operation.handoffExpiresAt = handoffExpiresAt; });
       const wrapper = structuredContent.protocol.delivery.report;
       assert.ok(content[0].text.includes(wrapper.text));
       if (size === fit) {
@@ -361,7 +388,7 @@ async function reports(world, expanding = false) {
           assert.equal(dated.structuredContent.linkExpiresAt, expiry);
           assert.deepEqual(dated.structuredContent.protocol.delivery.report, wrapper);
           assert.equal(dated.content[0].text, content[0].text + ` The purchase link works until ${expiry}. Save your report before then.`);
-        } finally { delete operation.handoffExpiresAt; }
+        } finally { operation.handoffExpiresAt = handoffExpiresAt; }
       }
     }
     const view = await world.post('view');

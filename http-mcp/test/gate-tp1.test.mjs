@@ -587,6 +587,7 @@ function flow(w, { record, hold = () => null, sdk = true } = {}) {
     delegation: { challenge, challengeScope, identity: { bundle, message: idMessage } },
     presentation: { next: 'context', challengeScope },
     context: { identity: { bundle }, challengeScope, context: { vetRefs }, agreement: { draft } },
+    'wallet-check': { id: view.id, ready: true },
     sign: { ...view, status: 'awaiting_approval', delivery },
   };
   const boundedJson = async (url) => { const step = String(url).split('/').at(-1); posts.push(step); await hold(step); assert.ok(answers[step], step); return { status: 200, json: answers[step] }; };
@@ -685,7 +686,7 @@ test('an older start whose answer arrives after the newer start was approved sig
 test('a start that completes normally ends the gate and leaves no permit', async () => {
   const w = walletGate(), { run, posts } = flow(w);
   assert.equal((await run).status, 'awaiting_approval');
-  assert.deepEqual(posts, ['start', 'delegation', 'presentation', 'context', 'sign']);
+  assert.deepEqual(posts, ['start', 'delegation', 'presentation', 'context', 'wallet-check', 'sign']);
   assert.equal(w.gate.active, false);
   assert.equal(w.dialogs.length, 1);
   await assert.rejects(w.gate.signIdentity({}), mismatch('intent'));
@@ -763,6 +764,7 @@ function stagedStage5Flow(w, { record, hold = () => null } = {}) {
     delegation: { challenge, challengeScope, identity: { bundle, message: idMessage } },
     presentation: { next: 'context', challengeScope },
     context: { identity: { bundle }, challengeScope, context: { vetRefs }, agreement: { draft } },
+    'wallet-check': { id: view.id, ready: true },
     sign: { ...view, status: 'awaiting_approval', delivery },
   };
   const boundedJson = async (url) => { const step = String(url).split('/').at(-1); await hold(step); assert.ok(answers[step], step); return { status: 200, json: answers[step] }; };

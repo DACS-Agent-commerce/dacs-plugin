@@ -38,13 +38,65 @@ export const contextUnknown = (p) => answered(p, p.contextAcceptance)?.answerCla
  */
 export const isSellerRefusal = (error) => error instanceof SellerRefusedError || (error instanceof OperationError && Number.isInteger(error.details?.status));
 
-/** A session end can be returned with its code alone. Match only a saved, non-local seller answer. */
-export function sessionError(error, read) {
-  if (!(error instanceof OperationError) || error.details !== undefined || !error.code) return error;
-  let end;
-  try { end = read()?.state?.protocol?.bootstrapEnd; } catch { return error; }
-  return end && !end.local && end.code === error.code && Number.isInteger(end.status)
-    ? new SellerRefusedError(end.code, 'the seller refused this request', end.status) : error;
+// The refusals of this server's own checks around the client's call. The seller can end its session with any of their codes.
+const ownRefusals = new WeakSet();
+/** Marks `error` as this server's own refusal, so that no saved end of the seller is read into it. */
+export const markOwnRefusal = (error) => { if (error instanceof OperationError) ownRefusals.add(error); };
+
+// The client throws the recorded reason when it saves the rejection and this fixed stage guidance on replay.
+const BOOTSTRAP_REPLAY = 'The purchase bootstrap ended. Start a new purchase to try again, with a new job, seller challenge and wallet delegation. The earlier attempt may have done seller work.';
+
+const reasonFor = (message, code) => text(message) && message.startsWith(`${code}: `);
+
+function rejection(p) {
+  const last = Array.isArray(p?.attempts) && p.attempts.at(-1);
+  return last?.step === 'agreement-context' && last.outcome === 'rejected' && text(last.at)
+    && reasonFor(last.reason, p.bootstrapEnd?.code) ? last : null;
+}
+
+// Either snapshot may be the only one available. Treat an incomplete end and the message
+// portion of a saved reason as untrusted even when the error omits the code prefix.
+function mayContainSellerText(p, error) {
+  if (p?.stage !== 'bootstrap-failed' || p.bootstrapEnd?.local || p.bootstrapEnd?.code !== error.code) return false;
+  const attempt = rejection(p);
+  return !attempt || attempt.reason === `${error.code}: ${error.message}`;
+}
+
+function matchesStep(error, operation, before, attempt) {
+  const p = operation.state.protocol, prior = before?.state?.protocol;
+  if (!prior || prior.notSaved || !text(before.id) || before.id !== operation.id
+    || !text(before.accountId) || before.accountId !== operation.accountId || !text(before.termsHash) || before.termsHash !== operation.termsHash
+    || prior.sessionBegin?.requestId !== p.sessionBegin?.requestId
+    || ((prior.sessionBegin || p.sessionBegin) && !text(p.sessionBegin?.requestId))) return false;
+  if (prior.bootstrapEnd != null) {
+    return error.message === BOOTSTRAP_REPLAY && before.status === 'agreement_rejected' && prior.stage === 'bootstrap-failed'
+      && isDeepStrictEqual(prior.bootstrapEnd, p.bootstrapEnd) && isDeepStrictEqual(rejection(prior), attempt);
+  }
+  // The client keeps a bounded history, so a new attempt can leave its length unchanged.
+  return before.status === 'agreement_pending' && error.message === attempt.reason
+    && (prior.attempts == null || (Array.isArray(prior.attempts) && !prior.attempts.some(entry => isDeepStrictEqual(entry, attempt))));
+}
+
+/** Match a code-only error to the authenticated rows entering and leaving this step. */
+export function sessionError(error, read, before) {
+  if (!(error instanceof OperationError) || ownRefusals.has(error) || error.details !== undefined || !text(error.code)) return error;
+  let operation;
+  try { operation = read(); } catch { /* No saved answer is available. */ }
+  const p = operation?.state?.protocol, end = p?.bootstrapEnd;
+  const sameEnd = end?.kind === 'failed-bootstrap' && !end.local && end.code === error.code;
+  const attempt = sameEnd && rejection(p);
+  if (attempt && operation.status === 'agreement_rejected' && p.stage === 'bootstrap-failed' && !p.notSaved
+    && Number.isInteger(end.status) && matchesStep(error, operation, before, attempt)) {
+    return new SellerRefusedError(end.code, 'the seller refused this request', end.status);
+  }
+  // Keep the local code and HTTP disposition. A client reason can include seller text even when the read is unavailable.
+  if (reasonFor(error.message, error.code) || error.message === BOOTSTRAP_REPLAY
+    || mayContainSellerText(p, error) || mayContainSellerText(before?.state?.protocol, error)) {
+    const fixed = new OperationError(error.code, 'The purchase step could not be completed.');
+    if (error.httpStatus !== undefined) fixed.httpStatus = error.httpStatus;
+    return fixed;
+  }
+  return error;
 }
 
 /**
