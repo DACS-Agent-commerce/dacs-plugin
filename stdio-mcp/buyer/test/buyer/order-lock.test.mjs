@@ -64,7 +64,8 @@ async function paymentProcess(t, world, id) {
   };
 }
 
-for (const interruption of ['stop', 'process exit', 'busy lock', 'one failed close', 'unavailable close', 'unconfirmed close']) {
+const stillHeld = ['unavailable close', 'unconfirmed close', 'open proof on readback', 'stop during close'];
+for (const interruption of ['stop', 'process exit', 'busy lock', 'one failed close', ...stillHeld]) {
   test(`an elapsed approved order checks the second approval after restart (${interruption})`, { timeout: 90_000 }, async t => {
     const { world, anchored } = await open(t), { id, deadlineAt } = anchored;
     const before = await world.saved(id);
@@ -102,13 +103,24 @@ for (const interruption of ['stop', 'process exit', 'busy lock', 'one failed clo
     assert.deepEqual([saved.approval2.closed, saved.slots['2:approval-proof'].closed, saved.slots['2:payment']], [false, false, undefined]);
     assert.equal(restarted.readers.operation(id).status, 'approved');
     assert.ok(restarted.history(id).includes('commitment_recheck_refused'));
-    if (interruption === 'unavailable close' || interruption === 'unconfirmed close') {
-      restarted.on('guard.closeBinding', interruption === 'unavailable close' ? unavailable : () => ({ revision: saved.revision }));
+    if (stillHeld.includes(interruption)) {
+      restarted.on('guard.closeBinding', async run => {
+        if (interruption === 'unavailable close') return unavailable();
+        if (interruption === 'unconfirmed close') return { revision: saved.revision };
+        const result = await run();
+        if (interruption === 'stop during close') restarted.stop('kill');
+        else restarted.on('journal.approvalView', read => {
+          const current = read();
+          return { ...current, useIntents: { ...current.useIntents, [id]: saved.slots } };
+        });
+        return result;
+      });
       const next = await restarted.buy('second-report', { newPurchase: true });
-      assert.equal(next.details?.operationId, id);
+      if (interruption === 'stop during close') assert.equal(next.code, 'writes_stopped');
+      else assert.equal(next.details?.operationId, id);
       assert.equal(restarted.count('guard.closeBinding'), 1);
       assert.equal(restarted.readers.operation(id).status, 'approved');
-      assert.equal((await restarted.saved(id)).approval2.closed, false);
+      assert.equal((await restarted.saved(id)).approval2.closed, ['open proof on readback', 'stop during close'].includes(interruption));
       await held(restarted, id);
     } else {
       const next = await restarted.startAnchored('second-report', { newPurchase: true });
@@ -125,6 +137,27 @@ for (const interruption of ['stop', 'process exit', 'busy lock', 'one failed clo
     assert.deepEqual((await restarted.saved(id)).debits, before.debits);
   });
 }
+
+for (const change of ['status', 'expiry']) test(`the approval proof checks the latest purchase ${change}`, async t => {
+  const { world, anchored } = await open(t);
+  let checked = false;
+  world.on('guard.expect', async (run, owner, { kind }) => {
+    const result = await run();
+    if (kind === 'approval-proof') world.on('readers.operation', read => {
+      world.on('readers.operation');
+      checked = true;
+      const operation = read();
+      return change === 'status' ? { ...operation, status: 'cancelled' } : { ...operation, expiresAt: new Date(world.clock.now()).toISOString() };
+    });
+    return result;
+  });
+  await world.pay(anchored);
+  assert.equal(checked, true);
+  assert.equal(world.count('wallet.request'), 0);
+  assert.equal(world.count('service.approve'), 0);
+  const { signatures, confirms, broadcasts } = world.effects();
+  assert.deepEqual([signatures, confirms, broadcasts], [0, 0, 0]);
+});
 
 for (const reason of ['ended', 'elapsed', 'been superseded']) test(`the final wallet request checks the saved purchase when it has ${reason}`, async t => {
   const { world, anchored } = await open(t), { id } = anchored;

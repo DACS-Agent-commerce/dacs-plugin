@@ -102,6 +102,30 @@ for (const [stage, event, status, ending] of stages) {
   });
 }
 
+for (const timing of ['lock acquisition', 'reservation check']) {
+  test(`an elapsed order stays held when writes stop during the ${timing}`, async t => {
+    const { world, id, end } = await hold(t, 'service.approve');
+    world.advance(end - world.clock.now() + 1);
+    const before = await world.saved(id);
+    let checks = 0;
+    world.on('journal.withLock', (run, work) => run(owner => {
+      if (timing === 'lock acquisition') world.stop('kill');
+      return work(owner);
+    }));
+    world.on('reconciliation.heldStep', run => {
+      checks++;
+      world.stop('kill');
+      return run();
+    });
+    const result = await world.buy('second-report', { newPurchase: true });
+    assert.equal(result.code, 'writes_stopped');
+    assert.equal(checks, timing === 'lock acquisition' ? 0 : 1);
+    assert.equal(world.readers.operation(id).status, 'approved');
+    await counts(world, id, 0);
+    assert.deepEqual(await world.saved(id), before);
+  });
+}
+
 for (const missing of ['locked recheck', 'journal read', 'payment evidence']) {
   test(`an elapsed order stays named and held on inconsistent records (${missing})`, async t => {
     const { world, id, end } = await hold(t, 'service.issueApprovalChallenge');
