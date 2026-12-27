@@ -428,7 +428,7 @@ test('each error that a purchase tool meets leaves one line on stderr with its c
   assert.deepEqual([lines, out], [[], []]);
   // Every internal code that is written as words is printed as it is.
   const { hidden, results } = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8'));
-  const words = [...hidden, ...results.filter(({ route }) => route.startsWith('Pay outcome'))].flatMap(({ codes }) => codes).filter(code => !code.includes('-'));
+  const words = [...hidden, ...results.filter(({ route }) => route.startsWith('Pay outcome') || route.startsWith('Local purchase outcome'))].flatMap(({ codes }) => codes).filter(code => !code.includes('-'));
   for (const code of [...words, ...Object.keys(OUTWARD_REFUSALS)]) noteRefusal('dacs_buy', { code });
   assert.deepEqual(lines, [...words, ...Object.keys(OUTWARD_REFUSALS)].map(code => `dacs-buyer dacs_buy: ${code}\n`));
   // A line that cannot be written changes no answer.

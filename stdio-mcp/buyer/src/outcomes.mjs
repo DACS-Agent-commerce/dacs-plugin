@@ -6,7 +6,7 @@ import { gateRefusalText } from './purchase-gates.mjs';
 import { isReserved } from './journal.mjs';
 import { HOST_STOPS as STOPS } from './purchase-store.mjs';
 import { isEntryIssued, UNSENT } from './reservation-lane.mjs';
-import { blockedWalletDetails, carryRefusalProof, fixedRefusalText, isPaymentRetry, isSellerAnswer, markPaymentRetry, OUTWARD_REFUSALS } from './seller-output.mjs';
+import { blockedWalletDetails, carryRefusalProof, fixedRefusalText, isPaymentRetry, isSellerAnswer, markPaymentRetry, OUTWARD_REFUSALS, WIRE_CHECK_CODES } from './seller-output.mjs';
 
 /** Every class an outcome can have. */
 export const OUTCOME_CLASSES = Object.freeze(['result', 'progress', 'unknown', 'suspended', 'held', 'readback-only', 'not-started', 'refused']);
@@ -17,11 +17,15 @@ const ANSWERS = Object.freeze({
   'not-sent': ['not-started', 'explicit-new', false], definite: ['refused', 'none', true], 'failed-bootstrap': ['refused', 'explicit-new', true],
 });
 /** Whether `given` carries one of the client's ten answer classes. An error, a caller's words and an unknown class do not. */
-export const isClientAnswer = given => typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass);
+export function isClientAnswer(given) {
+  try { return typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass); } catch { return false; }
+}
 /** Whether the client's own check of what a seller sent raised this error. It has a status as a seller's answer has, but its code is the check's own. */
-export const isOwnCheck = error => error instanceof WireError && error.answerClass === undefined;
+export function isOwnCheck(error) {
+  try { return error instanceof WireError && error.answerClass === undefined && WIRE_CHECK_CODES.includes(error.code); } catch { return false; }
+}
 const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove', HELD_UNMATCHED = 'purchase_held_unmatched';
-const isHeldUnmatched = given => given?.code === 'purchase_reconciliation_incomplete' && given?.step === 'unmatched-reservation' && !isSellerAnswer(given);
+const isHeldUnmatched = given => !isSellerAnswer(given) && given?.code === 'purchase_reconciliation_incomplete' && given?.step === 'unmatched-reservation';
 const DELEGATION_ENDS = ['seller_delegation_expiring', 'seller_delegation_expiring_payment_unresolved', 'seller_delegation_expired'];
 // The client's own words for why an answer is missing or a purchase is suspended. No other word becomes a cause.
 const CAUSES = [...STOPS, 'seller_stopped', 'explicit_resume_required', 'operation_suspended', 'profile_not_admitted',
@@ -84,6 +88,23 @@ const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never p
   + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.';
 /** What a person reads when a payment ended before its signature, with proof, and none of the ending texts fits. */
 export const CLOCK_HELD_TEXT = 'This purchase is held because the payment clock is unavailable. This call paid nothing to the seller. You can call dacs_buy again with this purchaseId alone on the same server.';
+export const UNCONFIRMED = Object.freeze(['commitment_unverified', 'agreement_unverified']);
+const RECHECK_STAGE = new Map([['awaiting_approval', 'pre-approval'], ['approved', 'handoff'], ['payment_handoff', 'wallet-native-lane-read']]);
+export const isRecheckStage = status => RECHECK_STAGE.has(status);
+/** Only the last client recheck for the current stage can hold this order. */
+export function recheckReason({ status }, history) {
+  const stage = RECHECK_STAGE.get(status);
+  const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
+  return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
+}
+
+export const ORDER_HOLD_LABEL = 'The recorded order is on hold.';
+export function sayOrderHold(view, expiresAt) {
+  const end = Date.parse(expiresAt);
+  const window = Number.isSafeInteger(end) && new Date(end).toISOString() === expiresAt ? `From ${expiresAt} (UTC), it` : 'It';
+  const message = `The recorded order is unconfirmed. ${window} can end only with proof that payment is impossible.`;
+  return telling(Object.freeze({ ...view, message, labels: Object.freeze({ ...view.labels, status: ORDER_HOLD_LABEL }) }), message);
+}
 const PAYMENT_RETRY_TEXT = 'The payment was not signed. Nothing was paid to the seller. Call dacs_buy again now with this purchaseId alone.';
 export function sayPaymentRetry(view) {
   const outcome = Object.freeze({ ...view.outcome, retry: 'resume' });
@@ -124,7 +145,7 @@ export const ORDER_RECORDED = 'The order is recorded on the network. Nothing is 
 /** The same while the seller has not confirmed the recorded order, by a refusal or without an answer. */
 export const ORDER_UNCONFIRMED = 'The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. Nothing is paid.';
 export const PAGE_ENDED = `The page ended without an answer. The order record was not sent. Nothing was paid.${CAN_CONTINUE ? '' : ' Resuming this purchase is not available yet.'}`;
-export const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
+export const KEPT = 'The reserved amount still counts toward the daily limit of the day it is counted for.';
 /** How a Start that sent nothing ended, by the code of the refusal on this computer that ended it, and for every other reason. */
 export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
   approval_expired: 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.',
@@ -136,7 +157,11 @@ export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UN
 /** Whether a message names the reserved amount itself: the fixed text of a held purchase, and an ending text of a payment page that was not approved. */
 const namesAmount = message => message === plainRefusal(HELD_UNMATCHED) || message.endsWith(` ${KEPT_AMOUNT_TEXT}`);
 /** A view whose message says last that an amount stays reserved, once. */
-export const withKept = view => carryRefusalProof(Object.freeze({ ...view, message: !view.message ? KEPT : namesAmount(view.message) ? view.message : `${view.message} ${KEPT}` }), view);
+export function withKept(view) {
+  const message = !view.message ? KEPT : namesAmount(view.message) ? view.message : `${view.message} ${KEPT}`;
+  const shown = carryRefusalProof(Object.freeze({ ...view, message }), view);
+  return startTexts.has(view) ? telling(shown, message) : shown;
+}
 /** The same view while `isReserved`. The amount of a paid purchase is spent and not reserved. */
 export const nameKept = (view, isReserved) => isReserved && view.status !== 'settled_verified' ? withKept(view) : view;
 /** How a cancelled or expired purchase ended, `{code, text}`, or null without proof that no payment was signed or sent. */
@@ -157,6 +182,12 @@ const slotsOf = (useIntents, id) => useIntents[id] ?? {};
 const freeFrom = endsAt => `From ${endsAt} (UTC) on, it does not block a new purchase.`;
 /** The answers that carry a text about one Start, each with exactly that text, and the refusals of the client that name an open Start. */
 const startTexts = new WeakMap(), openStarts = new WeakMap();
+/** A refusal about the local purchase which must be resolved first. */
+export function orderOnHold(id) {
+  const refusal = new OperationError('unresolved_payment', 'unresolved_payment', { operationId: id });
+  openStarts.set(refusal, { id, message: `Purchase ${id} is on hold. Check its saved status before starting another purchase.` });
+  return refusal;
+}
 /** The own text of this very answer, as a list. A copy of the answer has none, so neither a changed answer nor a seller's one has. */
 export const ownStartTexts = answer => startTexts.has(answer) ? [startTexts.get(answer)] : [];
 const telling = (answer, message) => { startTexts.set(answer, message); return answer; };
@@ -204,10 +235,19 @@ export async function sayStart(view, read) {
   const unknown = endingTexts(purchaseId)[2], isEndedKept = message === `${unknown} ${KEPT}`;
   const isEndedUnknown = outcome.code === 'ended_record_unknown' && (message === unknown || isEndedKept);
   const isUnfinished = status === 'agreement_pending' && outcome.code !== STOPPED && (message === KEPT || isPageEnded);
+  const checkOrder = isRecheckStage(status) && outcome.class === 'unknown' && view.labels?.status !== ORDER_HOLD_LABEL;
   const isRejected = status === 'agreement_rejected' && outcome.code !== STOPPED && (message === null || message === KEPT);
-  if (!isEndedUnknown && !isUnfinished && !isRejected) return view;
+  if (!isEndedUnknown && !isUnfinished && !isRejected && !checkOrder) return view;
   try {
     const { operation, history, snapshot, heldStep, isUnchecked } = await read(), say = text => telling(Object.freeze({ ...view, message: text }), text);
+    if (checkOrder) {
+      const slot = snapshot.useIntents?.[purchaseId]?.['2:payment'];
+      if (operation.id !== purchaseId || operation.status !== status || !recheckReason(operation, history)
+        || endingOf({ ...operation, status: 'cancelled' }, history)?.code !== 'order_recorded_never_paid'
+        || ['issued', 'done'].includes(snapshot.entries[purchaseId]?.payment) || (slot && slot.writeState !== 'approved')
+        || (status === 'payment_handoff' && !history.some(row => row.type === 'payment_handoff'))) return view;
+      return nameKept(sayOrderHold(view, operation.expiresAt), message === KEPT);
+    }
     // The saved records of a rejected purchase have to show no payment, as those of a cancelled one do.
     if (isRejected && endingOf({ ...operation, status: 'cancelled' }, history)?.code !== 'ended_record_unknown') return view;
     if (isEndedUnknown || isRejected) return isFreedUnsent(operation, snapshot) || isClaimUnsent(operation, snapshot, heldStep ?? isUnchecked)

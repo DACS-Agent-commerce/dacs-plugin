@@ -1500,7 +1500,7 @@
       "file": "buyer/src/engine-pay.mjs",
       "kind": "computed-member-read",
       "detail": "slots[PAY_SLOT]",
-      "count": 1,
+      "count": 2,
       "reason": "saved use of the payment approval, under the fixed name '2:payment'; the value is data read from the journal"
     },
     {

@@ -11,7 +11,7 @@ const { createBuyerServer } = await import('../../src/server.mjs');
 
 const inventory = JSON.parse(readFileSync(new URL('./fixtures/refusal-codes.json', import.meta.url), 'utf8'));
 const payOnly = inventory.results.find(({ route }) => route.startsWith('Pay outcome')).codes;
-const localOnly = ['purchase_release_unproven', 'seller_delegation_expiring_payment_unresolved'];
+const localOnly = inventory.results.find(({ route }) => route.startsWith('Local purchase outcome')).codes;
 const NEWLY_LISTED = [...new Set([...payOnly, 'paid_approval_stale', ...localOnly])];
 const HOSTILE = 'seller-provided-text https://seller.invalid/pay';
 const PID = 'pur_' + 'b'.repeat(16);

@@ -35,10 +35,10 @@ function purchaseEnvelope(value) {
 
 let ownTextsPromise;
 const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs'), import('./engine-pay.mjs')])
-  .then(([{ endingTexts, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, KEPT, keptTexts, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
+  .then(([{ endingTexts, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, KEPT, keptTexts, ORDER_HOLD_LABEL, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
     formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
     ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source, statusLabel } = {}) {
-      if (statusLabel) return endingTexts(purchaseId);
+      if (statusLabel) return [...endingTexts(purchaseId), ORDER_HOLD_LABEL];
       // The text that this very answer was given about one Start, and every fixed text of its state.
       const out = ownStartTexts(source);
       if (view && purchaseId) out.push(...endingTexts(purchaseId), ...unpaidTexts(purchaseId, view), ...keptTexts(purchaseId, code, source));

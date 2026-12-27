@@ -693,6 +693,10 @@ test('each result code of the inventory is raw only in a field of its own, and a
   assert.ok(hidden.length > 400);
   for (const code of hidden) {
     assert.deepEqual(rawAt(code), [], code);
+    for (const transportInvoked of [false, null]) {
+      const view = projectSellerOutput('dacs_buy', { outcome: { code, transportInvoked } });
+      assert.equal(decodeEnvelope(view.outcome.code), code);
+    }
     assert.deepEqual(toToolError('dacs_get_listing', Object.assign(Error(HOSTILE), { code })).structuredContent, { code: 'buyer_operation_refused' }, code);
   }
   assert.equal(lines.length, hidden.length);
