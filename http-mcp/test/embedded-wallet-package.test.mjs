@@ -6,12 +6,14 @@
 // scripts/check-embedded-wallet-package.mjs itself, not here.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
+import { closeServer, createLoopbackServer, listenLoopback } from '../bin/offline-fixtures/http.mjs';
 import {
   PACKAGE_ROOT, RUNTIME_ASSET, RUNTIME_BANNER, RUNTIME_GRAPH_RESULT, RUNTIME_MANIFEST_ASSET, RUNTIME_SDK_LABEL, WALLET_ASSETS, WALLET_DIR, EXPECTED_TOOLS,
   checkAssetResponse, checkHealthUnconfigured, checkRuntimeGraphFiles, checkShippedFileSet, checkToolSet, compareWalletFiles,
   compareWithCandidateManifest, mimeEssence, parseTarEntries, readSourceFiles, sha256, shippedPathFindings, walletAssetsFor,
-  DEFAULT_PACKAGE_OVERALL_MS, boundedSignal, parsePackageArgs, withTimeout,
+  DEFAULT_PACKAGE_OVERALL_MS, boundedSignal, checkRunningServer, fetchAsset, parsePackageArgs, withTimeout,
 } from '../scripts/check-embedded-wallet-package.mjs';
 import { parseContainerArgs, waitForHealth, UsageError } from '../scripts/check-embedded-wallet-container.mjs';
 import { serializeRuntimeManifest } from '../scripts/embedded-wallet-runtime.mjs';
@@ -249,6 +251,115 @@ test('health: control passes; a configured or missing dependency flag fails', ()
   assert.deepEqual(checkHealthUnconfigured(absent), ['externalIssuer.configured is undefined (expected false)']);
   assert.deepEqual(checkHealthUnconfigured({ ...validHealth(), status: 'degraded' }), ['status degraded']);
   assert.ok(checkHealthUnconfigured(null).length >= 4);
+});
+
+const runtimeUrl = '/portal/assets/embedded-wallet/demos-runtime.mjs';
+const assetLimit = 512 * 1024;
+const healthLimit = 16 * 1024;
+
+async function serveResponse(t, path, body, { declared = false, hold = false, interrupt = false, gzip = false } = {}) {
+  const closed = Promise.withResolvers();
+  const server = createLoopbackServer(async (req, res) => {
+    if (req.url !== path) return res.writeHead(404).end();
+    res.once('close', () => closed.resolve(res.writableEnded));
+    res.writeHead(200, {
+      'content-type': path === '/health' ? 'application/json' : 'text/javascript; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+      connection: 'close',
+      ...(declared ? { 'content-length': body.length } : { 'transfer-encoding': 'chunked' }),
+      ...(gzip ? { 'content-encoding': 'gzip' } : {}),
+    });
+    // For a declared overflow, wait for cancellation before sending any bytes.
+    if (hold && declared) return res.flushHeaders();
+    const step = path === '/health' ? 512 : 8192;
+    for (let offset = 0; offset < body.length; offset += step) {
+      if (res.destroyed) return;
+      res.write(body.subarray(offset, offset + step));
+      await setImmediate();
+    }
+    if (interrupt) res.destroy();
+    else if (!hold) res.end();
+  });
+  const port = await listenLoopback(server);
+  t.after(async () => {
+    await closeServer(server);
+    assert.equal(server.listening, false);
+  });
+  return { origin: `http://127.0.0.1:${port}`, closed: closed.promise };
+}
+
+// Stop at the health result so this fixture only needs to serve /health.
+async function checkFixtureHealth(origin, expected) {
+  const done = new Error('health checked');
+  await assert.rejects(checkRunningServer({
+    origin, label: 'fixture',
+    add(name, ok, detail) {
+      assert.match(name, /\/health/);
+      assert.equal(ok, expected);
+      assert.ok(detail.length < 300);
+      assert.doesNotMatch(detail, /body-marker/);
+      throw done;
+    },
+  }), error => error === done);
+}
+
+test('the largest shipped wallet asset retains its bytes and response headers', async t => {
+  const files = readSourceFiles(PACKAGE_ROOT);
+  const [path] = walletAssetsFor(files).sort((a, b) => files.get(b).length - files.get(a).length);
+  const bytes = files.get(path);
+  const { origin } = await serveResponse(t, path.replace('public/portal/', '/portal/assets/'), bytes);
+  const response = await fetchAsset(origin, path);
+  assert.deepEqual(response, validResponse(path, bytes));
+  assert.deepEqual(checkAssetResponse(path, bytes, response), []);
+});
+
+for (const path of [runtimeUrl, '/health']) {
+  const health = path === '/health';
+  const label = health ? 'health' : 'wallet asset';
+  const limit = health ? healthLimit : assetLimit;
+  const bytes = health ? Buffer.from(JSON.stringify(validHealth()).padEnd(limit)) : Buffer.alloc(limit, 0xab);
+  const over = Buffer.concat([bytes, Buffer.from(' ')]);
+
+  async function checkOverflow(origin) {
+    if (health) return checkFixtureHealth(origin, false);
+    await assert.rejects(fetchAsset(origin, { servedUrl: path }), { message: `response exceeds ${limit} bytes` });
+  }
+
+  for (const declared of [true, false]) {
+    const framing = declared ? 'declared' : 'chunked';
+    test(`${label} accepts exactly the ${framing} byte limit`, async t => {
+      const { origin } = await serveResponse(t, path, bytes, { declared });
+      if (health) await checkFixtureHealth(origin, true);
+      else assert.deepEqual((await fetchAsset(origin, { servedUrl: path })).body, bytes);
+    });
+
+    test(`${label} cancels at one byte over the ${framing} limit`, async t => {
+      const { origin, closed } = await serveResponse(t, path, over, { declared, hold: true });
+      await withTimeout(checkOverflow(origin), 3000, 'size check');
+      assert.equal(await withTimeout(closed, 3000, 'client cancellation'), false);
+    });
+  }
+
+  test(`${label} counts decoded bytes with a smaller declared gzip length`, async t => {
+    const compressed = gzipSync(over);
+    assert.ok(compressed.length < limit);
+    const { origin } = await serveResponse(t, path, compressed, { declared: true, gzip: true });
+    await checkOverflow(origin);
+  });
+
+  test(`${label} requires a complete response even with a valid prefix`, async t => {
+    const { origin } = await serveResponse(t, path, bytes, { interrupt: true });
+    if (health) await checkFixtureHealth(origin, false);
+    else await assert.rejects(fetchAsset(origin, RUNTIME_ASSET), /terminated/);
+  });
+}
+
+test('health accepts normal JSON and reports invalid JSON without its contents', async t => {
+  const json = JSON.stringify(validHealth());
+  const normal = await serveResponse(t, '/health', Buffer.from(json));
+  await checkFixtureHealth(normal.origin, true);
+  const invalid = await serveResponse(t, '/health', Buffer.from(json + 'body-marker'));
+  await checkFixtureHealth(invalid.origin, false);
 });
 
 test('tool set: exact named set passes; a missing or extra tool fails', () => {
