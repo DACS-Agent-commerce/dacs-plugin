@@ -257,6 +257,18 @@ const OWNER = [
   ['the startup binding changed', 'recovery_binding_changed', ({ state }) => { state.binding = HASH; }],
 ];
 
+test('a payment bind requires the saved wallet link after restart', async t => {
+  const w = await stoppedPayment(t);
+  w.reopen();
+  const { db, world: { accounts } } = w.opened, { address } = w.buyer;
+  assert.equal(accounts.walletLinkGeneration(address), w.parts().rows.get(w.id).binding_generation);
+  assert.equal(db.prepare('UPDATE wallets SET link_challenge_id=? WHERE address=?').run('later-link', address).changes, 1);
+  assert.equal(accounts.walletLinkGeneration(address), 'later-link');
+  const before = recordOf(db);
+  assert.throws(() => w.bind(), { code: 'relay_access_denied' });
+  assert.equal(recordOf(db), before);
+});
+
 test('W5 owner and link', async t => {
   const { input, open, closed } = await eligible(t);
   for (const [name, cause, change, patch] of OWNER) {

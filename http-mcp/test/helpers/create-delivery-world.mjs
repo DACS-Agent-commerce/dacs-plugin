@@ -6,6 +6,7 @@ import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wa
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS,
   createCoordinateStore, createListingVerifier, createProtocolPurchases, createSourceDemoSellerTransport, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
+import { createAccountService } from '../../src/accounts.mjs';
 import { createOperationStore } from '../../src/operations.mjs';
 import { openDatabase } from '../../src/store/database.mjs';
 import { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
@@ -75,7 +76,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
     portalEvidence: () => ({ protocol: { stage: 'agreement-signing' } }),
     status: (_accountId, id) => ({ operation: load(id), history: [] }),
   };
-  const accounts = { walletOwner: (address) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(address)?.account_id };
+  const accounts = createAccountService({ db, builtinIssuer: PUBLIC_ORIGIN, now: clock.now });
   const starts = createStartIntents({ purchases, accounts, now: clock.now });
   const gateState = { on: true, cause: null, stopped: false, held: false };
   const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held,
