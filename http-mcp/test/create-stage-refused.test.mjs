@@ -150,3 +150,17 @@ test('the wallet has saved that signing started when it refuses at the permissio
     assert.deepEqual(kinds, ['signing-started']);
   });
 });
+
+test('the last order check reports a refusal only before the session request and reads saved history before retirement', async () => {
+  const fail = () => { throw Object.assign(new Error('TEST'), { code: 'writes_suspended', notAsked: true }); };
+  for (const history of [EMPTY, null, { ...EMPTY, records: [{ kind: 'signed' }] }]) {
+    const w = world({ history, gate: { coverCreate: () => ({ request: fail }) } });
+    const result = await w.run();
+    assert.deepEqual([result.outcome, result.code, w.steps.includes('wallet'), w.retired.length],
+      ['refused', 'writes_suspended', false, Number(history === EMPTY)]);
+    assert.ok(w.steps.includes('history'));
+  }
+  const asked = world({ answer: fail });
+  assert.equal((await asked.run()).outcome, 'unknown');
+  assert.deepEqual([asked.steps.includes('wallet'), asked.retired, asked.results], [true, [], []]);
+});
