@@ -234,14 +234,16 @@ type Execution = { state: 'executed' } | { state: 'failed' } | { state: 'unprove
  * evidence: "confirmed" is executed, "failed" is failed, anything else is unproven. It must carry the requested hash
  * and the inclusion block, and, for a prepared operation, the approved type, sender, recipient, amount, nonce, data and fee.
  */
-function judgeExecution(tx: any, hash: string, blockNumber: unknown, approved?: PreparedTx, osActive = false): Execution {
-  const no = (cause: string): Execution => ({ state: 'unproven', cause });
+function judgeExecution(tx: any, hash: string, blockNumber: unknown, approved?: PreparedTx, osActive = false): Execution & { included?: boolean } {
+  let included = false;
+  const no = (cause: string) => ({ state: 'unproven', cause, included } as const);
   const bare = (h: string) => h.replace(/^0x/i, '').toLowerCase();
   if (!tx || typeof tx !== 'object') return no('execution not readable: no stored transaction');
-  if (typeof tx.hash !== 'string' || bare(tx.hash) !== bare(hash)) return no('execution read answered a different transaction');
-  if (typeof blockNumber !== 'number' || tx.blockNumber !== blockNumber) return no('stored block differs from the inclusion block');
-  if (tx.status !== 'confirmed' && tx.status !== 'failed') return no(`stored status is ${typeof tx.status === 'string' ? tx.status.slice(0, 32) : 'absent'}, not confirmed`);
+  if (typeof tx.hash !== 'string' || bare(tx.hash) !== bare(hash)) return no('stored hash differs from the requested hash');
+  if (typeof blockNumber !== 'number' || tx.blockNumber !== blockNumber) return no('stored block differs from the reported block');
+  if (tx.status !== 'confirmed' && tx.status !== 'failed') return no('stored status is neither confirmed nor failed');
   if (!approved) return tx.status === 'failed' ? { state: 'failed' } : { state: 'executed' };
+  included = true;
   const raw = tx.content;
   const c = typeof raw === 'string' ? (maybeParseJson(raw) as any) : raw;
   if (!c || typeof c !== 'object') return no('execution not readable: stored transaction has no content');
@@ -692,7 +694,7 @@ class DemosWallet implements Wallet {
           .slice(0, 300)
       : undefined;
     const deadline = Date.now() + (accepted ? 60_000 : 20_000);
-    let notExecuted = ''; // why an included transaction is not yet success
+    let notExecuted = '';
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 2_000));
       // this poll's status read and execution read share one window, never later than the outer wait
@@ -706,25 +708,24 @@ class DemosWallet implements Wallet {
       }
       if (st?.state !== 'included' && !(st?.state === 'failed' && typeof st.blockNumber === 'number')) continue;
       // inclusion is only a location hint: read the same hash back (never resend) in what is left of the window
-      let ex: Execution;
+      let ex: ReturnType<typeof judgeExecution>;
       try {
         ex = judgeExecution(await readExecutionRpc(this.rpcUrl, 'getTxByHash', { hash: p.hash }, readDeadline), p.hash, st.blockNumber, p, this.osActive);
       } catch (e) {
         ex = { state: 'unproven', cause: `execution read failed: ${sanitizeError(e, this.guard).message.slice(0, 120)}` };
       }
       if (st.state === 'failed' && ex.state === 'executed') {
-        notExecuted = 'stored execution differs from the reported status';
-        continue;
+        ex = { state: 'unproven', cause: 'stored execution differs from the reported status' };
       }
       if (ex.state === 'executed') return { txHash: p.hash, state: 'included', blockNumber: st.blockNumber };
       if (ex.state === 'failed') return { txHash: p.hash, state: 'failed', blockNumber: st.blockNumber, detail: 'included, but its execution failed' };
-      notExecuted = ex.cause;
+      notExecuted = `${ex.included ? 'included, but ' : ''}execution not established (${ex.cause})`;
     }
     return {
       txHash: p.hash,
       state: 'pending',
       detail: notExecuted
-        ? `included, but execution not established (${notExecuted}) — check with demos_tx_get, do not resubmit`
+        ? `${notExecuted} — check with demos_tx_get, do not resubmit`
         : accepted
           ? 'accepted for propagation; inclusion not observed within 60s — check with demos_tx_get, do not resubmit'
           : `broadcast outcome unknown (${rejectDetail}); not observed on chain within 20s — check with demos_tx_get before trying again; do not resubmit blindly`,

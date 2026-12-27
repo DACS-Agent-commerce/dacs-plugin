@@ -209,6 +209,36 @@ for (const [name, tx, expected] of [
   });
 }
 
+for (const [name, tx, cause] of [
+  ['an unknown stored status', stored({ status: 'awaiting review' }), 'stored status is neither confirmed nor failed'],
+  ['another stored hash', stored({ hash: 'cd'.repeat(32) }), 'stored hash differs from the requested hash'],
+  ['another stored block', stored({ blockNumber: BLOCK + 1 }), 'stored block differs from the reported block'],
+] as const) {
+  test(`getTx: included with ${name} gives a fixed pending cause`, async () => {
+    const { chain, calls } = reading(included, tx);
+    const r = await chain.getTx(HASH);
+    assert.equal(r.hash, HASH);
+    assert.equal(r.state, 'pending');
+    assert.equal(r.executed, false);
+    assert.ok(r.detail?.endsWith(`execution not established (${cause})`));
+    assert.deepEqual(calls, { status: 1, tx: 1, send: 0 });
+  });
+
+  for (const state of ['failed', 'included']) {
+    test(`broadcast wait: ${state} with ${name} gives a fixed pending detail`, async (t) => {
+      const { r, calls, rpc } = await broadcastWith(t, async () => ({ state, blockNumber: BLOCK }), answer(tx));
+      assert.deepEqual(r, {
+        txHash: HASH,
+        state: 'pending',
+        detail: `execution not established (${cause}) — check with demos_tx_get, do not resubmit`,
+      });
+      assert.ok(rpc.calls >= 1);
+      assert.equal(calls.send, 1);
+      assert.equal(calls.confirm, 0);
+    });
+  }
+}
+
 test('broadcast wait: executed and matching is success, unchanged', async (t) => {
   const { r, calls } = await broadcastWith(t, async () => included, answer(stored()));
   assert.deepEqual(r, { txHash: HASH, state: 'included', blockNumber: BLOCK });
