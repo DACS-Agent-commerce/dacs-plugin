@@ -102,7 +102,9 @@ export const ORDER_HOLD_LABEL = 'The recorded order is on hold.';
 export function sayOrderHold(view, expiresAt) {
   const end = Date.parse(expiresAt);
   const window = Number.isSafeInteger(end) && new Date(end).toISOString() === expiresAt ? `From ${expiresAt} (UTC), it` : 'It';
-  const message = `The recorded order is unconfirmed. ${window} can end only with proof that payment is impossible.`;
+  const message = view.status === 'payment_handoff'
+    ? 'This version cannot end the hold on this unconfirmed order. You can buy with another wallet.'
+    : `The recorded order is unconfirmed. ${window} can end only with proof that payment is impossible.`;
   return telling(Object.freeze({ ...view, message, labels: Object.freeze({ ...view.labels, status: ORDER_HOLD_LABEL }) }), message);
 }
 const PAYMENT_RETRY_TEXT = 'The payment was not signed. Nothing was paid to the seller. Call dacs_buy again now with this purchaseId alone.';

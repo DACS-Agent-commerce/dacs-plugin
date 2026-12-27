@@ -7,7 +7,9 @@ import { connectTools, expectResult } from '../helpers/tool-client.mjs';
 
 const { createBuyerServer } = await import('../../src/server.mjs');
 const { KEPT } = await import('../../src/outcomes.mjs');
-const messageFor = expiresAt => `The recorded order is unconfirmed. From ${expiresAt} (UTC), it can end only with proof that payment is impossible.`;
+const messageFor = ({ status, expiresAt }) => status === 'payment_handoff'
+  ? 'This version cannot end the hold on this unconfirmed order. You can buy with another wallet.'
+  : `The recorded order is unconfirmed. From ${expiresAt} (UTC), it can end only with proof that payment is impossible.`;
 
 const stages = [
   ['pre-approval', 'service.issueApprovalChallenge', 'awaiting_approval'],
@@ -139,7 +141,7 @@ for (const [stage, event, status] of stages) {
     const result = await call('dacs_buy', { purchaseId });
     expectResult(result, result.structuredContent);
     const answer = result.structuredContent;
-    const message = messageFor(world.readers.operation(purchaseId).expiresAt);
+    const message = messageFor(world.readers.operation(purchaseId));
     assert.equal(view.message, message);
     assert.deepEqual([answer.outcome.code, answer.message, answer.labels.status], [code, `${message} ${KEPT}`, 'The recorded order is on hold.']);
     assert.doesNotMatch(JSON.stringify(result), /approval link/i);
@@ -156,5 +158,5 @@ test('the saved check holds a payment even when the approval close is unavailabl
   assert.deepEqual([next.code, next.value?.outcome.code, world.count('service.prepareHandoff')], [null, 'agreement_unverified', 0]);
   assert.deepEqual(world.effects(), before);
   assert.deepEqual((await world.saved(purchaseId)).held, ['anchor', 'payment']);
-  assert.equal(view.message, messageFor(operation.expiresAt));
+  assert.equal(view.message, messageFor(operation));
 });
