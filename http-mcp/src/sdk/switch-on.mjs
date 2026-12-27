@@ -1248,8 +1248,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (!held.has(operationId) && row.binding_generation === accounts.walletLinkGeneration(wallet)) return true;
     const buyer = { operationId, accountId, wallet };
     if (effect === 'cancel') return mayCancelRelinked(buyer);
-    if (effect === 'protocolRecheck') return (marks?.plain && mayRecheckRelinked(buyer))
-      || ((marks?.plain || marks?.resume) && mayRecheckBindingChanged(buyer));
+    if (effect === 'protocolRecheck') return (marks?.plain === true && mayRecheckRelinked(buyer))
+      || ((marks?.plain === true || marks?.resume === true) && mayRecheckBindingChanged(buyer));
     try { return effect === 'retireUnsentAgreementPlan' && delivery.provenUnfetched(operationId); } catch { return false; }
   }
   const tokens = new WeakMap();
