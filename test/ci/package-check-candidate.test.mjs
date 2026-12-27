@@ -25,9 +25,9 @@ function fixture(t) {
   return { dir, source: checkout, lock: { packages, dacsSdkSourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8' }).trim() }, manifest: join(dir, 'MANIFEST.json'), target: join(dir, 'dependency-1.0.0.tgz') };
 }
 
-test('the workflow completes the seeded archives before the test user receives the candidate', () => {
+test('the workflow completes the packed archives before it hands them over, and each shard seeds from them before the test user receives the candidate', () => {
   const text = readFileSync(new URL('.github/workflows/http-mcp-tests.yml', checkout), 'utf8');
-  assert.match(text, /seed-sdk-cache\.mjs[\s\S]*node \.\.\/scripts\/ci\/package-check-candidate\.mjs "\$RUNNER_TEMP\/http-mcp-sdk-candidate" "\$RUNNER_TEMP\/http-mcp-sdk-work\/sdk-source"[\s\S]*Prepare the test user[\s\S]*export DACS_SDK_CANDIDATE_DIR="\$RUNNER_TEMP\/http-mcp-sdk-candidate"[\s\S]*exec npm run test:ci/);
+  assert.match(text, /node \.\.\/scripts\/ci\/package-check-candidate\.mjs "\$RUNNER_TEMP\/http-mcp-sdk-candidate" "\$RUNNER_TEMP\/http-mcp-sdk-work\/sdk-source"[\s\S]*actions\/cache@[\s\S]*needs: sdk\n[\s\S]*fail-on-cache-miss: true\n[\s\S]*seed-sdk-cache\.mjs[\s\S]*Prepare the test user[\s\S]*export DACS_SDK_CANDIDATE_DIR="\$RUNNER_TEMP\/http-mcp-sdk-candidate"[\s\S]*exec npm run test:shard -- --shard /);
 });
 
 test('the manifest identifies the packed checkout and exactly three SDK archives before the locked downloads', async (t) => {

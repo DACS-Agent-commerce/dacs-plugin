@@ -35,6 +35,8 @@ const archiveScript = () => readFileSync(path.join(REPO_ROOT, ARCHIVE_SCRIPT), '
 const packInto = (folder, up) => `node ${up}${ARCHIVE_SCRIPT} "$RUNNER_TEMP/${folder}-sdk-candidate" "$RUNNER_TEMP/${folder}-sdk-work"`;
 const seedInto = (cache, { prepare = 'stdio', up = '../', folder = 'stdio' } = {}) => `node ${up}scripts/ci/seed-sdk-cache.mjs ${prepare} "$RUNNER_TEMP/${folder}-sdk-candidate" "$RUNNER_TEMP/${cache}"`;
 const HTTP_PACK = packInto('http-mcp', '../');
+const HTTP_COMPLETE = 'node ../scripts/ci/package-check-candidate.mjs "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-sdk-work/sdk-source"';
+const HTTP_FOLDER = 'echo "archives=$RUNNER_TEMP/http-mcp-sdk-candidate" >> "$GITHUB_OUTPUT"';
 const HTTP_SEED = seedInto('http-mcp-npm-cache', { prepare: 'http-mcp', folder: 'http-mcp' });
 const HTTP_INSTALL = 'npm ci --ignore-scripts --omit=optional --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/http-mcp-npm-cache"';
 
@@ -145,7 +147,7 @@ test('the http-mcp job runs sdk-input before both installs, http-mcp and wallet-
     const [firstValidation] = validations;
     const guarded = httpSteps.slice(firstValidation, validations[1] + 1);
     for (const step of guarded) assert.doesNotMatch(step, /^\s*(?:if|continue-on-error):|\|\||set \+e/m, 'the validation is neither skipped nor tolerated');
-    assert.ok(indicesOf(httpSteps, (command) => command.includes('npm run test:ci')).every((index) => index > validations[1]));
+    assert.ok(stepIndex(httpSteps, 'npm run test:shard') > validations[1]);
     const checkout = makeJobCheckout(({ editJson }) => editJson('http-mcp', 'package.json', (manifest) => { manifest.dependencies = { ...manifest.dependencies, '@kynesyslabs/demosdk': '^4.0.16' }; }));
     const { runs, npmCalls } = runSteps(checkout, http, httpSteps.slice(firstValidation));
     assert.equal(runs.length, 1, 'nothing runs after the validation');
@@ -163,25 +165,49 @@ test('the http-mcp job runs sdk-input before both installs, http-mcp and wallet-
 });
 
 /**
- * Asserts the chat job's order: the packing Node release and the archive script, the release of the plugin installs and its npm, the
- * validation of the archives, the cache seed and the install that reads the seeded cache. Nothing else packs, seeds or fetches the SDK.
+ * Asserts the web jobs' order. The archive job: the packing Node release and the archive script, the release of the suites, the SDK's own relay tests,
+ * the remaining archives and, last, the cache entry of this run. Each shard, which waits for that job: the release of the plugin installs and its npm, the restored
+ * archives, their validation, the cache seed and the install that reads the seeded cache. Nothing else packs, seeds or fetches the SDK.
  */
 function assertHttpSdkSetup(workflow) {
-  const steps = stepsOf(workflow);
-  const only = (command) => {
-    const found = indicesOf(steps, (candidate) => candidate === command);
-    assert.equal(found.length, 1, `exactly one step runs ${command}`);
-    return found[0];
+  const { sdk, 'web-tests': shard } = jobsOf(workflow);
+  const [packing, testing] = [sdk, shard].map(stepsOf);
+  const all = stepsOf(workflow);
+  const only = (steps, command) => {
+    assert.equal(indicesOf(all, (candidate) => candidate === command).length, 1, `exactly one step runs ${command}`);
+    return indicesOf(steps, (candidate) => candidate === command)[0] ?? assert.fail(`another job runs ${command}`);
   };
-  const setups = steps.flatMap((step, index) => (step.includes('actions/setup-node@') ? [index] : []));
+  const setupsOf = (steps) => steps.flatMap((step, index) => (step.includes('actions/setup-node@') ? [index] : []));
+  const inOrder = (steps, order, what) => {
+    assert.deepEqual(order, [...order].sort((first, second) => first - second), what);
+    for (const index of order) assert.doesNotMatch(steps[index], /^\s*(?:if|continue-on-error|restore-keys):|\|\||set \+e/m, 'no step of the setup is skipped or tolerated');
+  };
+
+  const setups = setupsOf(packing);
   assert.equal(setups.length, 2);
-  assert.match(steps[setups[0]], /node-version: "22\.22\.2"/, 'the archives are packed on the release the pin names');
-  assert.match(steps[setups[1]], /node-version: "22\.23\.3"/);
-  const npmStep = stepIndex(steps, 'npm install --global npm@10.9.9');
-  assert.match(steps[npmStep], /test "\$\(node -v\)" = "v22\.23\.3"[\s\S]*npm -v.*10\.9\.9[\s\S]*test "\$\(npm -v\)" = "10\.9\.9"/, 'the plugin installs use npm 10.9.9');
-  const order = [setups[0], only(HTTP_PACK), setups[1], npmStep, only(HTTP_VALIDATION), only(HTTP_SEED), only(HTTP_INSTALL)];
-  assert.deepEqual(order, [...order].sort((first, second) => first - second), 'the archives are packed, validated and seeded before the install');
-  for (const index of order) assert.doesNotMatch(steps[index], /^\s*(?:if|continue-on-error):|\|\||set \+e/m, 'no step of the setup is skipped or tolerated');
+  assert.match(packing[setups[0]], /node-version: "22\.22\.2"/, 'the archives are packed on the release the pin names');
+  assert.match(packing[setups[1]], /node-version: "22\.23\.3"/);
+  const handOver = stepIndex(packing, 'actions/cache@');
+  assert.equal(handOver, packing.length - 1, 'the cache step comes last, so nothing is restored before packing');
+  inOrder(packing, [setups[0], only(packing, HTTP_PACK), setups[1], stepIndex(packing, 'name: Run the pinned SDK relay authorization tests'), only(packing, HTTP_COMPLETE), handOver], 'the archives are packed, tested and completed before the shards get them');
+
+  assert.match(shard, /^ {4}needs: sdk$/m, 'a shard waits for the archives');
+  const testSetups = setupsOf(testing);
+  assert.equal(testSetups.length, 1);
+  assert.match(testing[testSetups[0]], /node-version: "22\.23\.3"/);
+  const npmStep = stepIndex(testing, 'npm install --global npm@10.9.9');
+  assert.match(testing[npmStep], /test "\$\(node -v\)" = "v22\.23\.3"[\s\S]*npm -v.*10\.9\.9[\s\S]*test "\$\(npm -v\)" = "10\.9\.9"/, 'the plugin installs use npm 10.9.9');
+  const restore = stepIndex(testing, 'actions/cache@');
+  const validation = only(testing, HTTP_VALIDATION);
+  assert.equal(validation, restore + 1, 'the check follows the restore');
+  inOrder(testing, [testSetups[0], npmStep, restore, validation, only(testing, HTTP_SEED), only(testing, HTTP_INSTALL)], 'the archives are restored, validated and seeded before the install');
+
+  for (const [steps, cache] of [[packing, handOver], [testing, restore]]) {
+    assert.equal(setting(steps[cache], 'key'), 'http-mcp-sdk-${{ github.run_id }}', 'the archives belong to this run alone');
+    assert.equal(setting(steps[cache], 'path'), '${{ steps.sdk.outputs.archives }}');
+    assert.ok(indicesOf(steps, (command) => command === HTTP_FOLDER)[0] < cache, 'the folder is named first');
+  }
+  assert.equal(setting(testing[restore], 'fail-on-cache-miss'), 'true');
   assertOneRecipe(workflow);
 }
 
@@ -201,6 +227,14 @@ test('http-mcp packs the pinned SDK outside the checkout, validates the archives
   assert.throws(() => assertHttpSdkSetup(withStep(HTTP_SEED, `        run: ${HTTP_SEED.replace('http-mcp-npm-cache', 'other-npm-cache')}\n`)), 'a cache the install does not read');
   assert.throws(() => assertHttpSdkSetup(withStep(HTTP_PACK, `        run: ${HTTP_PACK} || true\n`)), 'a tolerated archive script');
   assert.throws(() => assertHttpSdkSetup(workflow.replace('node-version: "22.22.2"', 'node-version: "22.23.3"')), 'another packing release');
+  const refused = (id, from, to, what) => assert.throws(() => assertHttpSdkSetup(editJob(workflow, id, from, to)), assert.AssertionError, `${id}: ${what}`);
+  const [cacheStep] = /^ {6}- uses: actions\/cache@.+\n {8}with:\n(?: {10}.+\n)+/m.exec(jobsOf(workflow).sdk);
+  refused('sdk', '    steps:\n', `    steps:\n${cacheStep}`, 'archives restored before packing');
+  refused('sdk', '${{ github.run_id }}', "${{ hashFiles('http-mcp/package-lock.json') }}", 'archives of another run');
+  refused('sdk', `        run: ${HTTP_COMPLETE}\n`, `        run: ${HTTP_COMPLETE} || true\n`, 'tolerated missing archives');
+  refused('web-tests', '    needs: sdk\n', '', 'no wait for the archives');
+  refused('web-tests', '          fail-on-cache-miss: true\n', '', 'missing files are tolerated');
+  refused('web-tests', `        run: ${HTTP_VALIDATION}\n`, '        run: true\n', 'no check of the shared files');
 });
 
 /** The problems of the pinned SDK commit: the one the archive script fetches and the one the http-mcp lock names. */
@@ -607,7 +641,7 @@ test('stdio and lint pack the pinned SDK commit on Node 22.22.2 with npm 11.19.0
 
 test('every workflow packs with the one script, validates the archives, seeds a fresh cache from the lock and installs from it', () => {
   const jobs = [
-    { file: HTTP_WORKFLOW, up: '../', folder: 'http-mcp', cache: 'http-mcp-npm-cache', prepare: 'http-mcp' },
+    { file: HTTP_WORKFLOW, installs: ['web-tests'], up: '../', folder: 'http-mcp', cache: 'http-mcp-npm-cache', prepare: 'http-mcp' },
     { file: STDIO_WORKFLOW, up: '../', folder: 'stdio', cache: 'stdio-npm-cache', prepare: 'stdio' },
     { file: LINT_WORKFLOW, up: '', folder: 'stdio', cache: 'stdio-npm-cache', prepare: 'stdio' },
     { file: BUYER_WORKFLOW, installs: BUYER_INSTALL_JOBS, up: '../', packUp: '', folder: 'stdio', cache: 'stdio-buyer-npm-cache', prepare: 'buyer' },

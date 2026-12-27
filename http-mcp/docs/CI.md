@@ -15,12 +15,16 @@ push to `main` or `phase0-completion`, that changes `http-mcp/**`, any workflow 
 root `package.json` and `package-lock.json` (the shared validation tool and its
 inputs), `stdio-mcp/package-lock.json` or any `.tgz`, `.tar` or `.tar.gz` file. It runs on the
 `ubuntu-24.04` host, with tests inside the digest-pinned Playwright 1.56.1 Noble
-container declared in the workflow, Node `22.23.3` and npm `10.9.9`. Before that,
-on Node `22.22.2`, it runs `scripts/ci/sdk-archives.mjs`, the one recipe that every
+container declared in the workflow, Node `22.23.3` and npm `10.9.9`. It has three
+parts (see [The shards](#the-shards)): the job `sdk` prepares the SDK archives, the
+job `web-tests` runs the tests in four shards side by side, and the job `test` joins
+their results. The job `sdk` runs in the same container. On Node `22.22.2` it runs
+`scripts/ci/sdk-archives.mjs`, the one recipe that every
 workflow uses. The script fetches the pinned `dacs-sdk` commit, installs and builds
 it in the runner's temporary directory, packs the core, client and node packages,
-and adds the published Demos SDK archive.
-`sdk-input --prepare http-mcp --candidate-dir`
+and adds the published Demos SDK archive. Then, on Node `22.23.3`, the job runs the pinned SDK's own
+relay authorization tests and downloads the other locked production archives.
+In each shard, `sdk-input --prepare http-mcp --candidate-dir`
 checks all four archives against the frozen lockfiles before
 `scripts/ci/seed-sdk-cache.mjs` puts them in a fresh npm cache. The install then runs
 `npm ci --ignore-scripts --omit=optional --no-audit --no-fund --prefer-offline`
@@ -28,7 +32,7 @@ with that cache in `http-mcp/` (the
 optional cross-chain bridge packages of the Demos SDK are not installed), and in
 `http-mcp/wallet-build/` without `--omit=optional` (the pinned Demos SDK the
 embedded wallet's payment and broadcast tests need; esbuild's platform binary is an
-optional package). Before each of those two installs the job runs
+optional package). Before each of those two installs the shard runs
 `node ../scripts/ci/sdk-input.mjs --prepare http-mcp` (the first time with the
 candidate directory), and the `public-gate`
 workflow runs `node scripts/ci/sdk-input.mjs --prepare root` before its root
@@ -46,7 +50,7 @@ exact direct pins for `@kynesyslabs/dacs`,
 `@kynesyslabs/dacs-client` and `@kynesyslabs/demosdk`. A tarball install keeps
 those direct versions; its transitive ranges still resolve from the registry
 because the tarball carries no lockfile. The root override keeps one Demos SDK
-copy in this checkout's install. The job installs `expect` and `tcl-expect` at `5.45.4-3`,
+copy in this checkout's install. Each shard installs `expect` and `tcl-expect` at `5.45.4-3`,
 resolving their dependencies only from Ubuntu's signed `20251020T000000Z`
 snapshot with isolated apt sources and lists. The CLI payment and recovery tests
 drive the purchase CLI on a terminal through that driver. Chromium and its system
@@ -56,9 +60,8 @@ umask `0022`, after giving that user the checkout and npm HOME. File ownership
 and mode checks therefore run with ordinary user permissions. The workflow writes the container
 digest, host image version, Chromium version and `expect` version to the summary
 and the artifact (`test-results.runner.txt`), together with the test uid, gid and
-umask. The checkout, setup-node and
-upload-artifact actions are pinned by commit SHA (the `v4` commits the first
-runs resolved), with the exact tag in a comment. The checkout uses the
+umask. The checkout, setup-node, upload-artifact and download-artifact actions are
+pinned by commit SHA of a `v4` release and the cache action by one of `v6`, with the exact tag in a comment. The checkout uses the
 default read-only `GITHUB_TOKEN` with `persist-credentials: false`; no additional
 secret is needed. No server is deployed. Runtime configuration and write protections are
 unchanged. These `v4` actions target Node 20, which GitHub has deprecated: it
@@ -80,7 +83,7 @@ The script fetches full history (no `--depth`) and checks the checkout's `HEAD`
 against the pin. It then refuses unless the lockfile's `dacsSdkSourceCommit` is the
 pin and every commit in `scripts/ci/sdk-required-commits.json` is in its history,
 all before the source install. Each row of that list says in plain words what the
-commit brings. This job restores no archive cache, so it always makes these checks.
+commit brings. The job `sdk` restores nothing before it packs, so each run makes these checks.
 npm may drop the custom key when it rewrites the lockfile; restore it,
 or the comparison refuses before the install. A local candidate directory's
 `MANIFEST.json` names the same commit as `sourceCommit`.
@@ -93,6 +96,30 @@ number never names two archives.
 The four archives seed a dedicated temporary cache under the names the lockfiles give. `--prefer-offline`
 can still request missing data from the registry; it does not disable networking
 or relax integrity checks. Published dependencies still use the registry.
+
+## The shards
+
+`sdk` runs once for all shards. Its last step hands the archives over through a cache
+entry whose key is the number of this workflow run, so no run uses the archives of
+another one. No job uploads them as an artifact (`test/ci/matrix.test.mjs` refuses
+that). A shard fails when the entry is missing, and checks the archives against the
+lockfiles before its first install.
+
+Each shard runs `npm run test:shard -- --shard <index>/4`: the test command of
+`npm run test:ci` for its share of the files, one after the other in the order of a
+whole run, in a container of its own. The sorted list alone decides the shares: the
+browser files are dealt to the shards in turn, and then the others.
+
+The job `test` always runs. `scripts/join-shard-results.mjs` puts the results of the
+shards together into the files that one whole run writes, and the job uploads them as
+`http-mcp-test-results`. The script then judges all shards together. It fails when a
+shard ran no file or not exactly its share, when the shards together did not run
+the complete list exactly once, on each new failure, on each listed test that no
+longer fails, and on each list entry whose test ran in no shard. The audit of the
+deferred tests follows, over the joined results. The last step passes only when
+`sdk` and `web-tests` both say `success`; a skipped or cancelled job does not count.
+
+## The test command
 
 `npm run test:ci` discovers `*.test.mjs` files under `test/`, the only root,
 excluding `fixtures/` and `helpers/` directories and
@@ -110,7 +137,7 @@ dropped tests from four files that way). A file therefore must exit on
 its own; one that leaves open handles behind runs into the deadline and fails as
 `[timeout]`. Some files today keep handles open for minutes after their last
 test: in one GitHub run the slowest file took 262 seconds and the full
-run 64 minutes; the job allows 180 minutes. The suites need `TMPDIR` set to a fresh directory you own
+run, then in one job, 64 minutes; each shard is allowed 90 minutes. The suites need `TMPDIR` set to a fresh directory you own
 ([TESTING.md](TESTING.md)): some tests read `process.env.TMPDIR` directly, and the
 wallet extension mutant probe refuses anything but a private mode-0700
 `TMPDIR`. GitHub's runner sets no `TMPDIR`, so a run without one creates a
@@ -188,7 +215,8 @@ hide a later test of the same name. Files that time out, crash or report
 incomplete results are not judged for staleness. When files are selected
 explicitly, only entries for those files are checked. With
 `--shard <index>/<count>` one share of the sorted files runs, and an entry for a
-file outside the whole list is stale in every shard.
+file outside the whole list is stale in every shard. The job `test` judges the
+entries again over the results of all shards.
 
 A known failure that passes also fails the run until its entry is removed, so a
 fixed test cannot keep an unused allowance. Skipped tests are not reported as
