@@ -124,18 +124,20 @@ export function createFetchedRequestCheck({ delivery, journalOf, recorderOf, ope
     return { fetched: unsigned ?? delivery.leasedRequest?.(operationId), leased: !unsigned };
   };
   async function readWindow(input, operationId, { row, signedTransaction }) {
-    if (!proveWindowOver || !signedTransaction || delivery.neverLeased?.(operationId) !== true) return null;
+    if (!proveWindowOver || !signedTransaction || stopped() || delivery.neverLeased?.(operationId) !== true) return null;
     const { request, wallet } = input, { content } = request.transaction, { hash, content: signed } = signedTransaction;
     const { chainIdentity, nonce, to: storageAddress } = content, { reference_block: referenceBlock } = signed;
     if (![operationId, wallet, storageAddress].every(value => typeof value === 'string' && value) || !Number.isSafeInteger(nonce) || nonce < 0
       || row.operation_id !== operationId || row.wallet !== wallet || content.from !== wallet || signed.from !== wallet
+      || (Object.hasOwn(content, 'from_ed25519_address') && content.from_ed25519_address !== wallet)
+      || (Object.hasOwn(signed, 'network') && signed.network !== request.network) || signed.type !== content.type
       || (Object.hasOwn(signed, 'from_ed25519_address') && signed.from_ed25519_address !== wallet)
       || signed.chainIdentity !== chainIdentity || signed.nonce !== nonce || signed.to !== storageAddress || canonicalize(signed.data) !== canonicalize(content.data)
       || typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash) || !Number.isSafeInteger(referenceBlock) || referenceBlock < 0
       || (Object.hasOwn(content, 'reference_block') && content.reference_block !== referenceBlock)) return null;
     const order = { operationId, network: request.network, chainIdentity, wallet, nonce, storageAddress, hash, referenceBlock };
     const window = await proveWindowOver({ ...input, ...order });
-    return window && ranOut(window, order) ? { window } : null;
+    return window && !stopped() && delivery.neverLeased?.(operationId) === true && ranOut(window, order) ? { window } : null;
   }
   async function read(operationId, fetched, leased) {
     let source;

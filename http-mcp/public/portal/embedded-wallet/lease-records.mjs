@@ -5,7 +5,7 @@ import { createWalletFence, refuse } from './wallet-fence.mjs';
 const requireRecord = condition => { if (!condition) throw refuse('eb_lease_unknown'); };
 const validCapability = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
 
-/** Shared warning for a request that may have been signed. */
+/** Shared warning while the wallet is held, including an unconfirmed permission return. */
 export const HELD_UNTIL = 'The wallet stays held. Do not send this request again.';
 export const LOST_PERMISSION_MESSAGE = 'This page cannot find out whether permission was granted. Another open tab of this purchase may still know; look there first. ' + HELD_UNTIL;
 

@@ -98,7 +98,7 @@ for (const kind of ['pay', 'create']) {
     assert.equal(result.error.code, 'eb_lease_unknown');
     assert.equal(result.data.state, 'withheld');
     assert.equal(result.data.lease, 'unsaved');
-    assert.equal(result.error.message, 'The wallet stays held. Do not send this request again. The wallet could not save the permission for signing. Nothing was signed or sent. The return is unconfirmed.');
+    assert.equal(result.error.message, 'The wallet could not save the permission for signing. Nothing was signed or sent. The return is unconfirmed. The wallet stays held. Do not send this request again. Use “Ask again” to check the return.');
     assert.doesNotMatch(result.error.message, /asked to/);
     assert.deepEqual(phases(w), ['signature', 'give-back']);
     assert.deepEqual(w.returns, [{
@@ -166,7 +166,7 @@ test('the same return survives a lost answer, a refused phase and a pending clie
   w.replyToReturn = () => { throw new Error('answer unavailable'); };
   const result = await w.send();
   assert.equal(result.data.lease, 'held');
-  assert.equal(result.error.message, 'The wallet stays held. Do not send this request again. The server has not confirmed that the permission was given back.');
+  assert.equal(result.error.message, 'The server has not confirmed that the permission was given back. The wallet stays held. Do not send this request again. Use “Ask again” to check the return.');
   for (const [status, body] of [[403, { error: 'relay_access_denied' }], [409, { error: 'give_back_unavailable' }],
     [200, { givenBack: true, ended: false, reason: 'lane-busy' }], [403, ended]]) {
     await w.reload();

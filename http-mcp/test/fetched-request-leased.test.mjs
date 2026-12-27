@@ -16,7 +16,7 @@ function world(options = {}) {
   const wallet = createEphemeralWallet();
   const request = { network: NETWORK, logicalAddress: LOGICAL, transaction: { content: { type: 'storageProgram', from: wallet.address, to: ADDRESS, nonce: PLANNED, chainIdentity: CHAIN, data: ['storageProgram', { operation: 'TEST' }] } } };
   const row = { operation_id: ID, delivery_id: 'TEST-delivery', wallet: wallet.address, request_bytes: Buffer.from(JSON.stringify(request)) };
-  const w = { wallet, request, at: 1_000_000, opened: 0, closed: 0, reads: [], answers: {}, pins: { network: NETWORK, chainIdentity: CHAIN }, used: null, journal: [], results: [], stop: false,
+  const w = { wallet, row, request, at: 1_000_000, opened: 0, closed: 0, reads: [], answers: {}, pins: { network: NETWORK, chainIdentity: CHAIN }, used: null, journal: [], results: [], stop: false,
     saved: { retired: false, ends: 0, proofs: [] } };
   w.include = (transaction = signedTransfer(wallet, PLANNED)) => { w.used = transaction; };
   const served = {
@@ -144,6 +144,7 @@ test('a signed order that ran out of its window counts only with every part of t
   const tryWith = async (proof, options = {}) => {
     const asked = [], w = world({ closed: !options.leased, delivery: options.delivery, check: { proveWindowOver: async input => {
       asked.push(input);
+      options.duringWindow?.(w);
       return typeof proof === 'function' ? proof() : proof && typeof proof === 'object' ? { ...identity, ...proof } : proof;
     } } });
     w.signedTransaction = signedTransfer(w.wallet, PLANNED, { content: { ...w.request.transaction.content, reference_block: 100 } });
@@ -180,7 +181,28 @@ test('a signed order that ran out of its window counts only with every part of t
       setup: w => { w.answers.findTransferAtNonce = answer => { closed = true; return answer; }; } });
     assert.deepEqual([closed, asked.length, ended, given, w.saved.ends], [true, 0, false, [], 0]);
   });
+  await t.test('permission stays closed through the window check', async () => {
+    let closed = true;
+    const { w, asked, ended, given } = await tryWith(whole, { delivery: { neverLeased: () => closed }, duringWindow: () => { closed = false; } });
+    assert.deepEqual([asked.length, ended, given, w.saved.ends], [1, false, [], 0]);
+  });
   const uncertain = {
+    'a stop during the nonce read': w => { w.answers.findTransferAtNonce = result => { w.stop = true; return result; }; },
+    'no chain identity': w => { delete w.pins.chainIdentity; delete w.request.transaction.content.chainIdentity; delete w.signedTransaction.content.chainIdentity; },
+    'an empty chain identity': w => { w.pins.chainIdentity = w.request.transaction.content.chainIdentity = w.signedTransaction.content.chainIdentity = ''; },
+    'a numeric chain identity': w => { w.pins.chainIdentity = w.request.transaction.content.chainIdentity = w.signedTransaction.content.chainIdentity = 1; },
+    'a missing transfer with a hash': w => { w.answers.findTransferAtNonce = () => ({ status: 'not-found', hash: 'ab'.repeat(32) }); },
+    'another purchase in the delivery': w => { w.answers.findTransferAtNonce = result => { w.row.operation_id = 'other'; return result; }; },
+    'another wallet in the delivery': w => { w.row.wallet = 'other'; },
+    'another sender on the request': w => { w.request.transaction.content.from = 'other'; },
+    'another signing address on the request': w => { w.request.transaction.content.from_ed25519_address = 'other'; },
+    'another signed sender': w => { w.signedTransaction.content.from = 'other'; },
+    'another signed chain': w => { w.signedTransaction.content.chainIdentity = 'other'; },
+    'another signed network': w => { w.signedTransaction.content.network = 'other'; },
+    'another signed type': w => { w.signedTransaction.content.type = 'native'; },
+    'another signed destination': w => { w.signedTransaction.content.to = 'other'; },
+    'other signed data': w => { w.signedTransaction.content.data = []; },
+    'a malformed signed hash': w => { w.signedTransaction.hash = 'g'.repeat(64); },
     'no saved signed order': w => { w.signedTransaction = null; },
     'no signed reference block': w => { delete w.signedTransaction.content.reference_block; },
     'another signed account number': w => { w.signedTransaction.content.nonce += 1; },

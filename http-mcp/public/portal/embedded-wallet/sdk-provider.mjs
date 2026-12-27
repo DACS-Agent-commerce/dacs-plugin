@@ -1576,9 +1576,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         if (state === 'key-called') answer.message = `The wallet may have signed. ${HELD_UNTIL}`;
         else if (state === 'not-requested') answer.message = "No permission was requested. Nothing was signed or sent. This purchase can't go on. You can ask to cancel this purchase.";
         else if (state === 'refused') answer.message = "The server refused permission. Nothing was signed or sent. This purchase can't go on. You can ask to cancel this purchase.";
-        else if (state === 'unsaved') answer.message = `${HELD_UNTIL} The wallet could not save the permission for signing. Nothing was signed or sent. The return is unconfirmed.`;
+        else if (state === 'unsaved') answer.message = `The wallet could not save the permission for signing. Nothing was signed or sent. The return is unconfirmed. ${HELD_UNTIL} Use “Ask again” to check the return.`;
         else if (state === 'ended') answer.message = 'The unused permission was given back. Nothing was signed or sent.';
-        else if (state === 'held') answer.message = `${HELD_UNTIL} The server has not confirmed that the permission was given back.`;
+        else if (state === 'held') answer.message = `The server has not confirmed that the permission was given back. ${HELD_UNTIL} Use “Ask again” to check the return.`;
         else answer.message = `The wallet cannot confirm the permission request. ${HELD_UNTIL}`;
       }
     } else if (linked && answer.state === 'withheld') {

@@ -46,9 +46,11 @@ function world({ arm, cover, request, history = true, feeCeilingOs = intent.fees
     result: () => ({ status: 200, json: { recorded: true, count: 1 } }),
     retire: () => ({ status: 200, json: { retirement: { state: 'pending-retirement' } } }),
   };
-  const boundedJson = async (url) => {
+  const retired = [];
+  const boundedJson = async (url, { body, headers }) => {
     const action = url.split('/').at(-1);
     posts.push(action);
+    if (action === 'retire') retired.push({ body: JSON.parse(body), headers });
     const { status, json } = answers[action]();
     return { status, json };
   };
@@ -72,7 +74,7 @@ function world({ arm, cover, request, history = true, feeCeilingOs = intent.fees
     id: PURCHASE, token: 'token', address: intent.wallet, gate, api: async () => { views += 1; return fullView(); }, origin: ORIGIN,
     start: { intent: { id: intent.record, expiresAt: input.start.intent.expiresAt } },
   });
-  return { run, posts, views: () => views, unbound: () => unbound };
+  return { run, posts, retired, views: () => views, unbound: () => unbound };
 }
 
 test('IntentMismatch thrown before the wallet is asked stays a refusal', async () => {
@@ -85,6 +87,7 @@ test('IntentMismatch thrown before the wallet is asked stays a refusal', async (
     const out = await w.run();
     assert.deepEqual(out, { kind: 'create', outcome: 'refused', code: 'intent_mismatch', view: fullView() }, label);
     assert.deepEqual([w.views(), w.unbound(), w.posts], [1, 1, ['challenge', 'claim', 'retire']], label);
+    assert.deepEqual(w.retired, [{ body: { token: 'token', hash: null, history: [] }, headers: { 'content-type': 'application/json', 'x-dacs-create-journal': JOURNAL } }], label);
     const unreadable = world({ ...over, history: false });
     assert.deepEqual(await unreadable.run(), out, label);
     assert.deepEqual([unreadable.views(), unreadable.unbound(), unreadable.posts], [1, 1, ['challenge', 'claim']], label);
