@@ -593,7 +593,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       ...(!outcomeUnknown && (canCancelRecorded || shown.recordedOrderEnded) ? { next: said(told) } : {}),
       ...((earlierVersion && status === 'expired') || (cancelledPause && holdsWallet) ? { next: said(told) } : {}),
       ...(expiredPause ? { next: said('The approval time has passed.' + (releaseNotice || (holdsWallet ? ' This purchase still holds your wallet.' : ''))) } : {}),
-      ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, shown.timeOver, { request: shown.request, provable: shown.provable })}`) } : {}) },
+      ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, shown.timeOver, { request: shown.request, provable: shown.provable })}${!paymentUnknown && shown.request === 'anchored' ? ' It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time.' : ''}`) } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(canCancelRecorded ? { canDecline: true } : pendingAction ? { canDecline } : expiredPause ? {

@@ -50,7 +50,7 @@ export function beforeHandoff(operation, events) {
   return BEFORE_HANDOFF.includes(operation?.status) && Boolean(events) && !events.some(event => event.type === 'payment_handoff');
 }
 
-function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
+function checkGrant(db, operation, kind, wallet, approved, grant, at, close, failure) {
   need(exact(grant, GRANT) && hash(grant.capability_hash) && grant.account_id === operation.account_id
     && grant.issuer === (kind === 'pay' ? 'handoff' : 'claim') && sameWallet(grant.wallet, wallet)
     && hash(approved) && grant.approved_hash === approved && Number.isSafeInteger(grant.expires_at) && grant.expires_at >= 0, 'grant_differs');
@@ -69,8 +69,11 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
     && Number.isSafeInteger(grant.signed_at) && grant.signed_at > 0 && grant.signed_at <= at && (givenBack === null || givenBack >= grant.signed_at), 'grant_differs');
   if (close) need((!leased || returned) && !confirmed && grant.confirmed_canonical_hash === null, 'grant_leased');
   const aged = grant.expires_at <= at && grant.signed_at < at - AUTH_RETENTION_MS;
-  // A retained lease still proves signing activity after the admissions expire. Only the one admitted broadcast outlives them.
-  const swept = aged && leased && ((!rows.length && (kind === 'pay' || !confirmed)) || (rows.length === 1 && rows[0].phase === 'broadcastTx' && confirmed));
+  // Only the recovered failure check reads a swept payment confirmation.
+  const swept = aged && leased && grant.expires_at > 0 && (
+    (!rows.length && (kind === 'create' ? !confirmed : failure && confirmed))
+    || (rows.length === 1 && rows[0].phase === 'broadcastTx' && confirmed
+      && (kind === 'create' || failure) && rows[0].admitted_at < at - AUTH_RETENTION_MS));
   // An expired unleased CREATE may retain only a suffix of its binds and signature.
   // This is still a signed lane. Retirement requires independent proof that the request is spent.
   const suffix = kind === 'create' && aged && !leased && !confirmed && grant.confirmed_canonical_hash === null;
@@ -232,7 +235,7 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing, spe
  * Returns the lane and its checked rows. Only the close also requires an unleased signed grant. More than one grant makes the lane
  * unknown. A fetched request without a grant is unknown too, unless `spent(delivery)` finds the whole proof that it can never be included.
  */
-export function relayRecord(db, id, kind, { at = Date.now(), close, returning = false, issuing = false, spent } = {}) {
+export function relayRecord(db, id, kind, { at = Date.now(), close, returning = false, failure = false, issuing = false, spent } = {}) {
   try {
     const operation = db.prepare("SELECT * FROM operations WHERE id=? AND kind='purchase'").get(id);
     need(operation && text(operation.account_id), 'purchase_state');
@@ -248,7 +251,7 @@ export function relayRecord(db, id, kind, { at = Date.now(), close, returning = 
     const record = kind === 'pay' ? checkPayment(db, operation, terms, wallet, events, grant, close, returning)
       : checkCreate(db, operation, terms, state.protocol, events, grant, issuing, spent);
     if (returning && kind === 'create') need(!db.prepare('SELECT 1 FROM agreement_create_events WHERE delivery_id=?').get(record.delivery?.delivery_id));
-    if (grant) checkGrant(db, operation, kind, wallet, record?.approved, grant, at, close);
+    if (grant) checkGrant(db, operation, kind, wallet, record?.approved, grant, at, close, failure);
     if (close || returning) need(!record.copy, 'payment_evidence');
     return { lane: record?.passSigned ? 'signed' : grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };
   } catch (error) {

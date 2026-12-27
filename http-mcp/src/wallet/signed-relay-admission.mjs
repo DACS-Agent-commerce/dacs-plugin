@@ -178,7 +178,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
         need(input.ownEntry === null, 'own_entry_differs');
         need(recovery.get(operationId).state === 'recovered' && terms.network === input.network
           && terms.domain.network === input.network && terms.domain.chainIdentity === input.chainIdentity, 'terms_differ');
-        const record = relayRecord(db, operationId, 'pay', { at: now() });
+        const record = relayRecord(db, operationId, 'pay', { at: now(), failure: true });
         need(record.lane === 'signed' && record.copy && record.approved === payloadHash
           && isHash(record.grant.lease_hash) && record.grant.expires_at > 0, 'payment_evidence');
         const copy = createConfirmedCopyReader({ db, operationId, wallet })(record.grant.confirmed_hash);
@@ -202,7 +202,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
   return Object.freeze(function closePayment(input) {
     try { return run(input); }
     catch (error) {
-      log.warn('payment_close_refused', { step: input?.step === 'finish' ? 'finish' : 'close', cause: error?.closeCause ?? (error instanceof OperationError ? error.code : 'record_unreadable') });
+      log.warn('payment_close_refused', { step: ['finish', 'failure'].includes(input?.step) ? input.step : 'close', cause: error?.closeCause ?? (error instanceof OperationError ? error.code : 'record_unreadable') });
       throw new OperationError('payment_close_refused', 'This payment is still unresolved. The wallet remains held.');
     }
   });
