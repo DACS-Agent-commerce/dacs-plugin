@@ -129,3 +129,24 @@ test('restart closes the recorded order once after a fee read fails following ap
   w.reopen();
   await checkCancel(w, await restarted(w), { closed: true, approvals: 1 });
 });
+
+for (const history of ['a middle event missing', 'only settled_verified added']) {
+  test(`restart keeps the recorded order with ${history}`, async t => {
+    const w = await recorded(t), { id } = w.purchase;
+    const events = w.ops.history(id);
+    assert.ok(events.length > 2);
+    assert.equal(w.opened.signedLane({ operationId: id, kind: 'pay' }), 'unsigned');
+    if (history === 'a middle event missing') {
+      const middle = Math.floor(events.length / 2) + 1;
+      assert.equal(w.db.prepare('DELETE FROM operation_events WHERE operation_id = ? AND seq = ?').run(id, middle).changes, 1);
+    } else {
+      w.ops.record(id, 'settled_verified', {});
+      assert.deepEqual(w.ops.history(id).map(event => event.type), [...events.map(event => event.type), 'settled_verified']);
+    }
+    w.reopen();
+    const cancel = await restarted(w);
+    if (history === 'a middle event missing') assert.equal(w.opened.signedLane({ operationId: id, kind: 'pay' }), 'unknown');
+    await checkCancel(w, cancel, { closed: false, approvals: 0 });
+    assert.equal(w.purchase.status(), 'awaiting_approval');
+  });
+}
