@@ -93,3 +93,16 @@ test('the saved order determines the Agreement guidance across purchase tools', 
     }
   }
 });
+
+test('preparation describes the unpaid Agreement after earlier Start signatures', async t => {
+  const { operation, services } = setup({ current: true });
+  const server = createMcpServerFactory({ config, services, logger })();
+  t.after(() => server.close());
+  operation.status = 'agreement_pending';
+  for (const step of [{ sessionDelegation: { signature: 'TEST' } }, { buyerBundle: {} }, { stage: 'agreement-signing' }]) {
+    operation.state.protocol = { stage: 'identity', ...step };
+    const answer = await server._registeredTools.prepare_purchase.handler({ idempotencyKey: 'TEST' }, ctx);
+    assert.match(answer.content[0].text, /awaiting the Agreement.*not paid/);
+    assert.doesNotMatch(answer.content[0].text, /nothing signed/i);
+  }
+});
