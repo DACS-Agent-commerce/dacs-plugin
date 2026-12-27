@@ -5,7 +5,7 @@ import { canonicalize, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CE
 import { osToDem } from '../dist/amount.js';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { approvalBinding, closeOpenApprovals, operationIsOver, repeatsPreview } from './approval-records.mjs';
-import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, orderOnHold, PAYMENT_EXPIRED_TEXT, sayOrderHold, sayPaymentRetry, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, isRecheckStage, KEPT_AMOUNT_TEXT, orderOnHold, PAYMENT_EXPIRED_TEXT, recheckReason, sayOrderHold, sayPaymentRetry, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs, stoppedDelivery } from './purchase-store.mjs';
@@ -19,7 +19,6 @@ const PASSED_ON = ['journal_locked', 'purchase_wallet_blocked', 'purchase_journa
 const NEVER_AGAIN = ['payment_terms_cancelled'];
 /** The client's own refusals when it reads the recorded order or the seller's commitment again and cannot confirm it. */
 const isUnconfirmed = error => !isSellerAnswer(error) && UNCONFIRMED.includes(error?.code);
-const RECHECK_STAGE = new Map([['awaiting_approval', 'pre-approval'], ['approved', 'handoff'], ['payment_handoff', 'wallet-native-lane-read']]);
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 const MAY_BE_OUT = [...STILL_CAN_LAND, 'payment_uncertain', 'broadcast_reported'], FIVE_MINUTES = 300_000, SIGN_MARGIN_MS = 60_000;
 /** Matches the client's SELLER_DELEGATION_SAFETY_MARGIN_MS (not exported by @kynesyslabs/dacs-client). */
@@ -574,13 +573,6 @@ export function createPayDriver({
     if (confirmedCancellation) await reconciliation.run(owner, { purchaseId: id }).catch(() => {});
     return view;
   }
-  /** Only the last client recheck for the current stage can hold this order. */
-  function recheckReason({ status }, history) {
-    const stage = RECHECK_STAGE.get(status);
-    const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
-    return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
-  }
-
   function unconfirmedOrder({ operation, history, isAnchored, isOut, isFinished }) {
     return isAnchored && !isOut && !isFinished ? recheckReason(operation, history) : null;
   }
@@ -617,7 +609,7 @@ export function createPayDriver({
       if (entry.agreementAnchor !== 'done' || entry.payment !== 'approved') continue;
       try {
         const operation = readers.operation(id);
-        if (!RECHECK_STAGE.has(operation.status)) continue;
+        if (!isRecheckStage(operation.status)) continue;
         const history = readers.history(id);
         if (!history?.length || !history.every((row, i) => row.seq === i + 1)) throw orderOnHold(id);
         if (!recheckReason(operation, history)) continue;

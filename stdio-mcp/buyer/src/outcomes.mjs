@@ -89,6 +89,15 @@ const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never p
 /** What a person reads when a payment ended before its signature, with proof, and none of the ending texts fits. */
 export const CLOCK_HELD_TEXT = 'This purchase is held because the payment clock is unavailable. This call paid nothing to the seller. You can call dacs_buy again with this purchaseId alone on the same server.';
 export const UNCONFIRMED = Object.freeze(['commitment_unverified', 'agreement_unverified']);
+const RECHECK_STAGE = new Map([['awaiting_approval', 'pre-approval'], ['approved', 'handoff'], ['payment_handoff', 'wallet-native-lane-read']]);
+export const isRecheckStage = status => RECHECK_STAGE.has(status);
+/** Only the last client recheck for the current stage can hold this order. */
+export function recheckReason({ status }, history) {
+  const stage = RECHECK_STAGE.get(status);
+  const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
+  return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
+}
+
 export const ORDER_HOLD_LABEL = 'The recorded order is on hold.';
 export function sayOrderHold(view, expiresAt) {
   const end = Date.parse(expiresAt);
@@ -214,9 +223,18 @@ export async function sayStart(view, read) {
   const { purchaseId, message, status, outcome } = view, isPageEnded = message === `${PAGE_ENDED} ${KEPT}`;
   const isEndedUnknown = outcome.code === 'ended_record_unknown' && message === endingTexts(purchaseId)[2];
   const isUnfinished = status === 'agreement_pending' && outcome.code !== STOPPED && (message === KEPT || isPageEnded);
-  if (!isEndedUnknown && !isUnfinished) return view;
+  const checkOrder = isRecheckStage(status) && outcome.class === 'unknown' && view.labels?.status !== ORDER_HOLD_LABEL;
+  if (!isEndedUnknown && !isUnfinished && !checkOrder) return view;
   try {
     const { operation, history, snapshot } = await read(), say = text => telling(Object.freeze({ ...view, message: text }), text);
+    if (checkOrder) {
+      const slot = snapshot.useIntents?.[purchaseId]?.['2:payment'];
+      if (operation.id !== purchaseId || operation.status !== status || !recheckReason(operation, history)
+        || endingOf({ ...operation, status: 'cancelled' }, history)?.code !== 'order_recorded_never_paid'
+        || ['issued', 'done'].includes(snapshot.entries[purchaseId]?.payment) || (slot && slot.writeState !== 'approved')
+        || (status === 'payment_handoff' && !history.some(row => row.type === 'payment_handoff'))) return view;
+      return nameKept(sayOrderHold(view, operation.expiresAt), message === KEPT);
+    }
     if (isEndedUnknown) return isFreedUnsent(operation, snapshot) ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.`) : view;
     const start = unfinishedStart(operation, history, snapshot);
     if (!start || (isPageEnded && !start.endsAt)) return view;
