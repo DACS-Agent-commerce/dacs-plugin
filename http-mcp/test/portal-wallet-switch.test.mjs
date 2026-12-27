@@ -1133,3 +1133,25 @@ test('the extension payment hold precedes approval and every wallet request', as
     } finally { h.destroy(); }
   }
 });
+
+test('the last payment read keeps the handoff for the original wallet across a provider change', async () => {
+  for (const auto of [false, true]) for (const address of [BUYER, OTHER_ADDR]) {
+    const wallet = embeddedWallet(), other = embeddedWallet(), h = openNative({ auto, wallet });
+    const fetch = h.context.fetch;
+    h.context.fetch = async (...args) => {
+      const response = await fetch(...args);
+      if (args[0].endsWith('/wallet-check') && h.checks.length === 2) setWallet(h, { provider: other.provider, address });
+      return response;
+    };
+    try {
+      await h.start();
+      await h.click(SEND_LABEL);
+      assertStorageClean(h, 'TEST-relay-cap');
+      assert.deepEqual([wallet.calls, other.calls, h.reports()], [[], [], []]);
+      assert.match(h.text(), /wallet was changed/i);
+      setWallet(h, { provider: wallet.provider });
+      await h.click(SEND_LABEL);
+      assert.deepEqual([wallet.calls.map(call => call.method), other.calls, h.handoffs(), h.reports().length], [['sendTransaction'], [], 1, 1]);
+    } finally { h.destroy(); }
+  }
+});

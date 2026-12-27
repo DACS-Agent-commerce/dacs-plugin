@@ -385,3 +385,28 @@ test('a wallet check needs explicit HTTP success and releases its abort listener
   await h.click(h.named(SEND));
   assert.deepEqual([h.asked('sendTransaction'), listeners.size], [1, 0]);
 });
+
+test('a saved link hold needs a current view before the kept native payment is offered', async () => {
+  for (const page of ['plain', 'auto-advance']) {
+    const server = payment(true), h = open(server, { page });
+    server.check = () => {
+      if (h.checks.length !== 2) return;
+      server.view.linkChanged = true;
+      return refusal('recovery_held');
+    };
+    try {
+      await h.start();
+      await h.click(h.named(SEND));
+      const read = () => h.named('Re-check DACS steps');
+      for (const stillHeld of [true, false]) {
+        assert.equal(h.named(SEND), undefined);
+        assert.ok(read(), h.text());
+        server.view.linkChanged = stillHeld;
+        await h.click(read());
+        assert.deepEqual([h.wallet, h.shared.notes(), h.storage.getItem('dacs:auto:TEST:payment'), server.reports], [[], [], null, []]);
+      }
+      await h.click(h.named(SEND));
+      assert.deepEqual([h.asked('sendTransaction'), h.steps().filter(step => step === 'handoff').length], [1, 1]);
+    } finally { h.destroy(); }
+  }
+});

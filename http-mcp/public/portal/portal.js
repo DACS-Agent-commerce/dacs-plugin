@@ -1049,6 +1049,15 @@ async function purchaseFlow(id) {
   const recheckAction = () => {
     recheckShown = true;
     return el('div', {}, action('Re-check DACS steps', async () => {
+      if (keptPayment?.held) {
+        const kept = keptPayment, saved = await answerSoon('view');
+        if (keptPayment !== kept) return;
+        if (saved.status === 'payment_handoff' && !saved.linkChanged && !saved.recoveryHeld && !saved.linkReadbackOnly && !saved.linkClosed) {
+          keptPayment = { view: kept.view, reason: 'Your wallet was not asked. Review the saved payment before continuing.' };
+        }
+        render(saved);
+        return;
+      }
       explicitRecheck = !lastView?.linkReadbackOnly;
       try { render(await recheckUntilSettled()); } catch (error) {
         clearPendingCheck();
@@ -1681,7 +1690,7 @@ async function purchaseFlow(id) {
     } else if (keptPayment && !keptPayment.again) {
       nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason));
       if (!keptPayment.held) nodes.push(action(simLabel('Send payment from wallet'), retryKept));
-      if ((view.sellerSuspension || keptPayment.byRecheck) && !resumable) nodes.push(recheckAction());
+      if ((keptPayment.held || view.sellerSuspension || keptPayment.byRecheck) && !resumable) nodes.push(recheckAction());
     } else if (view.status === 'payment_handoff' && ev.protocol?.nativePayment) {
       nodes.push(el('p', {}, 'This payment was given to the purchase page once, and this page cannot tell whether a wallet sent it. The purchase stays held, and the payment will not be given out again. Do not pay again. If your wallet shows a transaction hash, keep it. verify_deal only reads the saved purchase and cannot save a new hash.'));
     } else if (view.status === 'approved' || view.status === 'payment_handoff') {
