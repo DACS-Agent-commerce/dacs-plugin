@@ -141,7 +141,8 @@ function requireSdkPurchasesNetwork(network) {
 // The second argument's `clientNamespace` is for tests only: it stands in for
 // the installed client namespace. `recorderNamespace` is the evidence
 // recorder's package subpath namespace, imported by the caller, or null when
-// that subpath is absent. Shipped callers pass the environment alone.
+// that subpath is absent. The plugin's bin passes it; the offline operator
+// passes the environment alone.
 export function loadConfig(env = process.env, { clientNamespace, recorderNamespace = null } = {}) {
   const allowInsecureLocal = env.DACS_ALLOW_INSECURE_LOCALHOST === '1';
   if (!env.DACS_PUBLIC_ORIGIN) throw new ConfigError('DACS_PUBLIC_ORIGIN is required (the stable HTTPS origin that serves /mcp)');
