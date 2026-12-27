@@ -539,12 +539,9 @@ export function createPayDriver({
               if (guard.finalCheck({ phase: 'sign', ahead: true }) !== undefined) refuse('purchase_composition_invalid');
               // The journal owner excludes a concurrent ending through the wallet's own final key check.
               const current = readers.operation(purchaseId);
-              if (current?.id !== purchaseId || current.status !== 'payment_handoff' || !(clock.now() < Date.parse(current.expiresAt))) {
-                throw new ShortCircuit(mapPurchaseView(readers.operation(purchaseId), { historyMark: sendMark, clientResult: { code: 'approval_expired' } }));
-              }
+              if (current?.id !== purchaseId || current.status !== 'payment_handoff' || !(clock.now() < Date.parse(current.expiresAt))) refuse('approval_expired');
               sendAnswer = await wallet.request(request, { paidApproval: permit });
             } catch (error) {
-              if (error instanceof ShortCircuit) throw error;
               sendError = error;
               if (isStopped?.() || ['writes_stopped', 'approval_expired', 'seller_delegation_expired'].includes(error?.code)) {
                 preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: sendMark, clientResult: error }); return;
@@ -645,12 +642,21 @@ export function createPayDriver({
     if (!recheckReason(operation, history)) return false;
     const { status, expiresAt, accountId } = operation, end = Date.parse(expiresAt);
     const { payment, settlement } = operation.state.protocol;
-    const beforeHandoff = status === 'awaiting_approval' ? !records[2] && !slots[PROOF_SLOT]
-      : status === 'approved' && records[2]?.closed === true && slots[PROOF_SLOT]?.closed === true;
+    const approval = records[2], proof = slots[PROOF_SLOT];
+    const beforeHandoff = status === 'awaiting_approval' ? !approval && !proof
+      : status === 'approved' && typeof approval?.closed === 'boolean' && proof?.closed === approval.closed;
     if (!beforeHandoff || payment?.txHash || settlement?.txHash || !unconfirmedOrder(saved) || entry?.agreementAnchor !== 'done' || entry.payment !== 'approved'
       || slots[PAY_SLOT] || history.some(row => row.type === 'payment_handoff') || reconciliation.heldStep(id) === 'unmatched-reservation'
       || !Number.isSafeInteger(end) || new Date(end).toISOString() !== expiresAt || !(clock.now() >= end)) throw orderOnHold(id);
     requireRunning();
+    if (approval?.closed === false) {
+      const { revision } = await guard.closeBinding(owner, { purchaseId: id, approval: 2 });
+      const { approvals, useIntents } = journal.approvalView(owner);
+      const closed = approvals[id]?.[2], kept = useIntents[id]?.[PROOF_SLOT];
+      if (closed?.closed !== true || closed.closedRevision !== revision || closed.bindingHash !== approval.bindingHash
+        || kept?.closed !== true || kept.requestHash !== proof.requestHash || useIntents[id][PAY_SLOT]) throw orderOnHold(id);
+      requireRunning();
+    }
     // For an elapsed approval the client saves expiry and then refuses the cancel. Only the saved result counts.
     try { await service.cancel({ accountId, operationId: id }); } catch { /* Read back the transition. */ }
     const after = readers.operation(id), events = readers.history(id);
