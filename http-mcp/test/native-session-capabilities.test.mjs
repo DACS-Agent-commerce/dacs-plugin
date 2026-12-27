@@ -20,7 +20,7 @@ import { fixtureListing } from './fixtures/listings.mjs';
 import { DECLARATIONS, NATIVE_FUNCTIONS, SELLER, SELLER_ENDPOINT, admittedSessionWorld, sessionProtocolClient, verifiedListing } from './helpers/admitted-session.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser, tool, toolRaw } from './helpers/flows.mjs';
-import { paymentApproval } from './helpers/payment-approval.mjs';
+import { paymentApproval, paymentWorld } from './helpers/payment-approval.mjs';
 import { assertListingPayable, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
 import { START_ROUTES, startBody } from './helpers/start-routes.mjs';
 import { NODE_ORIGIN, accountOf, postJson, prepareArgs, recordingClient, recoveryRow } from './helpers/switch-on-world.mjs';
@@ -450,7 +450,7 @@ test('a prepared purchase is held before session reconstruction after restart', 
 
 test("the receipt reservation uses the host's two ceilings and mandate cap and refuses a receipt that does not match", async (t) => {
   let time = Date.now();
-  const world = await admittedSessionWorld(t, { appOptions: { now: () => time } }), buyer = await world.linkBuyer();
+  const world = await paymentWorld(t, admittedSessionWorld, { now: () => time }), buyer = await world.linkBuyer();
   const { prepared } = await world.openSession(buyer);
   const [options] = world.captured.protocols, { protocol } = world.captured.serviceOptions[0], agreementHash = 'a'.repeat(64);
   const session = await paymentApproval(prepared, buyer.user.wallet, options);

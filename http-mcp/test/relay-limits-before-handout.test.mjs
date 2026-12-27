@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 await import('./helpers/lift-purchase-hold.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
-const { paymentApproval } = await import('./helpers/payment-approval.mjs');
+const { paymentApproval, paymentWorld } = await import('./helpers/payment-approval.mjs');
 const { tokenFrom } = await import('./helpers/flows.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
 const { signedWorld } = await import('./helpers/signed-relay-world.mjs');
@@ -18,7 +18,7 @@ const MINUTE = 60_000, HOUR = 60 * MINUTE;
 
 /** One purchase whose Agreement is recorded and whose terms wait for the buyer's approval, with that approval signed. */
 async function approvable(t) {
-  const world = await declinedPaymentWorld(t), { id, approvalUrl } = await world.agreed('before-handout'), { db, services } = world.h.app;
+  const world = await paymentWorld(t, declinedPaymentWorld), { id, approvalUrl } = await world.agreed('before-handout'), { db, services } = world.h.app;
   const { accountId, user: { wallet } } = world.buyer, token = tokenFrom(approvalUrl);
   const operation = services.ops.get(accountId, id), session = await paymentApproval(operation, wallet, world.captured.protocols.at(-1));
   services.ops.transition(id, 'agreement_pending', 'awaiting_approval', { data: {}, state: { protocol: { ...operation.state.protocol, ...session } } });
