@@ -77,7 +77,7 @@ for (const offset of [null, 0, 1]) {
     assert.deepEqual(world.names(gate, move, run), [gate, move, run]);
     assert.deepEqual(events, [[true, { purchaseId: id, moveId: prefix }], 'moved', [true, { purchaseId: id }]]);
     assert.deepEqual([answer.code, answer.value?.outcome.class, answer.value?.outcome.retry, answer.value?.next], [null, 'unknown', 'none', 'none']);
-    assert.ok(answer.value.message.endsWith('The reserved amount still counts toward the daily limit of the day it was reserved.'), answer.value.message);
+    assert.ok(answer.value.message.endsWith('The reserved amount still counts toward the daily limit of the day it is counted for.'), answer.value.message);
     assert.equal(world.reconciliation.heldStep(id), 'anchor-readback-unavailable');
     const { moves } = load(world.journalFile);
     assert.deepEqual(moves.map(m => [m.moveId, m.state]), ['anchor', 'payment'].map(stage => [prefix + ':' + stage, 'done']));
