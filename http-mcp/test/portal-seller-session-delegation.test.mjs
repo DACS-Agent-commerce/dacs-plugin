@@ -111,7 +111,7 @@ test('the portal checks the delegation before any wallet signature in the Agreem
   const flow = source.slice(source.indexOf('async function planAgreement(t, sameWallet = sameSigner(t, true))'), source.indexOf('async function countersign(t)'));
   assert.ok(flow.indexOf('async function signAgreement(t)') > 0);
   const check = flow.indexOf('checkSellerSessionDelegation(identity.signRequest.delegation, t)');
-  assert.ok(check > 0 && check < flow.indexOf('walletSign('), 'the check precedes the first wallet signature');
+  assert.ok(check > 0 && check < flow.indexOf("signStep(identity.signRequest.message, sameWallet, 'identity')"), 'the check precedes the first wallet signature');
   assert.ok(flow.indexOf('describeSellerSessionDelegation(delegation)') < flow.indexOf("signStep(identity.signRequest.delegation.message, sameWallet, 'delegation')"));
   assert.doesNotMatch(flow, /JSON\.stringify\(identity\.signRequest\.delegation/);
 });
