@@ -11,6 +11,9 @@ import assert from 'node:assert/strict';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser, portal, tokenFrom, seedSellerListing } from './helpers/flows.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
+import { fixtureListing } from './fixtures/listings.mjs';
+import { noncedNode } from './helpers/purchase-hold-world.mjs';
+import { publishListing, switchOnHarness } from './helpers/switch-on-world.mjs';
 import { sellerValue } from './helpers/model-report.mjs';
 import {
   IDENTITY_WRITE_SCOPE, unique, demToOs, call, ok, isInputRejection, approveAndPay,
@@ -245,10 +248,11 @@ test('OA-N4b wallet rejection and cancellation are terminal and truthful across 
   assert.equal((await ok(h, buyer, 'get_purchase_status', { operationId: prepared.operationId })).status, 'cancelled');
 });
 
-test('OA-N5b prepare_purchase: short key, unknown listing, reused key and self-purchase are refused; the valid control prepares', async () => {
+test('OA-N5b prepare_purchase: short key, unknown listing, reused key and self-purchase are refused; the valid control prepares', async (t) => {
+  const { h, node } = await switchOnHarness(t, { node: noncedNode(), env: { DACS_INTENT_APPROVAL: 'on' } });
   const s = await linkedUser(h);
   const listingId = unique('oa-in');
-  seedSellerListing(h, s.wallet, { listingId, price: '0.3' });
+  publishListing(h, node, s.wallet, fixtureListing(s.wallet, { listingId, price: '0.3', publicEndpoint: 'https://seller.example' }));
   const buyer = await linkedUser(h);
   const args = (o = {}) => ({ listingId, version: 1, seller: s.wallet.claim, idempotencyKey: unique('oa-in-buy'), protocol: 'dacs-sr2-wallet-agreement', ...o });
   assert.ok(isInputRejection(await call(h, buyer, 'prepare_purchase', args({ idempotencyKey: 'short' }))), 'a 5-character key is refused');
@@ -257,11 +261,11 @@ test('OA-N5b prepare_purchase: short key, unknown listing, reused key and self-p
   assert.equal((await call(h, s, 'prepare_purchase', args())).code, 'self_purchase');
   const key = unique('oa-in-key');
   const control = await ok(h, buyer, 'prepare_purchase', args({ idempotencyKey: key }));
-  assert.equal(control.status, 'awaiting_approval');
+  assert.equal(control.status, 'agreement_pending');
   assert.equal(control.created, true);
   const other = createEphemeralWallet();
   const otherId = unique('oa-in2');
-  seedSellerListing(h, other, { listingId: otherId, price: '0.3' });
+  publishListing(h, node, other, fixtureListing(other, { listingId: otherId, price: '0.3', publicEndpoint: 'https://seller.example' }));
   assert.equal((await call(h, buyer, 'prepare_purchase', { listingId: otherId, version: 1, seller: other.claim, idempotencyKey: key, protocol: 'dacs-sr2-wallet-agreement' })).code, 'idempotency_conflict');
   const replay = await ok(h, buyer, 'prepare_purchase', args({ idempotencyKey: key }));
   assert.equal(replay.operationId, control.operationId);

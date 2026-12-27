@@ -5,8 +5,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { startHarness } from './helpers/harness.mjs';
-import { linkedUser, toolRaw, seedSellerListing, portal, tokenFrom } from './helpers/flows.mjs';
+import { startSignalsPurchase } from './helpers/github-signals-purchase.mjs';
+import { linkedUser, toolRaw, portal, tokenFrom } from './helpers/flows.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { createGithubSignals, GITHUB_DISPLAY_ONLY_PREFIX, GITHUB_VET_STATUS } from '../src/identity-signals/github.mjs';
 import { createGithubQueue } from '../src/identity-signals/github-http.mjs';
@@ -103,14 +103,14 @@ test('present keeps the fixed display-only fields even if future statistics add 
 });
 
 test('signals on: search_agents, prepare_purchase, portal, v4 App and schemas show the prefix and vetStatus before any GitHub number',async()=>{
-  const h=await startHarness({env:{DACS_SELLER_IDENTITIES:'on',DACS_IDENTITY_GITHUB_SIGNALS:'on'}});
+  const {h,identityChain,publish}=await startSignalsPurchase();
   try {
     const seller=createEphemeralWallet(),name='checked-seller',listingId='github-display-only';
-    seedSellerListing(h,seller,{listingId});
+    publish(seller,listingId);
     h.chain.seedWeb2Identity(seller.address,'github',{username:name,proof:`https://gist.github.com/${name}/abcdef`});
     const gist={owner:{login:name,id:123},files:{proof:{truncated:false,content:`demos:dw2p:ed25519:${seller.signHex(`demos-web2:v1:github:${name}:${seller.address}`)}`}}};
     const fetchImpl=async(url)=>json(url.pathname.startsWith('/gists/')?gist:url.pathname==='/user/123'?{id:123,login:name,type:'User',created_at:'2012-01-01T00:00:00Z'}:[{id:1,owner:{id:123},fork:false,archived:false,name:'work',stargazers_count:17}]);
-    Object.assign(h.app.services.sellerIdentities,createSellerIdentityReader({config:h.config,chain:h.app.services.chain,githubSignals:createGithubSignals({config:h.config,queue:createGithubQueue({}),fetchImpl})}));
+    Object.assign(h.app.services.sellerIdentities,createSellerIdentityReader({config:h.config,chain:identityChain,githubSignals:createGithubSignals({config:h.config,queue:createGithubQueue({}),fetchImpl})}));
     const opening=`"signals":{"vetStatus":"not-vet","label":"${PREFIX} GitHub account and public repository statistics checked by this plugin server at `;
     const check=(signals,text,where)=>{
       assert.deepEqual(Object.keys(signals).slice(0,2),['vetStatus','label'],where);assert.equal(signals.vetStatus,'not-vet',where);

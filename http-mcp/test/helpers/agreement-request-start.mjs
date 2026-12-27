@@ -363,11 +363,11 @@ export function createDelegatedSeller({ clock, node, getAdmission, origin = `htt
 
   async function answer({ method, path, body: requestBytes }) {
     if (method === 'GET' && path === DACS_SELLER_DISCOVERY_PATH) {
-      const { binding, local } = await getSellerBinding();
+      const { binding, local } = await getSellerBinding(), issuedAt = clock.now();
       const body = Buffer.from(await signDiscoveryDocument({
         format: DACS_SELLER_DISCOVERY_FORMAT, profile: binding.profile, seller: sellerClaim,
         publicEndpoint: origin, transport: [DACS_SELLER_HTTP_V1], listings: [listingPin],
-        capabilities: TP1_CAPABILITIES, ready: true, issuedAt: clock.now(), expiresAt: clock.now() + 600_000,
+        capabilities: TP1_CAPABILITIES, ready: true, issuedAt, expiresAt: issuedAt + 600_000,
       }, sellerSigner, binding, local));
       requests.push({ path });
       return { status: 200, headers: { 'content-type': 'application/json', connection: 'close' }, body };
