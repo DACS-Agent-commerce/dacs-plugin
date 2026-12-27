@@ -25,10 +25,15 @@ const compositionError = (field, cause) => Object.assign(new Error('purchase_com
   {code: 'purchase_composition_invalid', details: Object.freeze({field})});
 const ownData = (obj, key) => { const d = Object.getOwnPropertyDescriptor(obj, key); return d && 'value' in d ? d : null; };
 
+/** Refuses a function anywhere in `value`, and an object met twice: no setting needs one, and it may be a cycle. */
 function assertNoFunctions(value) {
-  if (typeof value === 'function') throw configError();
-  if (value === null || typeof value !== 'object') return;
-  for (const key of Reflect.ownKeys(value)) { const d = ownData(value, key); if (d) assertNoFunctions(d.value); }
+  const pending = [value], seen = new Set();
+  for (const item of pending) {
+    if (typeof item === 'function' || seen.has(item)) throw configError();
+    if (item === null || typeof item !== 'object') continue;
+    seen.add(item);
+    for (const key of Reflect.ownKeys(item)) { const d = ownData(item, key); if (d) pending.push(d.value); }
+  }
 }
 
 function readPlainOwn(obj, allowed) {
