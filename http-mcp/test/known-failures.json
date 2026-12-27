@@ -70,20 +70,6 @@
     "expect": "{\"error\":\"sdk_purchases_off\",\"message\":\"Purchases are not enabled on this server.\",\"raw\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"sdk_purchases_off\\\",\\\"message\\\":\\\"Purchases are not enabled on this server.\\\"}\"}],\"isError\":true}}\n+ actual - expected\n\n+ undefined\n- 'awaiting_approval'\n"
   },
   {
-    "file": "test/github-signals-display-only.test.mjs",
-    "test": "signals on: search_agents, prepare_purchase, portal, v4 App and schemas show the prefix and vetStatus before any GitHub number",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "{\"error\":\"sdk_purchases_off\",\"message\":\"Purchases are not enabled on this server.\"}"
-  },
-  {
-    "file": "test/github-signals-showcase-combined.test.mjs",
-    "test": "all three on: GitHub signals stay display-only and the ledger stays its own; neither makes the other look verified",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "{\"error\":\"sdk_purchases_off\",\"message\":\"Purchases are not enabled on this server.\"}"
-  },
-  {
     "file": "test/github-signals-showcase-combined.test.mjs",
     "test": "signals with DACS_PORTAL_AUTO_ADVANCE=on: re-checks carry cached, labelled signals and never fetch GitHub",
     "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
