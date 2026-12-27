@@ -144,7 +144,8 @@ unchanged. Its module imports only `zod`.
 - The support table reflects the Standard's draft chapters DACS-3, DACS-4 and
   DACS-5 (the cited sections are the same on its `main` branch and on the
   newer drafts) and the vendored SDK `@kynesyslabs/dacs` 0.1.0-alpha.0, as of
-  2026-10-08. Update it when either changes.
+  2026-10-08. Update it when either changes. The SDK pin has changed since then
+  (see `../package.json`), so the table needs a recheck against the pinned version.
 
 ## Checking it
 

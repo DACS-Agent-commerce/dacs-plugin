@@ -1,6 +1,11 @@
-# Current tester package (partial v2, package 1.0.0, private, simulated fixtures)
+# Historical tester package (vendored SDK snapshot, simulated fixtures)
 
-This page explains how the current tester tarball is made and checked, what that
+This page describes the earlier tarball that bundled the vendored SDK. Its SDK
+version and packaging steps below belong to that snapshot. Current dependencies
+are pinned in `../package.json` and `../package-lock.json`; `CI.md` describes how
+their candidate archives are built, checked and installed from a seeded cache.
+
+This page explains how that tester tarball is made and checked, what that
 check proves and what it does not. This partial-v2 build has **not** been accepted. Every
 live wallet/testnet check and the ChatGPT connection are still outstanding.
 The external security review is on hold. Nothing here is a real plugin transaction.
