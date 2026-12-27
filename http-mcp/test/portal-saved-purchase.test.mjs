@@ -4,7 +4,7 @@
 import test from 'node:test';
 import { separateConnections, recordCreateSigning } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
-import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+import { canonicalize, generateCanonicalJobId, sha256Hex } from '@kynesyslabs/dacs';
 import { agreementRequestHash, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { decodeSellerDataEnvelope } from '../src/mcp/seller-content.mjs';
 import { OperationError } from '../src/operations.mjs';
@@ -12,10 +12,11 @@ import { openDatabase } from '../src/store/database.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser, toolRaw } from './helpers/flows.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { signedPageAgreement } from './helpers/purchase-page-agreement.mjs';
 import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 import { savedPurchase } from './helpers/saved-purchase.mjs';
 import { saveSessionEnd } from './helpers/session-end.mjs';
-import { postJson, recordingClient, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { postJson, purchaseArgs, recordingClient, switchOnHarness } from './helpers/switch-on-world.mjs';
 
 separateConnections();
 
@@ -142,7 +143,7 @@ function saveRequest(h, { id, operation }, request, claimed) {
   }
 }
 const AGREEMENT = { hash: 'a'.repeat(64), artifact: { terms: { deadline: Date.now() + 2 * HOUR_MS } }, ref:{ TEST: 'order record' }, terms: { payee: `0x${'b'.repeat(64)}`, price: { amount: '1', amountOs: '1000000000' } }, anchorReceipt: { nativeAddress: 'TEST' } };
-const SIGNED = { stage: 'agreement-signing', signatures: { agreement: 'TEST' } };
+const SIGNED = { stage: 'agreement-signing' };
 const COMMITTED = { ...SIGNED, stage: 'seller-committed', agreement: AGREEMENT, commitment: { contentHash: 'c'.repeat(64), signer: 'TEST-seller' } };
 // Every state a purchase can be saved in while it is `agreement_pending` or `awaiting_approval`: its status, the client's
 // progress, the stored Agreement request with the wallet's last step, and whether that proves that no wallet got the request.
@@ -167,11 +168,15 @@ const SAVED_STATES = {
 };
 
 test('each saved state of an open purchase reads expired after its window only when no wallet got the request, on the page and in the chat, also after a restart', async (t) => {
-  const { h, post, raw, save } = await savedWorld(t, { DACS_SHOWCASE_LEDGER: '1', DACS_RATE_LIMIT_PER_MINUTE: '10000' });
+  const { h, post, raw, user } = await savedWorld(t, { DACS_SHOWCASE_LEDGER: '1', DACS_RATE_LIMIT_PER_MINUTE: '10000' });
   function seed(name, approvalExpiresAt) {
     const { status = 'agreement_pending', protocol = {}, request } = SAVED_STATES[name], { db } = h.app;
-    const purchase = save({ key: `${name} ${approvalExpiresAt}`, status, approvalExpiresAt }), { operation } = purchase;
-    db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...operation.state, protocol: { ...operation.state.protocol, ...protocol } }), purchase.id);
+    const at = Date.parse(approvalExpiresAt) - HOUR_MS;
+    const args = purchaseArgs(h, user, { key: `${name} ${approvalExpiresAt}`, at, ...(protocol.stage && { jobId: generateCanonicalJobId({ timestamp: at }) }) });
+    const signed = protocol.stage ? signedPageAgreement(user.wallet, args) : {};
+    const state = { ...args.state, protocol: { ...args.state.protocol, ...protocol, ...signed } };
+    const { operation, handoffToken: token } = h.app.services.ops.createIdempotent({ ...args, status, state });
+    const purchase = { id: operation.id, token, operation };
     if (request) saveRequest(h, purchase, request, protocol.walletAnchorClaimed);
     // A purchase that asks for its payment has a saved end of the seller session.
     if (status === 'awaiting_approval') saveSessionEnd(db, purchase.id);
