@@ -40,7 +40,7 @@ test('a node read that fails in another way is still told as an unreachable node
 test('a network binding that the relay refuses for this browser carries the sentence for the buyer', async (t) => {
   const w = await transactionWallet(t, 'create', { profile: 'devnet-agreement' });
   w.phase = () => denied();
-  const answer = await w.send({ ...w.effect, approvalRefresh: async () => true });
+  const answer = await w.send();
   assert.deepEqual([answer.error.code, answer.error.message], ['relay_access_denied', SENTENCE]);
   assert.deepEqual([w.events.includes('sign'), w.posts], [false, []]);
 });

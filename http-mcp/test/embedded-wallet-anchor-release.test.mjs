@@ -2,6 +2,7 @@
 // after the anchor was broadcast. A release that fails or never answers must not
 // replace the anchor's own result. Offline: the binding endpoint is an in-process
 // fake fetch; the node is the simulated anchor fixture behind a loopback relay.
+import { localEffect } from './helpers/wallet-check.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -60,7 +61,7 @@ async function agreementRequest(wallet, address) {
       payoutBindings: [{ payeeAddress: `0x${sellerKey}`, phaseIndex: 2, railId: 'demos-native:DEM' }] },
   };
   const message = `dacs-payee-bound-agreement:v1:${digest(canonical(data))}`;
-  const buyerSigned = await wallet.request({ method: 'sign', effect: { approval: () => true, approvalRefresh: async () => true }, params: [message] });
+  const buyerSigned = await wallet.request({ method: 'sign', effect: localEffect(JOB_ID, 'agreement', () => wallet.getPublicAccount()?.address === address), params: [message] });
   assert.equal(buyerSigned.success, true, JSON.stringify(buyerSigned));
   const buyerBytes = Buffer.from(String(buyerSigned.data.signature).replace(/^0x/, ''), 'hex');
   data.signatures = [
@@ -99,7 +100,8 @@ async function runAnchor(t, onRelease, { mockTimersAfterBroadcast = false, provi
   const { address } = await wallet.create();
   t.after(() => wallet.lock());
   const request = await agreementRequest(wallet, address);
-  const result = await wallet.request({ method: 'sendTransaction', params: [request] });
+  const result = await wallet.request({ method: 'sendTransaction', params: [request],
+    effect: localEffect(JOB_ID, 'agreementCreate', () => wallet.getPublicAccount()?.address === address) });
   return { chain, phases, result };
 }
 

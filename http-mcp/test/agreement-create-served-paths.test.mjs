@@ -1,6 +1,8 @@
 // The purchase page's Start module over the app's real routes, a real wallet session and a scripted node, beyond the plain CREATE:
 // a CREATE whose answer is lost or refused, the payment after a CREATE, and a Start with purchases off. The payment's handoff is
 // written by this file in one transaction with the app's own capability and grant; the wallet, the relay and the reads are real.
+import { purchaseCheck } from './helpers/purchase-wallet.mjs';
+import { portalEffect } from './helpers/wallet-check.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -51,7 +53,8 @@ function handOut(d, p) {
   });
   return async (session) => {
     session.setRelayAccess(relay.capability);
-    return session.request({ method: 'sendTransaction', params: [payload], effect: { operationId: id } });
+    const effect = portalEffect({ id, terms, termsHash }, 'payment', { payload }, purchaseCheck(d.publicOrigin, id, p.token));
+    return session.request({ method: 'sendTransaction', params: [payload], effect });
   };
 }
 

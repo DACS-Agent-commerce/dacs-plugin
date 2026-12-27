@@ -1,6 +1,7 @@
 // Verifies that pinned wallet signing exempts only exact server-built login and
 // link challenge messages from saved records, while keeping the raw signing
 // option unchanged for hosts with and without the reserved "dacs-" prefix.
+import { localEffect } from './helpers/wallet-check.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -206,11 +207,8 @@ test('a non-auth message matching the login header lines on a non-dacs host uses
   const w = await openWallet(t, origin);
   const candidate = `${buildLogin(origin, w.address)}\nextra: value`;
   const effect = {
-    purpose: 'approval',
-    operationId: 'purchase-1',
+    ...localEffect('purchase-1', 'approval', () => w.wallet.getPublicAccount()?.address === w.address),
     approvalRevision: 'rev-1',
-    approval: () => true,
-    approvalRefresh: async () => true,
     submit: async (signature) => { w.submitted.push(signature); return 'accepted'; },
   };
   const res = await w.wallet.request({ method: 'sign', params: [candidate], effect });

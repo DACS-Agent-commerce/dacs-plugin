@@ -1,5 +1,6 @@
 // The page side of one Agreement CREATE over the app's real routes: a scripted TP-1 node, a signed-in page with its gate and
 // wallet session, and purchases whose Start is approved and whose request waits for the page.
+import { createEffect } from './wallet-check.mjs';
 import './lift-purchase-hold.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -233,8 +234,9 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
     }
   }
 
+  let reviewed;
   const gate = createIntentGate({
-    checkSignature: async () => true,
+    checkSignature: async step => step === 'agreementCreate' && reviewed?.approvalRefresh(),
     approve: async () => true,
     checkDelegation: checkSellerSessionDelegation,
     sameWireProfile,
@@ -354,6 +356,7 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
     await gate.noteIdentity(bundle, { challengeNonce: bundle.sessionNonce });
     await gate.checkVetRefs(vetRefs, draft);
     await gate.noteAgreement(draft);
+    reviewed = createEffect(id, ports.delivery);
 
     return { id, token, liveStart, draft, plan };
   }

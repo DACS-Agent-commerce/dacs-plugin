@@ -1,6 +1,7 @@
 // An Agreement CREATE on the purchase's bound journal, over the app's real journal route, while the wallet's lane holds the
 // record of another order or of this one. An unfinished record of another order gives tp1_earlier_order_pending without that
 // order's hash or nonce, a record of this order or of no clear one gives outcome_unknown, and a proven earlier order is passed.
+import { createEffect } from './helpers/wallet-check.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,8 +42,8 @@ async function browser(t, d, { id, token, claimed }, { loseAccepted = false } = 
   return { session, lane };
 }
 
-const create = (session, { id, requestText, feeCeilingOs }) => session.request(
-  { method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId: id } }, { feeCeilingOs });
+const create = (d, session, { id, requestText, feeCeilingOs }) => session.request(
+  { method: 'sendTransaction', params: [JSON.parse(requestText)], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs });
 
 // Each way an order leaves the lane: as the page and the route write it, or as `rewrite` changes the saved record.
 const STAGES = [
@@ -55,7 +56,7 @@ const STAGES = [
 async function sendFirst(t, d, { loseAccepted, rewrite } = {}) {
   const order = await d.seedAndClaim({ jobId: '1'.repeat(26) });
   const { session, lane } = await browser(t, d, order, { loseAccepted });
-  const answer = await create(session, order);
+  const answer = await create(d, session, order);
   assert.equal(answer.success, !loseAccepted, JSON.stringify(answer));
   const key = 'sr2/wallet/' + lane, saved = () => d.clientJournal.get(key), save = (record) => d.clientJournal.put(key, record);
   if (rewrite) await save(rewrite(await saved()));
@@ -75,7 +76,7 @@ for (const [stage, options] of STAGES) {
     const next = await d.seedAndClaim({ jobId: '2'.repeat(26) });
     const { session } = await browser(t, d, next);
     const before = effects(d);
-    const refused = await create(session, next);
+    const refused = await create(d, session, next);
     assert.equal(refused.success, false);
     assert.equal(refused.error.code, 'tp1_earlier_order_pending', JSON.stringify(refused));
     assert.equal(refused.error.message, EARLIER);
@@ -91,7 +92,7 @@ for (const [stage, options] of STAGES) {
     const { signedTransport } = d.h.app.services.switchOn.routeInputs.portal;
     assert.equal((await signedTransport.binding({ phase: 'readback', address: d.address, hash: record.hash })).disposition, 'included');
     await first.save(prove(record));
-    const sent = await create(session, next);
+    const sent = await create(d, session, next);
     assert.equal(sent.success, true, JSON.stringify(sent));
     assert.deepEqual(effects(d), [before[0] + 1, before[1] + 1, before[2] + 2]);
     const own = await first.saved();
@@ -108,7 +109,7 @@ for (const [stage, options] of STAGES) {
     assert.equal(record.stage, stage);
     const { session } = await browser(t, d, order);
     const before = effects(d);
-    const again = await create(session, order);
+    const again = await create(d, session, order);
     assert.equal(again.success, false);
     assert.equal(again.error.code, 'outcome_unknown', JSON.stringify(again));
     assert.equal(again.data.state, 'unknown');
@@ -149,14 +150,14 @@ test('a record that does not name one other order by its approved plan and its s
     await tab.importMnemonic(d.mnemonic);
     journal.useLane(tab.bindCreateJournal(journal, next.id).lane);
     tab.setRelayAccess(next.claimed.relayAccess.capability);
-    const answer = await create(tab, next);
+    const answer = await create(d, tab, next);
     tab.lock();
     assert.equal(answer.error?.code, 'outcome_unknown', `${label}: ${JSON.stringify(answer)}`);
     assert.equal(answer.data.state, 'unknown', label);
     assert.deepEqual(effects(d), before, label);
   }
   // The same record as the route saved it does name the other order.
-  assert.equal((await create(session, next)).error.code, 'tp1_earlier_order_pending');
+  assert.equal((await create(d, session, next)).error.code, 'tp1_earlier_order_pending');
 });
 
 test('a proven record of this same order is not passed as an earlier order', async (t) => {
@@ -172,7 +173,7 @@ test('a proven record of this same order is not passed as an earlier order', asy
   again.transaction.content.to = op.storageAddress = 'stor-' + sha256Hex(`${d.address}:${op.programName}:${d.node.nonce + 1}:`).slice(0, 40);
   const { session } = await browser(t, d, order);
   const before = effects(d);
-  const answer = await create(session, { ...order, requestText: JSON.stringify(again) });
+  const answer = await create(d, session, { ...order, requestText: JSON.stringify(again) });
   assert.equal(answer.error?.code, 'outcome_unknown', JSON.stringify(answer));
   assert.equal(answer.data.hash, record.hash);
   assert.deepEqual(effects(d), before);
