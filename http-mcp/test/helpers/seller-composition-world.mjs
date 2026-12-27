@@ -56,6 +56,7 @@ const { walletLane, walletLaneKey } = await import(new URL('./wallet-lane.mjs', 
 const { createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, sellerSessionInputs, effectBoundary, sellerSessionParts, createDelegatedCommandsFor } = await import(SWITCH_ON);
 const { endpointProofFor } = await import('../../src/sdk/seller-transport-inputs.mjs');
 const { withWithdrawalGuard } = await import('../../src/sdk/approval-withdrawal.mjs');
+const { createRecoveryRows } = await import('../../src/sdk/purchase-recovery.mjs');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../../src/sdk/activation-seams.mjs');
 const { createPortalRouter } = await import('../../src/portal/routes.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../../src/portal/agreement-create-evidence.mjs');
@@ -139,7 +140,7 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
   }
 
   const facade = {};
-  const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { now, routerFactories: { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter,
+  const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { ...(relayed && { now }), routerFactories: { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter,
     portal: (inputs) => createPortalRouter(world.portalInputs = { ...inputs, now, purchases: facade, ...(relayed && { relayAccess: grantingRelay(inputs.db) }) }) } } });
   t.after(async () => {
     const errors = [];
@@ -364,11 +365,14 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
   };
 
   let orders = 0;
+  const recovery = relayed && createRecoveryRows({ db, now });
   /** Prepares a real purchase of the seller's Listing for `buyer`, its handoff open well past the approval window. */
   world.order = async (buyer, { key = `TEST-order-${++orders}` } = {}) => {
     const { operation, approvalUrl } = await facade.prepare({ accountId: buyer.accountId, listingId: pin.listingId, version: pin.version, seller: seller.claim, idempotencyKey: key,
       walletAddress: buyer.wallet.address, protocol: 'dacs-sr2-wallet-agreement' });
     db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(iso(START + HANDOFF_LIFETIME), operation.id);
+    if (recovery && !recovery.get(operation.id)) recovery.create({ operationId: operation.id, accountId: buyer.accountId,
+      wallet: buyer.wallet.address, accounts, currentBindingDigest: () => digest(buyer.wallet.address) });
     return { id: operation.id, buyer, approvalUrl, args: { operationId: operation.id, token: ops.handoffTokenFor(operation.id) } };
   };
   world.row = ({ id, buyer }) => ops.get(buyer.accountId, id);
