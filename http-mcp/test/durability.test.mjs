@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { startHarness } from './helpers/harness.mjs';
+import { verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
 import { linkedUser, tool, portal, seedSellerListing, tokenFrom, approvePurchase } from './helpers/flows.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 
@@ -20,8 +21,10 @@ before(async () => {
 });
 after(async () => h.close());
 
-test('concurrent prepare_purchase with one idempotency key yields exactly one operation', async () => {
-  const args = { listingId: 'durable-report', version: 1, seller: seller.claim, idempotencyKey: `race-${Date.now()}`, protocol: 'dacs-sr2-wallet-agreement' };
+test('concurrent prepare_purchase with one idempotency key yields exactly one operation', async (t) => {
+  const { h, listing } = await verifiedListingWorld(t);
+  const buyer = await linkedUser(h);
+  const args = { ...listing, idempotencyKey: `race-${Date.now()}`, protocol: 'dacs-sr2-wallet-agreement' };
   const results = await Promise.all(Array.from({ length: 6 }, () => tool(h, buyer, 'prepare_purchase', args)));
   const ids = new Set(results.map((r) => r.operationId));
   assert.equal(ids.size, 1);

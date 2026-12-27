@@ -50,13 +50,6 @@
   },
   {
     "file": "test/durability.test.mjs",
-    "test": "concurrent prepare_purchase with one idempotency key yields exactly one operation",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "Expected values to be strictly equal:\n\n0 !== 1\n"
-  },
-  {
-    "file": "test/durability.test.mjs",
     "test": "racing approvals with one signed challenge produce exactly one approval",
     "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
     "class": "main-defect",
