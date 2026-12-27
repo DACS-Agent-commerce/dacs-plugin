@@ -247,7 +247,18 @@ Error codes: `locked`, `busy`, `invalid_params`, `invalid_mnemonic`,
 `not_configured`, `user_rejected`, `unsupported`, `sdk_error`, `internal_error`
 (SDK/approval exceptions are not echoed), plus for writes `wrong_wallet`,
 `identity_mismatch`, `upstream_unavailable`, `payload_mismatch`,
-`confirm_rejected`, `outcome_unknown`. Locking or
+`confirm_rejected`, `outcome_unknown` and:
+
+- `network_binding_unavailable`: the server's network binding gave no usable
+  answer. A binding call is cut after 70 seconds (10 seconds on pinned testnet)
+  or when its reply passes 256 KiB (262,144 bytes). The server may still have
+  acted on a call that was cut.
+- `stale_plan`: the wallet's nonce changed after the write was planned.
+- `journal_error`: the local record of the write could not be read or saved.
+
+One part of an SDK exception is echoed: when the node refuses to validate a
+transaction, the `confirm_rejected` message ends with the node's reason, cut to
+200 characters. Locking or
 replacing the wallet while an approval is pending yields `locked`/`busy` and
 nothing is signed.
 

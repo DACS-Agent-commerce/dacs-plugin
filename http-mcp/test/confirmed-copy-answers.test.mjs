@@ -72,6 +72,17 @@ async function readChecked(response, p, label) {
   try { return JSON.parse(raw); } catch { return raw; }
 }
 
+const SETTLE_DEADLINE_MS = 30_000;
+
+/** Repeats a recheck, which may answer with the pending view, until it shows a settled purchase or the deadline passes. `ask` checks each answer. */
+async function untilSettled(ask) {
+  const deadline = performance.now() + SETTLE_DEADLINE_MS;
+  for (;;) {
+    const answer = await ask();
+    if (answer.status === 'settled_verified' || performance.now() > deadline) return answer;
+  }
+}
+
 /** Opens the purchase page's token for the seeded purchase, whose saved token hash belongs to the test world. */
 function openPage(s) {
   const token = s.w.ops.handoffTokenFor('purchase');
@@ -141,9 +152,12 @@ test('the chat, the purchase list, the page and the log hold no part of the sign
   await readAll(s, p, restarted, 'after a restart');
 
   s.node.applied.set(p.tx.hash, p.tx);
-  const settled = await restarted.page('auto/recheck', { txHash: p.tx.hash });
+  const settled = await untilSettled(async () => {
+    const answer = await restarted.page('auto/recheck', { txHash: p.tx.hash });
+    assertNoCopy(answer, p, 'the page\'s recheck');
+    return answer;
+  });
   assert.equal(settled.status, 'settled_verified', JSON.stringify(settled));
-  assertNoCopy(settled, p, 'the page\'s recheck');
   await readAll(s, p, restarted, 'settled');
 
   const lines = [...s.logger.lines, ...s.w.logger.lines];
@@ -702,9 +716,11 @@ test('the passive database copy of a restart leaves nothing on disk and keeps th
   s.node.applied.set(p.tx.hash, p.tx);
   nowMs += 60_000;
   const surf = await allSurfaces(t, s, { extraPortal: { restartCheck: rc } });
-  const settledRes = await surf.post('protocol/recheck', { token: surf.token });
-  assert.equal(settledRes.status, 200);
-  const settledBody = await readChecked(settledRes, p, 'restart protocol/recheck');
+  const settledBody = await untilSettled(async () => {
+    const response = await surf.post('protocol/recheck', { token: surf.token });
+    assert.equal(response.status, 200);
+    return readChecked(response, p, 'restart protocol/recheck');
+  });
   assert.equal(settledBody.status, 'settled_verified');
   assert.equal(rc.isHeld('purchase'), false);
 

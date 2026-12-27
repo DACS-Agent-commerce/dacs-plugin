@@ -252,6 +252,28 @@ test('the owner releases once: a second release of the same capability returns f
   assert.ok(await tab.isFree());
 });
 
+test('an owner that releases early does not end the hold of the operation that acquired the fence after it', async () => {
+  const tab = createTab();
+  const [firstEnds, secondEnds] = [createGate(), createGate()];
+  const first = tab.fence.run('op-1', async (capability) => {
+    assert.equal(tab.fence.release(capability, 'op-1'), true);
+    await firstEnds.promise;
+  });
+  let held;
+  const second = tab.fence.run('op-2', async (capability) => { held = capability; await secondEnds.promise; });
+  await settle();
+  assert.equal(tab.fence.owns(held, 'op-2'), true, 'the second operation acquired it while the first section still runs');
+  const third = tab.fence.run('op-3', async () => 'acquired');
+  firstEnds.open();
+  await first;
+  await settle();
+  assert.equal(tab.fence.owns(held, 'op-2'), true, 'the end of the first section released nothing');
+  assert.equal(await hasSettled(third), false);
+  secondEnds.open();
+  await second;
+  assert.equal(await third, 'acquired');
+});
+
 test('a section that throws releases the fence and rethrows its error', async () => {
   const tab = createTab();
   const failure = new Error('section failed');
