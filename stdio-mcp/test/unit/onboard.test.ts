@@ -467,6 +467,96 @@ test('a crash before onboard.json is written still leads to backup recovery; key
 });
 
 
+test('onboard: a restart between remembering and publishing calls for owner review before retry', async (t) => {
+  const h = await harness(NO_KEY, {
+    approval: true,
+    walletFactory: factory(),
+    beforeServer(dir) {
+      writeFileSync(join(dir, 'wallet.passphrase'), PASS + '\n', { mode: 0o600 });
+    },
+  });
+  t.after(() => h.approval?.stop());
+  const pf = h.config.keystorePassphraseFile!;
+  const status = await h.call('demos_onboard_status');
+  assert.equal(status.json.steps.wallet, null);
+  assert.equal(status.json.next.step, 'check passphrase file');
+  assert.equal(status.json.next.tool, undefined);
+  assert.match(status.json.next.say, /wallet\.passphrase.*plaintext.*owner.*Remove the file only if/);
+  assert.ok(!status.text.includes(PASS));
+  assert.equal(readFileSync(pf, 'utf8'), PASS + '\n');
+  fs.unlinkSync(pf); // the owner has checked the leftover and removed it locally
+  assert.equal((await h.call('demos_onboard_status')).json.next.step, 'create wallet');
+  await createWallet(h);
+  assert.ok(existsSync(h.config.keystorePath!));
+});
+
+test('onboard: a file created after the precheck belongs to someone else', async (t) => {
+  const wf = factory();
+  const h = await harness(NO_KEY, { approval: true, walletFactory: wf });
+  t.after(() => h.approval?.stop());
+  const pf = h.config.keystorePassphraseFile!;
+  const addressOf = wf.addressOf;
+  wf.addressOf = async (mnemonic) => {
+    writeFileSync(pf, 'other file\n', { flag: 'wx', mode: 0o600 });
+    return addressOf(mnemonic);
+  };
+  await h.call('demos_onboard_create_wallet');
+  const res = await http(h.channel.last().approveUrl! + '/approve', 'POST', { passphrase: PASS, confirm: PASS, remember: 'on' });
+  assert.equal(readFileSync(pf, 'utf8'), 'other file\n');
+  assert.equal(existsSync(h.config.keystorePath!), false);
+  assert.match(res.body, /No wallet was created/);
+  assert.ok(res.body.includes(pf));
+});
+
+for (const cleanup of ['removed', 'denied', 'replaced']) {
+  test(`onboard: partial passphrase write, file ${cleanup}`, async (t) => {
+    const h = await harness(NO_KEY, { approval: true, walletFactory: factory() });
+    t.after(() => h.approval?.stop());
+    const pf = h.config.keystorePassphraseFile!;
+    await h.call('demos_onboard_create_wallet');
+    const url = h.channel.last().approveUrl!;
+    const { writeFileSync: write, unlinkSync: unlink } = fs;
+    const prefix = PASS.slice(0, 12);
+    let partial = false;
+    t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+      if (args[1] !== PASS + '\n') return write(...args);
+      write(args[0], prefix, args[2]); // accepts both a path with wx and an open descriptor
+      partial = true;
+      if (cleanup === 'replaced') {
+        renameSync(pf, pf + '.moved');
+        write(pf, 'replacement', { mode: 0o600 });
+      }
+      throw Object.assign(new Error('write failed: ' + PASS), { code: 'ENOSPC' });
+    });
+    t.mock.method(fs, 'unlinkSync', (path: Parameters<typeof unlink>[0]) => {
+      if (cleanup === 'denied' && path === pf) throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      return unlink(path);
+    });
+    syncBuiltinESMExports();
+    let res: { status: number; body: string };
+    try {
+      res = await http(url + '/approve', 'POST', { passphrase: PASS, confirm: PASS, remember: 'on' });
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.ok(partial);
+    assert.equal(existsSync(h.config.keystorePath!), false);
+    assert.ok(!res.body.includes(prefix) && !res.body.includes('<li>'));
+    if (cleanup === 'removed') {
+      assert.equal(existsSync(pf), false);
+      assert.equal((await h.call('demos_onboard_status')).json.next.step, 'create wallet');
+    } else {
+      assert.equal(readFileSync(pf, 'utf8'), cleanup === 'denied' ? prefix : 'replacement');
+      assert.ok(res.body.includes(pf));
+      assert.match(res.body, cleanup === 'denied' ? /could not be removed \(EACCES\)/ : /could not be removed \(path changed\)/);
+      assert.equal((await h.call('demos_onboard_status')).json.next.step, 'check passphrase file');
+    }
+    assert.equal(res.status, 200);
+    assert.match(res.body, /No wallet was created. Could not save the passphrase/);
+  });
+}
+
 test('onboard: a failed removal of the remembered passphrase file after a failed publish names the retained path', async (t) => {
   const fs = (await import('node:fs')).default;
   const { syncBuiltinESMExports } = await import('node:module');

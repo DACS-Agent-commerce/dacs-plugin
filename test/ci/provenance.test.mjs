@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { cpSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import test from 'node:test';
@@ -157,6 +158,47 @@ test('uses Git symlink blobs and preserves paths containing spaces', () => {
   git(repo, ['add', '--', 'PROVENANCE.md']);
   assert.deepEqual(errors(repo, 'index'), []);
   assert.deepEqual(errors(repo, 'worktree'), []);
+});
+
+test('checking and regeneration refuse a linked manifest even with a regular index entry', () => {
+  const { repo } = fixture();
+  const file = join(repo, 'PROVENANCE.md');
+  const copy = join(makeTempRoot('provenance-copy-'), 'copy.md');
+  const original = readFileSync(file, 'utf8');
+  renameSync(file, copy);
+  symlinkSync(copy, file);
+  writeFileSync(join(repo, 'b.txt'), 'new\n');
+  git(repo, ['add', '--', 'b.txt']);
+  assert.throws(() => regenerate(repo), /tracked regular file/);
+  assert.throws(() => checkRepository(repo), /tracked regular file/);
+  assert.equal(readFileSync(copy, 'utf8'), original);
+  git(repo, ['add', '--', 'PROVENANCE.md']);
+  assert.throws(() => regenerate(repo), /tracked regular file/);
+});
+
+test('regeneration refuses a manifest replaced by a link just before writing', (t) => {
+  const { repo } = fixture();
+  const file = join(repo, 'PROVENANCE.md');
+  const copy = join(repo, 'copy.md');
+  const original = readFileSync(file, 'utf8');
+  writeFileSync(join(repo, 'b.txt'), 'new\n');
+  git(repo, ['add', '--', 'b.txt']);
+  const write = fs.writeFileSync;
+  const hook = t.mock.method(fs, 'writeFileSync', (path, ...args) => {
+    if (path === file) {
+      renameSync(file, copy);
+      symlinkSync(copy, file);
+    }
+    return write(path, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => regenerate(repo), { code: 'ELOOP' });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(readFileSync(copy, 'utf8'), original);
 });
 
 test('refuses unmerged index entries', () => {
