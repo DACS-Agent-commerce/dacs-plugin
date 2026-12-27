@@ -411,8 +411,11 @@ test('a retirement without any one part of the proof stays pending and leaves th
   for (const [name, change] of Object.entries(parts)) {
     const proof = structuredClone(whole), changed = change(proof);
     assert.deepEqual([retire(changed === undefined ? proof : changed), w.purchase.status()], [{ state: 'pending-retirement' }, 'agreement_pending'], name);
+    assert.equal(w.purchase.history('cancelled').length, 0, name);
   }
   assert.deepEqual([retire(whole), w.purchase.status()], [{ state: 'retired' }, 'cancelled']);
+  assert.deepEqual([retire(whole), w.purchase.history('cancelled').length, w.sent()], [{ state: 'retired' }, 1, [0, 0]]);
+  assert.deepEqual([w.agreementPrompts, w.agreements.length], [1, 1]);
 });
 
 test('a record of the request that lands after the end leads to no payment', async t => {
@@ -428,4 +431,5 @@ test('a record of the request that lands after the end leads to no payment', asy
   }
   assert.deepEqual([w.purchase.status(), w.purchase.history('payment_handoff').length], ['cancelled', 0]);
   assert.equal((await w.recheck()).status, 'cancelled');
+  assert.deepEqual([w.purchase.history('cancelled').length, w.agreementPrompts, w.agreements.length, w.sent()], [1, 1, 1, [1, 1]]);
 });

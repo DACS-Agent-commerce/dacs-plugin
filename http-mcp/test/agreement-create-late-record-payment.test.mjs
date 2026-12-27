@@ -73,6 +73,7 @@ test('posting the missing Agreement record later and retrying the refused paymen
   globalThis.fetch = pageFetch;
   assert.ok(capturedPut !== null, 'the page tried to save its signed Agreement record');
   assert.equal(create.outcome, 'unknown');
+  assert.deepEqual([d.claimRequests.length, d.signEvents.length], [1, 1]);
   assert.equal(sent(d, 'storageProgram'), 0);
   assert.equal(d.journalRequests.filter(({ op, status }) => op === 'put' && status === 200).length, 0);
 
@@ -121,6 +122,7 @@ test('posting the missing Agreement record later and retrying the refused paymen
   assert.equal(retryRestarted.success, false);
 
   const retryPhases = phases(d, relayBeforeRetry);
+  assert.equal(sent(d, 'storageProgram'), 0);
   assert.deepEqual(
     [
       d.signEvents.length,
