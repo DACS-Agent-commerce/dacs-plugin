@@ -1732,7 +1732,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   let ports = null;
   const portsWith = (journal, recorder) => Object.freeze({ delivery, starts, purchases, chain, journal,
     readPurchase, recorder });
-  const recoveryReaders = createRecoveryReaders({ db, accounts, releaseRecord: delivery.deliveryProof, signedLane, hasPayGrant });
+  const recoveryReaders = createRecoveryReaders({ db, accounts, releaseRecord: delivery.releaseRecord, signedLane, hasPayGrant });
   const provenNotSent = createPaymentNotSent({ db, statusOf: purchases.status, signedLane, hasPaymentGrant: id => signedAdmission.hasPaymentGrant(id) });
   // Whether the client says itself that its purchase actions are held. It says so of the moment it is built, so it is built for this.
   const clientHeld = () => { try { return Boolean(atStartup) && buildReader().actionsAdmitted === false; } catch { return false; } };
