@@ -161,13 +161,6 @@
     "expect": "prepare_purchase expected success, got tool_error sdk_purchases_off: Purchases are not enabled on this server."
   },
   {
-    "file": "test/overnight-acceptance.test.mjs",
-    "test": "OA-N5b prepare_purchase: short key, unknown listing, reused key and self-purchase are refused; the valid control prepares",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P41d4rb ports or retires this test.",
-    "class": "main-defect",
-    "expect": "Expected values to be strictly equal:\n+ actual - expected\n\n+ 'sdk_purchases_off'\n- 'listing_not_transactable'\n"
-  },
-  {
     "file": "test/portal-auto-assets.test.mjs",
     "test": "switch off serves every existing portal HTML, JS and CSS byte unchanged and exposes no auto endpoint",
     "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
