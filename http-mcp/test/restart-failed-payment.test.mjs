@@ -20,6 +20,7 @@ import { paymentIsOut } from '../src/sdk/restart-payment-cancel.mjs';
 import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { payableParts } from './helpers/answering-seller.mjs';
 import { composedProtocol, deliveryWorld, serviceParts } from './helpers/create-delivery-world.mjs';
+import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
 import { admissionOver, closeInput, closeParts, otherBuyer, payGrant } from './helpers/payment-close-world.mjs';
 import { approvePayment, paymentContent } from './helpers/signed-relay-world.mjs';
 
@@ -243,7 +244,7 @@ test('the saved fence also requires the recorded failure and the original signed
   assert.equal(w.events('payment_failure_checked')[0].data.usedByFailure, false);
 });
 
-test('only failed payment recovery accepts an expired leased confirmation after the sweep', async t => {
+test('a swept confirmation remains signed and requires failure proof to cancel', async t => {
   const w = await payment(t), { db, now, accounts, id: operationId } = w;
   atFence(w);
   const input = await closeInput(db, operationId), cancel = w.recovered();
@@ -262,10 +263,12 @@ test('only failed payment recovery accepts an expired leased confirmation after 
   await sweep('second');
   // The one admitted broadcast stays, so the relay can still say that the transaction may be out.
   assert.deepEqual(w.all('SELECT phase FROM signed_relay_auth WHERE capability_hash=?', w.grant(operationId).capability_hash).map(({ phase }) => phase), ['broadcastTx']);
-  assert.equal(w.signedLane({ operationId, kind: 'pay' }), 'unknown');
+  const signedLane = createSignedLaneReader({ db, now });
+  assert.equal(signedLane({ operationId, kind: 'pay' }), 'signed');
   assert.throws(() => w.closePayment(input), { code: 'payment_close_refused' });
   assert.throws(() => transaction(db, () => w.closePayment({ ...input, step: 'finish' })), { code: 'payment_close_refused' });
   w.clock.at -= 1001;
+  assert.equal(signedLane({ operationId, kind: 'pay' }), 'unknown');
   await assert.rejects(cancel(), { code: 'recovery_held' });
   w.clock.at += 1001;
   const expiry = w.grant(operationId).expires_at;

@@ -178,7 +178,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
         need(input.ownEntry === null, 'own_entry_differs');
         need(recovery.get(operationId).state === 'recovered' && terms.network === input.network
           && terms.domain.network === input.network && terms.domain.chainIdentity === input.chainIdentity, 'terms_differ');
-        const record = relayRecord(db, operationId, 'pay', { at: now(), failure: true });
+        const record = relayRecord(db, operationId, 'pay', { at: now() });
         need(record.lane === 'signed' && record.copy && record.approved === payloadHash
           && isHash(record.grant.lease_hash) && record.grant.expires_at > 0, 'payment_evidence');
         const copy = createConfirmedCopyReader({ db, operationId, wallet })(record.grant.confirmed_hash);
