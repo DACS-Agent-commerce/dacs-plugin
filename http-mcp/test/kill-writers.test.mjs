@@ -786,8 +786,9 @@ test('every Start route refuses writes_stopped while KILL is present before runn
 });
 
 test('explicit ordinary portal routes remove a saved pause only when accepted, and keep it on refusal or mid-request stop', async (t) => {
-  let refuseWith = null, onCall = null;
+  let refuseWith = null, onCall = null, calls = 0;
   const checkRefusal = async (fn) => {
+    calls++;
     if (onCall) await onCall();
     if (refuseWith) throw refuseWith;
     return fn();
@@ -839,6 +840,9 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
 
   for (const [route, validBody, badBody] of explicitRoutes) {
     await suspend();
+    const signed = ['approve', 'agreement/plan', 'agreement/sign', 'completion/countersign'].includes(route);
+    const activity = () => [calls, world.db.prepare('SELECT total_changes() AS n').get().n];
+    const before = activity();
     if (badBody) {
       refuseWith = null;
       const bad = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, badBody, { origin: PUBLIC_ORIGIN });
@@ -851,7 +855,8 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
     ]) {
       refuseWith = err;
       const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
-      assert.deepEqual([res.status, res.body.error], [409, label], `${route} ${label}`);
+      assert.deepEqual([res.status, res.body.error], [409, signed ? 'writes_suspended' : label], `${route} ${label}`);
+      if (signed) assert.deepEqual(activity(), before, route);
       await assertStillPaused(`${route} ${label}`);
     }
 
@@ -863,20 +868,32 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
       rmSync(join(world.dataDir, 'KILL'));
     };
     const duringStop = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
-    assert.equal(duringStop.status, 200, `${route} during-stop call`);
+    if (signed) {
+      assert.deepEqual([duringStop.status, duringStop.body.error], [409, 'writes_suspended'], route);
+      assert.deepEqual(activity(), before, route);
+    } else assert.equal(duringStop.status, 200, `${route} during-stop call`);
     onCall = null;
     await assertStillPaused(`${route} mid-request stop`);
 
-    // Accepted request with no stop removes the pause row.
+    // Only a fresh click can resume the purchase.
     const ok = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
+    if (signed) {
+      assert.deepEqual([ok.status, ok.body.error], [409, 'writes_suspended'], route);
+      assert.deepEqual(activity(), before, route);
+      await assertStillPaused(route);
+      continue;
+    }
     assert.equal(ok.status, 200, `${route} accepted`);
     assert.equal(world.stopGuard.isSuspended(p.id), false, `${route} accepted removes pause row`);
   }
 });
 
-test('an approval or a handoff lifts a pause with a payment or without a refusal, and one that the client refuses leaves it', async (t) => {
-  let given = null;
-  const answer = async ({ operationId, token }) => ({ operation: world.purchases.portalOperation(operationId, token), ...given });
+test('an approval keeps a pause and a handoff lifts it only when the client accepts', async (t) => {
+  let given = null, calls = 0;
+  const answer = async ({ operationId, token }) => {
+    calls++;
+    return { operation: world.purchases.portalOperation(operationId, token), ...given };
+  };
   const world = makeMountedPortal(t, { purchasesOverride: { approve: answer, prepareHandoff: answer } });
   const server = await listenApp(world.app), p = world.seed('client-refusal', { status: 'approved' });
   t.after(() => server.close());
@@ -889,7 +906,15 @@ test('an approval or a handoff lifts a pause with a payment or without a refusal
     ]) {
       world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
       given = result;
+      const activity = () => [calls, world.db.prepare('SELECT total_changes() AS n').get().n];
+      const before = activity();
       const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...more });
+      if (route === 'approve') {
+        assert.deepEqual([res.status, res.body.error], [409, 'writes_suspended'], label);
+        assert.equal(world.stopGuard.isSuspended(p.id), true, label);
+        assert.deepEqual(activity(), before, label);
+        continue;
+      }
       assert.deepEqual([res.status, Boolean(res.body.refusal), res.body.writesSuspended], [200, 'refused' in result, stays], `${route}, ${label}`);
       assert.equal(world.stopGuard.isSuspended(p.id), stays, `${route}, ${label}`);
     }
