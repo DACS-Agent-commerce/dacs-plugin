@@ -460,11 +460,21 @@ const viewReceivedAt = new WeakMap();
 const steadyNow = () => (typeof globalThis.performance?.now === 'function' ? performance.now() : NaN);
 const readableServerTime = (value) => Number.isSafeInteger(value) && value > 0;
 const copyViewClock = (from, to) => { if (from && viewReceivedAt.has(from)) viewReceivedAt.set(to, viewReceivedAt.get(from)); return to; };
+async function signatureRead(path, body) {
+  const signal = globalThis.AbortSignal?.timeout?.(10_000);
+  let timer;
+  const late = new Promise((_, reject) => {
+    const stop = () => reject(new Error('Purchase status is unknown. Check the purchase before trying again.'));
+    if (signal) signal.addEventListener('abort', stop, { once: true });
+    else timer = setTimeout(stop, 10_000);
+  });
+  return Promise.race([api(path, body, signal), late]).finally(() => clearTimeout(timer));
+}
 async function api(path, body, signal) {
   const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
   const reportRead = showcaseReportView && /^\/portal\/api\/purchase\/[^/]+\/(view|report|protocol\/recheck|auto\/recheck)$/.test(path);
   try {
-    const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), credentials: 'same-origin', signal });
+    const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), signal, credentials: 'same-origin' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error([data.message || `request failed (${response.status})`, data.buyerFunding?.message].filter(Boolean).join(' ')), { code: data.error });
     // The ledger is drawn as it is, so each of its texts becomes one plain line here.
@@ -791,7 +801,7 @@ async function purchaseFlow(id) {
   // continues from a plan saved meanwhile: the server returns a saved plan as
   // it is, without a signature.
   async function savedPlan() {
-    const view = await api(`/portal/api/purchase/${id}/view`, { token }, AbortSignal.timeout(10_000));
+    const view = await signatureRead(`/portal/api/purchase/${id}/view`, { token });
     const p = view.evidence?.protocol, pending = view.status === 'agreement_pending' && !view.evidence?.outcomeUnknown;
     if (!pending || view.agreementSignatureSaved === true) {
       render(view);
@@ -839,7 +849,7 @@ async function purchaseFlow(id) {
     const t = view.terms, binding = { id, termsHash: view.termsHash, contentHash: t.listing.contentHash, wallet: t.buyer.wallet };
     let code;
     try {
-      const answer = await api(`/portal/api/purchase/${id}/wallet-check`, { token, [step]: { ...binding, ...request } }, AbortSignal.timeout(10_000));
+      const answer = await signatureRead(`/portal/api/purchase/${id}/wallet-check`, { token, [step]: { ...binding, ...request } });
       if (answer?.id === id && answer.ready === true && Object.keys(answer).length === 2) return;
     } catch (error) { code = error.code; }
     const state = code === 'recovery_held' ? 'This purchase is on hold. Check the linked wallet.'
@@ -859,7 +869,7 @@ async function purchaseFlow(id) {
     if (planned === false) return;
     planned ??= await planAgreement(t, sameWallet);
     if (planned === false) return;
-    const latest = await api(`/portal/api/purchase/${id}/view`, { token }, AbortSignal.timeout(10_000));
+    const latest = await signatureRead(`/portal/api/purchase/${id}/view`, { token });
     if (latest.agreementSignatureSaved === true || latest.status !== 'agreement_pending' || latest.evidence?.outcomeUnknown) {
       render(latest);
       return;
