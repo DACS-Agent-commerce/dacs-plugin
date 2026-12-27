@@ -1693,8 +1693,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       || (transport.devnetDemo && tx?.kind === DEVNET_DEMO_STORAGE_KIND);
     if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review',pin ? HELD_MESSAGE : 'the native-only source capability does not enable this CREATE, listing or identity write');
     const operationId = effect?.operationId;
-    if (effect?.purpose === 'payment' || effect?.purpose === 'agreementCreate') {
-      if (typeof effect.approvalRefresh !== 'function') throw new EmbeddedWalletError('approval_consumed', 'This purchase needs a current signature check.');
+    const purchase = tx?.content?.type === 'native' || (sourceCreate && tx.kind === DEVNET_AGREEMENT_STORAGE_KIND);
+    if ((purchase && (!pin || effect?.approvalRefresh !== undefined)) || effect?.purpose === 'payment' || effect?.purpose === 'agreementCreate') {
+      if (typeof effect?.approvalRefresh !== 'function') throw new EmbeddedWalletError('approval_consumed', 'This purchase needs a current signature check.');
       context.refresh = effect.approvalRefresh;
     }
     if (pin && !nonempty(operationId)) throw new EmbeddedWalletError('tp1_effect_context_required', 'This transaction needs an approved operation.');
