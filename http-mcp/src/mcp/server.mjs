@@ -16,7 +16,7 @@ import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
 import { linkProofCode, linkToken, paymentTimeView } from '../portal/routes.mjs';
 import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
-import { CHAIN_UNPROVEN_READ_TEXT, CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { CHAIN_UNPROVEN_READ_TEXT, CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, RECORDED_PAYMENT_UNKNOWN_TEXT, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { AGREEMENT_SIGNATURE_UNKNOWN, agreementProgress } from '../portal/start-disposition.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
@@ -621,7 +621,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
           && await shown.canCancelRecorded(r.operation.terms?.buyer?.wallet).catch(() => false));
         const heldNext = notice
           || (canCancelRecorded ? recordedOrderHeldText()
-            : shown.outcomeUnknown && shown.request === 'anchored' ? 'It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time.'
+            : shown.outcomeUnknown && shown.request === 'anchored' ? RECORDED_PAYMENT_UNKNOWN_TEXT
             : 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.');
         if (!shown.told && !shown.outcomeUnknown && paymentStage) {
           out.next = heldNext;

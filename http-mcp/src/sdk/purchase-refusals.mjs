@@ -1,5 +1,5 @@
 // Whether the client accepts a proven retired delivery for wallet release. Used only for buyer guidance.
-export const canReleaseRetired = true;
+export const canReleaseRetired = false;
 
 // The fixed sentences for a purchase that is refused, ended or not proven, each with the buyer's next step.
 const REFUSALS = Object.freeze({
@@ -105,6 +105,7 @@ export const outcomeUnknownText = (id, elapsed = true, { request = 'unreadable',
   const detail = `${request === 'fetched' ? `A wallet fetched this order request. ${reserved(provable)}` : requestUnknown(provable)} ${checkAgain(chat)}`;
   return `${elapsed ? 'The time to approve this purchase is over. ' : ''}It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}. ${detail}`;
 };
+export const RECORDED_PAYMENT_UNKNOWN_TEXT = 'It is not known whether your wallet signed or sent a payment for it. Do not start or pay it a second time.';
 
 /** Returns the text of a purchase whose payment lane is unknown. */
 export const paymentOutcomeUnknownText = (id) => `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}.`;

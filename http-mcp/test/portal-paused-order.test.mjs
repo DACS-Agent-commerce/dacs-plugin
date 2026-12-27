@@ -134,3 +134,32 @@ test('after a restart that paused everything the page offers no Start, because t
   await p.click('dacs-decline');
   assert.equal(w.purchase(order).operation.status, 'cancelled', p.log());
 });
+
+test('a handed-out payment stays unknown on the restarted page even with an older purchase status', async t => {
+  const w = await startToDeliveryWorld(t), order = await w.handedOut('first');
+  const { id, token, payload } = order, { terms, termsHash } = w.purchase(order).operation;
+  assert.deepEqual(w.coordinates(order).payload, payload);
+  assert.equal((await order.steps.bind()).status, 200);
+  await w.restartApp();
+  const stale = await order.steps.bind();
+  assert.deepEqual([stale.status, stale.body.error], [403, 'relay_access_denied']);
+  for (const status of ['payment_handoff', 'agreement_pending']) {
+    if (status === 'agreement_pending') w.h.app.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, id);
+    assert.equal(w.status(order), status);
+    const { body: view } = await w.route(order, 'view');
+    assert.deepEqual([view.status, view.recoveryHeld, view.startPossible], [status === 'payment_handoff' ? status : 'payment_uncertain', true, undefined]);
+    if (status === 'agreement_pending') assert.equal(view.evidence.outcomeUnknown, true);
+    const page = await draw({ id, token, terms, termsHash, address: w.buyer.wallet }, async (route, body) => {
+      const { status, body: answer } = await w.route(order, route, body);
+      return { status, answer };
+    }, () => assert.fail('the payment waits for a check'));
+    const notice = status === 'payment_handoff'
+      ? 'This payment was given to the purchase page once, and this page cannot tell whether a wallet sent it. The purchase stays held, and the payment will not be given out again. Do not pay again.'
+      : 'It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time.';
+    assert.equal(page.text().split(notice).length, 2, page.text());
+    assert.doesNotMatch(page.text(), /nothing was paid/i);
+    assert.equal(page.button(SIGN), null);
+    assert.deepEqual(page.buttons(), [RECHECK]);
+    assert.deepEqual(w.coordinates(order).payload, payload);
+  }
+});

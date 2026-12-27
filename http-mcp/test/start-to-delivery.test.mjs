@@ -306,6 +306,34 @@ test('after a restart a cancel ends a handed-out payment only when nothing was s
     await assertHeldActions(w, order);
     assert.equal((await w.prepare('next')).operation.status, 'agreement_pending', 'the wallet is free for the next purchase');
   });
+  await t.test('a saved cancellation stays held on restart through status reads and a repeat without withdrawal proof', async (t) => {
+    const { w, order, cancel } = await cancelAfterRestart(t, { stop: { stopAfter: 'bind' } });
+    assert.deepEqual([cancel.cancelled, cancel.status], [true, 'cancelled']);
+    await w.restartApp();
+    const held = () => w.h.app.services.purchases.status(w.buyer.accountId, order.id).recoveryHeld;
+    const unchanged = async (before) => {
+      assert.equal(held(), true);
+      assert.deepEqual(await w.saved(), before);
+    };
+    const saved = await w.saved();
+    assert.equal(held(), true);
+    const { status, body } = await w.route(order, 'view');
+    assert.deepEqual([status, body.status, body.recoveryHeld, body.walletRelease], [200, 'cancelled', true, undefined]);
+    await unchanged(saved);
+    for (const name of ['get_purchase_status', 'verify_deal']) {
+      const answer = await w.buyer.user.call(name, { operationId: order.id });
+      assert.deepEqual([answer.ok, answer.value.status], [true, 'cancelled']);
+      if (name === 'get_purchase_status') assert.equal(answer.value.recoveryHeld, true);
+      await unchanged(saved);
+    }
+    assert.equal(w.h.app.db.prepare('UPDATE operations SET withdrawn_at = NULL WHERE id = ? AND withdrawn_at IS NOT NULL').run(order.id).changes, 1);
+    const incomplete = await w.saved();
+    assert.deepEqual(await w.cancelTool(order), { error: 'recovery_held' });
+    await unchanged(incomplete);
+    const decline = await w.route(order, 'decline', { page: 'agreement' });
+    assert.deepEqual([decline.status, decline.body.status, decline.body.walletRelease], [200, 'cancelled', undefined]);
+    await unchanged(incomplete);
+  });
   await t.test('nothing was signed and no wallet request was made', async (t) => {
     const kept = await cancelAfterRestart(t, { async after({ w, order }) {
       const opened = w.captured.protocols.length, coordinates = w.coordinates(order), { wallet } = w.buyer;

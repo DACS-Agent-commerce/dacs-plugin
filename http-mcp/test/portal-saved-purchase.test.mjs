@@ -239,7 +239,7 @@ test('each saved state of an open purchase reads expired after its window only w
       const { recorded = false } = SAVED_STATES[name], sentence = (recorded ? RECORDED : OVER)(over.id);
       assert.ok(late.text.includes(sentence), late.text);
       if (recorded) {
-        const wallet = 'It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time.';
+        const wallet = 'It is not known whether your wallet signed or sent a payment for it. Do not start or pay it a second time.';
         const page = `${sentence} Check again later. ${wallet}`, message = `${sentence} Check it again on its page.`;
         assert.equal(body.evidence.next, page);
         assert.equal(chat[0].recoveryHeld, restarted);
