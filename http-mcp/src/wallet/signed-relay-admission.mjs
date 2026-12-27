@@ -178,7 +178,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
         need(input.ownEntry === null, 'own_entry_differs');
         need(recovery.get(operationId).state === 'recovered' && terms.network === input.network
           && terms.domain.network === input.network && terms.domain.chainIdentity === input.chainIdentity, 'terms_differ');
-        const record = relayRecord(db, operationId, 'pay', { at: now(), failure: true });
+        const record = relayRecord(db, operationId, 'pay', { at: now() });
         need(record.lane === 'signed' && record.copy && record.approved === payloadHash
           && isHash(record.grant.lease_hash) && record.grant.expires_at > 0, 'payment_evidence');
         const copy = createConfirmedCopyReader({ db, operationId, wallet })(record.grant.confirmed_hash);
@@ -650,7 +650,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
 
 // A returned payment can still be found by the payer's nonce. Keep it for review under the original purchase.
 // No claim, verification, delivery or new purchase is made by this read.
-export function createReturnedPaymentReview({ db, chain, now }) {
+export function createReturnedPaymentReview({ db, chain, now, logger }) {
   const returned = "FROM signed_relay_grants g WHERE kind='pay' AND given_back_at IS NOT NULL";
   const pending = db.prepare(`SELECT operation_id AS operationId ${returned}
     AND NOT EXISTS (SELECT 1 FROM returned_payment_reviews WHERE operation_id=g.operation_id) ORDER BY given_back_at`);
@@ -683,14 +683,17 @@ export function createReturnedPaymentReview({ db, chain, now }) {
         || content?.type !== 'native' || !sameWallet(content.from, wallet) || !sameWallet(content.to, target)
         || !sameWallet(content.from_ed25519_address ?? wallet, wallet)
         || String(content.nonce) !== String(nonce) || os(content.amount) !== BigInt(amount)) return 'unknown';
-      return transaction(db, () => {
-        if (current(id)?.payload_hash !== row.payload_hash) return 'unknown';
-        db.prepare('INSERT OR IGNORE INTO returned_payment_reviews (operation_id,tx_hash) VALUES (?,?)').run(id, hash);
-        return saved.get(id)?.tx_hash === hash ? 'payment_to_check' : 'unknown';
+      const inserted = transaction(db, () => {
+        if (current(id)?.payload_hash !== row.payload_hash) return false;
+        return db.prepare('INSERT OR IGNORE INTO returned_payment_reviews (operation_id,tx_hash) VALUES (?,?)').run(id, hash).changes === 1;
       });
+      if (inserted) {
+        try { logger?.warn('returned_payment_found'); } catch { /* The review is already saved. */ }
+      }
+      return saved.get(id)?.tx_hash === hash ? 'payment_to_check' : 'unknown';
     } catch { return 'unknown'; }
   }
-  return Object.freeze({ check, covers: id => Boolean(held.get(id)), due: () => pending.all(),
+  return Object.freeze({ check, found: id => Boolean(saved.get(id)), covers: id => Boolean(held.get(id)), due: () => pending.all(),
     list: () => db.prepare('SELECT operation_id AS operationId, tx_hash AS txHash FROM returned_payment_reviews ORDER BY operation_id').all() });
 }
 

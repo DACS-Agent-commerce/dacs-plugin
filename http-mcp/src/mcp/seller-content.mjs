@@ -219,7 +219,7 @@ const STATUSES = new Set(['agreement_pending', 'agreement_rejected', 'awaiting_a
 // verify_deal outcomes (purchases.mjs).
 export const VERIFY_OUTCOMES = new Set(['verified', 'hash_required', 'no_transaction_reported', 'chain_unavailable', 'network_identity_mismatch',
   'awaiting_inclusion', 'pointer_rejected', 'superseded', 'mismatch', 'failed_unconfirmed', 'invalid_observation', 'readback_only', 'agreement_pending', 'not_broadcast',
-  'transaction_unconfirmed', 'execution_failed', 'pointer_changed']);
+  'transaction_unconfirmed', 'execution_failed', 'pointer_changed', 'payment_to_check']);
 // The plugin's own tuple mismatch sentences (purchases.mjs verifySettlement).
 const MISMATCHES = new Set(['payer is not the approved buyer wallet', 'transaction nonce is not the pre-saved expected nonce',
   'payee is not the listing seller', 'amount differs from the approved price']);

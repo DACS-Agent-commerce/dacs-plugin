@@ -463,8 +463,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       }
       const { row, plan: reached } = step.read();
       step.guard();
-      if (saved(row).sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there, or “No, end this purchase” if no wallet fetched the request. Do not sign again.');
-      if (authorizationRefused(saved(row))) throw new OperationError('intent_refused', 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase”. Do not sign again.');
+      if (saved(row).sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there, or “No, end this purchase” if no wallet fetched the request and the button is available. Do not sign again.');
+      if (authorizationRefused(saved(row))) throw new OperationError('intent_refused', 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase” if available. Do not sign again.');
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

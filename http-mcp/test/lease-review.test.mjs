@@ -15,12 +15,13 @@ async function returned(t) {
     findTransferAtNonce: async (wallet, number) => wallet === payer && number === nonce ? { status: 'found', hash } : null,
     observeTransfer: async tx => tx === hash ? seen : null,
     getTransaction: async tx => tx === hash ? { status: 'confirmed', hash, blockNumber: 40, content } : null };
-  const review = () => relay.createReturnedPaymentReview({ db: opened.db, chain, now: clock.now });
-  return { w, input, held, operationId, chain, seen, review, hash };
+  const warnings = [], logger = { warn: (...args) => warnings.push(args) };
+  const review = () => relay.createReturnedPaymentReview({ db: opened.db, chain, now: clock.now, logger });
+  return { w, input, held, operationId, chain, seen, review, hash, warnings };
 }
 
 test('a late transfer is listed once against its cancelled purchase only after the pinned nonce, body and transfer agree', async t => {
-  const { w, input, operationId, chain, seen, review, hash } = await returned(t);
+  const { w, input, operationId, chain, seen, review, hash, warnings } = await returned(t);
   const parts = w.parts(), payments = review();
   assert.equal(parts.closePayment(input), 'closed');
   assert.equal(endCancelled(parts, input).status, 'cancelled');
@@ -36,9 +37,12 @@ test('a late transfer is listed once against its cancelled purchase only after t
     Object.assign(chain, change);
     assert.equal(await payments.check(row), 'unknown');
     assert.deepEqual(payments.list(), []);
+    assert.deepEqual(warnings, []);
     Object.assign(chain, saved);
   }
   assert.deepEqual(await Promise.all([payments.check(row), review().check(row)]), ['payment_to_check', 'payment_to_check']);
+  assert.equal(await review().check(row), 'payment_to_check');
+  assert.deepEqual(warnings, [['returned_payment_found']]);
   assert.deepEqual(purchases(), before);
   assert.equal(parts.one('SELECT verified_at FROM write_coordinates WHERE operation_id=?', operationId).verified_at, null);
   w.reopen();

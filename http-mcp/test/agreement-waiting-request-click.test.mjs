@@ -51,7 +51,7 @@ test('an authorization refusal keeps a matching request issued through a new Sta
 
 test('a click on Start is refused while the saved request does not match the purchase or its one claim', async t => {
   // The purchase client decides about such a request: it leaves the purchase open for a check, or ends it as rejected.
-  const texts = { agreement_pending: 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase”. Do not sign again.',
+  const texts = { agreement_pending: 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase” if available. Do not sign again.',
     agreement_rejected: 'This purchase has ended. Open the saved purchase to see where it stands.' };
   const cases = {
     'a second claim': w => {

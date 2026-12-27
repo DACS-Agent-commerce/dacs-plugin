@@ -373,11 +373,10 @@ const FAILED_PAYMENT = `(${validHash('g.lease_hash')} AND ${validHash('g.confirm
         OR (a.phase='broadcastTx' AND NOT EXISTS (SELECT 1 FROM signed_relay_auth b
           WHERE b.capability_hash=g.capability_hash AND b.phase='broadcast' AND b.rowid<a.rowid))))
       AND (SELECT count(*) ${auth} AND a.phase='broadcastTx') <= 1)))`;
-// The admissions of a leased grant are removed together after a while, so a returned lease has its signature or none of them. The
-// client's answer and the order of the two times prove the return. The present time says nothing about it.
+// The sweep retains the signature admission of an unconfirmed grant, including a returned lease.
 const RETURNED_ADMISSIONS = `(${LEASE_RETURNED} AND typeof(g.given_back_at)='integer' AND typeof(g.lease_ended_at)='integer' AND ${validHash('g.lease_hash')} AND g.signed_at <= g.given_back_at
   AND NOT EXISTS (SELECT 1 ${auth} AND a.phase NOT IN ('bind','signature'))
-  AND (EXISTS (SELECT 1 ${auth} AND a.phase='signature') OR (g.signed_at < ${NOW_MS} - ${AUTH_RETENTION_MS} AND NOT EXISTS (SELECT 1 ${auth}))))`;
+  AND EXISTS (SELECT 1 ${auth} AND a.phase='signature'))`;
 const ADMISSIONS_PROVEN = `(g.issuer='handoff' AND ${validHash('g.capability_hash')} AND (
   (g.lane_stage='unsigned' AND g.expires_at>0 AND g.signed_at IS NULL AND NOT EXISTS (SELECT 1 ${auth}))
   OR (g.lane_stage='signed' AND g.first_signed_phase='bind' AND typeof(g.signed_at)='integer'

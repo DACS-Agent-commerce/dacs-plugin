@@ -88,7 +88,8 @@ export const walletReleaseText = release => (release?.provable && release.state 
   : release && RELEASES[release.state]?.(release.purchaseId)) ?? null;
 
 /** Returns the result of an unproven network check or the status of an open payment. */
-export function paymentStatusText({ status, outcome, held = false }) {
+export function paymentStatusText({ status, outcome, held = false, operationId }) {
+  if (outcome === 'payment_to_check') return `A payment was found for ${operationId ? 'purchase ' + operationId : 'this purchase'} and needs to be checked. Do not pay again.`;
   if (outcome === 'chain_unproven') return PAYMENT_OPEN_STATUSES.includes(status) ? `Payment status: unknown. ${CHAIN_UNPROVEN_TEXT}` : CHAIN_UNPROVEN_TEXT;
   if (outcome === 'verified' || !PAYMENT_OPEN_STATUSES.includes(status)) return null;
   return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' || held ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;

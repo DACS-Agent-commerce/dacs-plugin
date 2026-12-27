@@ -264,7 +264,9 @@ export function createRecoveryReaders({ db, accounts, releaseRecord, signedLane,
     JOIN signed_relay_grants g ON g.operation_id = r.operation_id AND g.account_id = r.account_id AND g.wallet = r.wallet
     WHERE r.operation_id = ? AND r.account_id = ? AND r.state IN ('active', 'recovered')
       AND g.kind = 'pay' AND g.issuer = 'handoff' AND g.lane_stage = 'signed' AND g.first_signed_phase = 'bind'
-      AND g.lease_hash IS NULL AND g.confirmed_hash IS NULL AND g.confirmed_canonical_hash IS NULL
+      AND (g.lease_hash IS NULL OR (g.given_back_at IS NOT NULL AND g.lease_ended_at IS NOT NULL))
+      AND g.confirmed_hash IS NULL AND g.confirmed_canonical_hash IS NULL
+      AND NOT EXISTS (SELECT 1 FROM returned_payment_reviews WHERE operation_id = o.id)
       AND NOT (${REPORTED_HASH_SQL})`);
   const events = db.prepare('SELECT seq, at, type FROM operation_events WHERE operation_id = ? ORDER BY seq LIMIT ?');
   const stages = db.prepare(`SELECT seq, kind,

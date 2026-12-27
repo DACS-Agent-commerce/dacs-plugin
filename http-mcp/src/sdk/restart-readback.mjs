@@ -516,15 +516,17 @@ const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
 const safeJson = (value) => { try { return JSON.stringify(value); } catch { return null; } };
 const canonicalSafe = (value) => { try { return canonicalize(value); } catch { return null; } };
 
+const validIso = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+
 // The client consumes the challenge, saves approval and moves to approved in one transaction.
 function approvalAgrees(db, operationId, accountId, wallet, row) {
   const approval = db.prepare('SELECT * FROM approvals WHERE operation_id = ?').get(operationId);
   if (row.status !== 'approved') return !approval;
   if (!approval?.id || approval.terms_hash !== row.terms_hash || approval.signer_address !== wallet
-    || !Number.isFinite(Date.parse(approval.approved_at))) return false;
+    || !validIso(approval.approved_at)) return false;
   const challenge = db.prepare('SELECT * FROM challenges WHERE id = ?').get(approval.challenge_id);
   if (challenge?.purpose !== PURPOSES.APPROVE_PURCHASE || challenge.account_id !== accountId
-    || !Number.isFinite(Date.parse(challenge.consumed_at)) || challenge.consumed_by !== operationId) return false;
+    || !validIso(challenge.consumed_at) || challenge.consumed_by !== operationId) return false;
   let binding;
   try { binding = JSON.parse(challenge.binding); } catch { return false; }
   return plainObject(binding) && binding.operation === operationId && binding.address === wallet && binding.account === accountId
