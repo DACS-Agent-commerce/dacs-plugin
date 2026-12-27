@@ -130,7 +130,7 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
     const service = client.createPurchaseService({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, verifier, protocol,
       accounts: { walletOwner: world.accounts.walletOwner, listWallets: () => [{ address: buyer.address }] }, purposes: PURPOSES, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS,
       challenges: createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now }), config: { publicOrigin: PUBLIC_ORIGIN, demAmountEncoding: 'os-string' } });
-    const signedLane = createSignedLaneReader({ db }), { relayAccess, accounts, delivery } = world;
+    const signedLane = createSignedLaneReader({ db, now: sharedJournal ? clock.now : Date.now }), { relayAccess, accounts, delivery } = world;
     const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: held.transport, journalOf: () => journal,
       currentBinding: () => ({ current: true, binding: held.admission.binding }), stopped, clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now: clock.now });
     Object.assign(opened, { world, db, ops, journal, coordinates, protocol, service, signedLane, admission });

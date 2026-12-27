@@ -91,7 +91,7 @@ export async function installedStart(t, { askWaitMs, reserve } = {}) {
     agreementSubmit(args) { w.submits.push(args); return service.agreementSubmit(args); },
     protocolRecheck(args) { w.rechecks.push(args); return service.protocolRecheck(args); } });
   // As in the server: ends a purchase whose request no wallet fetched, and then the client frees its wallet.
-  const signedLane = createSignedLaneReader({ db }), end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now: clock.now });
+  const signedLane = createSignedLaneReader({ db, now: ids ? clock.now : Date.now }), end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now: clock.now });
   async function endPurchase({ accountId, operationId, why }) {
     const ended = end({ accountId, operationId, why });
     if (ended.state === 'ended') w.ended.push(why);

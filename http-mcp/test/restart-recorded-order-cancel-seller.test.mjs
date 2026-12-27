@@ -87,14 +87,14 @@ async function checkEffects(w, { closed, approvals, handed = false }) {
   assert.equal(debit, storage + 3000000000n);
 }
 
-async function restarted(w) {
+async function restarted(w, journalOf = () => w.opened.journal) {
   const { db, ops, coordinates, signedLane, journal, world: { delivery } } = w.opened;
   const accounts = createAccountService({ db }), held = new Map(), now = w.clock.now;
   const descriptor = { ...createRecoveryReaders({ db, accounts }), currentBindingDigest };
   await recoverAtStartup({ descriptor, journal, db, held, logger: { info() {}, warn() {} }, now });
   assert.equal(held.get(w.purchase.id), 'recovery_readback_only');
   const cancel = createRestartCancel({ db, ops, accounts, coordinates, held, now, currentBindingDigest,
-    journalOf: () => journal, deliveryOf: () => delivery, signedLaneOf: () => signedLane, stopped: () => false });
+    journalOf, deliveryOf: () => delivery, signedLaneOf: () => signedLane, stopped: () => false });
   const repeated = createRepeatedCancel({ db, ops });
   return async () => w.purchase.status() === 'cancelled' ? repeated(owner(w)) : cancel(owner(w));
 }
@@ -148,5 +148,71 @@ for (const history of ['a middle event missing', 'only settled_verified added'])
     if (history === 'a middle event missing') assert.equal(w.opened.signedLane({ operationId: id, kind: 'pay' }), 'unknown');
     await checkCancel(w, cancel, { closed: false, approvals: 0 });
     assert.equal(w.purchase.status(), 'awaiting_approval');
+  });
+}
+
+function barrier() {
+  const arrived = Promise.withResolvers(), resume = Promise.withResolvers();
+  return {
+    stop() { arrived.resolve(); return resume.promise; },
+    reached: task => Promise.race([arrived.promise, task.then(() => assert.fail('request ended before the barrier'))]),
+    release: resume.resolve,
+  };
+}
+
+for (const winner of ['cancellation', 'handout']) {
+  test(`${winner} finishes first with the payment request marked and restart cancellation in progress`, async t => {
+    const w = await recorded(t), { service, journal, db } = w.opened;
+    const mark = barrier(), closing = barrier(), closes = winner === 'cancellation';
+    // The page has a signature and a grant proof. Both still have to pass the client's approval step.
+    w.opened.service = { ...service, async approve(args) {
+      await mark.stop();
+      return service.approve(args);
+    } };
+    const handout = w.purchase.approve();
+    let cancellation;
+    try {
+      await mark.reached(handout);
+      assert.equal(w.purchase.history('payment_handout_marked').length, 1);
+      const cancel = await restarted(w, () => ({
+        async entries() {
+          const entries = await journal.entries();
+          if (!closes) await closing.stop();
+          return entries;
+        },
+        withWalletLock: (key, work) => journal.withWalletLock(key, async token => {
+          const result = await work(token);
+          if (closes && !key.startsWith('plugin/agreement/')) await closing.stop();
+          return result;
+        }),
+      }));
+      cancellation = cancel();
+      await closing.reached(cancellation);
+      assert.equal(w.purchase.status(), closes ? 'cancelled' : 'awaiting_approval');
+      mark.release();
+      if (closes) {
+        await assert.rejects(handout, { code: 'invalid_state' });
+        assert.equal(w.purchase.history('payment_handout_closed').length, 1);
+      } else {
+        const answer = await handout;
+        assert.ok(answer.payload && answer.relay);
+        assert.equal(w.purchase.status(), 'payment_handoff');
+      }
+      const before = databaseRows(db), entries = await journal.entries();
+      closing.release();
+      if (closes) assert.equal((await cancellation).cancelled, true);
+      else await assert.rejects(cancellation, { code: 'recovery_held' });
+      const effects = { approvals: 1, closed: closes, handed: !closes };
+      await checkEffects(w, effects);
+      if (closes) assert.equal((await cancel()).cancelled, true);
+      else await assert.rejects(cancel(), { code: 'recovery_held' });
+      assert.equal(databaseRows(db), before);
+      assert.deepEqual(await journal.entries(), entries);
+      await checkEffects(w, effects);
+    } finally {
+      mark.release();
+      closing.release();
+      await Promise.allSettled([handout, cancellation]);
+    }
   });
 }
