@@ -1,6 +1,7 @@
 // The purchase page's Start module over the app's real routes, a real wallet session and a scripted node: one click makes one
 // Agreement CREATE, saves it with the purchase, and returns the stage's outcome. The journal is bound per purchase and only after
 // the claim was saved.
+import { createEffect } from './helpers/wallet-check.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -63,7 +64,7 @@ test('the session has no journal at unlock, binds each purchase\'s own one after
     setRelayAccess(capability) { const code = refuse.relay; refuse.relay = null; if (code) throw Object.assign(new Error('refused'), { code }); session.setRelayAccess(capability); },
     async request(args, options) { if (args.method === 'sendTransaction') events.push(['request', args.effect.operationId]); return session.request(args, options); } }) });
   const a = await d.seedPurchase(), kind = { kind: DEVNET_AGREEMENT_KIND, jobId: a.input.view.terms.protocol.jobId };
-  const unbound = await w.session.request({ method: 'sendTransaction', params: [kind], effect: { operationId: a.id } }, { feeCeilingOs: a.feeCeilingOs });
+  const unbound = await w.session.request({ method: 'sendTransaction', params: [kind], effect: createEffect(a.id, d.ports.delivery) }, { feeCeilingOs: a.feeCeilingOs });
   assert.deepEqual([unbound.success, unbound.error.code], [false, 'not_configured']);
   events.length = 0;
 

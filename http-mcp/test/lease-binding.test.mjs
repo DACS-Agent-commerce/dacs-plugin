@@ -116,3 +116,16 @@ test('retained Agreement dispatch evidence keeps the lease and the signed lane h
   assert.throws(() => w.db.prepare('UPDATE signed_relay_grants SET given_back_at=?,expires_at=?').run(before.signed_at, before.signed_at), /lease/);
   assert.equal(w.delivery.neverLeased('purchase'), false);
 });
+
+for (const stage of ['reservation', 'dispatch']) {
+  test(`Agreement confirmation checks the purchase wallet link at ${stage}`, async t => {
+    const { w, address, access, tx, send, grant } = await agreement(t);
+    const check = stage === 'reservation' ? () => send(confirm(tx)) : w.admission.currentAuthorization({
+      access, requestHash: send(confirm(tx)).requestHash, nativeTransport: w.nativeTransport,
+    });
+    const before = grant();
+    assert.equal(w.db.prepare('UPDATE wallets SET link_challenge_id=? WHERE address=?').run('later-link', address).changes, 1);
+    assert.throws(check, { causeCode: 'signed_relay_refused' });
+    assert.deepEqual(grant(), before);
+  });
+}

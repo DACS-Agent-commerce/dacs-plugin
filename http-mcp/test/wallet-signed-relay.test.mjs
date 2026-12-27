@@ -3,6 +3,7 @@
 // page's requests to the router, and the node double itself answers the unsigned node reads. The page does not save the
 // Agreement record yet, so the tests post the record that the wallet wrote to its journal, unchanged, to the mounted
 // journal route.
+import { createEffect, walletEffect } from './helpers/wallet-check.mjs';
 import { transport as registered } from './helpers/signed-transport-calls.mjs';
 import { TEST_FEE_LIMIT } from './helpers/fee-limits.mjs';
 import './helpers/lift-purchase-hold.mjs';
@@ -104,7 +105,16 @@ async function purchase(t) {
     if (p.capability) p.session.setRelayAccess(p.capability);
   };
   await p.reopen();
-  const request = (params) => p.session.request({ method: 'sendTransaction', params: [params], effect: { operationId: 'purchase' } }, TEST_FEE_LIMIT);
+  const request = params => {
+    const effect = params.content?.type === 'native' ? walletEffect('purchase', 'payment', id => {
+      const { delivery, db } = s.w;
+      delivery.checkChallenge(id);
+      const saved = db.prepare('SELECT payload FROM write_coordinates WHERE operation_id=?').get(id);
+      const order = s.w.load(id);
+      return { id: order.id, ready: order.status === 'payment_handoff' && saved?.payload === JSON.stringify(params) };
+    }) : createEffect('purchase', s.w.delivery);
+    return p.session.request({ method: 'sendTransaction', params: [params], effect }, TEST_FEE_LIMIT);
+  };
   const use = ({ capability, capabilityHash }) => { p.capability = capability; p.grant = () => s.w.db.prepare('SELECT * FROM signed_relay_grants WHERE capability_hash=?').get(capabilityHash); p.session.setRelayAccess(capability); };
   p.handoff = (kind) => use(issue(s.w, kind, kind === 'create' ? s.w.starts.current('purchase').expiresAt : undefined));
   p.rows = (kind) => indexedDB.committedRecords(LANES[kind]).map(({ kind: record }) => record);

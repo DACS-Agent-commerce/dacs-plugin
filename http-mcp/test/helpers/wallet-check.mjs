@@ -26,3 +26,12 @@ export function portalEffect(view, step, request, check) {
     return status === 200 ? answer : null;
   });
 }
+
+// A direct journal pass has a saved claim instead of a page and its Start response.
+export function createEffect(id, delivery) {
+  return walletEffect(id, 'agreementCreate', key => {
+    delivery.checkChallenge(key);
+    const claim = delivery.forOperation(key);
+    return { id: key, ready: claim?.state === 'claimed' && claim.retirement === null && delivery.effectAuthority(key).ok === true };
+  });
+}

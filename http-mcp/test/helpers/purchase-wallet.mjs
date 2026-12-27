@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
 import { portalEffect } from './wallet-check.mjs';
 
-export function purchaseWallet(h, wallet, id, token) {
-  const view = h.app.services.purchases.portalOperation(id, token);
-  const current = () => wallet.getPublicAccount()?.address === view.terms.buyer.wallet;
-  const check = async body => {
-    const response = await fetch(`${h.origin}/portal/api/purchase/${encodeURIComponent(id)}/wallet-check`, {
-      method: 'POST', headers: { 'content-type': 'application/json', origin: h.origin }, body: JSON.stringify({ token, ...body }),
+export function purchaseCheck(origin, id, token) {
+  return async body => {
+    const response = await fetch(`${origin}/portal/api/purchase/${encodeURIComponent(id)}/wallet-check`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ token, ...body }),
     });
     return { status: response.status, body: await response.json() };
   };
+}
+
+export function purchaseWallet(h, wallet, id, token) {
+  const view = h.app.services.purchases.portalOperation(id, token);
+  const current = () => wallet.getPublicAccount()?.address === view.terms.buyer.wallet;
+  const check = purchaseCheck(h.origin, id, token);
   return {
     async sign(message, step = 'brokerSession', details = {}) {
       const { challengeId, expiresAt, agreementHash, agreementMessage, anchorMessage } = details;

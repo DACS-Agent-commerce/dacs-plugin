@@ -1,3 +1,4 @@
+import { localEffect } from './wallet-check.mjs';
 import assert from 'node:assert/strict';
 import express from 'express';
 import { once } from 'node:events';
@@ -339,7 +340,9 @@ async function walletRecord(buyer, request, DemosCtor) {
         rpcUrl: origin + '/portal/api/devnet-native-wallet-rpc', bindingUrl: origin + '/portal/api/devnet-native-wallet-binding' },
       anchorJournal: { withWalletLock: (_, run) => run(), get: () => undefined, put: (_, issued) => { record = issued; } } });
     await session.importMnemonic('fixture');
-    const result = await session.request({ method: 'sendTransaction', params: [request] });
+    const effect = request.kind === DEVNET_AGREEMENT_KIND
+      ? localEffect(request.jobId, 'agreementCreate', () => session.getPublicAccount()?.address === buyer.address) : undefined;
+    const result = await session.request({ method: 'sendTransaction', params: [request], effect });
     assert.ok(record, JSON.stringify(result));
     assert.equal(record.stage, 'broadcast-started');
     return record;
