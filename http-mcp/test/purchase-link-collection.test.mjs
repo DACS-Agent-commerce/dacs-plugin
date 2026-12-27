@@ -314,7 +314,9 @@ test('a closing answer names no time of a next check', async t => {
   assert.deepEqual(await post('auto/recheck'), answer);
 });
 
-test('a fault of a check that is collected later is logged once', async t => {
+const faultLine = route => ({ event: 'portal_error', fields: { path: '/portal/api/purchase/:id/' + route, message: 'portal_internal_error' } });
+
+test('a fault of a check that is collected later logs its template and code once', async t => {
   for (const [key, fault, lines] of [['late-fault', new Error('TEST check fault'), 1], ['late-refusal', new OperationError('unavailable', 'check unavailable'), 0]]) {
     const { seed, changes, clock, ops, errors, reads } = await setup(t);
     const { id, post } = seed(key), gate = Promise.withResolvers();
@@ -331,7 +333,7 @@ test('a fault of a check that is collected later is logged once', async t => {
     assert.deepEqual([answer.status, answer.body.linkClosed, answer.body.status, answer.body.verification], [200, true, 'payment_failed', null]);
     assert.deepEqual(await post('protocol/recheck'), answer);
     assert.equal(errors.length, lines);
-    if (lines) assert.deepEqual([errors[0].event, errors[0].fields.message], ['portal_error', 'TEST check fault']);
+    if (lines) assert.deepEqual(errors, [faultLine('auto/recheck')]);
     assert.equal(reads.length, 1);
   }
 });
@@ -347,7 +349,7 @@ test('a fault that a check already answered with is not logged again when it is 
   const answer = await post('auto/recheck');
   assert.deepEqual([answer.status, answer.body.linkClosed, answer.body.status], [200, true, 'payment_failed']);
   assert.deepEqual(await post('protocol/recheck'), answer);
-  assert.deepEqual(errors.map(entry => entry.fields.message), ['TEST check fault']);
+  assert.deepEqual(errors, [faultLine('auto/recheck')]);
   assert.equal(reads.length, 1);
 });
 
@@ -368,7 +370,7 @@ test('a fault while a closing answer is collected is logged and the purchase sta
   assert.equal((await post('auto/recheck')).body.linkClosed, true);
   fault = true;
   assert.deepEqual(await post('auto/recheck'), absent);
-  assert.deepEqual(errors.map(entry => entry.fields.message), ['TEST collection fault']);
+  assert.deepEqual(errors, [faultLine('auto/recheck')]);
 });
 
 test('when the saved final state advances, collection returns the current state without the older proof', async t => {
@@ -422,7 +424,7 @@ test('a server fault logs its error line even when a kept closing answer is retu
   }
   assert.equal(writeCount(), beforeWrites);
   assert.equal(reads.length, 1);
-  assert.equal(errors.filter(entry => entry.event === 'portal_error' && entry.fields.message === 'unexpected read failure').length, 2);
+  assert.deepEqual(errors, [faultLine('auto/recheck'), faultLine('protocol/recheck')]);
 });
 
 test('a repeated check rejects malformed transaction hashes and accepts valid forms', async t => {
