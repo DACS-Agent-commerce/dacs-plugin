@@ -297,7 +297,9 @@ function shapeScanner(files) {
     ['endBy', 'endBy'], ['ranOut', 'ranOut'], ['paymentStatus', 'paymentStatus'], ['notSent', 'notSent']]);
   // These guards apply to the shared projection independently of the action's extras.
   // Match their entire expressions, including the values and the replacement of terms.
+  const review = 'shown.paymentReview ? { paymentReview: shown.paymentReview } : {}';
   const projection = new Set([
+    review,
     'recoveryHeld || linkChanged ? { terms: withoutPaymentTime(answer.terms) } : {}',
     'recoveryHeld ? { recoveryHeld: true } : {}',
     'linkChanged ? { linkChanged: true } : {}',
@@ -307,6 +309,10 @@ function shapeScanner(files) {
   const view = producers.get('purchaseView').body.expression;
   const guards = view.properties.filter(item => ts.isSpreadAssignment(item) && projection.has(item.expression.expression?.getText()));
   assert.deepEqual(guards.map(item => item.expression.expression.getText()).sort(), [...projection].sort());
+  const closing = producers.get('finalView').body.statements.findLast(ts.isReturnStatement).expression.arguments[1];
+  const closingReview = closing.properties.filter(item => ts.isSpreadAssignment(item) && item.expression.expression?.getText() === review);
+  assert.equal(closingReview.length, 1);
+  guards.push(...closingReview);
   // The value of a constant that the same function declares, or undefined.
   function constant(node) {
     let found;
