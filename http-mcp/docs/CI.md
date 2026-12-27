@@ -319,8 +319,8 @@ wrote to stderr or any line it wrote to stdout all stay failures. When the file
 loads again its entry fails the run as a known failure that now passes, and is
 removed.
 
-`test/known-failures.json` holds 216 entries: 173 carry-over entries, the
-seller-disposition payment-path case and 42 other `main-defect` entries.
+The 217 entries in `test/known-failures.json` include 173 carry-over entries,
+the seller-disposition payment-path case and 43 other `main-defect` entries.
 
 - The seller-disposition case was recorded in the source repository as
   observing 7 CREATEs instead of 5. That entry does not describe this
@@ -332,7 +332,8 @@ seller-disposition payment-path case and 42 other `main-defect` entries.
   boots with SDK purchases off. Each reason names the cause: a purchase or
   listing verification that the off composition refuses, a chain read its
   chain reader does not make, a module or deploy file that is not carried, or
-  served bytes pinned while the file could not load.
+  served bytes pinned while the file could not load. P282 records the response
+  when the store refuses to cancel a handed-out payment.
 
 The baseline is not a list of the failures in this tree, which are far more
 numerous.
@@ -436,7 +437,6 @@ package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 - `test/agreement-create-evidence.test.mjs` — a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client — P41d4r — DACS-Agent-commerce/dacs-plugin#434
 - `test/agreement-create-evidence.test.mjs` — a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility — P41d4r — DACS-Agent-commerce/dacs-plugin#434
 - `test/agreement-create-evidence.test.mjs` — the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/start-listing-verified.test.mjs` — with the switch on, the Start response for a verified Listing carries exactly the verified bytes — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/browser/closure-dashboard-recovery.browser.test.mjs` — F1 [accepting control first]: a purchase settles with a receipt; Prepare then starts a new one and the settled purchase with its receipt stays listed, after reload and in the evidence file — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/embedded-wallet-flow.browser.test.mjs` — B1 [browser-real + sdk-real] portal purchase with the embedded wallet: exact-terms approval, one broadcast, simulated receipt — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/overnight-ui-recovery.browser.test.mjs` — same wallet, same run: purchases are not blocked — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
@@ -469,16 +469,9 @@ writes its own controls on the SDK side.
 Deferred: `test/agreement-create-delivery.test.mjs` — the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the purchase delivery work
 Deferred: `test/agreement-create-delivery.test.mjs` — after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the purchase delivery work
 Deferred: `test/agreement-create-delivery.test.mjs` — a second buyer on one protocol object is refused by the client — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the purchase delivery work
-Deferred: `test/start-listing-verified.test.mjs` — with the switch on, the Start response for a verified Listing carries exactly the verified bytes — fails with seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the listing start work
 
-The first three tests never sign the Agreement: their setup holds a purchase with
-no buyer signature, so the client is right to refuse it and the tests need
-correcting. The last test's Listing names a seller address with a path, which the
-client does not accept, so its setup needs correcting too. Behind that is a second
-refusal: `/intent/start` answers `intent_unsupported` for a purchase prepared in the
-buyer session, until Start supports such purchases. The `reason` text of these
-four rows in `test/expected-until-card.json` predates this finding; the audit keeps
-it fixed, and `test/fixtures/deferred-pass-revisions.json` records the current cause.
+The three remaining delivery tests use purchases without a buyer signature.
+The revisions file records their current expectations.
 
 ## Rebuild the baseline after each main merge
 

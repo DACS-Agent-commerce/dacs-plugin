@@ -72,14 +72,6 @@
     "reason": "The installed client holds purchase actions. This replay requires an admitted client."
   },
   {
-    "file": "test/start-listing-verified.test.mjs",
-    "test": "with the switch on, the Start response for a verified Listing carries exactly the verified bytes",
-    "expect": "seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.3",
-    "card": "P41d",
-    "issue": "DACS-Agent-commerce/dacs-plugin#434",
-    "reason": "The pinned client holds prepare, so no purchase reaches a Start; final candidate validation (P41d) owns admitted execution."
-  },
-  {
     "file": "test/browser/closure-dashboard-recovery.browser.test.mjs",
     "test": "F1 [accepting control first]: a purchase settles with a receipt; Prepare then starts a new one and the settled purchase with its receipt stays listed, after reload and in the evidence file",
     "expect": "SDK purchases are off: src/app.mjs composes no listing verifier or purchase service, so the purchase path this test drives refuses sdk_purchases_off",

@@ -101,11 +101,11 @@ test('with the switch on, the Start response for a verified Listing carries exac
   const { h, node } = await switchOnHarness(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' } });
   const user = await linkedUser(h);
   const seller = createEphemeralWallet();
-  const listing = fixtureListing(seller, { listingId: 'verified' });
+  const listing = fixtureListing(seller, { listingId: 'verified', publicEndpoint: 'https://seller.example' });
   publish(h, node, seller, listing);
   const { operation, approvalUrl } = await clientAction(() => h.app.services.purchases.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
     seller: seller.claim, idempotencyKey: 'verified-start', protocol: 'dacs-sr2-wallet-agreement' }).catch(rethrowUnreachableSeller));
-  const token = new URL(approvalUrl).hash.slice(1);
+  const token = new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t');
   const response = await fetch(`${h.origin}/portal/api/purchase/${operation.id}/intent/start`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, address: user.wallet.address }) });
   assert.equal(response.status, 200);
