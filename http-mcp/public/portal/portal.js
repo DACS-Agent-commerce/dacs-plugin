@@ -467,6 +467,8 @@ const steadyNow = () => (typeof globalThis.performance?.now === 'function' ? per
 const readableServerTime = (value) => Number.isSafeInteger(value) && value > 0;
 const copyViewClock = (from, to) => { if (from && viewReceivedAt.has(from)) viewReceivedAt.set(to, viewReceivedAt.get(from)); return to; };
 async function signatureRead(path, body) {
+  const clock = typeof globalThis.performance?.now === 'function' ? steadyNow : Date.now;
+  const started = clock();
   const signal = globalThis.AbortSignal?.timeout?.(10_000);
   let timer;
   const late = new Promise((_, reject) => {
@@ -474,7 +476,12 @@ async function signatureRead(path, body) {
     if (signal) signal.addEventListener('abort', stop, { once: true });
     else timer = setTimeout(stop, 10_000);
   });
-  return Promise.race([api(path, body, signal), late]).finally(() => clearTimeout(timer));
+  try {
+    const answer = await Promise.race([api(path, body, signal), late]);
+    const elapsed = clock() - started;
+    if (signal?.aborted || !(elapsed >= 0 && elapsed < 10_000)) throw new Error('Purchase status is unknown. Check the saved purchase.');
+    return answer;
+  } finally { clearTimeout(timer); }
 }
 async function api(path, body, signal) {
   const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
@@ -1625,9 +1632,15 @@ async function purchaseFlow(id) {
           if (!current) return 'approval_consumed';
           try {
             const fresh = await signatureRead(`/portal/api/purchase/${id}/view`, { token });
-            if (fresh.id !== id || fresh.status !== 'awaiting_approval' || fresh.evidence?.outcomeUnknown || fresh.termsHash !== view.termsHash
-              || fresh.linkChanged || fresh.recoveryHeld || fresh.linkReadbackOnly || !agreementCurrent(fresh)) throw new Error('The approval is on hold. Check the saved purchase.');
             if (fresh.writesStopped || fresh.writesSuspended || fresh.sellerSuspension) throw new Error('This purchase is paused. Check the saved purchase.');
+            if (fresh.evidence?.outcomeUnknown) throw new Error('Purchase status is unknown. Check the saved purchase.');
+            if (fresh.linkChanged || fresh.recoveryHeld || fresh.linkReadbackOnly || fresh.terms?.buyer?.wallet !== t.buyer.wallet)
+              throw new Error('Approval is on hold. Check the linked wallet.');
+            if (fresh.id !== id || fresh.status !== 'awaiting_approval' || fresh.termsHash !== view.termsHash || fresh.terms?.listing?.contentHash !== t.listing.contentHash)
+              throw new Error('The saved purchase changed. Check the purchase before trying again.');
+            if (!agreementCurrent(fresh) || (fresh.expiresAt !== undefined && !(Date.parse(fresh.expiresAt) > signatureTime(fresh)))
+              || (fresh.linkExpiresAt !== undefined && !(Date.parse(fresh.linkExpiresAt) > signatureTime(fresh))))
+              throw new Error('The purchase or wallet link expired or could not be verified. Check the saved purchase.');
             await check();
           } catch (error) {
             current = false;
