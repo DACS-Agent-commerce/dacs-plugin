@@ -63,7 +63,7 @@ function completeRow({ opened: { db }, purchase, seller }) {
  * `beforeSign` runs once, with the Agreement signature, before the page sends its sign step. `askWaitMs` is the delivery store's
  * limit of a wait, or its own when it is left out.
  */
-export async function installedStart(t, { askWaitMs, reserve } = {}) {
+export async function installedStart(t, { askWaitMs, reserve, ungranted = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'installed-start-')), killPath = join(dir, 'KILL');
   const w = { submits: [], rechecks: [], ended: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, beforeSign: null, loseSignAnswer: false, logs: [] };
   let world, delivery, anchorJournal;
@@ -114,7 +114,7 @@ export async function installedStart(t, { askWaitMs, reserve } = {}) {
     currentBinding: () => ({ current: true, binding: world.held.admission.binding }), stopped: stopGuard.stoppedNow, clientNamespace: client, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, now: clock.now });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
   const evidence = createAgreementCreateEvidenceRouter({ delivery, journal: opened.journal, readPurchase: (id, token) => ops.getByHandoff(id, token), accounts, stopGuard, logger, now: clock.now });
-  const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts, signedAdmission })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts, endPurchase,
+  const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts, signedAdmission: ungranted ? null : signedAdmission })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts, endPurchase,
     ...(ids && { signedAdmission, signedTransport: world.held.transport, operations: ops, requestAccount: async () => ACCOUNT,
       nativeProfile: {}, nativeTransportFor: async () => { throw new Error('unexpected passive request'); } }),
     config: { publicOrigin: PUBLIC_ORIGIN, intentApproval: 'on', portalAutoAdvance: 'off' }, timeline: { record() {} },

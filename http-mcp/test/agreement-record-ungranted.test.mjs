@@ -9,7 +9,7 @@ const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admi
 const hash = 'ac'.repeat(32), UNKNOWN = { code: 'signed_relay_recovery_unavailable' };
 
 async function ungranted(t) {
-  const w = await installedStart(t), claim = await fetched(w), { id } = w.purchase, { db, delivery } = w;
+  const w = await installedStart(t, { ungranted: true }), claim = await fetched(w), { id } = w.purchase, { db, delivery } = w;
   const { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction, row = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?').get(id);
   const whole = { nonce: { planned: content.nonce, transaction: { hash, blockNumber: 3 } }, absence: { storageAddress: content.to, blockNumber: 4 } };
   assert.equal(db.prepare('SELECT count(*) AS n FROM signed_relay_grants WHERE operation_id = ?').get(id).n, 0);
