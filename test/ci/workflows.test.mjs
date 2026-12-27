@@ -1631,6 +1631,29 @@ function pinTexts() {
   return { ...Object.fromEntries(Object.entries(texts).filter(([, text]) => text.includes(CORE))), [HTTP_LOCK]: readFileSync(path.join(REPO_ROOT, HTTP_LOCK), 'utf8') };
 }
 
+/** Match one verifier row per earlier archive against the complete entry in the SDK digest history. */
+function currentApprovals(texts, problems) {
+  const file = 'test/ci/sdk-pin-digests.test.mjs';
+  const [history = ''] = EARLIER_ARCHIVES[file].exec(texts[file]) ?? [];
+  const rows = [...history.matchAll(/\{ package: '([^']+)', version: '(0\.1\.0-alpha\.2)', sha512: '(sha512-[A-Za-z0-9+/]{86}==)' \}/g)];
+  const source = texts[VERIFIER] ?? '';
+  const [approvals = ''] = source.match(/const OWNER_APPROVALS = \[[\s\S]*?\n\];/) ?? [];
+  const current = approvals.split('\n');
+  for (const name of [CORE, CLIENT, NODE]) {
+    const matches = rows.filter(([, pkg]) => pkg === name);
+    if (matches.length !== 1) {
+      problems.push(`${file}: ${quoted(name)}: expected one earlier archive`);
+      continue;
+    }
+    const [, , version, digest] = matches[0];
+    const index = current.indexOf(`      { name: '${name}', version: '${version}', integrity: '${digest}' },`);
+    if (index < 0) problems.push(`${VERIFIER}: ${quoted(name)}: missing earlier approval`);
+    else current.splice(index, 1);
+  }
+  if (current.some((line) => line.includes("version: '0.1.0-alpha.2'"))) problems.push(`${VERIFIER}: unexpected earlier approval`);
+  return source.replace(approvals, current.join('\n'));
+}
+
 /** Every repeated version or digest in `texts` (`{ file: text }`) that differs from its lock: core from the http-mcp lock, the other packages from the buyer lock. */
 function pinProblems(texts) {
   const entries = (file) => JSON.parse(texts[file]).packages;
@@ -1650,7 +1673,7 @@ function pinProblems(texts) {
       }
     }
   }
-  for (const [file, whole] of Object.entries(texts)) {
+  for (const [file, whole] of Object.entries({ ...texts, [VERIFIER]: currentApprovals(texts, problems) })) {
     if (file.endsWith('package-lock.json')) continue;
     const [earlier = ''] = EARLIER_ARCHIVES[file]?.exec(whole) ?? [];
     for (const [digest] of earlier.matchAll(FULL_DIGEST)) if (digests.includes(digest)) problems.push(`${file}: an earlier archive is a current one`);
@@ -1681,6 +1704,26 @@ test('every repeated buyer SDK version and digest equals its lock', async (t) =>
     const three = [CORE, CLIENT, NODE].map((name) => committed(name).integrity);
     for (const file of [...PIN_FILES, BUYER_LOCK]) assert.equal(new Set(digestsIn(file).filter((digest) => three.includes(digest))).size, 3, `${file} names the three archives`);
     for (const [file, pattern] of Object.entries(EARLIER_ARCHIVES)) assert.match(texts[file], pattern, `${file} still names its earlier archives`);
+  });
+
+  await t.test('the verifier names each earlier approval exactly once and keeps current digests separate', () => {
+    const source = texts[VERIFIER];
+    const changed = (text) => pinProblems({ ...texts, [VERIFIER]: text });
+    for (const name of [CORE, CLIENT, NODE]) {
+      const row = source.split('\n').find((line) => line.includes(`{ name: '${name}', version: '0.1.0-alpha.2', integrity: '`));
+      const [digest] = row.match(FULL_DIGEST);
+      const missing = `${VERIFIER}: ${quoted(name)}: missing earlier approval`;
+      const extra = `${VERIFIER}: unexpected earlier approval`;
+      const different = `${VERIFIER}: ${quoted(name)}: same version, different archive than ${name === CORE ? HTTP_LOCK : BUYER_LOCK}`;
+      assert.deepEqual(changed(source.replace(row, '')), [missing]);
+      assert.deepEqual(changed(source.replace(row, `${row}\n${row}`)), [extra, different]);
+      assert.deepEqual(changed(source.replace(row, `${row}\n${row.replace(digest, committed(name).integrity)}`)), [extra]);
+      const digit = digest.slice(7).match(/\d/).index + 7;
+      const edited = digest.slice(0, digit) + (digest[digit] === '0' ? '1' : '0') + digest.slice(digit + 1);
+      assert.deepEqual(changed(source.replace(digest, edited)), [missing, extra, different]);
+      assert.deepEqual(changed(source.replace(committed(name).integrity, digest)), [different]);
+      assert.deepEqual(changed(source.replace(row, row.replace('0.1.0-alpha.2', OTHER_VERSION))), [missing, different]);
+    }
   });
 
   await t.test('one changed digest in any of the files is found and names the file', () => {

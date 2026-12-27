@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAnchoredTemplate, openFromTemplate } from '../helpers/pay-world.mjs';
+import { resumeWithEarlierApproval } from '../helpers/pay-retained-input.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const coded = code => new OperationError(code, code);
@@ -107,14 +108,10 @@ test('33w-4: ordered payment flow, digest swap refusal, and lane/guard verificat
   });
 });
 
-/** What the buyer saw on the page: the first recorded preview, without its block height. */
-const withoutHeight = preview => { const copy = structuredClone(preview); delete copy.content.referenceBlock; return copy; };
-/** Where the journal keeps the preview that a fresh one replaced. */
-const replacedSlot = (slot, index) => slot + '#' + index;
 const recordedPreviews = world => ['guard.recordPreparedWrite', 'guard.refreshPreparedWrite'].flatMap(name => world.argsOf(name)).map(([, input]) => input).filter(input => input.kind === 'payment').map(input => input.content);
 
-test('33w-5: a new block alone takes a fresh permit for the approved payment without another page', async t => {
-  await t.test('one new block before the answer -> 1 page, 1 refresh, 1 send, and the record keeps what was approved', async t => {
+test('33w-5: a new block alone keeps the approved payment and its permit', async t => {
+  await t.test('one new block before the answer -> 1 page, 1 permit, 1 send, and the record keeps what was approved', async t => {
     let bumped = false;
     const { world, anchored } = await openFromTemplate(t, await getTpl(t), {
       answer(page, w) {
@@ -129,120 +126,139 @@ test('33w-5: a new block alone takes a fresh permit for the approved payment wit
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.status, 'settled_verified');
     assert.equal(payPages(world).length, 1, 'the approved page is the only payment page');
-    assert.equal(world.count('guard.refreshPreparedWrite'), 1);
+    assert.equal(bumped, true);
+    assert.equal(world.count('wallet.preparePaidWrite'), 1);
+    assert.equal(world.count('wallet.authorizePaidWrite'), 1);
+    assert.equal(world.count('guard.refreshPreparedWrite'), 0);
     assert.equal(world.count('guard.claimPreparedWrite'), 1);
     assert.equal(world.node.broadcasts, 1);
-    const { slots } = await world.saved(anchored.id), [approved, used] = recordedPreviews(world);
-    const replaced = slots[replacedSlot('2:payment', 1)];
-    assert.deepEqual([replaced.closed, replaced.writeState], [true, 'approved']);
+    assert.deepEqual([world.effects().signatures, world.node.confirms], [1, 1]);
+    const { slots } = await world.saved(anchored.id), [approved] = recordedPreviews(world);
     const { closed, writeState, requestHash, request } = slots['2:payment'];
     assert.deepEqual([closed, writeState, requestHash, request], [true, 'issued', claimed.requestHash, undefined]);
-    const kept = JSON.parse(claimed.request).content;
-    assert.deepEqual(kept, used);
-    assert.equal(kept.content.referenceBlock, approved.content.referenceBlock + 1, 'the record names the height that was used');
-    assert.deepEqual(withoutHeight(kept), withoutHeight(approved), 'everything else is what the buyer approved');
+    assert.deepEqual(JSON.parse(claimed.request).content, approved);
+    assert.equal(Object.hasOwn(approved.content, 'referenceBlock'), false);
   });
 
-  await t.test('a new block before every permit -> 5 tries, then a page that says nothing was sent, with the purchase and Approval 2 open', async t => {
-    let isFast = true, owner = null, atPage = null;
-    const { world, anchored } = await openFromTemplate(t, await getTpl(t), {
-      answer(page, w) {
-        if (page.kind === 'payment' && page.number === 2) {
-          atPage = {
-            permits: w.count('wallet.authorizePaidWrite'), cancels: w.count('service.cancel'), claims: w.count('guard.claimPreparedWrite'), broadcasts: w.node.broadcasts,
-            isClosed: w.journal.approvalView(owner).approvals[anchored.id][2].closed, status: w.readers.operation(anchored.id).status,
-          };
-          isFast = false;
-        }
-        return 'approve';
-      },
-    });
-    world.on('guard.recordPreparedWrite', (run, given) => { owner = given; return run(); });
-    world.on('wallet.authorizePaidWrite', run => { if (isFast) world.node.height++; return run(); });
+  await t.test('a new block before each permit and claim keeps a single page and signs at the current height', async t => {
+    const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+    world.on('wallet.authorizePaidWrite', run => { world.node.height++; return run(); });
+    world.on('guard.claimPreparedWrite', run => { world.node.height++; return run(); });
+    const expectedHeight = world.node.height + 2;
     const res = await world.pay(anchored);
-    assert.equal(res.code, null, res.message);
-    assert.deepEqual(atPage, { permits: 5, cancels: 0, claims: 0, broadcasts: 0, isClosed: false, status: 'payment_handoff' });
-    const [, again] = payPages(world);
-    assert.match(again.card.rows.find(([label]) => label === 'Why this page opened again')[1], /The network moved on .* This payment was not signed or sent\./);
-    assert.equal(res.value.status, 'settled_verified', 'the buyer goes on from that page');
-    assert.equal(payPages(world).length, 2);
-    assert.equal(world.node.broadcasts, 1);
+    assert.equal(res.value.status, 'settled_verified');
+    assert.deepEqual([payPages(world).length, world.count('wallet.authorizePaidWrite'), world.count('guard.claimPreparedWrite')], [1, 1, 1]);
+    assert.equal(world.node.included.at(-1).signed.content.reference_block, expectedHeight);
+    assert.deepEqual([world.effects().signatures, world.node.confirms, world.node.broadcasts], [1, 1, 1]);
   });
 });
 
-test('33w-5: a preview below the saved height counts as one try and is prepared again without being saved', async t => {
-  /** Prepare the chosen previews two blocks lower, as a node that is behind does. The first permit is always one block late. */
-  function lag(world, isBehind, after = () => {}) {
-    let previews = 0, permits = 0;
-    world.on('wallet.preparePaidWrite', async run => {
-      const number = ++previews, blocks = isBehind(number) ? 2 : 0;
-      world.node.height -= blocks;
-      try { return await run(); } finally { world.node.height += blocks; after(number); }
+test('33w-5: the signing height is checked against the node before the key is used', async t => {
+  // The client reads once for the signed bytes and once more to check them on each of its two attempts.
+  function lag(world, heights) {
+    world.on('wallet.request', async (run, request) => {
+      if (request.method !== 'sendTransaction') return run();
+      let reads = 0;
+      world.node.onCall = ({ message }) => {
+        if (message === 'getLastBlockNumber' && heights.includes(++reads)) world.node.height++;
+      };
+      try { return await run(); } finally { world.node.onCall = null; }
     });
-    world.on('wallet.authorizePaidWrite', run => { if (++permits === 1) world.node.height++; return run(); });
   }
-  const steps = world => ({ previews: world.count('wallet.preparePaidWrite'), permits: world.count('wallet.authorizePaidWrite'), saves: world.count('guard.refreshPreparedWrite'),
-    pages: payPages(world).length, claims: world.count('guard.claimPreparedWrite'), broadcasts: world.node.broadcasts });
+  const steps = world => [world.count('wallet.preparePaidWrite'), world.count('wallet.authorizePaidWrite'), world.count('guard.refreshPreparedWrite'),
+    payPages(world).length, world.count('guard.claimPreparedWrite'), world.count('guard.withdrawPreparedWrite'), world.effects().signatures, world.node.broadcasts];
 
-  await t.test('the node catches up -> the approved payment is made once, on the same page', async t => {
+  await t.test('the node catches up and the same approval authorizes one payment', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-    lag(world, number => number === 2);
+    const expectedHeight = world.node.height + 1;
+    lag(world, [2]);
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
-    assert.equal(res.value.status, 'settled_verified', JSON.stringify(res.value));
-    assert.deepEqual(steps(world), { previews: 3, permits: 2, saves: 1, pages: 1, claims: 1, broadcasts: 1 });
-    const [approved, used] = recordedPreviews(world);
-    assert.equal(used.content.referenceBlock, approved.content.referenceBlock + 1, 'only the newer preview was saved');
+    assert.equal(res.value.status, 'settled_verified');
+    assert.deepEqual(steps(world), [1, 1, 0, 1, 1, 0, 1, 1]);
+    assert.equal(world.node.included.at(-1).signed.content.reference_block, expectedHeight);
   });
 
-  await t.test('the node stays behind -> the purchase ends after 5 tries, with no other page', async t => {
+  await t.test('the node stays behind on both checks and the claim stays held for readback', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-    lag(world, number => number > 1);
+    lag(world, [2, 4]);
+    const refusals = [];
+    world.on('guard.withdrawPreparedWrite', async (run, owner, input) => {
+      refusals.push(input.refusal);
+      try { return await run(); } catch (error) { refusals.push(error.code); throw error; }
+    });
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
-    assert.deepEqual(steps(world), { previews: 6, permits: 1, saves: 0, pages: 1, claims: 0, broadcasts: 0 });
-    assert.equal(res.value.outcome.cause, 'approval_intent_invalid');
-    assert.match(res.value.message, /No payment was signed or sent\./);
-    const { entry, held } = await world.saved(anchored.id);
-    assert.deepEqual([entry.payment, held, world.readers.operation(anchored.id).status], ['failed', ['anchor'], 'cancelled']);
+    assert.deepEqual(refusals, ['paid_approval_height', 'approval_write_unproven']);
+    assert.equal(res.value.outcome.class, 'unknown');
+    assert.deepEqual(steps(world), [1, 1, 0, 1, 1, 1, 0, 0]);
+    const { entry, slots, active, held } = await world.saved(anchored.id);
+    assert.deepEqual([entry.payment, slots['2:payment'].writeState, active, held], ['issued', 'issued', anchored.id, ['anchor', 'payment']]);
+    assert.deepEqual([world.count('service.cancel'), world.node.confirms], [0, 0]);
   });
 
-  await t.test('the deadline ends the repeats', async t => {
+  await t.test('the deadline ends the repeats after a new block and a fee change', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-    lag(world, number => number > 1, number => { if (number === 2) world.advance(10 * 3_600_000); });
+    world.on('wallet.authorizePaidWrite', run => { world.node.height++; world.node.networkFee++; return run(); });
+    world.on('wallet.preparePaidWrite', async run => {
+      const preview = await run();
+      if (world.count('wallet.preparePaidWrite') === 2) world.advance(10 * 3_600_000);
+      return preview;
+    });
     const res = await world.pay(anchored);
     assert.equal(res.value.outcome.cause, 'approval_expired');
-    assert.deepEqual(steps(world), { previews: 2, permits: 1, saves: 0, pages: 1, claims: 0, broadcasts: 0 });
+    assert.deepEqual(steps(world), [2, 1, 0, 1, 0, 0, 0, 0]);
+  });
+
+  await t.test('five mismatches at the wallet end the retries with no signature or send', async t => {
+    const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+    world.on('wallet.request', async (run, request) => {
+      if (request.method !== 'sendTransaction') return run();
+      world.node.height++;
+      world.node.networkFee++;
+      try { return await run(); } finally { world.node.networkFee--; }
+    });
+    const res = await world.pay(anchored);
+    assert.equal(res.value.outcome.cause, 'buyer_operation_refused');
+    assert.deepEqual(steps(world), [6, 5, 4, 1, 5, 5, 0, 0]);
+    const { entry, held } = await world.saved(anchored.id);
+    assert.deepEqual([entry.payment, held, world.readers.operation(anchored.id).status], ['failed', ['anchor'], 'cancelled']);
   });
 });
 
 test('33w-5: a changed fee, payee, price, nonce or network with the new block never pays on the earlier yes', async t => {
   const changes = {
-    fee: { change: (_, w) => { w.node.networkFee = 2; }, pages: 2, cause: 'approval_declined' },
-    payee: { change: content => { content.to = '0x' + 'd'.repeat(64); }, pages: 1, cause: 'approval_material_invalid' },
-    price: { change: content => { content.amountOs = String(BigInt(content.amountOs) + 1n); }, pages: 1, cause: 'approval_material_invalid' },
-    nonce: { change: content => { content.nonce++; content.observedNonce++; }, pages: 1, cause: 'approval_write_spent' },
-    network: { change: content => { content.network = 'other'; }, pages: 1, cause: 'approval_write_spent' },
-    'chain identity': { change: content => { content.networkBinding.chainIdentity = 'f'.repeat(64); }, pages: 1, cause: 'approval_write_spent' },
+    fee: { pages: 2, cause: 'approval_declined' },
+    payee: { change: tx => { tx.to = tx.data[1].args[0] = '0x' + 'd'.repeat(64); }, cause: 'approval_material_invalid' },
+    price: { change: tx => { tx.amount = tx.data[1].args[1] = String(BigInt(tx.amount) + 1n); }, cause: 'approval_material_invalid' },
+    nonce: { change: tx => { tx.nonce++; }, cause: 'approval_write_spent' },
+    network: { earlier: ({ content }) => { content.network = content.networkBinding.network = 'other'; }, cause: 'approval_write_spent' },
+    'chain identity': { earlier: ({ content }) => { content.networkBinding.chainIdentity = 'f'.repeat(64); }, cause: 'approval_write_spent' },
   };
-  for (const [name, { change, pages, cause }] of Object.entries(changes)) {
+  for (const [name, { change, earlier, pages = 1, cause }] of Object.entries(changes)) {
     await t.test(name, async t => {
       const { world, anchored } = await openFromTemplate(t, await getTpl(t), {
         answer(page, w) {
-          if (page.kind !== 'payment') return 'approve';
+          if (page.kind !== 'payment' || earlier) return 'approve';
           w.node.height++;
+          if (name === 'nonce') w.node.nonce++;
+          else w.node.networkFee++;
           return page.number === 1 ? 'approve' : 'deny';
         },
       });
-      let previews = 0;
-      world.on('wallet.preparePaidWrite', async run => {
-        if (++previews === 1) return run();
-        if (name === 'fee') change(null, world);
-        const out = await run(), content = structuredClone(out.content);
-        if (name !== 'fee') change(content.content);
-        return { ...out, content };
+      const refused = [];
+      world.on('wallet.authorizePaidWrite', async run => {
+        try { return await run(); } catch (error) { refused.push(error.code); throw error; }
       });
-      const res = await world.pay(anchored);
+      world.on('wallet.preparePaidWrite', (run, request, options) => {
+        if (!change || world.count('wallet.preparePaidWrite') === 1) return run();
+        const next = structuredClone(request);
+        change(next.params[0].content);
+        return run(next, options);
+      });
+      const res = earlier ? await resumeWithEarlierApproval(world, anchored, earlier) : await world.pay(anchored);
+      if (!earlier) assert.deepEqual(refused, ['paid_approval_stale']);
+      assert.deepEqual([world.effects().signatures, world.node.confirms], [0, 0]);
       assert.equal(res.value.outcome.cause, cause);
       assert.equal(payPages(world).length, pages);
       assert.equal(world.count('wallet.authorizePaidWrite'), 1, 'the earlier yes gets no second permit');
