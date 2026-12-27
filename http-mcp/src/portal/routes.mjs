@@ -717,8 +717,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const row = db.prepare(`SELECT * FROM challenges WHERE account_id = ? AND purpose = ?
       AND json_extract(binding, '$.operation') = ? ORDER BY rowid DESC LIMIT 1`)
       .get(operation.accountId, purpose, operation.id);
-    if (!row || row.id !== approval.challengeId || row.consumed_at !== null || row.consumed_by !== null
-      || row.message !== approval.message || row.expires_at !== approval.expiresAt || !(handoffExpiry(row.expires_at) > at)) return false;
+    const browser = purpose === PURPOSES.OFFLINE_AGREEMENT_BROKER;
+    if (!row || (!browser && (row.id !== approval.challengeId || row.expires_at !== approval.expiresAt)) || row.consumed_at !== null || row.consumed_by !== null
+      || row.message !== approval.message || !(handoffExpiry(row.expires_at) > at)) return false;
     return JSON.parse(row.binding);
   }
   function currentApproval(operation, approval, at) {
@@ -728,10 +729,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       && (agreement == null || (Number.isSafeInteger(agreement.artifact?.terms?.deadline) && agreement.artifact.terms.deadline > at));
   }
   function currentSignature(operation, intent, request, at) {
-    const p = operation.state?.protocol, record = startIntents?.get(intent);
+    const p = operation.state?.protocol, staged = intent !== undefined, record = staged && startIntents?.get(intent);
     if (!p || p.notSaved || p.bootstrapEnd || operation.status !== 'agreement_pending' || !request.message
-      || !record || record.wallet !== request.wallet || record.id !== intent) return false;
+      || (staged && (!record || record.wallet !== request.wallet || record.id !== intent))) return false;
     const future = time => Number.isSafeInteger(time) && time > at;
+    if (!staged && request.step === 'brokerSession') {
+      const binding = currentChallenge(operation, request, at, PURPOSES.OFFLINE_AGREEMENT_BROKER);
+      return p.stage === 'agreement-signing' && future(p.planned?.draft?.terms?.deadline) && binding && binding.account === operation.accountId
+        && binding.address === request.wallet && binding['terms-hash'] === operation.termsHash && binding['agreement-hash'] === p.planned.plan?.agreementHash;
+    }
     if (request.step === 'createClaim') {
       const delivery = createDelivery?.forOperation(operation.id);
       if (record.stage !== 'sign' || p.stage !== 'agreement-signing' || !p.signatures?.agreement || !future(p.planned?.draft?.terms?.deadline)
@@ -745,16 +751,16 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (p.stage !== 'identity' || p.planned || p.signatures || p.buyerBundle || deliveryView(operation.id)) return false;
     if (request.step === 'begin') return record.stage === 'begin' && !p.sessionBegin?.body && !p.sessionBegin?.claim
       && p.sessionBegin?.buyerProofMessage === request.message && future(p.sessionBegin.scope?.expiresAt);
-    if (request.step === 'delegation') return record.stage === 'delegation' && !p.sessionDelegation?.signature
+    if (request.step === 'delegation') return (!staged || record.stage === 'delegation') && !p.sessionDelegation?.signature
       && p.delegationMessage === request.message && future(p.sessionDelegation?.payload?.expiresAt);
-    return request.step === 'identity' && record.stage === 'presentation' && p.identity?.message === request.message
-      && future(p.challenge?.expiresAt) && p.challenge.sessionNonce && p.challenge.sessionNonce === p.identity.bundle?.sessionNonce;
+    return request.step === 'identity' && (!staged || record.stage === 'presentation') && p.identity?.message === request.message
+      && ((!staged && !p.challenge) || (future(p.challenge?.expiresAt) && p.challenge.sessionNonce && p.challenge.sessionNonce === p.identity.bundle?.sessionNonce));
   }
   // What the page asks before a purchase signature or payment.
   // It reads the saved purchase and answers whether that step still waits for the wallet. It hands nothing out, saves nothing and starts nothing.
   router.post('/portal/api/purchase/:id/wallet-check', json, readApi(async (req) => {
     const { id } = req.params, { token: given, intent, agreement, approval, signature: step } = req.body ?? {};
-    if ((step !== undefined && (!step || intent === undefined || agreement !== undefined || approval !== undefined))
+    if ((step !== undefined && (!step || agreement !== undefined || approval !== undefined))
       || (approval !== undefined && (intent !== undefined || agreement !== undefined))) throw new OperationError('invalid_request', 'Choose one signature step.');
     const pathOpen = () => {
       if (config.sdkPurchases === 'on') assertPurchasePathOpen();

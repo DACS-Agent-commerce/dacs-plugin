@@ -1295,7 +1295,21 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       try { return await demos.signMessage(message, { algorithm: 'ed25519', raw }); }
       catch (error) { if (pin && live?.demos !== demos) throw refuse('locked'); throw error; }
     };
-    if (!pin) { await prompt(); return signatureAnswer(await signMessage(), address); }
+    if (!pin) {
+      const purchase = effect !== undefined || /^(?:dacs-(?:bundle-presentation|payee-bound-agreement|session-begin|seller-http):|dacs-chatgpt-plugin\/fixture-sr2-write\/v1:dacs3:agreement:)/.test(message)
+        || /^purpose: (?:approve-purchase|agreement-create-claim|offline-agreement-browser-session)$/m.test(message);
+      const started = generation, refresh = effect?.approvalRefresh, current = effect?.approval;
+      const held = () => new EmbeddedWalletError('approval_consumed', 'This purchase signature is on hold. Check the saved purchase.');
+      if (purchase && (typeof refresh !== 'function' || typeof current !== 'function')) throw held();
+      await prompt();
+      if (purchase) {
+        let ready = false;
+        try { ready = await refresh() === true && current() === true; } catch { /* An unreadable check stays held. */ }
+        stillCurrent(started);
+        if (!ready) throw held();
+      }
+      return signatureAnswer(await signMessage(), address);
+    }
     const bytes = new TextEncoder().encode(message);
     if (isPortalLoginShape(message, address) || isPortalLinkShape(message, address)) {
       const digest = () => connectionDigest(pin, transport.rpcUrl, rpcUrl);

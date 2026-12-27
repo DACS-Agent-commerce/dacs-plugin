@@ -238,7 +238,7 @@ export async function runStart({
           : code === 'expired' ? 'The Start or Agreement expired.'
             : ['invalid_state', 'intent_refused'].includes(code) ? 'The saved step, purchase or wallet link changed or expired.'
               : 'Purchase status is unknown.';
-    throw await withSavedView(Object.assign(new Error(`${state} Your wallet was not asked to sign. Check the saved purchase.`), { code, notAsked: true }));
+    throw await withSavedView(Object.assign(new Error(`${state} Your wallet was not asked to sign. Check the saved purchase.`), { code, state, notAsked: true }));
   }
   let signatureStarted = false;
   // Preserves typed HTTP refusals (such as 409 write-fee-cap or session_gone_reapprove) thrown inside a signed submit callback.

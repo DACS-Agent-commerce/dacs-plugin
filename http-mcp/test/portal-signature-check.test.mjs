@@ -198,3 +198,26 @@ test('the order signature read follows the current delivery and latest challenge
   assert.equal((await check()).error, 'invalid_state');
   assert.deepEqual(w.calls, []);
 });
+
+test('step-by-step checks follow the saved presentation, seller authorization and browser session', async t => {
+  const w = await portal(t), op = w.operation, plan = op.state.protocol;
+  const check = (step, message) => w.post({ signature: { ...binding, step, message } });
+  op.state.protocol = { stage: 'identity', identity: { message: 'presentation' },
+    delegationMessage: 'authorization', sessionDelegation: { payload: { expiresAt: Date.parse(future) } } };
+  for (const [step, message] of [['identity', 'presentation'], ['delegation', 'authorization']]) {
+    assert.equal((await check(step, message)).ready, true);
+    assert.equal((await check(step, 'other')).error, 'invalid_state');
+    w.generation = 'second';
+    assert.equal((await check(step, message)).error, 'recovery_held');
+    w.generation = 'first';
+  }
+  op.state.protocol = plan;
+  assert.equal((await check('identity', 'presentation')).error, 'invalid_state');
+  const scope = { account: accountId, address: wallet, operation: id, 'terms-hash': op.termsHash, 'agreement-hash': agreement.agreementHash };
+  w.db.prepare(`INSERT INTO challenges (id, nonce, purpose, account_id, binding, message, issued_at, expires_at)
+    VALUES (?, ?, 'offline-agreement-browser-session', ?, ?, ?, ?, ?)`).run('TEST-session', 'TEST', accountId, JSON.stringify(scope), 'session', past, future);
+  assert.equal((await check('brokerSession', 'session')).ready, true);
+  assert.equal((await check('brokerSession', 'other')).error, 'invalid_state');
+  assert.equal((await check('bundle', 'other')).error, 'invalid_state');
+  assert.deepEqual(w.calls, []);
+});

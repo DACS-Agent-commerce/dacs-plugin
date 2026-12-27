@@ -33,6 +33,10 @@ function tab(fixture, during, response, checkSignature) {
       }
       calls.push(method);
       assert.equal(await gate.approve({ method, address, message: params[0] }), true);
+      if (during === 'question') {
+        await wait('question');
+        if (effect?.approvalRefresh && await effect.approvalRefresh() !== true) return { success: false, error: { code: 'approval_consumed' } };
+      }
       const signature = 'TEST-signature';
       saved.push(params[0]);
       const submitted = effect?.submit && await effect.submit(signature);
@@ -112,4 +116,16 @@ test('a late final answer keeps the claim and directs the buyer to the saved pur
   await assert.rejects(page.run(), { outcomeUnknown: true });
   assert.equal(page.claims.size, 1);
   assert.deepEqual(page.counts(), [0, 0, 0]);
+});
+
+test('the pinned wallet refreshes the same Agreement after asking', async () => {
+  const fixture = await makeStagedFixture({ resumeKind: 'accepted' });
+  for (const [response, reason] of [[refuse('writes_suspended'), /paused/i], [refuse('recovery_held'), /linked wallet/i], [() => new Error('No response'), /unknown/i]]) {
+    const page = tab(fixture, 'question', response);
+    const held = await page.run().catch(error => error);
+    assert.deepEqual(page.counts(), [1, 0, 0]);
+    assert.match(held.message, reason);
+    assert.match(held.message, /held/i);
+    assert.deepEqual(page.w.checks[2], page.w.checks[1]);
+  }
 });

@@ -44,12 +44,10 @@ export function autoAdvancePortalSource(source){
   // The plan presentation (with its app-session authorization) and the
   // Agreement signature are separate steps with their own claims: a plan
   // saved after a 202 still lets this tab ask for the Agreement signature.
-  edit("    const presentation = await walletSign(", `    ${once('agreement-plan-presentation')}    const presentation = await walletSign(`);
-  edit("    const agreementSignature = await walletSign(", `    ${once('agreement-signature')}    const agreementSignature = await walletSign(`);
+  edit("    await check();\n    sameWallet();", "    await check();\n    if(step==='identity'){"+once('agreement-plan-presentation')+"    }\n    if(step==='agreement'&&message===request.agreementMessage){"+once('agreement-signature')+"    }\n    if(step==='bundle'){"+once('bundle')+"    }\n    sameWallet();");
   edit("        const next = await askPayment('handoff');", "        purchaseAuto.live();\n$&");
   edit("        const signed = await walletSign(challenge.message,", `        ${once('approval')}$&`);
   edit("        const post = async (signature) => {", "$&\n          purchaseAuto.live();");
-  edit("    const bundleSignature = await walletSign(", `    ${once('bundle')}    const bundleSignature = await walletSign(`);
   // The broker session lives only in this page's memory. After a reload the
   // standalone CREATE authenticates through the broker's own flow first. The
   // CREATE is claimed in this tab only when the broker hands it to the wallet:
