@@ -144,31 +144,8 @@ test('the seam and the public wallet export the one shared runtime check', async
   }
 });
 
-// Runs in its own process, so that the reported Node version is set before the wallet modules load.
-const openOnce = `
-  import fs from 'node:fs';
-  import {syncBuiltinESMExports} from 'node:module';
-  const [module, dir, reported] = process.argv.slice(1);
-  if (reported) {
-    Object.defineProperty(process, 'version', {value: 'v' + reported});
-    Object.defineProperty(process.versions, 'node', {value: reported});
-  }
-  const touched = [], called = [];
-  for (const method of ['openSync', 'readFileSync', 'writeFileSync', 'realpathSync', 'statSync', 'lstatSync', 'mkdirSync', 'readdirSync', 'existsSync']) {
-    const original = fs[method];
-    fs[method] = (path, ...args) => {
-      if (String(path).startsWith(dir)) touched.push(String(path));
-      return original(path, ...args);
-    };
-  }
-  syncBuiltinESMExports();
-  const {createKeystoreWalletActions} = await import(module);
-  const counted = Object.fromEntries(['admitTestnet', 'bindTestnet', 'settlementEvidence', 'loadKeystore', 'openWallet']
-    .map(name => [name, () => { called.push(name); return {isVerifiedEvidence() {}, currentHistorySeq() {}}; }]));
-  const config = {network: 'testnet', writesEnabled: true, stateDir: dir, keystorePath: dir + '/buyer.keystore', dailyCapOs: 1n};
-  const outcome = await createKeystoreWalletActions({...counted, stateDir: dir, config})
-    .then(actions => ({mode: actions.mode}), ({code, message}) => ({code, message}));
-  console.log(JSON.stringify({...outcome, touched, called}));`;
+// Run each version and lifecycle check in its own process.
+const runtimeChild = name => fileURLToPath(new URL('../helpers/runtime/' + name + '.mjs', import.meta.url));
 
 test('either wallet export refuses Node 23.3 before it reads or writes any purchase file', async t => {
   async function openIn(name, ...reported) {
@@ -176,7 +153,7 @@ test('either wallet export refuses Node 23.3 before it reads or writes any purch
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(join(dir, 'buyer.keystore'), JSON.stringify({ address: BUYER_ADDRESS }));
     const module = new URL(`../../src/${name}.mjs`, import.meta.url).href;
-    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', openOnce, module, dir, ...reported], { timeout: 60_000 });
+    const { stdout } = await promisify(execFile)(process.execPath, [runtimeChild('open-wallet'), module, dir, ...reported], { signal: t.signal, timeout: 60_000 });
     return { ...JSON.parse(stdout), files: readdirSync(dir) };
   }
   for (const name of ['wallet-seam', 'wallet']) {
@@ -973,15 +950,10 @@ test('server startup builds no purchase or display component, display uses its o
 
 /** A second copy of the server that notes which port its runtime module hands out. The ports themselves are the real ones. */
 async function serverNotingPorts(t) {
-  const { registerHooks } = await import('node:module'), runtimeUrl = new URL('../../src/runtime.mjs', import.meta.url).href, seen = [], ports = [];
+  const { registerHooks } = await import('node:module'), runtimeUrl = new URL('../helpers/runtime/ports.mjs', import.meta.url).href, seen = [], ports = [];
   globalThis.__NOTE_PORT__ = (name, open, args) => { seen.push(name); ports.push(open(...args)); return ports.at(-1); };
   const hook = registerHooks({
-    resolve: (spec, ctx, next) => ctx.parentURL?.endsWith('/src/server.mjs?noting-ports') && spec === './runtime.mjs' ? { url: runtimeUrl + '?noting-ports', shortCircuit: true } : next(spec, ctx),
-    load: (url, ctx, next) => url !== runtimeUrl + '?noting-ports' ? next(url, ctx) : { format: 'module', shortCircuit: true, source: `
-      import * as real from '${runtimeUrl}';
-      export * from '${runtimeUrl}';
-      export const createDisplayListingVerifier = (...args) => globalThis.__NOTE_PORT__('display', real.createDisplayListingVerifier, args);
-      export const listingPortFor = (...args) => globalThis.__NOTE_PORT__('purchase', real.listingPortFor, args);` },
+    resolve: (spec, ctx, next) => ctx.parentURL?.endsWith('/src/server.mjs?noting-ports') && spec === './runtime.mjs' ? { url: runtimeUrl, shortCircuit: true } : next(spec, ctx),
   });
   t.after(() => { hook.deregister(); delete globalThis.__NOTE_PORT__; });
   return { ...await import('../../src/server.mjs?noting-ports'), seen, ports };
@@ -1055,88 +1027,9 @@ test('server verifiedInputs attaches testnet_admission_refused code and pre-get 
 
   // Admitted child (test-only activation hook): check HTTPS, daily limit, allowlist, stop, node admission, and seams identity on registered dacs_buy (Listing & ID forms).
   const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
-  const childScript = `
-    import assert from 'node:assert/strict';
-    import { writeFileSync, rmSync, readdirSync } from 'node:fs';
-    import { join } from 'node:path';
-    import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-    import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-    import { createBuyerServerFromEnv } from './src/server.mjs';
-    const { env, coords, validId, trustedNode, approvalOrigin, listing, dir } = JSON.parse(process.argv[1]);
-    const blockReply = (n, prev) => n === 0 ? { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false }
-      : { result: 200, require_reply: false, extra: '', response: { id: n + 1, number: n, hash: n === 1 ? '4d6e8f3c5c197493d6c88cb7d3977c04714c3f3d335c5556e35c6e46a7d39c88' : 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5', status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {}, content: { previousHash: n === 1 ? prev : '4d6e8f3c5c197493d6c88cb7d3977c04714c3f3d335c5556e35c6e46a7d39c88', timestamp: 1792496197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {} } } };
-    let nodeReqs = 0, prevHash = '${DEC16_TESTNET.chainIdentity}';
-    const fetchImpl = async (url, init) => {
-      nodeReqs++;
-      const { message, data } = JSON.parse(init.body).params[0];
-      if (message === 'getBlockByNumber') return Object.defineProperty(Response.json(blockReply(data.blockNumber, prevHash)), 'url', { value: String(url) });
-      throw Error('unexpected ' + message);
-    };
-    const open = async (e, pc) => {
-      const s = await createBuyerServerFromEnv(e, { clock: () => 1700000000000, runtimeDeps: { fetchImpl, now: () => 1700000000000, purchaseConfig: { trustedNode, approvalOrigin, ...pc } } });
-      const [a, b] = InMemoryTransport.createLinkedPair(), c = new Client({ name: 't', version: '1' });
-      await s.connect(a); await c.connect(b);
-      return { call: (n, args) => c.callTool({ name: n, arguments: args }), close: async () => { await c.close(); await s.close(); } };
-    };
-    const out = {};
-    // 1. Plain HTTP -> purchase_https_required on both forms, zero node requests.
-    const sHttp = await open(env, { chainRpcUrl: 'http://127.0.0.1:53550/' });
-    out.httpListing = (await sHttp.call('dacs_buy', coords)).structuredContent.code;
-    out.httpId = (await sHttp.call('dacs_buy', { purchaseId: validId })).structuredContent.code;
-    out.httpReqs = nodeReqs;
-    await sHttp.close();
-
-    // 2. HTTPS with path -> rpc_endpoint_mismatch on both forms, zero node requests.
-    const sPath = await open(env, { chainRpcUrl: 'https://rpc.invalid/v1' });
-    out.pathListing = (await sPath.call('dacs_buy', coords)).structuredContent.code;
-    out.pathId = (await sPath.call('dacs_buy', { purchaseId: validId })).structuredContent.code;
-    out.pathReqs = nodeReqs;
-    await sPath.close();
-
-    // 3. Missing DEMOS_DAILY_CAP_DEM -> purchase_limit_invalid on both forms, zero node requests.
-    const sCap = await open({ ...env, DEMOS_DAILY_CAP_DEM: '' }, {});
-    out.capListing = (await sCap.call('dacs_buy', coords)).structuredContent.code;
-    out.capId = (await sCap.call('dacs_buy', { purchaseId: validId })).structuredContent.code;
-    out.capReqs = nodeReqs;
-    await sCap.close();
-
-    // 4. Malformed recipientAllowlist -> purchase_allowlist_invalid on both forms, zero node requests.
-    const sAllow = await open(env, { recipientAllowlist: ['not-an-address'] });
-    out.allowListing = (await sAllow.call('dacs_buy', coords)).structuredContent.code;
-    out.allowId = (await sAllow.call('dacs_buy', { purchaseId: validId })).structuredContent.code;
-    out.allowReqs = nodeReqs;
-    await sAllow.close();
-
-    // 5. STOP file -> writes_stopped on both forms, zero node requests.
-    writeFileSync(join(dir, 'STOP'), '');
-    const sStop = await open(env, {});
-    out.stopListing = (await sStop.call('dacs_buy', coords)).structuredContent.code;
-    out.stopId = (await sStop.call('dacs_buy', { purchaseId: validId })).structuredContent.code;
-    out.stopReqs = nodeReqs;
-    await sStop.close();
-
-    // With two faults the earlier gate answers: HTTPS, then the limit, then the allowlist, then the stop file, which is there in every case.
-    out.order = [];
-    for (const [cap, pc] of [['', { chainRpcUrl: 'http://127.0.0.1:53550/' }], ['', { recipientAllowlist: ['not-an-address'] }], [env.DEMOS_DAILY_CAP_DEM, { recipientAllowlist: ['not-an-address'] }], [env.DEMOS_DAILY_CAP_DEM, {}]]) {
-      const s = await open({ ...env, DEMOS_DAILY_CAP_DEM: cap }, pc);
-      out.order.push([(await s.call('dacs_buy', coords)).structuredContent.code, (await s.call('dacs_buy', { purchaseId: validId })).structuredContent.code]);
-      await s.close();
-    }
-    out.orderReqs = nodeReqs;
-    rmSync(join(dir, 'STOP'));
-
-    // 6. Wrong chain identity at node -> testnet_admission_refused in both MCP representations, zero journal/store files.
-    prevHash = '${foreign}';
-    const sNode = await open(env, {});
-    const nodeRes = await sNode.call('dacs_buy', coords);
-    out.nodeRes = { isError: nodeRes.isError, structured: nodeRes.structuredContent, text: JSON.parse(nodeRes.content[0].text) };
-    out.filesAfterNode = readdirSync(dir);
-    await sNode.close();
-    process.stdout.write(JSON.stringify(out));
-  `;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--import', activationHook, '--input-type=module', '-e', childScript, JSON.stringify({
-    env: h.env, coords, validId, trustedNode, approvalOrigin, listing, dir: h.dir,
-  })], { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 });
+  const { stdout } = await promisify(execFile)(process.execPath, ['--import', activationHook, runtimeChild('admission'), JSON.stringify({
+    env: h.env, coords, validId, trustedNode, approvalOrigin, listing, dir: h.dir, chainIdentity: DEC16_TESTNET.chainIdentity, foreign,
+  })], { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, signal: t.signal, timeout: 60_000 });
   const res = JSON.parse(stdout);
   assert.deepEqual([res.httpListing, res.httpId, res.httpReqs], ['purchase_https_required', 'purchase_https_required', 0]);
   assert.deepEqual([res.pathListing, res.pathId, res.pathReqs], ['rpc_endpoint_mismatch', 'rpc_endpoint_mismatch', 0]);
@@ -1156,49 +1049,10 @@ test('on Node 20.19 the server starts and refuses a Listing without exposing the
   const listing = signedListing({ validity: { notBefore: 1_600_000_000_000, notAfter: 4_000_000_000_000 } });
   const coords = { listingId: listing.listingId, version: 1, seller: listing.seller.identity.presentedBy };
   const validId = 'pur_' + 'a'.repeat(16);
-  const script = `
-    const { env, coords, validId, listing, trustedNode, approvalOrigin, simulateOlder } = JSON.parse(process.argv[1]);
-    if (simulateOlder) {
-      Object.defineProperty(process, 'version', { value: 'v20.20.0' });
-      Object.defineProperty(process.versions, 'node', { value: '20.20.0' });
-    }
-    const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
-    const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-    const { createBuyerServerFromEnv } = await import('./src/server.mjs');
-    const { record, row } = await import('./test/buyer/fixtures/listing.mjs');
-    const blockReply = n => n === 0 ? { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false }
-      : n === '0' ? { result: 200, require_reply: false, extra: '', response: { number: 0, hash: '${DEC16_TESTNET.chainIdentity}' } }
-      : { result: 200, require_reply: false, extra: '', response: { id: n + 1, number: n, hash: n === 1 ? '${BLOCK_ONE_HASH}' : '${BLOCK_TWO_HASH}', status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {}, content: { previousHash: n === 1 ? '${DEC16_TESTNET.chainIdentity}' : '${BLOCK_ONE_HASH}', timestamp: 1792496197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {} } } };
-    let storageReads = 0, blockReads = 0;
-    const fetchImpl = async (url, init) => {
-      const target = String(url);
-      if (target.startsWith(env.DACS_DIRECTORY_ORIGIN)) {
-        if (target.includes('/api/dacs/sellers/')) {
-          const claim = listing.seller.identity.presentedBy;
-          return Object.defineProperty(Response.json({ identity: { bundleVersion: 1, presentedBy: claim, claims: [{ ref: claim }], presentation: {} }, reputation: {}, deals: [], listings: [row(listing, { catalogObservedAt: 1699999900000 })] }), 'url', { value: target });
-        }
-        return Object.defineProperty(Response.json({ listings: [] }), 'url', { value: target });
-      }
-      const { message, data } = JSON.parse(init.body).params[0];
-      if (message === 'getBlockByNumber') { blockReads++; return Object.defineProperty(Response.json(blockReply(data.blockNumber)), 'url', { value: target }); }
-      if (message === 'getStorageProgram') { storageReads++; return Object.defineProperty(Response.json({ result: 200, response: record(listing) }), 'url', { value: target }); }
-      throw Error('unexpected ' + message);
-    };
-    const server = await createBuyerServerFromEnv(env, { clock: () => 1700000000000, runtimeDeps: { fetchImpl, now: () => 1700000000000, purchaseConfig: { trustedNode, approvalOrigin } } });
-    const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 't', version: '1' });
-    await server.connect(a); await client.connect(b);
-    const search = await client.callTool({ name: 'dacs_search', arguments: {} });
-    const first = await client.callTool({ name: 'dacs_get_listing', arguments: coords });
-    const blockAfterFirst = blockReads;
-    const second = await client.callTool({ name: 'dacs_get_listing', arguments: coords });
-    const buyList = await client.callTool({ name: 'dacs_buy', arguments: coords });
-    const buyId = await client.callTool({ name: 'dacs_buy', arguments: { purchaseId: validId } });
-    await client.close(); await server.close();
-    process.stdout.write(JSON.stringify({ version: process.version, searchOk: !search.isError, first, second, storageReads, blockAfterFirst, blockReads, buyList, buyId }));
-  `;
-  const { stdout } = await promisify(execFile)(childExec, ['--input-type=module', '-e', script, JSON.stringify({
+  const { stdout } = await promisify(execFile)(childExec, [runtimeChild('older-node'), JSON.stringify({
     env: h.env, coords, validId, listing, trustedNode, approvalOrigin, simulateOlder: !externalNode20,
-  })], { cwd: new URL('../..', import.meta.url), timeout: 60_000 });
+    chainIdentity: DEC16_TESTNET.chainIdentity, blockOne: BLOCK_ONE_HASH, blockTwo: BLOCK_TWO_HASH,
+  })], { cwd: new URL('../..', import.meta.url), signal: t.signal, timeout: 60_000 });
   const r = JSON.parse(stdout);
   assert.match(r.version, /^v20\./);
   assert.equal(r.searchOk, true);
@@ -1240,120 +1094,9 @@ test('registered status follows live heldStep before publication, on unmatched h
   const wEnv = { ...h.env, DEMOS_STATE_DIR: w.dir, DEMOS_KEYSTORE: w.keystorePath };
 
   const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
-  const child = `
-    import assert from 'node:assert/strict';
-    import { registerHooks } from 'node:module';
-    import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-    import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-    import { stepFeeCeilings } from './src/fee-ceilings.mjs';
-    const { env, coords, heldId, trustedNode, approvalOrigin } = JSON.parse(process.argv[1]);
-    let factoryCreates = 0, getCalls = 0, closeCalls = 0, published = false, closed = false, capturedSeams = null, createdFactory = null;
-    const adapterCalls = [];
-    const fakeAdapter = {
-      async buy(arg) { adapterCalls.push(['buy', this === fakeAdapter, arg]); return { purchaseId: heldId, outcome: { class: 'progress', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false }, status: 'agreement_pending', stage: 'identity', approvals: { 1: 'open', 2: 'none' }, labels: { network: 'unbound', status: "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment." }, next: 'resume', message: null }; },
-      async resume(arg) { adapterCalls.push(['resume', this === fakeAdapter, arg]); return { purchaseId: heldId, outcome: { class: 'unknown', code: 'agreement_pending', retry: 'resume', transportInvoked: null }, status: 'agreement_pending', stage: 'agreement-signing', approvals: { 1: 'approved', 2: 'none' }, labels: { network: 'unbound', status: "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment." }, next: 'resume', message: null }; },
-      async status() { throw Error('adapter.status must not be called'); },
-    };
-    const runtimeUrl = new URL('./src/runtime.mjs', import.meta.url).href;
-    globalThis.__OBSERVE_FACTORY__ = (real, cfg, seams) => {
-      factoryCreates++;
-      capturedSeams = seams;
-      createdFactory = Object.freeze({
-        async get() { getCalls++; published = true; return { adapter: fakeAdapter, reconciliation: { heldStep: id => id === heldId ? 'unmatched-reservation' : null }, readers: {} }; },
-        async close() { closeCalls++; closed = true; published = false; },
-        built: () => published && !closed,
-        heldStep: id => (published && !closed && id === heldId ? 'unmatched-reservation' : null),
-      });
-      return createdFactory;
-    };
-    const hook = registerHooks({
-      resolve(spec, ctx, next) {
-        if (ctx.parentURL?.endsWith('/src/server.mjs') && spec === './runtime.mjs') return { url: runtimeUrl + '?wrap-factory', shortCircuit: true };
-        return next(spec, ctx);
-      },
-      load(url, ctx, next) {
-        if (!url.endsWith('?wrap-factory')) return next(url, ctx);
-        return { format: 'module', shortCircuit: true, source: \`
-          import * as real from '\${runtimeUrl}';
-          export * from '\${runtimeUrl}';
-          export const createPurchaseFactory = (cfg, seams) => globalThis.__OBSERVE_FACTORY__(real.createPurchaseFactory, cfg, seams);
-        \` };
-      },
-    });
-    const { createBuyerServerFromEnv, stopWithClient } = await import('./src/server.mjs');
-    const { writeFileSync, rmSync } = await import('node:fs');
-    const { join } = await import('node:path');
-    const customClock = () => 1_700_000_000_000;
-    const customFetch = async () => { throw Error('unexpected fetch'); };
-    const customTerminal = { acquire: () => { throw Error('terminal'); } };
-    // 0. Pre-get gates (HTTPS, daily limit, allowlist, stop) refuse BEFORE createPurchaseFactory is ever called (factoryCreates stays 0).
-    for (const [eMod, pcMod, expectedCode, stopFile] of [
-      [{}, { chainRpcUrl: 'http://127.0.0.1:53550/' }, 'purchase_https_required', false],
-      [{ DEMOS_DAILY_CAP_DEM: '' }, {}, 'purchase_limit_invalid', false],
-      [{}, { recipientAllowlist: ['bad'] }, 'purchase_allowlist_invalid', false],
-      [{}, {}, 'writes_stopped', true],
-    ]) {
-      if (stopFile) writeFileSync(join(env.DEMOS_STATE_DIR, 'STOP'), '');
-      try {
-        const gs = await createBuyerServerFromEnv({ ...env, ...eMod }, { clock: customClock, terminal: customTerminal, runtimeDeps: { fetchImpl: customFetch, now: customClock, purchaseConfig: { trustedNode, approvalOrigin, ...pcMod } } });
-        const [ga, gb] = InMemoryTransport.createLinkedPair(), gc = new Client({ name: 'g', version: '1' });
-        await gs.connect(ga); await gc.connect(gb);
-        assert.equal((await gc.callTool({ name: 'dacs_buy', arguments: coords })).structuredContent.code, expectedCode);
-        const saved = (await gc.callTool({ name: 'dacs_buy', arguments: { purchaseId: heldId } })).structuredContent;
-        // While the limit refuses, a saved purchase is shown as it is saved. Every other gate gives its refusal.
-        if (expectedCode === 'purchase_limit_invalid') assert.deepEqual([saved.code, saved.purchaseId, saved.labels.verification], [undefined, heldId, 'Saved record only. Not verified.']);
-        else assert.equal(saved.code, expectedCode);
-        assert.equal(factoryCreates, 0, expectedCode + ' must not call createPurchaseFactory');
-        await gc.close(); await gs.close();
-      } finally { if (stopFile) rmSync(join(env.DEMOS_STATE_DIR, 'STOP')); }
-    }
-    const server = await createBuyerServerFromEnv(env, { clock: customClock, terminal: customTerminal, runtimeDeps: { fetchImpl: customFetch, now: customClock, purchaseConfig: { trustedNode, approvalOrigin } } });
-    const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 't', version: '1' });
-    await server.connect(a); await client.connect(b);
-    const call = (name, args) => client.callTool({ name, arguments: args });
-
-    // 1. Before publication: status reads normally (verified: false) without calling factory.get().
-    const before = await call('dacs_purchase_status', { purchaseId: heldId });
-    const beforeCounts = { factoryCreates, getCalls };
-
-    // 2. Two concurrent buys trigger one factory creation and publish unmatched hold.
-    const [buy1, buy2] = await Promise.all([call('dacs_buy', coords), call('dacs_buy', coords)]);
-    const seamsOk = capturedSeams !== null
-      && capturedSeams.clock.now === customClock
-      && capturedSeams.fetchImpl === customFetch
-      && capturedSeams.directoryFetchImpl === customFetch
-      && capturedSeams.chainFetchImpl === customFetch
-      && capturedSeams.terminal === customTerminal
-      && capturedSeams.stopWithClient === stopWithClient
-      && typeof capturedSeams.getListing === 'function'
-      && capturedSeams.disconnect?.signal instanceof AbortSignal
-      && capturedSeams.stepFeeCeilings === stepFeeCeilings;
-
-    // 3. ID-only resume through server delegate preserves receiver and exact {purchaseId}.
-    const resumed = await call('dacs_buy', { purchaseId: heldId });
-
-    // 4. While published and held: status returns purchase_held_unmatched with exact text and transportInvoked: null, zero extra get() calls.
-    const getBeforeDuring = getCalls;
-    const during = await call('dacs_purchase_status', { purchaseId: heldId });
-    const getAfterDuring = getCalls;
-
-    // 5. After closing the factory with the server delegate retained, status maps normally again (verified: false) without calling get().
-    await createdFactory.close();
-    const afterClose = await call('dacs_purchase_status', { purchaseId: heldId });
-    const getAfterClose = getCalls, closedByTest = closeCalls;
-    await server.close();
-    const closedByServer = closeCalls - closedByTest;
-    await client.close();
-    hook.deregister();
-    process.stdout.write(JSON.stringify({
-      before: before.structuredContent, beforeCounts, factoryCreates, getCalls, closedByServer, seamsOk,
-      buy1Ok: !buy1.isError, buy2Ok: !buy2.isError, resumedOk: !resumed.isError, adapterCalls,
-      during: during.structuredContent, afterClose: afterClose.structuredContent, getBeforeDuring, getAfterDuring, getAfterClose,
-    }));
-  `;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--import', activationHook, '--input-type=module', '-e', child, JSON.stringify({
+  const { stdout } = await promisify(execFile)(process.execPath, ['--import', activationHook, runtimeChild('status'), JSON.stringify({
     env: wEnv, coords, heldId, trustedNode, approvalOrigin,
-  })], { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 });
+  })], { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, signal: t.signal, timeout: 60_000 });
   const r = JSON.parse(stdout);
   assert.deepEqual(r.beforeCounts, { factoryCreates: 0, getCalls: 0 });
   assert.equal(r.before.verified, false);
@@ -1383,67 +1126,24 @@ test('registered status follows live heldStep before publication, on unmatched h
 
 /** A child whose purchase factory is a stand-in with this `close`. The client leaves after a purchase call, or `early`: while that call still loads.
  * With `display` the stand-in is the checker of a shown Listing, and the client leaves after it asked for one. */
-async function clientLeaves(h, { early = false, fails = false, display = false } = {}) {
+async function clientLeaves(t, h, { early = false, fails = false, display = false } = {}) {
   const coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) };
-  const child = `
-    import { registerHooks } from 'node:module';
-    import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-    import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-    const { env, coords, early, fails, display, trustedNode, approvalOrigin } = JSON.parse(process.argv[1]);
-    const at = name => new URL('./src/' + name, import.meta.url).href, loading = Promise.withResolvers(), gate = Promise.withResolvers();
-    const seen = { creates: 0, closes: 0 };
-    globalThis.__LEAVE__ = { gate: gate.promise, create() {
-      seen.creates++;
-      let closed = false;
-      return { heldStep: () => null, built: () => !closed,
-        async get() { if (closed) throw Object.assign(Error('closed'), { code: 'purchase_composition_closed' }); return { adapter: { async buy() { throw Object.assign(Error('stopped here'), { code: 'writes_stopped' }); }, async resume() {} } }; },
-        async ready() { return { verifier: { async verify() { throw Object.assign(Error('profile_not_admitted'), { code: 'profile_not_admitted' }); } } }; },
-        async close() { seen.closes++; closed = true; if (fails) throw Object.assign(Error('PRIVATE_MESSAGE', { cause: Error('PRIVATE_PATH /somewhere/buyer.keystore') }), { code: 'purchase_close_incomplete' }); } };
-    } };
-    registerHooks({
-      resolve(spec, ctx, next) {
-        if (ctx.parentURL === at('server.mjs') && ['./runtime.mjs', './fee-ceilings.mjs', ...(display ? ['./listing.mjs'] : [])].includes(spec)) return { url: at(spec.slice(2)) + '?stand-in', shortCircuit: true };
-        return next(spec, ctx);
-      },
-      load(url, ctx, next) {
-        if (!url.endsWith('?stand-in')) return next(url, ctx);
-        const real = JSON.stringify(url.replace('?stand-in', ''));
-        if (url.includes('fee-ceilings')) { loading.resolve(); return { format: 'module', shortCircuit: true, source: 'await globalThis.__LEAVE__.gate; export * from ' + real }; }
-        if (url.includes('listing')) return { format: 'module', shortCircuit: true, source: 'export * from ' + real + '; export const createListingVerifier = () => ({ getListing: async () => ({ verified: true, purchasable: true }) });' };
-        return { format: 'module', shortCircuit: true, source: 'export * from ' + real + '; export const ' + (display ? 'createDisplayListingVerifier' : 'createPurchaseFactory') + ' = () => globalThis.__LEAVE__.create();' };
-      },
-    });
-    const { createBuyerServerFromEnv } = await import('./src/server.mjs');
-    const server = await createBuyerServerFromEnv(env, { runtimeDeps: { fetchImpl: async () => { throw Error('unexpected fetch'); }, purchaseConfig: { trustedNode, approvalOrigin } } });
-    const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 't', version: '1' });
-    await server.connect(a); await client.connect(b);
-    const asked = client.callTool({ name: display ? 'dacs_get_listing' : 'dacs_buy', arguments: coords }).then(({ structuredContent }) => structuredContent.code ?? structuredContent.purchasable, () => 'gone');
-    if (!display) await loading.promise;
-    if (!early) { gate.resolve(); seen.answer = await asked; }
-    await client.close();
-    seen.before = seen.closes;
-    gate.resolve();
-    seen.answer = await asked;
-    for (let left = 200; left && !seen.closes; left--) await new Promise(resolve => setTimeout(resolve, 10));
-    await new Promise(resolve => setImmediate(resolve));
-    process.stdout.write(JSON.stringify(seen));
-  `;
   const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
-  return promisify(execFile)(process.execPath, ['--import', activationHook, '--input-type=module', '-e', child, JSON.stringify({ env: h.env, coords, early, fails, display, trustedNode, approvalOrigin })],
-    { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 }).then(({ stdout, stderr }) => ({ exit: 0, stdout, stderr }), ({ code, stdout, stderr }) => ({ exit: code, stdout, stderr }));
+  return promisify(execFile)(process.execPath, ['--import', activationHook, runtimeChild('disconnect'), JSON.stringify({ env: h.env, coords, early, fails, display, trustedNode, approvalOrigin })],
+    { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, signal: t.signal, timeout: 60_000 }).then(({ stdout, stderr }) => ({ exit: 0, stdout, stderr }), ({ code, stdout, stderr }) => ({ exit: code, stdout, stderr }));
 }
 
 test('a client that leaves while a purchase is loading leaves no factory behind, and a close that fails leaves only its code and the exit code', async t => {
   const h = setup(t), closeLines = stderr => stderr.split('\n').filter(line => line.includes('close')).filter(line => !line.includes('dacs_buy'));
   // Nothing is made for a client that left while the call was loading, so there is nothing that could fail to close.
   for (const fails of [false, true]) {
-    const early = await clientLeaves(h, { early: true, fails });
+    const early = await clientLeaves(t, h, { early: true, fails });
     assert.equal(early.exit, 0, early.stderr);
     assert.deepEqual(JSON.parse(early.stdout), { creates: 0, closes: 0, answer: 'gone', before: 0 });
     assert.deepEqual(closeLines(early.stderr), []);
   }
 
-  const good = await clientLeaves(h), bad = await clientLeaves(h, { fails: true }), seen = { creates: 1, closes: 1, answer: 'writes_stopped', before: 1 };
+  const good = await clientLeaves(t, h), bad = await clientLeaves(t, h, { fails: true }), seen = { creates: 1, closes: 1, answer: 'writes_stopped', before: 1 };
   assert.equal(good.exit, 0, good.stderr);
   assert.deepEqual(JSON.parse(good.stdout), seen);
   assert.doesNotMatch(good.stderr, /purchase_close_incomplete/);
@@ -1455,7 +1155,7 @@ test('a client that leaves while a purchase is loading leaves no factory behind,
 });
 
 test('a checker of shown Listings is closed when the client leaves, and a close that fails leaves only its code and the exit code', async t => {
-  const h = setup(t), [good, bad] = await Promise.all([false, true].map(fails => clientLeaves(h, { display: true, fails }))), seen = { creates: 1, closes: 1, answer: false, before: 1 };
+  const h = setup(t), [good, bad] = await Promise.all([false, true].map(fails => clientLeaves(t, h, { display: true, fails }))), seen = { creates: 1, closes: 1, answer: false, before: 1 };
   assert.deepEqual([good.exit, JSON.parse(good.stdout)], [0, seen], good.stderr);
   assert.doesNotMatch(good.stderr, /dacs-buyer/);
 
@@ -1467,35 +1167,12 @@ test('a checker of shown Listings is closed when the client leaves, and a close 
 test('outside the Node versions of the purchase store dacs_buy refuses before the node is asked or a file is written', async t => {
   const h = setup(t), { plainRefusal } = await import('../../src/outcomes.mjs'), purchaseId = 'pur_' + 'a'.repeat(16);
   const coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) };
-  const child = `
-    import { readdirSync, rmSync, writeFileSync } from 'node:fs';
-    import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-    import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-    import { createBuyerServerFromEnv } from './src/server.mjs';
-    const { env, forms, versions, blocks, trustedNode, approvalOrigin } = JSON.parse(process.argv[1]), rows = [];
-    let asked = 0;
-    const fetchImpl = async (url, init) => { asked++; return Object.defineProperty(Response.json(blocks[JSON.parse(init.body).params[0].data?.blockNumber] ?? {}), 'url', { value: String(url) }); };
-    for (const [version, isStopped] of versions) {
-      if (isStopped) writeFileSync(env.DEMOS_STATE_DIR + '/STOP', '');
-      Object.defineProperty(process, 'version', { value: 'v' + version, configurable: true });
-      Object.defineProperty(process.versions, 'node', { value: version, configurable: true });
-      const server = await createBuyerServerFromEnv(env, { clock: () => 1700000000000, runtimeDeps: { fetchImpl, now: () => 1700000000000, purchaseConfig: { trustedNode, approvalOrigin } } });
-      const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 't', version: '1' });
-      await server.connect(a); await client.connect(b);
-      const answers = [];
-      for (const form of forms) answers.push((await client.callTool({ name: 'dacs_buy', arguments: form })).structuredContent);
-      await client.close(); await server.close();
-      if (isStopped) rmSync(env.DEMOS_STATE_DIR + '/STOP');
-      rows.push({ version, answers, asked, files: readdirSync(env.DEMOS_STATE_DIR).sort() });
-    }
-    process.stdout.write(JSON.stringify(rows));
-  `;
   const older = ['20.19.0', '22.12.9', '22.13.0', '22.22.1', '23.4.0', '24.0.0', '24.14.9', '25.0.0', '26.1.0'], current = ['22.22.2', '24.15.0'];
   const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
-  const { stdout } = await promisify(execFile)(process.execPath, ['--import', activationHook, '--input-type=module', '-e', child, JSON.stringify({
+  const { stdout } = await promisify(execFile)(process.execPath, ['--import', activationHook, runtimeChild('versions'), JSON.stringify({
     env: h.env, forms: [coords, { purchaseId }], versions: [...older.map(version => [version, false]), ...current.map(version => [version, true])], trustedNode, approvalOrigin,
     blocks: [0, 1, 2].map(number => blockReply(number, DEC16_TESTNET.chainIdentity)),
-  })], { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 });
+  })], { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, signal: t.signal, timeout: 60_000 });
   const rows = JSON.parse(stdout);
   // The sentence leaves only with the mark that it was refused before any approval.
   const refused = { code: 'runtime_unsupported', message: plainRefusal('runtime_unsupported') };
@@ -1859,7 +1536,7 @@ test('createPurchaseFactory.get() refuses Node 23.3 in a fresh child before open
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     writeFileSync(join(dir, 'buyer.keystore'), JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
     writeFileSync(join(dir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(1_000n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n');
-    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../helpers/factory-floor-child.mjs', import.meta.url)), dir, ...reported], { timeout: 60_000 });
+    const { stdout } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../helpers/factory-floor-child.mjs', import.meta.url)), dir, ...reported], { signal: t.signal, timeout: 60_000 });
     return { ...JSON.parse(stdout), files: readdirSync(dir).sort() };
   };
   const refused = await runProbe('23.3.0');
@@ -1905,90 +1582,13 @@ test("the command gets the wallet's own records and cannot open the wallet", asy
   const h = setup(t), id = 'pur_0123456789abcdef';
   const entryPath = fileURLToPath(new URL('../../src/resolve-purchase.mjs', import.meta.url));
   const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
-  const runtimeUrl = new URL('../../src/runtime.mjs', import.meta.url).href;
-  const coldUrl = new URL('../../src/cold-status.mjs', import.meta.url).href;
-
-  // Instrument runtime.mjs and cold-status.mjs below the guarded production settings path on a real PTY.
-  const traceFile = join(h.dir, 'trace.json'), hookFile = join(h.dir, 'settings-hook.mjs'), driverFile = join(h.dir, 'pty-driver.mjs');
-  writeFileSync(hookFile, `
-    import { registerHooks } from 'node:module';
-    import { writeFileSync } from 'node:fs';
-    const traceFile = process.env.TRACE_FILE;
-    const realRuntimeUrl = ${JSON.stringify(runtimeUrl)};
-    const realColdUrl = ${JSON.stringify(coldUrl)};
-    const trace = { runtimeCalls: [], statusCalls: [], factoryCalls: [], sameConfig: null, writesEnabled: null, passphraseInSnapshot: false, passphraseFileInSnapshot: false, passphraseInConfig: null };
-    const flush = () => writeFileSync(traceFile, JSON.stringify(trace));
-    process.on('exit', flush);
-    const rtWrap = 'data:text/javascript,' + encodeURIComponent(\`
-      import * as real from '\${realRuntimeUrl}';
-      const t = globalThis.__RESOLVE_TRACE__, refs = globalThis.__RESOLVE_REFS__;
-      export * from '\${realRuntimeUrl}';
-      export async function createPurchaseRuntime(e, opts) {
-        const keys = Object.keys(e).sort();
-        t.runtimeCalls.push(keys);
-        if ('DEMOS_KEYSTORE_PASSPHRASE' in e) t.passphraseInSnapshot = true;
-        if ('DEMOS_KEYSTORE_PASSPHRASE_FILE' in e) t.passphraseFileInSnapshot = true;
-        const res = await real.createPurchaseRuntime(e, opts);
-        refs.lastConfig = res.purchaseConfig;
-        t.passphraseInConfig = res.purchaseConfig.keystorePassphrase ?? null;
-        return res;
-      }
-      export function createPurchaseFactory(cfg, seams) {
-        t.factoryCalls.push({ sameAsRuntime: cfg === refs.lastConfig, writesEnabled: cfg.writesEnabled, hasStepFeeCeilings: typeof seams?.stepFeeCeilings === 'function',
-          recordsOnly: seams?.recordsOnly, hasClientSeams: seams?.disconnect?.signal instanceof AbortSignal && typeof seams?.stopWithClient === 'function' });
-        t.writesEnabled = cfg.writesEnabled;
-        if (refs.statusConfig) t.sameConfig = cfg === refs.statusConfig && cfg === refs.lastConfig;
-        return real.createPurchaseFactory(cfg, seams);
-      }
-    \`);
-    const coldWrap = 'data:text/javascript,' + encodeURIComponent(\`
-      import * as real from '\${realColdUrl}';
-      const t = globalThis.__RESOLVE_TRACE__, refs = globalThis.__RESOLVE_REFS__;
-      export function createColdStatus(cfg, heldStep) {
-        t.statusCalls.push({ sameAsRuntime: cfg === refs.lastConfig, heldStepNull: heldStep('pur_0123456789abcdef') === null });
-        refs.statusConfig = cfg;
-        if (process.env.STUB_STATUS === '1') return async pid => ({ purchaseId: pid, status: 'awaiting_approval', stage: 'seller-committed' });
-        return real.createColdStatus(cfg, heldStep);
-      }
-    \`);
-    globalThis.__RESOLVE_TRACE__ = trace;
-    globalThis.__RESOLVE_REFS__ = {};
-    registerHooks({
-      resolve(specifier, context, next) {
-        const resolved = next(specifier, context);
-        if (context.parentURL?.endsWith('/resolve-purchase.mjs')) {
-          if (resolved.url === realRuntimeUrl) return { url: rtWrap, shortCircuit: true };
-          if (resolved.url === realColdUrl) return { url: coldWrap, shortCircuit: true };
-        }
-        return resolved;
-      },
-    });
-  `);
-  writeFileSync(driverFile, `
-    import { spawn } from 'node:child_process';
-    import { once } from 'node:events';
-    import { ReadStream } from 'node:tty';
-    const master = Number(process.env.DEMO_MASTER);
-    const s = new ReadStream(master);
-    let stdout = '', stderr = '', shown = '';
-    s.on('data', c => { shown += c.toString('utf8'); });
-    s.on('error', () => {});
-    const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', process.env.HOOK_FILE, process.env.ENTRY_PATH, process.env.PURCHASE_ID], {
-      env: JSON.parse(process.env.CHILD_ENV), stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    child.stdout.on('data', c => { stdout += c; });
-    child.stderr.on('data', c => { stderr += c; });
-    child.stdin.end();
-    const [code] = await once(child, 'close');
-    await new Promise(r => setTimeout(r, 20));
-    process.stdout.write(JSON.stringify({ code, stdout, stderr, shown }) + '\\n', () => process.exit(0));
-  `);
+  const traceFile = join(h.dir, 'trace.json'), hookFile = runtimeChild('settings-hook'), driverFile = runtimeChild('pty-driver');
 
   async function runGuardedPty(envOverrides, extra = {}) {
     const childEnv = { PATH: process.env.PATH, TRACE_FILE: traceFile, ...h.env, ...envOverrides, ...extra };
     for (const [k, v] of Object.entries(childEnv)) if (v === undefined) delete childEnv[k];
     const { stdout } = await promisify(execFile)('python3', [launcher, process.execPath, '--disable-warning=ExperimentalWarning', driverFile], {
-      env: { PATH: process.env.PATH, HOOK_FILE: hookFile, ENTRY_PATH: entryPath, PURCHASE_ID: id, CHILD_ENV: JSON.stringify(childEnv) }, timeout: 60_000,
+      env: { PATH: process.env.PATH, HOOK_FILE: hookFile, ENTRY_PATH: entryPath, PURCHASE_ID: id, CHILD_ENV: JSON.stringify(childEnv) }, signal: t.signal, timeout: 60_000,
     });
     return { ...JSON.parse(stdout), trace: JSON.parse(readFileSync(traceFile, 'utf8')) };
   }
