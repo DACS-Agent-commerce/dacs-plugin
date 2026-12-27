@@ -50,12 +50,9 @@ test('the first payment question shows the signing cutoff and ends there before 
       return 'approve';
     },
   });
-  signBy = world.clock.now() + 120_000;
-  world.on('readers.operation', run => {
-    const current = structuredClone(run());
-    current.state.protocol.sessionBegin.scope.expiresAt = signBy + 60_000;
-    return current;
-  });
+  const end = anchored.operation.state.protocol.sessionDelegation.payload.expiresAt;
+  world.advance(end - 8 * MINUTE - world.clock.now());
+  signBy = end - DELEGATION_MARGIN - SIGN_MARGIN;
   const start = world.effects(), { value } = await world.pay(anchored);
   const [page] = world.pages;
   await page.visit;

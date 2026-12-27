@@ -17,6 +17,9 @@ const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2
 const PASSED_ON = ['journal_locked', 'purchase_wallet_blocked', 'purchase_journal_active_holder_invalid'];
 /** With this refusal the client says that the approved payment can never be handed out, although it leaves the purchase approved. */
 const NEVER_AGAIN = ['payment_terms_cancelled'];
+const SHORT_WINDOW = 'payment_time_too_short';
+const shortWindow = answer => answer?.code === SHORT_WINDOW || answer?.refused === SHORT_WINDOW;
+const unknownWindow = { code: 'buyer_operation_refused' };
 /** The client's own refusals when it reads the recorded order or the seller's commitment again and cannot confirm it. */
 const UNCONFIRMED = ['commitment_unverified', 'agreement_unverified'], isUnconfirmed = error => (!isSellerAnswer(error) || isOwnCheck(error)) && UNCONFIRMED.includes(error?.code);
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
@@ -209,14 +212,16 @@ export function createPayDriver({
     if (!PROVEN_ENDINGS.includes(before.status)) {
       try { cancelRes = await service.cancel({ accountId: before.accountId, operationId }); } catch (error) { cancelErr = error; }
     }
+    if (shortWindow(cancelErr) || shortWindow(cancelRes)) cancelErr = unknownWindow;
     return { after: readers.operation(purchaseId), mark, cancelRes, cancelErr };
   }
 
-  async function endBeforeHandoff(owner, purchaseId, operationId, reason, markHistory) {
+  async function endBeforeHandoff(owner, purchaseId, operationId, reason, markHistory, { closeOnProof = false } = {}) {
     requireOwner(owner);
-    if (journal.approvalView(owner).approvals[purchaseId]?.[2]) await guard.closeBinding(owner, { purchaseId, approval: 2, reason });
+    if (!closeOnProof && journal.approvalView(owner).approvals[purchaseId]?.[2]) await guard.closeBinding(owner, { purchaseId, approval: 2, reason });
     requireOwner(owner);
     const { after, mark, cancelRes, cancelErr } = await cancelAndReread(purchaseId, operationId, markHistory);
+    if (closeOnProof && isStopped()) return mapPurchaseView(after, { isHeldBack: true });
     if (STILL_CAN_LAND.includes(after.status)) return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr });
     if (PROVEN_ENDINGS.includes(after.status)) {
       await markPaymentFailed(owner, purchaseId);
@@ -279,7 +284,7 @@ export function createPayDriver({
       let res, err;
       try { res = await call(); } catch (error) { err = error; }
       const after = readers.operation(purchaseId);
-      return verifiedView(after) ?? mapPurchaseView(after, { historyMark: mark, clientResult: err ?? res });
+      return verifiedView(after) ?? mapPurchaseView(after, { historyMark: mark, clientResult: shortWindow(err ?? res) ? unknownWindow : err ?? res });
     };
     let lastView = mapPurchaseView(readers.operation(purchaseId));
     if (!canCallActive()) return lastView;
@@ -295,6 +300,26 @@ export function createPayDriver({
 
   async function pay({ purchaseId, operationId, priceOs, deadlineAt }) {
     demand(typeof protocol?.assertSellerReceiptReservation === 'function', 'buyer_operation_refused');
+    const holdWindow = () => mapPurchaseView(readers.operation(purchaseId), { isHeldBack: isStopped(), clientResult: unknownWindow });
+    // The receipt check is local. For a challenge or handoff, also require the refusal saved by this call.
+    async function checkWindow(owner, refusal, mark, event) {
+      if (!shortWindow(refusal)) throw refusal;
+      const saved = savedState(owner, purchaseId), { operation, history, slots } = saved;
+      const handoff = event === 'handoff_refused';
+      const local = handoff ? refusal.refused === SHORT_WINDOW && refusal.payload === null && refusal.operation?.id === purchaseId && operation.status === 'approved'
+        : refusal instanceof OperationError && refusal.code === SHORT_WINDOW;
+      const recorded = !event || (Number.isSafeInteger(mark) && history?.slice(mark).some(row => row.type === event && row.data?.reason === SHORT_WINDOW
+        && (handoff || row.data.stage === 'pre-approval')));
+      if (!local || !recorded || isSellerAnswer(refusal) || !saved.isAnchored || saved.isOut || slots[PAY_SLOT]
+        || !['awaiting_approval', 'approved'].includes(operation.status) || history.some(row => row.type === 'payment_handoff') || isStopped()) {
+        throw new ShortCircuit(holdWindow());
+      }
+      let view;
+      try {
+        view = await endBeforeHandoff(owner, purchaseId, operationId, 'approval_expired', () => historyLength(readers, purchaseId), { closeOnProof: true });
+      } catch { view = holdWindow(); }
+      throw new ShortCircuit(view);
+    }
     let state = null;
     try {
       return await runStepFrame({
@@ -304,7 +329,7 @@ export function createPayDriver({
           requireLive(owner, purchaseId, capped, isStopped);
           const networkFeeOs = await readPaymentNetworkFeeOs(service);
           let op = requireLive(owner, purchaseId, capped, isStopped);
-          protocol.assertSellerReceiptReservation(op, networkFeeOs);
+          try { protocol.assertSellerReceiptReservation(op, networkFeeOs); } catch (error) { await checkWindow(owner, error); }
           const limitOs = readPaymentLimit(op);
           await checkPayBudget(owner, purchaseId, op);
           op = requireLive(owner, purchaseId, capped, isStopped);
@@ -333,6 +358,7 @@ export function createPayDriver({
             let answer, pageError;
             try { answer = await (whileAsking ? whileAsking(operationId, runPage) : runPage()); } catch (error) { pageError = error; }
             if (pageError || answer !== 'approved') {
+              if (shortWindow(pageError)) throw pageError;
               if (isStopped?.() || pageError?.code === 'writes_stopped') refuse('writes_stopped');
               const reason = pageError ? codeOf(pageError) : (answer === 'declined' ? 'approval_declined' : answer === 'expired' ? 'approval_expired' : 'buyer_operation_refused');
               throw new ShortCircuit(await endBeforeHandoff(owner, purchaseId, operationId, reason, markLocal));
@@ -346,7 +372,12 @@ export function createPayDriver({
           requireLive(owner, purchaseId, capped, isStopped);
           state = { limitOs, capped, isStopped };
           if (isKept) return { operation: readers.operation(purchaseId) };
-          const { challenge } = parseChallenge(await service.issueApprovalChallenge({ operationId, token: readers.token(purchaseId), address: op.terms.buyer.wallet }));
+          const mark = markLocal();
+          let issued;
+          try { issued = await service.issueApprovalChallenge({ operationId, token: readers.token(purchaseId), address: op.terms.buyer.wallet }); }
+          catch (error) { await checkWindow(owner, error, mark, 'commitment_recheck_refused'); }
+          if (shortWindow(issued)) throw issued;
+          const { challenge } = parseChallenge(issued);
           op = requireLive(owner, purchaseId, capped, isStopped);
           const firstRaw = journal.approvalView(owner).approvals[purchaseId]?.[1]?.binding;
           demand(typeof firstRaw === 'string', 'approval_binding_missing');
@@ -377,7 +408,8 @@ export function createPayDriver({
           // A payment that an earlier step of this process saved and never claimed. The client hands it out only once, so it is read back here.
           const saved = paySlot(owner, purchaseId) ? await guard.retained({ purchaseId, ...PAY_WRITE }) : null;
           const pass1 = saved ? { payload: saved.originalRequest.params[0] } : await wallet.runStep(async () => {
-            const handoff = await handOver();
+            const mark = markHistory(), handoff = await handOver();
+            if (shortWindow(handoff)) await checkWindow(owner, handoff, mark, 'handoff_refused');
             if (!handoff?.payload) refuse(handoff?.refused ?? 'buyer_operation_refused');
             await bindPaymentStage(owner, purchaseId, operationId);
             if (handoff.paymentFeeCeilingOs !== limitOs) return { refuseBound: 'purchase_composition_invalid' };
@@ -460,6 +492,7 @@ export function createPayDriver({
                 if (authErr?.code !== 'paid_approval_stale') throw authErr;
               }
             } catch (error) {
+              if (shortWindow(error)) throw error;
               if (isStopped?.() || (!isSellerAnswer(error) && error?.code === 'writes_stopped')) refuse('writes_stopped');
               // Let the next step recheck a saved preview after a temporary refusal before the first claim.
               if (!claimDone && !saved?.claimTried && !isSellerAnswer(error) && ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code) && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
@@ -472,6 +505,7 @@ export function createPayDriver({
             const live = requireLive(owner, purchaseId, signBy, isStopped);
             if (live.status !== 'payment_handoff') { preSendView = mapPurchaseView(live); return; }
             try { await guard.claimPreparedWrite(owner, { purchaseId, ...PAY_WRITE, operationId }); claimDone = true; } catch (error) {
+              if (shortWindow(error)) throw error;
               if (error?.code === 'purchase_journal_active_holder_invalid') { await gates.freeFor(purchaseId, { paying: true }); throw error; }
               if (['approval_write_issued', 'purchase_journal_commit_uncertain'].includes(error?.code) || paySlot(owner, purchaseId)?.writeState === 'issued') {
                 claimDone = true; failure = error; claimFailed = true; preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: error }); return;
@@ -487,6 +521,7 @@ export function createPayDriver({
               requireLive(owner, purchaseId, signBy, isStopped);
               // The client answers this once per purchase, so a further claim under the same lock uses the first answer.
               laneRes ??= await service.nativePaymentLane({ operationId, token, key: JSON.stringify([t.network, t.domain.chainIdentity, t.buyer.wallet]) });
+              if (shortWindow(laneRes)) throw laneRes;
             } catch (error) { failure = error; preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: laneMark, clientResult: error }); return; }
             const anchor = op.state?.protocol?.agreement?.anchorReceipt, rec = laneRes?.record;
             if (!(rec?.stage === 'broadcast-accepted' && rec.hash === anchor?.transactionRef?.value && Number.isSafeInteger(rec.nonce) && rec.nonce > 0 && String(rec.nonce) === String(anchor?.nonce))) {
@@ -514,6 +549,7 @@ export function createPayDriver({
             if (unclaimed) return boundDecisionRefused(owner, purchaseId, operationId, unclaimed, markHistory);
             // The wallet pass is over here, so nothing of this request can reach the key any more.
             const refused = failure ?? sendError ?? (sendAnswer?.success === true ? null : sendAnswer?.error ?? {}), refusal = codeOf(refused);
+            if (shortWindow(refused) || shortWindow(sendAnswer)) return { view: holdWindow() };
             isOpen = claimDone && refused !== null && await claimWithdrawn(owner, { purchaseId, ...PAY_WRITE, operationId, refusal });
             if (isOpen && (failure || !['paid_approval_mismatch', 'paid_approval_height'].includes(refusal))) {
               // Each noted refusal has its own identity, even when two observations have the same timestamp.
@@ -535,6 +571,7 @@ export function createPayDriver({
       });
     } catch (error) {
       if (error instanceof ShortCircuit) return error.view;
+      if (shortWindow(error)) return holdWindow();
       if (!asked.has(purchaseId) || (!isSellerAnswer(error) && PASSED_ON.includes(error?.code))) throw error;
       return refusedAfterYes(purchaseId, error);
     }

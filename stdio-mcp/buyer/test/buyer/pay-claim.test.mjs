@@ -179,24 +179,42 @@ test('a failure between the claim and the signature takes the claim back, and th
 
 const openAgain = (t, world) => createPayWorld(t, { home: world.home, startAt: world.clock.now() + 2000, allowAnchorHold: true });
 
-test('a new block between the claim and the signature takes a fresh permit under the same yes', async t => {
-  await t.test('one new block -> a second claim, 1 page, 1 signature and 1 send', async t => {
+test('the claim follows the approved payment across new blocks', async t => {
+  await t.test('one new block uses one claim, one page, one signature and one send', async t => {
     const { world, anchored } = await open(t);
     let blocks = 0;
     inRequest(world, () => { if (blocks++ === 0) world.node.height++; });
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
     assert.equal(res.value.status, 'settled_verified');
-    assert.deepEqual([payPages(world).length, world.count('guard.claimPreparedWrite'), world.count('wallet.authorizePaidWrite')], [1, 2, 2]);
+    assert.deepEqual([payPages(world).length, world.count('guard.claimPreparedWrite'), world.count('wallet.authorizePaidWrite')], [1, 1, 1]);
+    assert.deepEqual([blocks, world.count('guard.withdrawPreparedWrite')], [1, 0]);
     assert.equal(world.count('service.nativePaymentLane'), 1, 'the client answers this read once per purchase');
     assert.deepEqual([world.rig.counts().signatures, world.node.confirms, world.node.broadcasts], [1, 1, 1]);
     assert.equal((await world.saved(anchored.id)).entry.payment, 'done');
     assert.equal(await walletIsFree(world), true);
   });
 
-  await t.test('a new block after every claim -> 5 tries, a new page, and a no there leaves a wallet that can buy again', async t => {
+  await t.test('a fee that changes back after the first claim uses a fresh permit under the same yes', async t => {
+    const { world, anchored } = await open(t);
+    const fee = world.node.networkFee;
+    let attempts = 0;
+    inRequest(world, () => { if (!attempts++) { world.node.height++; world.node.networkFee++; } }, () => { world.node.networkFee = fee; });
+    const res = await world.pay(anchored);
+    assert.equal(res.value?.status, 'settled_verified', res.message);
+    assert.deepEqual([payPages(world).length, world.count('guard.claimPreparedWrite'), world.count('wallet.authorizePaidWrite')], [1, 2, 2]);
+    assert.deepEqual([world.count('service.nativePaymentLane'), world.count('guard.withdrawPreparedWrite')], [1, 1]);
+    assert.deepEqual([world.rig.counts().signatures, world.node.confirms, world.node.broadcasts], [1, 1, 1]);
+    assert.equal((await world.saved(anchored.id)).entry.payment, 'done');
+    assert.equal(await walletIsFree(world), true);
+  });
+
+  await t.test('a higher fee after five tries opens a new page and a no there leaves a wallet that can buy again', async t => {
     const { world, anchored } = await open(t, { answer: page => page.kind === 'payment' && page.number === 2 ? 'deny' : 'approve' });
-    inRequest(world, () => { world.node.height++; });
+    const fee = world.node.networkFee;
+    inRequest(world, () => { world.node.height++; world.node.networkFee++; }, () => {
+      if (world.count('guard.claimPreparedWrite') < 5) world.node.networkFee = fee;
+    });
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
     assert.deepEqual([payPages(world).length, world.count('guard.claimPreparedWrite')], [2, 5]);
@@ -207,11 +225,22 @@ test('a new block between the claim and the signature takes a fresh permit under
     await assertBuysAgain(world, anchored.id);
   });
 
-  await t.test('a new block and other saved terms -> a new page before the second claim', async t => {
+  await t.test('other saved terms with the same preview end before a second claim', async t => {
     let claimsAtPage = null, blocks = 0;
     const { world, anchored } = await open(t, { answer(page, w) { if (page.kind === 'payment' && page.number === 2) claimsAtPage = w.count('guard.claimPreparedWrite'); return 'approve'; } });
     world.on('readers.operation', run => { const operation = run(); return blocks ? { ...operation, termsHash: 'b'.repeat(64) } : operation; });
-    inRequest(world, () => { if (blocks++ === 0) world.node.height++; });
+    const fee = world.node.networkFee;
+    inRequest(world, () => { if (blocks++ === 0) { world.node.height++; world.node.networkFee++; } }, () => { world.node.networkFee = fee; });
+    const res = await world.pay(anchored);
+    assert.deepEqual([res.value?.status, res.value?.outcome.cause, claimsAtPage], ['cancelled', 'approval_card_invalid', null]);
+    assert.deepEqual([payPages(world).length, world.count('guard.claimPreparedWrite'), world.rig.counts().signatures, world.node.broadcasts], [1, 1, 0, 0]);
+  });
+
+  await t.test('other saved terms and a higher fee require a new page before the second claim', async t => {
+    let claimsAtPage = null, blocks = 0;
+    const { world, anchored } = await open(t, { answer(page, w) { if (page.kind === 'payment' && page.number === 2) claimsAtPage = w.count('guard.claimPreparedWrite'); return 'approve'; } });
+    world.on('readers.operation', run => { const operation = run(); return blocks ? { ...operation, termsHash: 'b'.repeat(64) } : operation; });
+    inRequest(world, () => { if (blocks++ === 0) { world.node.height++; world.node.networkFee++; } });
     const res = await world.pay(anchored);
     assert.equal(res.value?.status, 'settled_verified', res.message);
     assert.deepEqual([payPages(world).length, claimsAtPage, world.rig.counts().signatures, world.node.broadcasts], [2, 1, 1, 1]);
@@ -228,15 +257,16 @@ test('a new block between the claim and the signature takes a fresh permit under
   });
 });
 
-test('a preview that is not newer than the claim that was taken back ends the purchase with a sentence', async t => {
-  /** The block of the first request is gone again when the next preview is made. */
+test('five withdrawn claims for the same payment end the attempts with a sentence', async t => {
+  /** The next preview sees the approved fee again at the same height. */
   async function payAtSameHeight(t, prepare = () => {}) {
     const { world, anchored } = await open(t), seen = watchWithdrawal(world, anchored.id);
-    inRequest(world, () => { world.node.height++; }, () => { world.node.height--; });
+    inRequest(world, () => { world.node.height++; world.node.networkFee++; }, () => { world.node.height--; world.node.networkFee--; });
     prepare(world);
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
-    assert.deepEqual([res.value.outcome.cause, payPages(world).length, world.count('guard.claimPreparedWrite')], ['approval_write_spent', 1, 2]);
+    assert.deepEqual([res.value.outcome.cause, payPages(world).length, world.count('guard.claimPreparedWrite')], ['buyer_operation_refused', 1, 5]);
+    assert.deepEqual([world.count('guard.withdrawPreparedWrite'), world.count('service.nativePaymentLane')], [5, 1]);
     assert.match(String(res.value.message), /^The payment was not signed or sent\./);
     return { world, id: anchored.id, seen };
   }
@@ -351,8 +381,10 @@ test('the same payment is signed at most once across the way back', async t => {
   world.on('wallet.request', async (run, ...given) => {
     if (!isPayment(given[0])) return run();
     requests.push({ again: run, given });
-    if (blocks++ === 0) world.node.height++;
-    return run();
+    if (blocks++ !== 0) return run();
+    world.node.height++;
+    world.node.networkFee++;
+    try { return await run(); } finally { world.node.networkFee--; }
   });
   world.on('guard.withdrawPreparedWrite', async run => {
     const out = await run(), [{ again, given }] = requests;

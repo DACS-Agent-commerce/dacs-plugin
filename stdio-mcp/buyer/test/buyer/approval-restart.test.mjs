@@ -81,7 +81,7 @@ async function refusesAgain(w) {
   const {content, writeState} = await w.guard.retained(PAYMENT);
   assert.equal(writeState, 'issued');
   await pay(w, async (owner, input) => {
-    const fresh = altered({...input, content}, place => { declared({connectionId: ownConnection(w)})(place); place.details.referenceBlock = 9; });
+    const fresh = altered({...input, content}, declared({connectionId: ownConnection(w)}));
     for (const call of [w.refresh, w.claim, w.record]) await refuses(w, SPENT, () => call(owner, fresh));
   });
 }
@@ -349,7 +349,9 @@ if (process.argv[2] === 'phase') {
     fixture = await startFixture(import.meta.url, 'testnet-tp1');
     approved = join(fixture.dir, 'approved');
     fs.mkdirSync(approved, {mode: 0o700});
-    assert.equal((await phase('approve', approved)).content.content.referenceBlock, 1);
+    const details = (await phase('approve', approved)).content.content;
+    assert.equal(Object.hasOwn(details, 'referenceBlock'), false);
+    assert.deepEqual([details.amountOs, details.to, details.nonce], [purchase.approval2.priceOs, purchase.approval2.payee, 1]);
   });
   after(() => fixture?.close());
 
@@ -397,7 +399,9 @@ if (process.argv[2] === 'phase') {
   test('a second server on the same keystore is refused while the first holds the payment step, and finds the payment issued afterwards', async t => {
     const dir = restarted('servers'), before = sends(), second = start('second', dir), waiting = new AbortController();
     t.after(() => { waiting.abort(); second.child.kill(); });
-    await Promise.race([fileAppears(join(dir, 'ready'), waiting.signal), second.ended]);
+    try {
+      await Promise.race([fileAppears(join(dir, 'ready'), waiting.signal), second.ended.then(() => assert.fail('the second process ended before it was ready'))]);
+    } finally { waiting.abort(); }
     const first = start('first', dir);
     t.after(() => first.child.kill());
     await Promise.all([first.ended, second.ended]);
