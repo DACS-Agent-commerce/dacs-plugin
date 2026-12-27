@@ -165,3 +165,18 @@ test('a fractional confirmation TTL still gives a whole-millisecond approval dea
   const url = await h.page.register('A', card, 1000 + config.confirmTtlMs);
   assert.equal((await h.request(url + '/approve').done).status, 200);
 });
+
+test('the public approval URL must be an origin, because the page and its forms live at the root', () => {
+  const publicUrl = (value: string) => loadConfig({ DEMOS_STATE_DIR: mkdtempSync(join(tmpdir(), 'approval-url-')), DEMOS_APPROVAL_PUBLIC_URL: value }).approvalPublicUrl;
+  for (const [value, origin] of [
+    ['https://phone.example', 'https://phone.example'], ['https://phone.example/', 'https://phone.example'],
+    ['http://127.0.0.1:8443', 'http://127.0.0.1:8443'], ['https://[::1]:8443/', 'https://[::1]:8443'],
+  ]) assert.equal(publicUrl(value), origin, value);
+  assert.equal(publicUrl(''), undefined);
+  for (const value of [
+    'https://phone.example/approve', 'https://phone.example/approve/', 'https://phone.example?x=1', 'https://phone.example/?', 'https://phone.example/#top', 'https://phone.example/#',
+    'https://', 'https:///approve', 'https://:8443', 'https://phone.example:99999', 'https://name:hunter2@phone.example', 'ftp://phone.example', 'phone.example',
+  ]) {
+    assert.throws(() => publicUrl(value), (error: Error) => /^DEMOS_APPROVAL_PUBLIC_URL must be an http\(s\) URL with only a host/.test(error.message) && !error.message.includes('hunter2'), value);
+  }
+});
