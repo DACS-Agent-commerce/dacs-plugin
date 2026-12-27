@@ -23,7 +23,7 @@ The external security review is on hold.
 
 This package does not start here, and about half of its tests fail.
 
-- `package.json` pins the SDK packages to a candidate version that is not published
+- `package.json` pins the SDK packages to candidate versions that are not published
   yet, so a plain `npm ci` fails; the install checks use local archives (`docs/CI.md`).
 - `src/app.mjs` and nine other modules import modules that are not carried
   (`src/dacs/` and five related modules; in a source checkout see `PROVENANCE.md` at the repository
@@ -184,9 +184,9 @@ OAuth, accounts, the embedded wallet and purchase views keep their existing flow
 
 ## Provenance
 
-- **DACS SDK:** the vendored support-branch build `@kynesyslabs/dacs` 0.1.0-alpha.0 from dacs-sdk `6658691cefed76e2bb576ae959d1ad3bc7eeafec`.
-  - Its tarball sha256 is `79934553cf3f952de4a442c8db306b68a2d5cd5947b3f1258ac9ac2caa5a69a3`, and its lock integrity is `sha512-r9hEyQh2…`.
-  - This is not SDK main (`a07345a`), and it does not claim full Standard v0.4 conformance. The embedded Standard pin is reported by `/health`.
+- **DACS SDK:** `package-lock.json` pins the `@kynesyslabs/dacs*` packages by exact version, registry URL and SHA-512.
+  - In a source checkout, `scripts/ci/sdk-archives.mjs` (root) names their dacs-sdk commit and build (`docs/CI.md`).
+  - This does not claim full Standard v0.4 conformance. The embedded Standard pin is reported by `/health`.
 - **Community DACS Directory** (`community@074f040`, MIT licensed) is the source of:
   - the wallet provider contract;
   - the directory API;
