@@ -18,6 +18,7 @@ import { linkProofCode, linkToken, paymentTimeView } from '../portal/routes.mjs'
 import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { CHAIN_UNPROVEN_READ_TEXT, CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
+import { agreementProgress } from '../portal/start-disposition.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, CURRENT_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
@@ -436,13 +437,17 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     const shownAs = ({ accountId, id, status, state }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => {
       const held = purchasePathHeld(), stopNow = () => !held && Boolean(services.stopGuard?.stoppedNow());
       const deliveryPaused = shown?.linkReadbackOnly && status === 'settled_verified' && Boolean(state?.protocol?.sellerSuspension || services.stopGuard?.isSuspended(id));
+      const progress = agreementProgress(state?.protocol, { status, ...shown });
       const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held, canDecline: false })} ` : ''}${shown.paymentUnknown ? paymentOutcomeUnknownText(id) : outcomeUnknownText(id, shown.timeOver, { request: shown.request, chat: true, provable: shown.provable })}` }
         : shown?.earlierVersion ? { next: earlierVersionText({ held, canDecline: shown.status === 'agreement_pending' }) }
         : shown?.deliveryOpen || deliveryPaused ? { next: deliveryOpenText(id, { place: 'on the purchase page', held,
             stopped: stopNow(),
             readOnly: shown.linkReadbackOnly, paused: deliveryPaused || (!held && Boolean(services.stopGuard?.isSuspended(id))) }) }
         : !CLOSED_PURCHASE_STATUSES.has(shown?.status ?? status) && services.stopGuard?.isSuspended(id)
-          ? { next: suspendedPurchaseText({ ...shown?.suspendedProof, held: held || Boolean(shown?.held), stopped: stopNow() }) } : null;
+          ? { next: suspendedPurchaseText({ ...shown?.suspendedProof, held: held || Boolean(shown?.held), stopped: stopNow() }) }
+          : progress.agreementWaitingForSeller ? { next: 'Your Agreement signature is saved. The seller has not answered yet. Nothing was paid. Check the saved purchase again. Do not sign again.' }
+            : (shown?.status ?? status) === 'agreement_pending' && progress.agreementSignatureSaved && state.protocol.stage === 'agreement-signing'
+              ? { next: 'Your Agreement signature is saved. Check the saved order status on the purchase page. Do not sign again.' } : null;
       return { status, ...shown, deliveryPaused, told };
     };
     // `verification` is what this call read. Beside an answer of the node the text does not say that nothing was checked.
@@ -538,7 +543,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       else if (out.status === 'awaiting_approval') text = `${r.created ? 'Prepared' : 'Existing purchase, still'} awaiting approval (not approved, not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}. Approve in your wallet: ${r.approvalUrl}`;
       else if (out.protocol?.profile === 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1' && out.protocol.stage === 'agreement-anchored') text = `Existing Agreement anchored. This does not establish payment or completion. ${out.next}`;
       else if (out.protocol?.storageGap) text = `DACS Agreement storage held: both parties signed, but the Agreement was not stored (protocol.storageGap says why). No storage approval or broadcast was issued; payment and completion remain held. ${out.next}`;
-      else if (out.status === 'agreement_pending') text = `${r.created ? 'Prepared' : 'Existing'} DACS purchase awaiting the Agreement (nothing signed, not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}, job ${out.protocol?.jobId}. Review and sign the Agreement in your wallet: ${r.approvalUrl}`;
+      else if (out.status === 'agreement_pending' && !r.operation.state?.protocol?.signatures) text = `${r.created ? 'Prepared' : 'Existing'} DACS purchase awaiting the Agreement (nothing signed, not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}, job ${out.protocol?.jobId}. Review and sign the Agreement in your wallet: ${r.approvalUrl}`;
       else text = `Existing purchase ${out.operationId} is ${out.status}: ${out.next}${out.approvalUrl ? ` Continue at: ${out.approvalUrl}` : ''}`;
       return purchaseResult(out, text + releaseText(r) + sellerIdentityText(out.sellerIdentity));
     }));

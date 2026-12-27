@@ -43,7 +43,7 @@ import { createRecoveryRows } from '../sdk/purchase-recovery.mjs';
 import { CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, WITHDRAWN_UNKNOWN_TEXT, canReleaseRetired, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
-import { isSellerRefusal, sessionError } from './start-disposition.mjs';
+import { agreementProgress, isSellerRefusal, sessionError } from './start-disposition.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -581,17 +581,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(shown.linkReadbackOnly ? { linkReadbackOnly: true } : {}),
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
     writesSuspended: paused,
-    agreementSignatureSaved: Boolean(operation.state?.protocol?.signatures),
-    agreementWaitingForSeller: Boolean(
-      status === 'agreement_pending'
-      && !outcomeUnknown
-      && evidence.protocol?.stage === 'agreement-signing'
-      && operation.state?.protocol?.signatures
-      && !operation.state.protocol.proposalResult
-      && !operation.state.protocol.walletAnchor
-      && !operation.state.protocol.walletAnchorClaimed
-      && answer.delivery === null
-    ),
+    ...agreementProgress(operation.state?.protocol, { status, outcomeUnknown, stage: evidence.protocol?.stage, delivery: answer.delivery }),
     // For a purchase that still waits for its Agreement: a stop that its next step would meet, and a Start that this server does not take since its restart.
     ...(status === 'agreement_pending' && !outcomeUnknown && stopGuard?.stoppedNow() ? { writesStopped: true } : {}),
     ...(status === 'agreement_pending' && !outcomeUnknown && answer.delivery?.state !== 'claimed' && startIntents?.restarted(operation) ? { startPossible: false } : {}),

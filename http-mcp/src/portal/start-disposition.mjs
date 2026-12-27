@@ -10,6 +10,16 @@ const text = (value) => typeof value === 'string' && value !== '';
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const answered = (p, step) => { const entry = p.delegatedCommandHandoffs?.[step?.requestId]; return entry?.stage === 'answered' ? entry : null; };
 
+/** The seller's answer is a saved step. Elapsed request time alone does not establish one. */
+export function agreementProgress(p, { status, outcomeUnknown, stage = p?.stage, delivery = null }) {
+  const signed = Boolean(p?.signatures);
+  const signing = status === 'agreement_pending' && !outcomeUnknown && stage === 'agreement-signing';
+  return {
+    agreementSignatureSaved: signed,
+    agreementWaitingForSeller: signing && signed && !p.proposalResult && !p.walletAnchor && !p.walletAnchorClaimed && delivery === null,
+  };
+}
+
 // The proof describes the saved begin scope, including the original expiry. A saved request carries that same proof.
 function matchesBegin({ scope, requestId, proofPayload, buyerProofMessage, body, challengeScope }) {
   const { buyer, seller, jobId, listingPin, expiresAt, contextScopeHash } = scope;
