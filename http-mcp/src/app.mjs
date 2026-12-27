@@ -474,7 +474,13 @@ async function assembleApp(options, cleanup) {
         check: (target, signal) => reviews.covers(target.operationId) ? review(target, signal) : check.check(target, signal),
         recheck: async (operation, options) => {
           if (options?.resume && !linkCurrent(operation.id, accounts)) return null;
-          if (!reviews.covers(operation.id)) return check.recheck(operation, options);
+          let returned;
+          try { returned = reviews.covers(operation.id); } catch (error) {
+            // Without its payment record a held purchase stays held, and its payment status is unknown. No node is asked.
+            if (!check.isHeld(operation.id)) throw error;
+            return { outcome: 'unknown' };
+          }
+          if (!returned) return check.recheck(operation, options);
           if (options?.resume) return { outcome: 'readback_only' };
           const at = now();
           for (const [id, until] of nextReview) if (!(until > at)) nextReview.delete(id);
