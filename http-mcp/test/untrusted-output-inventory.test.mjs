@@ -75,7 +75,7 @@ test('the inventory lists every retained surface that can carry outside text and
     [routes, 'delivery: deliveryView(operation.id)', "sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
     [routes, '{poll:{pending:polled.pending,afterMs:1000},', '{echo:req.body.echo,poll:{pending:polled.pending,afterMs:1000},', 'portal:POST ' + purchasePath + '/protocol/recheck#answer.echo'],
     [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
-    [routes, 'return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status, shownView);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status, shownView);', 'branch:POST ' + purchasePath + '/view#' + '202-echo'],
+    [routes, 'return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status, shown);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status, shown);', 'branch:POST ' + purchasePath + '/view#' + '202-echo'],
     [routes, '{ details: savedField(error.details) }', "{ details: { ...savedField(error.details), sellerInstruction: 'outside' } }", 'unclassified: portal:error-body#error.details.sellerInstruction'],
   ];
   await checkMirror([]);
