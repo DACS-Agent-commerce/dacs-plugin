@@ -220,7 +220,8 @@ function projectView(toolName, value, ownTexts) {
   if (!isPlain(value)) return sellerData(value);
   const allowedKeys = toolName === 'dacs_purchase_status' ? STATUS_ROOT : BUY_KEYS, purchaseId = isPid(value.purchaseId) ? value.purchaseId : null;
   const rawOut = isPlain(value.outcome) ? value.outcome : null;
-  const refusedStatus = ['refused', 'unknown'].includes(rawOut?.class) && rawOut.transportInvoked === true && (ENDINGS.has(rawOut.code) || STATUS_KEYS.has(rawOut.code));
+  const refusedStatus = (['refused', 'unknown'].includes(rawOut?.class) && rawOut.transportInvoked === true && (ENDINGS.has(rawOut.code) || STATUS_KEYS.has(rawOut.code)))
+    || (rawOut?.class === 'unknown' && rawOut.transportInvoked === null && rawOut.code === 'tp1_participant_profile_mismatch');
   const outCode = refusedStatus ? REFUSED : rawOut && isOwnCode(rawOut) ? rawOut.code : null;
   const outCause = rawOut && OUTCOME_CAUSES.has(rawOut.cause) ? rawOut.cause : null, stage = STAGES.has(value.stage) ? value.stage : null;
   const outClass = rawOut && OUTCOME_CLASSES.has(rawOut.class) ? rawOut.class : null, outRetry = rawOut && RETRIES.has(rawOut.retry) ? rawOut.retry : null;
