@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
+import { constants, lstatSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { writeRecord } from '../public-gate/redact.mjs';
@@ -52,10 +52,14 @@ export function worktreeEntries(repo, entries) {
         bytes = readlinkSync(location, { encoding: 'buffer' });
       } else {
         if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('expected a regular file');
-        bytes = readFileSync(location);
+        bytes = path === MANIFEST
+          ? readFileSync(location, { flag: constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK })
+          : readFileSync(location);
       }
       const blob = createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
-      result.set(path, { ...entry, blob });
+      const current = { ...entry, blob };
+      if (path === MANIFEST && stat.isFile()) current.text = bytes.toString('utf8');
+      result.set(path, current);
     } catch (error) {
       result.set(path, { ...entry, blob: null, error: error.message });
     }
@@ -151,6 +155,13 @@ export function summarize(errors) {
   });
 }
 
+// Use the checked bytes without reopening the path after the worktree walk.
+function manifestText(entries) {
+  const text = entries.get(MANIFEST)?.text;
+  if (text === undefined) throw new Refusal('PROVENANCE.md must be a tracked regular file');
+  return text;
+}
+
 export function checkRepository(repo) {
   const index = trackedEntries(repo);
   const snapshots = [];
@@ -158,7 +169,7 @@ export function checkRepository(repo) {
   const stagedText = git(repo, ['show', `:${MANIFEST}`]).toString('utf8');
   snapshots.push({ name: 'index', ...inspectSnapshot(stagedText, index) });
   const worktree = worktreeEntries(repo, index);
-  const text = readFileSync(resolve(repo, MANIFEST), 'utf8');
+  const text = manifestText(worktree);
   snapshots.push({ name: 'worktree', ...inspectSnapshot(text, worktree) });
   return snapshots;
 }
@@ -180,9 +191,10 @@ function changeReason(repo, { path, blob: oldBlob, line }, newBlob) {
 }
 
 export function regenerate(repo) {
+  if (!constants.O_NOFOLLOW) throw new Refusal('writing PROVENANCE.md requires O_NOFOLLOW');
   const index = trackedEntries(repo);
   const entries = worktreeEntries(repo, index);
-  const text = readFileSync(resolve(repo, MANIFEST), 'utf8');
+  const text = manifestText(entries);
   const parsed = parseManifest(text);
   if (parsed.errors.length) throw new Refusal(parsed.errors.map(error => error.message).join('\n'), summarize(parsed.errors).join('\n'));
   const existing = new Map();
@@ -219,7 +231,9 @@ export function regenerate(repo) {
   const output = [...preamble, HEADER, SEPARATOR, ...rows.map(row => `| \`${row.path}\` | \`${row.blob}\` | ${row.disposition} |`)].join('\n') + '\n';
   const validation = inspectSnapshot(output, entries);
   if (validation.errors.length) throw new Refusal(validation.errors.map(error => error.message).join('\n'), summarize(validation.errors).join('\n'));
-  writeFileSync(resolve(repo, MANIFEST), output);
+  // Refuse a link even if it replaced the manifest after the read.
+  const flag = constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | constants.O_TRUNC;
+  writeFileSync(resolve(repo, MANIFEST), output, { flag });
   return { rows: rows.length, unknown };
 }
 
