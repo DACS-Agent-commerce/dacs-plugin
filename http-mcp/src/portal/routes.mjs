@@ -618,9 +618,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // A closed purchase has no next check, so its answer names no time of one.
     const rest = { ...verification };
     delete rest.retryAfterMs;
+    const shown = shownAs(operation, operation.status);
     return answerView(operation, { linkClosed: true, verification: verification ? rest : null,
+      ...(shown.paymentReview ? { paymentReview: shown.paymentReview } : {}),
       evidence: project(closingEvidence(operation, paymentCoordinates(), operations), [...EVIDENCE_MEMBERS, 'blockNumber', 'includedAt']),
-      ...(config.portalAutoAdvance === 'on' ? { autoAdvance: { requiresSignature: false } } : {}), ...extra });
+      ...(config.portalAutoAdvance === 'on' ? { autoAdvance: { requiresSignature: false } } : {}), ...extra }, undefined, shown);
   };
   const pollKey = (id, readOnly) => readOnly ? id + ':read' : id;
   const checkContext = initial => ({ context: { initial } });
