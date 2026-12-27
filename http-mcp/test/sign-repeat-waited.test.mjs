@@ -148,18 +148,23 @@ test('a pause saved while the wallet journal is read refuses the call before the
 test('a call gives up after the limit of its wait and changes nothing, and the call after it still waits its turn', async t => {
   const w = await installedStart(t, { askWaitMs: 150 });
   await undecided(w);
-  await pause(w);
-  const before = await facts(w), rows = pauseRows(w), calls = asked(w), other = running(w), click = w.stopGuard.beginResume({ operationId: w.purchase.id, route: 'TEST' });
+  const before = await facts(w), calls = asked(w), other = running(w);
   let answer;
-  try {
-    for (const name of ['clicked re-check', 'step-by-step sign']) {
-      const late = Promise.withResolvers(), timer = setTimeout(late.resolve, 10_000, { error: 'TEST no answer after the limit' });
+  async function check(name, expected, rows) {
+    const late = Promise.withResolvers(), timer = setTimeout(late.resolve, 10_000, { error: 'TEST no answer after the limit' });
+    try {
       answer = WAYS[name](w);
       const { http, error, message } = await Promise.race([answer, late.promise]);
-      clearTimeout(timer);
-      assert.deepEqual([http, error, message], [409, ...BUSY], name);
+      assert.deepEqual([http, error, message], [409, ...expected], name);
       assert.deepEqual([await facts(w), pauseRows(w), asked(w), w.ended], [before, rows, calls, []], name);
-    }
+    } finally { clearTimeout(timer); }
+  }
+  try {
+    await check('step-by-step sign', BUSY, []);
+    await pause(w);
+    const rows = pauseRows(w), click = w.stopGuard.beginResume({ operationId: w.purchase.id, route: 'TEST' });
+    await check('clicked re-check', BUSY, rows);
+    await check('step-by-step sign', ['writes_suspended', 'this purchase was paused while writes were stopped; open it and continue'], rows);
     assert.doesNotThrow(() => click.still(), 'no pause was saved for it');
     assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'the first call still runs');
   } finally {
