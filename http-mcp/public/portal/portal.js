@@ -1791,6 +1791,13 @@ async function purchaseFlow(id) {
       log(`No transaction to send (status ${view.status}).`);
       return;
     }
+    if (!view.terms) {
+      try { matchTerms(approvedRecord(), view.terms); }
+      catch (error) {
+        if (error.message === NO_APPROVAL) missingApproval(error, view);
+        refuse(error.message, error.code);
+      }
+    }
     await confirmPayment(view);
     // Right before the wallet is asked, the wallet's network and the exact handoff are compared with the approval. A
     // refusal is not a wallet error: nothing is reported or noted.
