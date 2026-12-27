@@ -390,8 +390,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       throw refusal('signed_relay_refused');
     }
     if (signedLane({ operationId: grant.operation_id, kind: grant.kind }) !== grant.lane_stage) {
-      // Every request is refused here. One whose broadcast was admitted is still named as forwarded.
-      refuseAfterBroadcast(access);
+      // Every request is refused here. A new one whose broadcast was admitted is still named as forwarded.
+      if (!signed) refuseAfterBroadcast(access);
       throw refusal('signed_relay_refused');
     }
     const winner = holder(db, grant.operation_id, grant.kind);
