@@ -1,6 +1,4 @@
-// A Start from the page for an Agreement request that only waits for its wallet: the sign step gives the saved purchase back, also
-// after an attempt that ended as authorization-required. A request that does not match the purchase, a paused purchase and a
-// purchase without a waiting request keep their refusal.
+// The page can fetch an authorized request once. An authorization refusal keeps the saved request with the server.
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,7 +22,9 @@ async function refusedAttempt(t) {
 }
 
 test('a click on Start goes on to the record step with the saved request, and the wallet fetches the same bytes once', async t => {
-  const w = await refusedAttempt(t), [before] = w.saved(), tab = openTab(w), steps = [];
+  const w = await installedStart(t);
+  await w.clickStart();
+  const [before] = w.saved(), tab = openTab(w), steps = [];
   await tab.start({ async stage5({ view, start }) { steps.push([view.status, view.delivery.state, start.resume.kind]); return view; } });
   assert.deepEqual(steps, [['agreement_pending', 'issued', 'signed']], 'the page reached the step that asks for the order record');
   assert.deepEqual([tab.posts.at(-1), tab.agreements(), w.agreements.length], ['intent/sign', 0, 1], 'no wallet was asked for the Agreement again');
@@ -36,6 +36,17 @@ test('a click on Start goes on to the record step with the saved request, and th
   const second = await w.fetchRequest();
   assert.deepEqual([second.request, second.delivery?.state], [undefined, 'claimed'], 'the bytes are given once');
   assert.deepEqual([w.submits.length, w.requests, w.agreements.length, w.sent()], [1, 1, 1, [0, 0]]);
+});
+
+test('an authorization refusal keeps a matching request issued through a new Start', async t => {
+  const w = await refusedAttempt(t), [before] = w.saved(), tab = openTab(w);
+  await assert.rejects(tab.start({ async stage5() { assert.fail('no order step'); } }), { code: 'intent_refused' });
+  assert.deepEqual([tab.posts.at(-1), tab.agreements(), w.agreements.length], ['intent/sign', 0, 1]);
+  assert.deepEqual([w.submits.length, w.requests, w.saved().length, claims(w).length, w.sent()], [1, 1, 1, 1, [0, 0]]);
+  const fetch = await w.fetchRequest();
+  assert.equal(fetch.request, undefined);
+  assert.deepEqual([w.saved()[0].state, w.saved()[0].request_hash], ['issued', before.request_hash]);
+  assert.deepEqual(w.saved()[0].request_bytes, before.request_bytes);
 });
 
 test('a click on Start is refused while the saved request does not match the purchase or its one claim', async t => {

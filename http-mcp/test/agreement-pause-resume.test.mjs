@@ -1,5 +1,4 @@
-// A seller pause and re-check do not make a matching unfetched Agreement request unusable once the pause ends,
-// while a differing request, a duplicate claim or a fetched request remains refused.
+// A seller pause and a refusal of authorization are separate decisions about an issued request.
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +14,7 @@ function patchProtocol(w, members) {
   run(w, 'UPDATE operations SET state = ? WHERE id = ?', JSON.stringify({ ...state, protocol: { ...state.protocol, ...members } }), w.purchase.id);
 }
 
-test('a matching unfetched request stays usable byte for byte after a pause, a re-check, lifting the pause and a new Start', async t => {
+async function paused(t) {
   const w = await installedStart(t);
   await w.clickStart();
   const [beforeRow] = w.saved();
@@ -28,6 +27,27 @@ test('a matching unfetched request stays usable byte for byte after a pause, a r
   const whilePaused = await w.fetchRequest();
   assert.deepEqual([whilePaused.http, whilePaused.error, w.saved()[0].state], [409, 'seller_suspended', 'issued']);
 
+  return { w, beforeBytes, beforeHash };
+}
+
+test('a matching authorized request stays usable byte for byte once the seller pause ends', async t => {
+  const { w, beforeBytes, beforeHash } = await paused(t);
+  patchProtocol(w, { sellerSuspension: undefined });
+  assert.equal((await w.recheck()).status, 'agreement_pending');
+  // The page's own Start, with every step up to the one that asks for the order record.
+  const started = await w.clickStart();
+  assert.deepEqual([started.status, started.delivery?.state, w.signAnswers.at(-1).status], ['agreement_pending', 'issued', 200]);
+  const claim = await w.fetchRequest();
+  assert.deepEqual([claim.http, claim.delivery?.state, claim.delivery?.requestHash], [200, 'claimed', beforeHash]);
+  assert.equal(Buffer.from(claim.request, 'base64').equals(beforeBytes), true, 'exact saved request bytes are offered again');
+  assert.deepEqual([w.agreements.length, w.saved().length, claims(w).length, w.requests, w.sent()], [1, 1, 1, 1, [0, 0]]);
+
+  const secondFetch = await w.fetchRequest();
+  assert.deepEqual([secondFetch.request, secondFetch.delivery?.state ?? 'refused'], [undefined, 'claimed']);
+});
+
+test('lifting a seller pause with an authorization refusal leaves the saved request available for decline only', async t => {
+  const { w, beforeBytes, beforeHash } = await paused(t);
   // Following "Re-check DACS steps" lifts the seller pause and checks the saved purchase.
   const resumed = await w.recheck({ resume: true, resumeSuspensionId: SUSPENSION.id });
   const pending = readsClaimedCreate(w.opened.protocol);
@@ -36,16 +56,15 @@ test('a matching unfetched request stays usable byte for byte after a pause, a r
 
   if (pending) {
     assert.equal(w.purchase.read().state.protocol.sellerSuspension ?? null, null);
-    // The page's own Start, with every step up to the one that asks for the order record.
-    const started = await w.clickStart();
-    assert.deepEqual([started.status, started.delivery?.state, w.signAnswers.at(-1).status], ['agreement_pending', 'issued', 200]);
     const claim = await w.fetchRequest();
-    assert.deepEqual([claim.http, claim.delivery?.state, claim.delivery?.requestHash], [200, 'claimed', beforeHash]);
-    assert.equal(Buffer.from(claim.request, 'base64').equals(beforeBytes), true, 'exact saved request bytes are offered again');
+    assert.deepEqual([claim.http, claim.error, claim.request], [409, 'claim_conflict', undefined]);
+    await assert.rejects(w.clickStart(), { code: 'intent_refused' });
+    assert.equal(w.saved()[0].request_hash, beforeHash);
+    assert.deepEqual(Buffer.from(w.saved()[0].request_bytes), beforeBytes);
     assert.deepEqual([w.agreements.length, w.saved().length, claims(w).length, w.requests, w.sent()], [1, 1, 1, 1, [0, 0]]);
-
-    const secondFetch = await w.fetchRequest();
-    assert.deepEqual([secondFetch.request, secondFetch.delivery?.state ?? 'refused'], [undefined, 'claimed']);
+    const ended = await w.post('decline', { page: 'agreement' });
+    assert.deepEqual([ended.status, ended.walletRelease], ['cancelled', { state: 'free', purchaseId: w.purchase.id }]);
+    assert.equal(w.purchase.history('cancelled').length, 1);
   } else {
     const started = await w.post('intent/start', { address: w.buyer.address, buyerClick: true });
     assert.deepEqual([started.http, started.error], [409, 'intent_refused']);
