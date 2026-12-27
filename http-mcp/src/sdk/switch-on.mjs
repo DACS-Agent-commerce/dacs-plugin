@@ -57,7 +57,7 @@ import { contentHash } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile, isPublicEndpoint } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createDelegatedPurchaseApprovalReader, createListingVerifier } from '@kynesyslabs/dacs-client';
-import { admitTp1Authority, createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
+import { admitTp1Authority, createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport, tieBuyerJournal } from '@kynesyslabs/dacs-client/node-wallet';
 import { ConfigError } from '../config.mjs';
 import { purchaseStore, transaction } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
@@ -327,7 +327,7 @@ function sessionBuilder(build) {
   };
 }
 
-// The buyer sessions, keyed by account and wallet. Each build gets its own `key = { session, current, retired }`; `current()`
+// The buyer sessions, keyed by account and wallet. Each build gets its own `key = { session, current, retired, tieJournal }`; `current()`
 // is true until shutdown starts and while that very entry is in the map and `live`. `retired()` is true once a finished
 // session left the map; a build that is still running is stopped by `current()` instead, so it can close what it opened.
 // `openRecord` shares one build per session and answers its whole record, `open` only that record's service, and
@@ -341,6 +341,7 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
   function drop(entry) {
     if (sessions.get(entry.key.session) === entry) {
       sessions.delete(entry.key.session);
+      entry.journalTie?.release();
       // The record's resolver and policy refuse from here on; it also never makes another approval reader.
       if (entry.bound) Object.assign(entry.bound, { approvalReaderFor: null, boundary: null });
       entry.disposal = dispose(entry.key.session);
@@ -356,7 +357,9 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
       for (const other of [...sessions.values()]) if (!live(other)) drop(other);
       const created = { accountId, wallet, link: linkOf(wallet), bound: null, relay: false };
       const listed = () => sessions.get(session) === created;
-      created.key = Object.freeze({ session, retired: () => created.bound !== null && !listed(), current: () => !shuttingDown() && listed() && live(created) });
+      created.key = Object.freeze({ session, retired: () => created.bound !== null && !listed(), current: () => !shuttingDown() && listed() && live(created),
+        // The entry owns the tie even while its protocol and service are being constructed.
+        tieJournal(options) { created.journalTie = tieBuyerJournal(options); } });
       sessions.set(session, created);
       created.objects = build({ accountId, wallet, key: created.key }).then((bound) => {
         if (!created.key.current()) throw notFound();
@@ -1156,6 +1159,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       }
       const { buyerAccess, receiptFeeCeilings, buyerMandateCapOs, ...native } = await nativeCapabilities.forSession({ session: key.session, accountId, wallet, admission, parts });
       if (!key.current()) throw notFound();
+      try {
+        if (sourceCapability.journal?.journalId !== journal.journalId) throw bindingChanged();
+        key.tieJournal({ owner, authority: token, binding, journal, buyer: claim });
+      } catch (error) {
+        throw new OperationError('buyer_journal_tie_refused', 'the buyer session could not be tied to its wallet journal', undefined, { cause: error });
+      }
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's own inputs. Without
       // its delivery inputs the client would prepare a purchase whose delivery nobody can check, so they are checked here.
       const made = { ...native, sellerTransport: transport };
