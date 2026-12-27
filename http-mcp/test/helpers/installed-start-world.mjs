@@ -85,10 +85,10 @@ export async function installedStart(t, { askWaitMs, reserve } = {}) {
   } });
   const { opened, purchase, buyer, clock, node } = world, { db, ops, service } = opened, { accounts, challenges, relayAccess } = opened.world, logger = createLogger({ level: 'error', sink: line => w.logs.push(line) });
   completeRow(world);
-  const ids = reserve?.(world);
+  const ids = reserve?.(world), rows = createRecoveryRows({ db, now: clock.now });
   if (!reserve) {
     accounts.walletLinkGeneration ??= address => accounts.walletOwner(address) === ACCOUNT ? 'TEST-link' : null;
-    createRecoveryRows({ db, now: clock.now }).create({ operationId: purchase.id, accountId: ACCOUNT, wallet: buyer.address,
+    rows.create({ operationId: purchase.id, accountId: ACCOUNT, wallet: buyer.address,
       accounts, currentBindingDigest: () => '1'.repeat(64) });
   }
   Object.defineProperty(world.stop, 'on', { get: () => existsSync(killPath), set() { throw new Error('the stop file decides'); } });
@@ -104,12 +104,12 @@ export async function installedStart(t, { askWaitMs, reserve } = {}) {
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId))
       ? await releaseUnsentAgreement({ act: (name, args) => service[name](args), end, delivery, signedLane, ops, accountId, wallet: buyer.address, now: clock.now, pathHeld: () => false, stopped: () => world.stop.on }) : null };
   }
-  const starts = createStartIntents({ purchases, accounts, now: clock.now, reservedStartId: ids && (() => ids.startId), endWithdrawn: id => delivery.endWithdrawn(id), paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
+  const starts = createStartIntents({ purchases, accounts, now: clock.now, reservedStartId: id => rows.get(id)?.start_id ?? null, endWithdrawn: id => delivery.endWithdrawn(id), paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
     readPurchase: (id, token) => ops.getByHandoff(id, token), admittedBindingFor: async operation => Object.freeze({ state: 'admitted', wallet: operation.terms.buyer.wallet }) });
   const stopSync = createStopFileCheckSync({ dataDir: dir, logger }), stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: dir, now: clock.now, logger });
   stopGuard.start();
   delivery = createAgreementCreateDelivery({ db, starts, signedLane, now: clock.now, askWaitMs, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false, endPurchase,
-    deliveryIdFor: ids && (() => ids.deliveryId), followStart: ids?.followStart, endRetired: ended => endRetired({ ...ended, ops, signedLane, now: clock.now }) } });
+    deliveryIdFor: id => rows.get(id).delivery_id, followStart: ids?.followStart ?? rows.followStart, endRetired: ended => endRetired({ ...ended, ops, signedLane, now: clock.now }) } });
   const signedAdmission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: world.held.transport, journalOf: () => opened.journal,
     currentBinding: () => ({ current: true, binding: world.held.admission.binding }), stopped: stopGuard.stoppedNow, clientNamespace: client, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, now: clock.now });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
