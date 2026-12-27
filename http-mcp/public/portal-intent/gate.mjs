@@ -331,13 +331,16 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
 
   function heldDuringQuestion(error) {
     const state = error.state ?? 'Purchase status is unknown.';
-    return Object.assign(new Error(`${state} The signature claim stays held. Check the saved purchase before doing anything else.`),
+    const hold = claimSignature ? ' The signature claim stays held.' : '';
+    return Object.assign(new Error(`${state}${hold} Check the saved purchase before doing anything else.`),
       { code: error.code, view: error.view, viewRead: error.viewRead, outcomeUnknown: true });
   }
 
   // Keep the check with the Start that reviewed these bytes, including across wallet waits.
   function signatureCheck(step, message, details) {
     const check = holder ? holder.check : checkSignature;
+    const hold = claimSignature && step !== 'agreementCreate'
+      ? ' The signature claim stays held. Do not repeat this request. Check the saved purchase before a new Start.' : '';
     return async (kept = false) => {
       try {
         if (typeof check === 'function' && await check(step, message, details) === true) return true;
@@ -347,12 +350,11 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
             error.outcomeUnknown = true;
             error.message += ' The earlier signature outcome is unknown.';
           }
-          if (claimSignature) error.message += ' The signature claim stays held. Do not repeat this request.';
+          error.message += hold;
           throw error;
         }
       }
-      const hold = claimSignature ? ' The signature claim stays held.' : '';
-      throw Object.assign(new Error(`The purchase check did not confirm this step. Status is unknown.${hold} Check the saved purchase.`), { notAsked: true, ...(kept && { outcomeUnknown: true }) });
+      throw Object.assign(new Error(`The purchase check did not confirm this step. Status is unknown.${hold || ' Check the saved purchase.'}`), { notAsked: true, ...(kept && { outcomeUnknown: true }) });
     };
   }
 

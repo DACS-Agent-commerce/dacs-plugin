@@ -113,6 +113,7 @@ test('a late final answer keeps the claim and directs the buyer to the saved pur
   assert.deepEqual(page.counts(), [0, 0, 0]);
   assert.match(held.message, /unknown/i);
   assert.match(held.message, /claim stays held/i);
+  assert.match(held.message, /new Start/i);
   assert.match(held.message, /check the saved purchase/i);
   page.w.onCheck = () => undefined;
   await assert.rejects(page.run(), { outcomeUnknown: true });
@@ -142,7 +143,11 @@ test('the order request checks the claimed delivery just before calling its wall
     page.w.onCheck = refuse('writes_suspended');
     const order = gate.coverCreate({ request() { asked++; } });
     await assert.rejects(order.request({ method: 'sendTransaction', effect: { operationId: fixture.intent.purchase } },
-      { feeCeilingOs: served.delivery.feeCeilingOs }), /paused/i);
+      { feeCeilingOs: served.delivery.feeCeilingOs }), error => {
+      assert.match(error.message, /paused/i);
+      assert.doesNotMatch(error.message, /signature claim/i);
+      return error.notAsked === true;
+    });
     assert.equal(asked, 0);
     return { view: null };
   };
