@@ -1,4 +1,5 @@
 // A lease that the wallet gives back without using it: the two saved times, their order, and what a grant allows after each.
+import { ended, leaseHash, payment } from './helpers/lease-return.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -321,7 +322,7 @@ test('the cancellation of a payment with a returned lease compares its whole rec
       closeGrant(raw);
       if (name === 'a remaining capability') raw.exec('DROP TRIGGER closed_payment_capability_insert');
       if (name.startsWith('no admission')) { raw.exec('DROP TRIGGER signed_payment_fixed; DROP TRIGGER given_back_grant_order'); raw.exec(`UPDATE signed_relay_grants SET signed_at=given_back_at`); }
-      if (name.startsWith('times')) raw.exec('DROP TRIGGER signed_payment_fixed; DROP TRIGGER given_back_grant_order');
+      if (name.startsWith('times')) raw.exec('DROP TRIGGER signed_payment_fixed; DROP TRIGGER given_back_grant_order; DROP TRIGGER lease_return_evidence; DROP TRIGGER lease_end_once');
       raw.exec(change);
       assert.throws(() => cancel(raw), UNPROVEN);
       assert.equal(statusOf(raw), 'payment_handoff');
@@ -410,4 +411,80 @@ test('the reader answers no for a damaged or missing record', t => {
   assert.equal(leaseNeverUsed(raw, { operationId: 'other', kind: 'pay' }), false);
   db.close();
   assert.equal(leaseNeverUsed(db, LANE), false);
+});
+
+test('a confirm request lost before admission leaves the grant eligible for one return', async t => {
+  const { w, grant, giveBack, held } = await payment(t), calls = [];
+  const answer = await giveBack(request => {
+    calls.push(request);
+    assert.equal(w.opened.db.isTransaction, false);
+    assert.equal(grant().given_back_at, w.clock.now());
+    assert.equal(grant().lease_ended_at, null);
+    return { ended: false, reason: 'lane-busy' };
+  });
+  assert.deepEqual(answer, { givenBack: true, ended: false, reason: 'lane-busy' });
+  assert.deepEqual(calls, [{ address: w.buyer.address, leaseHash }]);
+  await held();
+  for (const late of [w.bind, w.signature, () => w.lease('cd'.repeat(16))]) {
+    assert.throws(late, { code: 'relay_access_denied', causeCode: 'lease_given_back' });
+  }
+  const first = grant().given_back_at;
+  w.clock.at += 20;
+  assert.deepEqual(await giveBack(() => ({ ended: true })), ended);
+  assert.deepEqual([grant().given_back_at, grant().lease_ended_at], [first, w.clock.now()]);
+  assert.deepEqual(await giveBack(request => calls.push(request)), ended);
+  assert.equal(calls.length, 1);
+});
+
+test('restart resumes a pending lease end and keeps the original return time', async t => {
+  const { w, grant, giveBack, admission, held } = await payment(t);
+  assert.deepEqual(await giveBack(() => { throw new Error('answer lost'); }),
+    { givenBack: true, ended: false, reason: 'unreadable' });
+  const before = grant();
+  w.reopen();
+  await held();
+  const requests = [];
+  const relay = admission(async request => { requests.push(request); return { ended: true }; });
+  await relay.resumeLeaseReturns();
+  await relay.resumeLeaseReturns();
+  assert.deepEqual(requests, [{ address: w.buyer.address, leaseHash }]);
+  assert.deepEqual({ ...grant() }, { ...before, lease_ended_at: w.clock.now() });
+});
+
+test('only an affirmative end answer completes a return', async t => {
+  const { giveBack, grant, held } = await payment(t);
+  for (const reason of ['signed', 'in-use', 'lane-busy', 'unreadable']) {
+    assert.deepEqual(await giveBack(() => ({ ended: false, reason })), { givenBack: true, ended: false, reason });
+  }
+  for (const value of [undefined, true, { ended: 1 }, { ended: true, reason: 'signed' }, { ended: false, reason: 'other' }]) {
+    assert.deepEqual(await giveBack(() => value), { givenBack: true, ended: false, reason: 'unreadable' });
+    assert.equal(grant().lease_ended_at, null);
+  }
+  await held();
+});
+
+test('a saved confirmation holds the payment and takes precedence over a return', async t => {
+  const { w, giveBack, grant, held } = await payment(t), { db } = w.opened;
+  const key = grant().capability_hash;
+  db.prepare('UPDATE signed_relay_grants SET confirmed_hash=?, confirmed_canonical_hash=? WHERE capability_hash=?')
+    .run('aa'.repeat(32), 'bb'.repeat(32), key);
+  db.prepare("INSERT INTO signed_relay_auth VALUES (?,?,?,'confirmTx',?)").run('ee'.repeat(32), key, leaseHash, w.clock.now());
+  const before = grant(), calls = [];
+  await assert.rejects(giveBack(request => calls.push(request)), { code: 'relay_access_denied' });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(grant(), before);
+  await held();
+});
+
+test('concurrent client answers use the saved end of the same lease', async t => {
+  const { giveBack, grant } = await payment(t);
+  let reply;
+  const waiting = new Promise(resolve => { reply = resolve; });
+  const slow = giveBack(() => waiting);
+  const fast = await giveBack(() => ({ ended: true }));
+  const saved = grant();
+  reply({ ended: false, reason: 'lane-busy' });
+  assert.deepEqual(fast, ended);
+  assert.deepEqual(await slow, ended);
+  assert.deepEqual(grant(), saved);
 });

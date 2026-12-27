@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
-import { createStage5 } from '../public/portal-intent/create-stage.mjs';
+import { createEffectLane, createStage5 } from '../public/portal-intent/create-stage.mjs';
 import { IntentMismatch, buildIntent } from '../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../public/portal/seller-session-delegation.mjs';
 import { createDescriptorStore } from '../public/portal/agreement-create-descriptor.mjs';
@@ -16,7 +16,7 @@ const input = purchase(sameWireProfile), intent = await buildIntent(input);
 const PURCHASE = input.view.id, NONCE = 1;
 const fullView = () => ({ id: PURCHASE, status: 'agreement_pending', termsHash: input.view.termsHash, evidence: {}, terms: structuredClone(input.view.terms) });
 
-function world({ arm, cover, request, feeCeilingOs = intent.fees.perWriteOs } = {}) {
+function world({ arm, cover, request, history = true, feeCeilingOs = intent.fees.perWriteOs } = {}) {
   const posts = [], idb = createFakeIndexedDb();
   let views = 0, unbound = 0;
   const requestText = canonicalize({ kind: 'devnet-agreement-storage-create', transaction: { content: { nonce: NONCE } } });
@@ -57,6 +57,7 @@ function world({ arm, cover, request, feeCeilingOs = intent.fees.perWriteOs } = 
     setRelayAccess() {},
     request: async () => (request ? request() : { success: true, data: { hash: 'ab'.repeat(32), nonce: NONCE }, error: null }),
   };
+  if (history) session.readCreateHistory = async id => ({ lane: createEffectLane(id), identity: null, hash: null, records: [] });
   const gate = {
     checkedClaimContext: () => Object.freeze({ intent, agreementHash: AGREEMENT }),
     signCreateClaim: async (_given, { submit }) => ({ submitted: await submit('signature') }),
@@ -83,7 +84,10 @@ test('IntentMismatch thrown before the wallet is asked stays a refusal', async (
     const w = world(over);
     const out = await w.run();
     assert.deepEqual(out, { kind: 'create', outcome: 'refused', code: 'intent_mismatch', view: fullView() }, label);
-    assert.deepEqual([w.views(), w.unbound(), w.posts.includes('result'), w.posts.includes('retire')], [1, 1, false, false], label);
+    assert.deepEqual([w.views(), w.unbound(), w.posts], [1, 1, ['challenge', 'claim', 'retire']], label);
+    const unreadable = world({ ...over, history: false });
+    assert.deepEqual(await unreadable.run(), out, label);
+    assert.deepEqual([unreadable.views(), unreadable.unbound(), unreadable.posts], [1, 1, ['challenge', 'claim']], label);
   }
 });
 

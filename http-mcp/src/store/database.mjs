@@ -166,6 +166,10 @@ const PLUGIN_SCHEMA = [
     lease_ended_at INTEGER,
     CHECK ((lane_stage = 'signed') = (first_signed_phase IS NOT NULL))
   )`,
+  `CREATE TABLE IF NOT EXISTS returned_payment_reviews (
+    operation_id TEXT PRIMARY KEY REFERENCES operations(id),
+    tx_hash TEXT NOT NULL UNIQUE
+  )`,
   `CREATE TABLE IF NOT EXISTS signed_relay_auth (
     auth_hash TEXT PRIMARY KEY,
     capability_hash TEXT NOT NULL REFERENCES signed_relay_grants(capability_hash),
@@ -265,8 +269,25 @@ const PLUGIN_SCHEMA = [
   // Only a signed grant without a confirmation, and without a lease or with a returned one, can close.
   `CREATE TRIGGER IF NOT EXISTS signed_payment_close_unleased BEFORE UPDATE ON signed_relay_grants
      WHEN NEW.kind = 'pay' AND NEW.expires_at = 0 AND (OLD.lane_stage IS NOT 'signed' OR NEW.lane_stage IS NOT 'signed'
+       OR EXISTS (SELECT 1 FROM returned_payment_reviews WHERE operation_id=OLD.operation_id)
        OR (NEW.lease_hash IS NOT NULL AND (OLD.given_back_at IS NULL OR OLD.lease_ended_at IS NULL)) OR NEW.confirmed_hash IS NOT NULL OR NEW.confirmed_canonical_hash IS NOT NULL)
      BEGIN SELECT RAISE(ABORT, 'signed payment holder cannot close'); END`,
+  `CREATE TRIGGER IF NOT EXISTS lease_return_evidence BEFORE UPDATE OF given_back_at ON signed_relay_grants
+     WHEN OLD.given_back_at IS NOT NULL OR NEW.given_back_at > 9007199254740991
+       OR (OLD.lease_hash IS NOT NULL AND (OLD.lane_stage IS NOT 'signed' OR OLD.first_signed_phase IS NOT 'bind'
+         OR length(OLD.lease_hash)<>64 OR OLD.lease_hash GLOB '*[^0-9a-f]*'
+         OR NOT EXISTS (SELECT 1 FROM signed_relay_auth WHERE capability_hash=OLD.capability_hash AND phase='signature')
+         OR EXISTS (SELECT 1 FROM signed_relay_auth WHERE capability_hash=OLD.capability_hash AND admitted_at>NEW.given_back_at)))
+       OR (OLD.kind='create' AND EXISTS (SELECT 1 FROM agreement_create_deliveries d JOIN agreement_create_events e USING (delivery_id)
+         WHERE d.operation_id=OLD.operation_id AND (e.kind<>'retirement' OR json_extract(e.body,'$.hash') IS NOT NULL)))
+       OR (OLD.kind='pay' AND (EXISTS (SELECT 1 FROM write_coordinates WHERE operation_id=OLD.operation_id
+         AND (reported_tx_hash IS NOT NULL OR reported_at IS NOT NULL OR observation IS NOT NULL OR verified_at IS NOT NULL))
+         OR EXISTS (SELECT 1 FROM purchase_wallet_reports WHERE operation_id=OLD.operation_id AND tx_hash IS NOT NULL)
+         OR EXISTS (SELECT 1 FROM operation_events WHERE operation_id=OLD.operation_id AND type='payment_signed_copy_saved')))
+     BEGIN SELECT RAISE(ABORT, 'lease_return_refused'); END`,
+  `CREATE TRIGGER IF NOT EXISTS lease_end_once BEFORE UPDATE OF lease_ended_at ON signed_relay_grants
+     WHEN OLD.lease_ended_at IS NOT NULL OR NEW.lease_ended_at > 9007199254740991
+     BEGIN SELECT RAISE(ABORT, 'lease_return_refused'); END`,
   // A grant is given back once, with its expiry, while no confirmation and no send is saved. After that nothing uses it. Its lease
   // ends once, later. Then only the close of a payment changes the row.
   `CREATE TRIGGER IF NOT EXISTS given_back_grant_order BEFORE UPDATE ON signed_relay_grants
@@ -380,6 +401,7 @@ PLUGIN_SCHEMA.push(`CREATE TRIGGER IF NOT EXISTS native_payment_record BEFORE UP
           OR EXISTS (${HELD_PAYMENT} AND operation_id = OLD.id))
         AND (NOT EXISTS (SELECT 1 FROM operation_events WHERE operation_id=OLD.id
                GROUP BY operation_id HAVING min(seq)=1 AND max(seq)=count(*) AND sum(type='payment_handoff')=1)
+          OR EXISTS (SELECT 1 FROM returned_payment_reviews WHERE operation_id=OLD.id)
           OR (SELECT count(*) FROM signed_relay_grants WHERE operation_id=OLD.id AND kind='pay') > 1
           OR (NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE kind='pay' AND operation_id=OLD.id AND lease_hash IS NOT NULL AND lease_ended_at IS NULL) AND (
             EXISTS (SELECT 1 FROM operation_events WHERE operation_id=OLD.id AND type='payment_signed_copy_saved')

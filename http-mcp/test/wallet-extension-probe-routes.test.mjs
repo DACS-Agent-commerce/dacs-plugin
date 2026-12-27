@@ -73,7 +73,8 @@ const legacy = {
   // Signed Agreement pages hide inactive action buttons, use signed-status headings, reflect paused and already-asked states without promising automatic polling, and keep the continuation button on pages that can proceed.
   // The page asks the server right before each wallet request, reads the saved purchase after a failed signature request, and keeps the button of a paused, ready order.
   // Each check before a payment has a time limit, a held purchase has its own text, and a kept payment stays beside the Re-check button.
-  'portal.js': 'e7d28183409393d590c6abb3587cd061edba2e93caf6be2c95b161d660ead4f5',
+  // The notice of a wallet permission names the possible next step, handles cancellation and unknown states, shares the lost-permission sentence with the recovery dialog, and preserves a newer wallet's notice on a late error answer.
+  'portal.js': '6f9d3927684c732ff900bbf4aa63eb7f4df1527ef58e2df377dd2fe17d915dda',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

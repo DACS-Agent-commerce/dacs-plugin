@@ -38,7 +38,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
-import { createAgreementCreateDelivery } from './portal/agreement-create-delivery.mjs';
+import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from './portal/agreement-create-delivery.mjs';
 import { createAgreementCreateEvidenceRouter } from './portal/agreement-create-evidence.mjs';
 import express from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -58,14 +58,14 @@ import { OperationError, createOperationStore } from './operations.mjs';
 import { SIMULATION_HEADER, createDemosChainReader, isLoopbackRpc } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
 import { createRecoveryGate, createRecoveryRows, recoverAtStartup, watchClosings } from './sdk/purchase-recovery.mjs';
-import { createRestartCheck, startRestartReadback } from './sdk/restart-readback.mjs';
+import { createRestartCheck, RECHECK_BOUNDS, startRestartReadback } from './sdk/restart-readback.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
 import { createStopGuard } from './stop-guard.mjs';
 import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { createRelayAccess } from './wallet/relay-access.mjs';
-import { createSignedLaneReader } from './wallet/signed-relay-admission.mjs';
+import { createReturnedPaymentReview, createSignedLaneReader } from './wallet/signed-relay-admission.mjs';
 import { JOURNAL_LIMITS, createJournalHealth } from './wallet/relay-journal-room.mjs';
 import { shownPurchase as resolveShownPurchase } from './sdk/unsent-agreement.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
@@ -87,7 +87,8 @@ import { assertTp1RecordCopy } from './tp1-record-copy.mjs';
 
 function openClientJournal({ config, db }) {
   const path = join(config.dataDir, 'wallet-journal.sqlite');
-  const retained = db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get();
+  const retained = db.prepare(`SELECT 1 FROM agreement_create_deliveries UNION ALL
+    SELECT 1 FROM signed_relay_grants WHERE lease_hash IS NOT NULL LIMIT 1`).get();
   const mode = retained || existsSync(path) ? 'open' : 'create';
   return openDurableWalletJournal({ path, mode,
     maxRecords: JOURNAL_LIMITS.maxRecords, maxValueBytes: JOURNAL_LIMITS.maxValueBytes, maxTotalBytes: JOURNAL_LIMITS.maxTotalBytes });
@@ -455,8 +456,32 @@ async function assembleApp(options, cleanup) {
           stopGuard.commitObservation({ operationId: id, route: 'restart-readback', cause: 'stopped' });
           return true;
         } });
-      restartCheck = { ...check, recheck: (operation, options) => (options?.resume && !linkCurrent(operation.id, accounts) ? null : check.recheck(operation, options)) };
-      cleanup.closeRestartSource = () => restartCheck.close();
+      const reviews = createReturnedPaymentReview({ db, chain, now });
+      services.returnedPaymentsToCheck = reviews.list;
+      const nextReview = new Map();
+      const stopReviewWatch = ops.onTransition(({ id, accountId }) => {
+        if (nextReview.has(id) && CLOSED_PURCHASE_STATUSES.has(ops.get(accountId, id)?.status)) nextReview.delete(id);
+      });
+      const review = (target, signal) => stopGuard.stoppedNow() || stopGuard.isPaused({ operationId: target.operationId, route: 'restart-readback' })
+        ? Promise.resolve('readback_only') : reviews.check(target, signal);
+      restartCheck = { ...check,
+        due: () => [...check.due().filter(row => !reviews.covers(row.operationId)), ...reviews.due()],
+        check: (target, signal) => reviews.covers(target.operationId) ? review(target, signal) : check.check(target, signal),
+        recheck: async (operation, options) => {
+          if (options?.resume && !linkCurrent(operation.id, accounts)) return null;
+          if (!reviews.covers(operation.id)) return check.recheck(operation, options);
+          if (options?.resume) return { outcome: 'readback_only' };
+          const at = now();
+          for (const [id, until] of nextReview) if (!(until > at)) nextReview.delete(id);
+          const next = nextReview.get(operation.id);
+          if (next > at) return { outcome: 'recheck_paused', retryAfterMs: next - at };
+          nextReview.set(operation.id, at + RECHECK_BOUNDS.maxPauseMs);
+          const outcome = await review({ operationId: operation.id }, options?.signal);
+          // Keep the waiting time when the check ends as unknown.
+          if (outcome !== 'unknown') nextReview.delete(operation.id);
+          return { outcome };
+        } };
+      cleanup.closeRestartSource = () => { stopReviewWatch(); return restartCheck.close(); };
     }
     const createDelivery = intents ? delivery : null;
     const relayAccess = sdk?.relayAccess ?? (intents ? createRelayAccess({ db, now }) : null);
@@ -465,6 +490,7 @@ async function assembleApp(options, cleanup) {
       tp1Relay = await sdk.createTp1Relay({ journal });
       // One admission for the portal and the CREATE claim. Without it the signed transport is not passed either.
       signedAdmission = sdk.createSignedAdmission({ tp1Relay });
+      await signedAdmission?.resumeLeaseReturns?.();
       const { binding, ok } = sdk.startupResult, { publicOrigin } = config;
       const nativeProfile = ok && binding && publicOrigin?.startsWith('https://') && URL.canParse(publicOrigin)
         && new URL(publicOrigin).origin === publicOrigin ? keylessAgreementProfile({ binding, publicOrigin }) : null;

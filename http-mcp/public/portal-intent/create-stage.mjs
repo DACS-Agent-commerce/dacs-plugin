@@ -143,6 +143,17 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
       return finish(recoveryAnswer('readback_only', 'history_malformed', scope));
     }
     const verdict = deriveDispatchHistory(history.records);
+    if (onlyStarted && history.hash === null && gate.active !== true) {
+      let reply;
+      try { reply = await bounded(() => session.request({ method: 'giveBackLease', params: [{ lane: history.lane }] })); }
+      catch { return finish(recoveryAnswer('readback_only', 'lease_unknown', scope)); }
+      const state = reply?.success === true && reply.data?.state;
+      if (reply?.success === false) return finish(recoveryAnswer('readback_only', 'lease_unknown', scope));
+      if (state === 'unknown' && reply.data?.lost === true) return finish(recoveryAnswer('readback_only', 'lease_lost', scope));
+      if (['held', 'ended', 'unknown', 'key-called', 'not-requested', 'refused', 'unsaved', 'missing'].includes(state)) {
+        return finish(recoveryAnswer('readback_only', 'lease_' + state.replace('-', '_'), scope, state === 'held' || state === 'unsaved'));
+      }
+    }
     if (!verdict.signed) return finish(recoveryAnswer('readback_only', 'lane_unsigned', scope));
     if (verdict.neverDispatched && verdict.confirmation !== 'unknown') return finish(recoveryAnswer('signed-held', null, scope));
 
@@ -176,6 +187,16 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
       await bounded(() => descriptors.remove(id, { retirement: 'retired' })).catch(() => {});
     }
     return recoveryAnswer(state, null, scope);
+  }
+
+  // Whether the wallet's own saved history of this purchase was read as empty. The wallet saves there that signing starts before it asks
+  // for the permission and before it uses its key.
+  async function neverStarted(id) {
+    try {
+      const history = await bounded(() => session.readCreateHistory(id));
+      return exactly(history, ['lane', 'identity', 'hash', 'records']) && history.lane === createEffectLane(id)
+        && history.identity === null && history.hash === null && Array.isArray(history.records) && history.records.length === 0;
+    } catch { return false; }
   }
 
   // A refusal before the claim is sent is thrown. After that every way out gives one outcome with one last read of the purchase.
@@ -235,7 +256,7 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
     if (result.report) {
       await post('result', { token, ...result.report }, SMALL_REPLY_MAX_BYTES, (json, { status }) => status === 200 && exactly(json, ['recorded', 'count']) && json.recorded === true && Number.isSafeInteger(json.count),
         { 'x-dacs-create-journal': journalCapability }).catch(() => {});
-    } else if (result.outcome === 'refused' && result.code === 'user_rejected') {
+    } else if (result.outcome === 'refused' && (result.code === 'user_rejected' || await neverStarted(id))) {
       const report = post('retire', { token, hash: null, history: [] }, SMALL_REPLY_MAX_BYTES,
         (json, { status }) => status === 200 && exactly(json, ['retirement']) && plain(json.retirement) && typeof json.retirement.state === 'string',
         { 'x-dacs-create-journal': journalCapability }).catch(() => {});

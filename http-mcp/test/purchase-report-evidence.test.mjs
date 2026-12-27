@@ -74,7 +74,7 @@ const REPORTS_DDL = `CREATE TABLE purchase_wallet_reports (
 )`;
 const SUSPENSIONS_DDL = 'CREATE TABLE stop_suspensions (operation_id TEXT PRIMARY KEY, observed_at TEXT NOT NULL, cause TEXT NOT NULL, route TEXT NOT NULL)';
 
-test('a fresh version-3 database has both report and suspension tables', (t) => {
+test('a fresh version-5 database has both report and suspension tables', (t) => {
   const fresh = openDatabase(tempPath(t));
   t.after(() => fresh.close());
   assert.equal(fresh.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5');

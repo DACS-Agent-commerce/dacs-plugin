@@ -108,14 +108,14 @@ export function paymentAgrees(operation, row, approved, wallet) {
     && sameWallet(row.target, seller.payee) && typeof row.amount_os === 'string' && row.amount_os === price.amountOs;
 }
 
-function checkPayment(db, operation, terms, wallet, events, grant, close) {
+function checkPayment(db, operation, terms, wallet, events, grant, close, returning) {
   const { id } = operation;
   const row = db.prepare('SELECT * FROM write_coordinates WHERE operation_id=?').get(id);
   const report = db.prepare('SELECT tx_hash FROM purchase_wallet_reports WHERE operation_id=? ORDER BY tx_hash IS NULL').get(id);
   const used = db.prepare('SELECT 1 FROM wallet_nonce_consumptions WHERE operation_id=?').get(id);
   const handed = events.filter(event => event.type === 'payment_handoff'), [handoff] = handed;
   const copy = events.some(event => event.type === CONFIRMED_PAYMENT_COPY_EVENT);
-  if (!row && !close) {
+  if (!row && !close && !returning) {
     need(beforeHandoff(operation, events) && !grant && !report && !used && !copy
       && !events.some(event => event.type === 'payment_handout_ungranted' || event.type === 'payment_close_checked'));
     return null;
@@ -133,7 +133,8 @@ function checkPayment(db, operation, terms, wallet, events, grant, close) {
     && amount === BigInt(row.amount_os), 'payload_differs');
   need(handed.length === 1 && handoff.data.nonceFence === row.nonce_fence && handoff.data.expectedNonce === row.expected_nonce
     && handoff.data.payloadHash === row.payload_hash, 'history_broken');
-  if (close || grant?.lane_stage !== 'signed') {
+  if (close || returning || grant?.lane_stage !== 'signed') {
+    need(!db.prepare('SELECT 1 FROM returned_payment_reviews WHERE operation_id=?').get(id), 'payment_evidence');
     need([row.reported_tx_hash, row.reported_at, row.observation, row.verified_at].every(value => value === null)
       && report?.tx_hash == null && !used && !events.some(({ type, seq, data }) => type === 'payment_close_checked'
         || (seq > handoff.seq && (data.txHash != null || data.hashNamed === true || data.nonce > row.nonce_fence))), 'payment_evidence');
@@ -214,7 +215,7 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing, spe
     need(delivery.state === 'claimed' && started && text(delivery.claimed_at) && Number.isFinite(Date.parse(delivery.claimed_at))
       && hash(delivery.journal_capability_hash) && (issuing ? !grant && !stages.length : grant || spent?.(delivery)));
     if (stages.some(({ kind, body }) => !['retirement', 'pass'].includes(kind) || (kind === 'retirement' && parse(body).hash != null))) {
-      need(grant?.lane_stage === 'signed' && hash(grant.lease_hash));
+      need(grant?.lane_stage === 'signed' && hash(grant.lease_hash) && grant.given_back_at === null);
     } else if (grant?.lane_stage === 'unsigned') {
       const passes = stages.filter(({ kind }) => kind === 'pass').map(({ body }) => parse(body).hash);
       if (passes.some(value => value != null)) {
@@ -231,7 +232,7 @@ function checkCreate(db, operation, terms, protocol, events, grant, issuing, spe
  * Returns the lane and its checked rows. Only the close also requires an unleased signed grant. More than one grant makes the lane
  * unknown. A fetched request without a grant is unknown too, unless `spent(delivery)` finds the whole proof that it can never be included.
  */
-export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = false, spent } = {}) {
+export function relayRecord(db, id, kind, { at = Date.now(), close, returning = false, issuing = false, spent } = {}) {
   try {
     const operation = db.prepare("SELECT * FROM operations WHERE id=? AND kind='purchase'").get(id);
     need(operation && text(operation.account_id), 'purchase_state');
@@ -244,10 +245,11 @@ export function relayRecord(db, id, kind, { at = Date.now(), close, issuing = fa
     const grants = db.prepare('SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind=?').all(id, kind);
     need(grants.length <= 1, 'grant_differs');
     const [grant] = grants;
-    const record = kind === 'pay' ? checkPayment(db, operation, terms, wallet, events, grant, close)
+    const record = kind === 'pay' ? checkPayment(db, operation, terms, wallet, events, grant, close, returning)
       : checkCreate(db, operation, terms, state.protocol, events, grant, issuing, spent);
+    if (returning && kind === 'create') need(!db.prepare('SELECT 1 FROM agreement_create_events WHERE delivery_id=?').get(record.delivery?.delivery_id));
     if (grant) checkGrant(db, operation, kind, wallet, record?.approved, grant, at, close);
-    if (close) need(!record.copy, 'payment_evidence');
+    if (close || returning) need(!record.copy, 'payment_evidence');
     return { lane: record?.passSigned ? 'signed' : grant?.lane_stage ?? 'unsigned', accountId: operation.account_id, grant, ...record };
   } catch (error) {
     if (error?.code?.startsWith('ERR_SQLITE')) throw error;

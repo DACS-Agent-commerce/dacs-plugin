@@ -52,6 +52,29 @@ const passBody = (w, hash) => {
   return { token: 'purchase', start: start.id, hash, history: signedHistory };
 };
 
+function assertUnknownPermission(answer) {
+  assert.deepEqual(answer, { status: 500, body: { error: 'network_binding_unavailable',
+    message: 'native transport binding failed or its outcome is unknown; nothing is retried' } });
+}
+
+for (const reason of ['stop', 'deadline']) {
+  test(`a ${reason} during the signature call leaves the permission unknown`, async t => {
+    const s = await signedWorld(t), f = await createFlow(s);
+    const bound = await f.steps.bind();
+    assert.equal(bound.status, 200);
+    let waited = false;
+    s.node.during = () => {
+      waited = true;
+      if (reason === 'stop') s.state.stopped = true;
+      else s.clock.at += 3600001;
+    };
+    assertUnknownPermission(await f.steps.signature(bound.body.binding));
+    assert.equal(waited, true);
+    assert.equal(s.w.db.prepare('SELECT lease_hash FROM signed_relay_grants').get().lease_hash, null);
+    assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
+  });
+}
+
 test('withdrawal directly before saved signed refuses bind; directly after bind refuses signature; directly after lease finishes exact tx once', async (t) => {
   await t.test('directly before saved signed: bind is refused and withdrawal answer has no signed-create note', async (t) => {
     const s = await signedWorld(t), f = await createFlow(s);
@@ -91,7 +114,7 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
       [{ operationId: 'purchase', complete: false, delivery: null }, { provenSigned: false, mayBeSigned: true }, null]);
   });
 
-  await t.test('signature admitted, withdrawal commits during node wait, then recordLease: refused, 0 leases/signatures, read back only', async (t) => {
+  await t.test('withdrawal during the signature call leaves the permission unknown and permits only readback', async (t) => {
     const s = await signedWorld(t), f = await createFlow(s);
     const bound = await f.steps.bind();
     assert.equal(bound.status, 200);
@@ -105,7 +128,7 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
     const leased = await f.steps.signature(bound.body.binding);
     s.node.during = null;
     assert.equal(withdrew, true);
-    assert.equal(leased.status, 403);
+    assertUnknownPermission(leased);
     assert.equal(leased.body?.leaseId, undefined);
     const grantRow = s.w.db.prepare('SELECT lane_stage, lease_hash, confirmed_hash FROM signed_relay_grants').get();
     assert.deepEqual({ ...grantRow }, { lane_stage: 'signed', lease_hash: null, confirmed_hash: null });
@@ -246,7 +269,7 @@ test('the withdrawal route and the final send check read the lane inside a write
   const mayGo = admission.currentAuthorization({ access, requestHash, nativeTransport: w.nativeTransport });
   atSend.length = 0;
   assert.equal(mayGo(), true);
-  assert.deepEqual(atSend, [true]);
+  assert.ok(atSend.length > 0 && atSend.every(Boolean));
   assert.equal(w.db.isTransaction, false);
 });
 

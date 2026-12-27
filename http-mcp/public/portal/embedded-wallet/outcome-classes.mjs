@@ -42,6 +42,9 @@ const USED_UP = {
   create: 'This Agreement was not sent and will not be sent again, and nothing was paid. This purchase can\'t go on. The wallet stays held.',
 };
 function refusalMessage(code, kinds, lane) {
+  if (code === 'eb_lease_unknown' && kinds.length === 1 && kinds[0] === 'signing-started') {
+    return "The wallet could not save this step. Nothing was signed or sent. This purchase can't go on. The wallet stays held.";
+  }
   if (code === 'agreement_too_large') return MESSAGES.agreement_too_large;
   if (kinds.includes('signing-started') && !kinds.includes('signed')) return USED_UP[/^\["create"/.test(lane) ? 'create' : 'pay'];
   if (code === 'eb_persist_failed' && kinds.length === 0) return NOT_STARTED;

@@ -481,14 +481,14 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       }
       advance(grant, read);
       if (at < nextSweep) return null;
-      // An unleased grant keeps its admissions for close or retirement. At most AUTH_LIMIT rows each.
+      // An unconfirmed grant keeps its admissions for close or retirement. At most AUTH_LIMIT rows each.
       // Count whole groups in order of their newest row. A group crossing the budget waits for the next sweep.
       // The one admitted broadcast of a grant stays: it says for good that the transaction may be out. A group with only that row is left out.
       db.prepare(`DELETE FROM signed_relay_auth WHERE phase <> 'broadcastTx' AND capability_hash IN (
         SELECT capability_hash FROM (
           SELECT a.capability_hash, sum(count(*)) OVER (ORDER BY max(a.admitted_at), a.capability_hash) AS total
           FROM signed_relay_auth a JOIN signed_relay_grants g USING (capability_hash)
-          WHERE g.lease_hash IS NOT NULL
+          WHERE g.lease_hash IS NOT NULL AND g.confirmed_hash IS NOT NULL
           GROUP BY a.capability_hash HAVING max(a.admitted_at) < ? AND sum(a.phase <> 'broadcastTx') > 0
         ) WHERE total <= ?)`)
         .run(at - AUTH_RETENTION_MS, SWEEP_LIMIT);
@@ -504,7 +504,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     try {
       if (!validAccess(access) || access.recheck() !== true) return false;
       const grant = grantByHash.get(access.capabilityHash), at = now();
-      if (grant?.kind !== 'create' || grant.operation_id !== access.operationId || !(grant.expires_at > at)) return false;
+      if (grant?.kind !== 'create' || grant.given_back_at !== null || grant.operation_id !== access.operationId || !(grant.expires_at > at)) return false;
       const winner = holder(db, grant.operation_id, 'create');
       if (winner ? winner.capability_hash !== grant.capability_hash : grant.lane_stage !== 'unsigned') return false;
       const retained = authority(grant.operation_id, 'create', at, Boolean(winner));
@@ -555,6 +555,74 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     });
   }
 
+  // The committed return bars every signed call before the client is asked. Only the original holder can return its lease.
+  function returnedGrant(key, leaseHash, at) {
+    const row = grantByHash.get(key);
+    requireRelay(row && isHash(leaseHash) && row.lease_hash === leaseHash && row.confirmed_hash === null
+      && row.confirmed_canonical_hash === null && accounts.walletOwner(row.wallet) === row.account_id);
+    const record = relayRecord(db, row.operation_id, row.kind, { at, returning: true });
+    requireRelay(record.lane === 'signed' && record.grant.capability_hash === key);
+    return row;
+  }
+
+  async function endLease(grant) {
+    const { capability_hash: key, wallet: address, lease_hash: leaseHash } = grant;
+    const ended = { givenBack: true, ended: true };
+    if (grant.lease_ended_at !== null) return ended;
+    let reason = 'unreadable';
+    try {
+      const answer = await registeredNativeTransport.giveBackLease({ address, leaseHash });
+      if (exactly(answer, ['ended']) && answer.ended === true) {
+        return transaction(db, () => {
+          const at = now(), current = returnedGrant(key, leaseHash, at);
+          requireRelay(current.given_back_at === grant.given_back_at);
+          if (current.lease_ended_at === null) {
+            requireRelay(db.prepare(`UPDATE signed_relay_grants SET lease_ended_at=max(?,given_back_at)
+              WHERE capability_hash=? AND given_back_at=? AND lease_ended_at IS NULL`).run(at, key, grant.given_back_at).changes === 1);
+          }
+          return ended;
+        });
+      }
+      if (answer?.ended === false && ['in-use', 'signed', 'lane-busy', 'unreadable'].includes(answer.reason)) reason = answer.reason;
+    } catch { /* The saved return stays pending for the next request or restart. */ }
+    // A concurrent retry may have completed while this request was waiting for the client.
+    try {
+      const current = grantByHash.get(key);
+      if (current?.lease_hash === leaseHash && current.given_back_at === grant.given_back_at
+        && Number.isSafeInteger(current.lease_ended_at) && current.lease_ended_at >= grant.given_back_at) return ended;
+    } catch { /* Without a readable end, report only the committed return. */ }
+    return { givenBack: true, ended: false, reason };
+  }
+
+  const beginReturn = guarded(({ access, address, leaseHash }) => {
+    requireRelay(!db.isTransaction && validAccess(access));
+    requireRelay(typeof registeredNativeTransport.giveBackLease === 'function', 'give_back_unavailable');
+    return transaction(db, () => {
+      const key = access.capabilityHash, link = capability.get(key), at = now();
+      requireRelay(link && link.wallet === address && link.account_id === access.accountId && link.operation_id === access.operationId
+        && link.phases.split(',').includes('readback'));
+      const grant = returnedGrant(key, leaseHash, at);
+      requireRelay(grant.wallet === address && grant.operation_id === link.operation_id && grant.account_id === link.account_id);
+      if (grant.given_back_at === null) {
+        requireRelay(db.prepare(`UPDATE signed_relay_grants SET given_back_at=?, expires_at=min(expires_at, ?) WHERE capability_hash=? AND given_back_at IS NULL
+          AND confirmed_hash IS NULL AND confirmed_canonical_hash IS NULL`).run(at, at, key).changes === 1);
+        return grantByHash.get(key);
+      }
+      return grant;
+    });
+  });
+
+  async function resumeLeaseReturns() {
+    if (typeof registeredNativeTransport.giveBackLease !== 'function') return;
+    const pending = db.prepare(`SELECT capability_hash, lease_hash FROM signed_relay_grants
+      WHERE given_back_at IS NOT NULL AND lease_ended_at IS NULL`).all();
+    for (const row of pending) {
+      try {
+        await endLease(transaction(db, () => returnedGrant(row.capability_hash, row.lease_hash, now())));
+      } catch { /* An unreadable holder stays held. */ }
+    }
+  }
+
   function currentAuthorization({ access, requestHash, nativeTransport }) {
     if (!validAccess(access) || !isHash(requestHash)) throw new TypeError('signed_relay_input_invalid');
     function read() {
@@ -586,8 +654,56 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     admitBinding: guarded(input => admit(input, false)),
     admitExecute: guarded(input => admit(input, true)),
     recordLease: guarded(recordLease),
+    giveBackLease: async input => endLease(beginReturn(input)),
+    resumeLeaseReturns,
     currentAuthorization,
   }, { hasLiveCreateGrant: { value: hasLiveCreateGrant }, hasPaymentGrant: { value: hasPaymentGrant }, refuseAfterBroadcast: { value: guarded(refuseAfterBroadcast) } });
+}
+
+// A returned payment can still be found by the payer's nonce. Keep it for review under the original purchase.
+// No claim, verification, delivery or new purchase is made by this read.
+export function createReturnedPaymentReview({ db, chain, now }) {
+  const returned = "FROM signed_relay_grants g WHERE kind='pay' AND given_back_at IS NOT NULL";
+  const pending = db.prepare(`SELECT operation_id AS operationId ${returned}
+    AND NOT EXISTS (SELECT 1 FROM returned_payment_reviews WHERE operation_id=g.operation_id) ORDER BY given_back_at`);
+  const saved = db.prepare('SELECT tx_hash FROM returned_payment_reviews WHERE operation_id=?');
+  const held = db.prepare(`SELECT 1 ${returned} AND operation_id=?`);
+  const coordinate = db.prepare(`SELECT c.*, o.terms FROM write_coordinates c JOIN operations o ON c.operation_id=o.id
+    WHERE c.operation_id=?`);
+  const current = id => {
+    const { lane, grant } = relayRecord(db, id, 'pay', { at: now() });
+    if (lane !== 'signed' || grant.given_back_at === null) return null;
+    const row = coordinate.get(id), { domain } = JSON.parse(row.terms);
+    return chain?.evidenceMode === 'public-chain-read' && chain.network === row.network && domain?.network === row.network
+      && domain.chainIdentity === chain.pinnedIdentity ? row : null;
+  };
+  async function check({ operationId: id }, signal) {
+    try {
+      if (saved.get(id)) return 'payment_to_check';
+      const row = current(id);
+      if (!row) return 'unknown';
+      const { from_address: wallet, expected_nonce: nonce, target, amount_os: amount } = row;
+      const slot = await chain.findTransferAtNonce(wallet, nonce, { signal });
+      if (slot?.status !== 'found' || !isHash(slot.hash)) return 'unknown';
+      const { hash } = slot, seen = await chain.observeTransfer(hash, { signal });
+      if (seen?.status !== 'included' || seen.txHash !== hash || !sameWallet(seen.payer, wallet)
+        || !sameWallet(seen.payee, target) || seen.amountOs !== amount || !Number.isSafeInteger(seen.blockNumber)
+        || (seen.nonce !== undefined && String(seen.nonce) !== String(nonce))
+        || (seen.execution !== undefined && seen.execution !== 'executed')) return 'unknown';
+      const body = await chain.getTransaction(hash, { signal }), content = body?.content;
+      if (signal?.aborted || body?.status !== 'confirmed' || body.hash !== hash || body.blockNumber !== seen.blockNumber
+        || content?.type !== 'native' || !sameWallet(content.from, wallet) || !sameWallet(content.to, target)
+        || !sameWallet(content.from_ed25519_address ?? wallet, wallet)
+        || String(content.nonce) !== String(nonce) || os(content.amount) !== BigInt(amount)) return 'unknown';
+      return transaction(db, () => {
+        if (current(id)?.payload_hash !== row.payload_hash) return 'unknown';
+        db.prepare('INSERT OR IGNORE INTO returned_payment_reviews (operation_id,tx_hash) VALUES (?,?)').run(id, hash);
+        return saved.get(id)?.tx_hash === hash ? 'payment_to_check' : 'unknown';
+      });
+    } catch { return 'unknown'; }
+  }
+  return Object.freeze({ check, covers: id => Boolean(held.get(id)), due: () => pending.all(),
+    list: () => db.prepare('SELECT operation_id AS operationId, tx_hash AS txHash FROM returned_payment_reviews ORDER BY operation_id').all() });
 }
 
 /** Returns the read-only function that gives the confirmed hash of a purchase's one signed pay grant, else null. */

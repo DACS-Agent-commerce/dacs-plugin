@@ -106,12 +106,13 @@ for (const stop of ['bind', 'signature']) {
     await purchase.recheck().catch(() => {});
     await blocked('after a readback');
 
-    // Another buyer leases a payment now; a third one's request 13 minutes later runs the sweep.
+    // Another buyer's leased payment has its confirmation saved now; a third one's request 13 minutes later runs the sweep.
     const { db } = w.opened, now = clock.now, { network } = input, admission = admissionOver(db, { accounts: w.parts().accounts, now });
     const leased = await otherBuyer({ db, now, network, admission }), other = payGrant({ db, admission, now }, leased);
     other.bind();
     other.signature(leased.transfer);
     other.lease('ab'.repeat(16));
+    db.prepare('UPDATE signed_relay_grants SET confirmed_hash=?, confirmed_canonical_hash=? WHERE operation_id=?').run(HASH, OTHER_HASH, leased.id);
     const admitted = operation => w.parts().all('SELECT phase FROM signed_relay_auth JOIN signed_relay_grants USING (capability_hash) WHERE operation_id=? ORDER BY signed_relay_auth.rowid', operation).map(({ phase }) => phase);
     const kept = admitted(id);
     assert.deepEqual([kept, admitted(leased.id)], [stop === 'bind' ? ['bind'] : ['bind', 'signature'], ['bind', 'signature']]);
@@ -119,7 +120,7 @@ for (const stop of ['bind', 'signature']) {
     const thirdAdmission = admissionOver(db, { accounts: w.parts().accounts, now }), third = await otherBuyer({ db, id: 'third-purchase', accountId: 'third-buyer', now, network, admission: thirdAdmission });
     payGrant({ db, admission: thirdAdmission, now }, third).bind();
     assert.deepEqual(admitted(id), kept, 'the stopped payment keeps its bind');
-    assert.deepEqual(admitted(leased.id), [], 'the old rows of the leased payment are gone');
+    assert.deepEqual(admitted(leased.id), [], 'the old rows of the confirmed payment are gone');
     await blocked('after 13 minutes');
 
     // The control: without its bind row the same payment stays held for good.
@@ -207,7 +208,8 @@ test('a close between the admission of a signature request and its lease refuses
     await closes();
     record = t.mock.method(s.w.admission, 'recordLease'); writes = t.mock.method(s.w.journal, 'put');
   } finally { held.open(); }
-  assert.deepEqual(await asked, denied, 'the page gets no signature answer');
+  assert.deepEqual(await asked, { status: 500, body: { error: 'network_binding_unavailable',
+    message: 'native transport binding failed or its outcome is unknown; nothing is retried' } }, 'the page gets no signature answer');
   assert.equal(record.mock.callCount(), 1);
   const { leaseId } = record.mock.calls[0].arguments[0];
   assert.match(leaseId, /^[a-f0-9]{32}$/);
