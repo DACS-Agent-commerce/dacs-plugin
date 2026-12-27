@@ -397,7 +397,7 @@ test('actual portal render retains its last panel when subsequent responses omit
   const source = readFileSync(new URL('../public/portal/portal.js', import.meta.url), 'utf8');
   const clockStart = source.indexOf('const viewReceivedAt = new WeakMap();');
   const clock = source.slice(clockStart, source.indexOf('async function api(', clockStart));
-  const start = source.indexOf('  let lastSellerIdentity;');
+  const start = source.indexOf('  let leaseNotice = null;');
   const body = source.slice(start, source.indexOf('  async function pay(view)', start));
   const terms = { listing: {listingId:'one',version:1}, seller: {claim}, price:{}, buyer:{}, approvalExpiresAt:'2026-10-08T00:00:00Z' };
   const rows = [];

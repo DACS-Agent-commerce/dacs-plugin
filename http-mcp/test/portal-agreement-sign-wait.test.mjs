@@ -12,6 +12,7 @@ import { createPortalRouter } from '../src/portal/routes.mjs';
 import { purchasePhase, signatureKind } from '../src/portal/purchase-auto-advance.mjs';
 import { flush } from './helpers/portal-auto-dom.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { purchasePageRoute } from './helpers/purchase-page-route.mjs';
 
 const SIGN_HEADING = 'Review and sign the DACS Agreement';
 const WAIT_HEADING = "Waiting for the seller's answer";
@@ -294,7 +295,7 @@ test('second tab saving the signature before Sign or before walletSign prevents 
   }
 });
 
-test('a 202 from the plan step after another tab saved the signature renders the waiting state without throwing or asking the wallet', async () => {
+test('a 202 from the plan step after another tab saved the signature renders the waiting state without throwing or asking the wallet', async t => {
   const layers = { transfer: 'not-observed', dacsPurchase: 'not-evidenced', service: 'not-delivered', completedCopies: 'not-exchanged', humanAcceptance: 'not-recorded' };
   const terms = {
     buyer: { wallet: '0x' + '1'.repeat(64) },
@@ -308,11 +309,14 @@ test('a 202 from the plan step after another tab saved the signature renders the
   };
   let current = viewOf({ stage: 'identity', agreementSignatureSaved: false, canDecline: true });
   const full = (v) => ({ ...v, terms, termsHash: 'TEST-terms-hash', evidence: { ...v.evidence, protocol: { layers, ...v.evidence.protocol } } });
-  const h = portalHarness(current, async () => ({ ok: true, data: full(current) }), { page: 'plain' });
+  const identity = { message: 'TEST-identity' };
+  const route = await purchasePageRoute(t, { ...full(current), protocol: { stage: 'identity', identity } });
+  const h = portalHarness(current, async () => ({ ok: true, data: full(current) }), { page: 'plain', token: route.token });
   h.context.fetch = async (path, options) => {
     h.requests.push({ path, body: JSON.parse(options.body) });
     if (path.endsWith('/view')) return { ok: true, status: 200, json: async () => full(current) };
-    if (path.endsWith('/agreement/identity')) return { ok: true, status: 200, json: async () => ({ signRequest: { message: 'TEST-identity' } }) };
+    if (path.endsWith('/agreement/identity')) return { ok: true, status: 200, json: async () => ({ signRequest: identity }) };
+    if (path.endsWith('/wallet-check')) return route.fetch(path, options);
     if (path.endsWith('/agreement/plan')) {
       current = viewOf({ stage: 'agreement-signing', agreementSignatureSaved: true, canDecline: true });
       return { ok: true, status: 202, json: async () => ({ error: 'plan_in_progress', message: 'TEST still running' }) };
@@ -324,6 +328,7 @@ test('a 202 from the plan step after another tab saved the signature renders the
   await buttonById(h, 'dacs-sign-agreement').fire('click');
   await flush();
   assert.deepEqual(h.wallet.map((r) => r.params[0]), ['TEST-identity'], 'only identity presentation, no Agreement signature');
+  assert.deepEqual(h.requests.filter(r => r.path.endsWith('/wallet-check')).map(r => r.body.signature.step), ['identity']);
   assertWaitingState(h, { canDecline: true });
   assert.doesNotMatch(h.document.getElementById('log').text, /may still be running|TEST still running/);
 });

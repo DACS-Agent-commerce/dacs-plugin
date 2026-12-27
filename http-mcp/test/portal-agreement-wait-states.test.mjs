@@ -22,6 +22,9 @@ const { makeStagedFixture, UUID_V4 } = await import('./helpers/start-staged-tp1-
 const { now: FIXTURE_NOW } = await import('./helpers/tp1-create-content.mjs');
 const { flush } = await import('./helpers/portal-auto-dom.mjs');
 const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
+const { createSessionBoundary } = await import('../public/portal/embedded-wallet/session-boundary.mjs');
+const { createFakeIndexedDb } = await import('./helpers/indexeddb-double.mjs');
+const { createFakeLocks } = await import('./helpers/wallet-fence-doubles.mjs');
 
 const WAIT_HEADING = "Waiting for the seller's answer";
 const WAIT_SENTENCE = 'Your Agreement signature is saved, the seller has not answered yet, and nothing was paid; use “Re-check DACS steps” to check again.';
@@ -202,7 +205,15 @@ function makeHarness(srv, page) {
       },
     },
   );
-  return { h, seenRequests };
+  const session = createSessionBoundary({ address: srv.wallet, indexedDB: createFakeIndexedDb(), locks: createFakeLocks() });
+  const provider = h.context.fakeProvider, request = provider.request, reads = [];
+  provider.request = async input => {
+    if (input.method !== 'readEffectHistory') return request(input);
+    const { lane } = input.params[0];
+    reads.push(lane);
+    return { success: true, data: await session.history(lane) };
+  };
+  return { h, seenRequests, reads };
 }
 
 test('real page over real server across all four saved states: staged Start ON and step-by-step profile', async (t) => {
@@ -281,7 +292,7 @@ test('real page over real server across all four saved states: staged Start ON a
     for (const c of casesByProfile[profile]) {
       await t.test(`${profile}: ${c.state}`, async (st) => {
         const srv = await startRealServer(st, c.state);
-        const { h, seenRequests } = makeHarness(srv, profile);
+        const { h, seenRequests, reads } = makeHarness(srv, profile);
         let stage5Calls = 0;
         let recordedOrder = false;
         let newAgreementSignatures = 0;
@@ -348,6 +359,7 @@ test('real page over real server across all four saved states: staged Start ON a
           await h.start(srv.id);
           await flush();
 
+          assert.deepEqual(reads, [JSON.stringify(['create', srv.id])]);
           assert.equal(headingOf(h), c.heading, `${profile} ${c.state} heading`);
           if (c.bodyText) assert.ok(flowOf(h).text.includes(c.bodyText), `${profile} ${c.state} text: ${flowOf(h).text}`);
           assert.deepEqual(buttonsOf(h), c.buttons, `${profile} ${c.state} buttons`);

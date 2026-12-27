@@ -60,6 +60,7 @@ let embedded = null; // UI handle {ready, lock, getPublicState, destroy}
 let embeddedWritesConfigured = false; // server profile is simulated-loopback
 let embeddedTestnetHeld = false; // server profile is the held testnet profile
 let offlineAgreementBroker = null; // explicit loopback public-envelope client
+const canApproveCreate = undefined; // The automatic purchase flow supplies its own predicate.
 const WRITE_METHODS = ['sendTransaction', 'addGithubIdentity', 'addTwitterIdentity', 'removeWeb2Identity'];
 const paymentNotes = createPaymentNotes(() => localStorage, () => navigator.locks);
 const approvedPayments = createApprovedPayments(() => localStorage);
@@ -892,7 +893,9 @@ async function purchaseFlow(id) {
     let held = null, active = true;
     const approval = () => {
       sameWallet();
-      return active && (view.expiresAt === undefined || Date.parse(view.expiresAt) > signatureTime(view))
+      return active && (view.expiresAt === undefined || Date.parse(view.expiresAt) > signatureTime(view)
+        || (view.status === 'settled_verified' && (step === 'bundle' || step === 'bundleAnchor')
+          && Number.isFinite(Date.parse(view.expiresAt)) && view.linkExpiresAt !== undefined))
         && (view.linkExpiresAt === undefined || Date.parse(view.linkExpiresAt) > signatureTime(view));
     };
     const check = async () => {
@@ -1271,7 +1274,7 @@ async function purchaseFlow(id) {
     const code = failure?.code ?? 'wallet_check_failed', paused = code === 'seller_suspended' || (code !== 'seller_refused' && STOP_REFUSALS.has(code));
     // The re-check lifts a saved pause of a native payment. The request that hands any other payment out lifts it itself.
     const byRecheck = code === 'seller_suspended' || (native && code === 'writes_suspended');
-    const held = code === 'recovery_held' && (!saved || saved.recoveryHeld || saved.linkChanged || saved.linkReadbackOnly);
+    const held = code === 'recovery_held';
     const error = !failure || code === 'wallet_changed' ? walletChanged(checkedAddress) : Object.assign(new Error(failure.message === NO_APPROVAL
       ? missingApprovalMessage(saved ?? view)
       : paused

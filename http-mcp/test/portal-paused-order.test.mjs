@@ -11,6 +11,7 @@ const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { openTab } = await import('./helpers/start-tab.mjs');
 const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
+const { signedPageAgreement } = await import('./helpers/purchase-page-agreement.mjs');
 const { flush } = await import('./helpers/portal-auto-dom.mjs');
 
 const RECORD = 'Record the DACS Agreement order', DECLINE = 'No, end this purchase', RECHECK = 'Re-check DACS steps', SIGN = 'dacs-sign-agreement';
@@ -20,8 +21,8 @@ const STOPPED = `${READY}, but writes are stopped and nothing was paid. Nothing 
 const LOCKED = `${READY}, but this purchase is paused and nothing was paid. Open the embedded wallet to resume it and record the order, or use “${RECHECK}” to check its saved status.`;
 const OTHER_WALLET = `${READY}, but this purchase is paused and nothing was paid. Connect the wallet bound to this purchase to resume it and record the order, or use “${RECHECK}” to check its saved status.`;
 const SELLER_PAUSED = `${READY}, but this purchase is paused and nothing was paid. Nothing needs to be signed again; use “${RECHECK}” to resume or check its saved status.`;
-const RESTARTED = `The plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. Use “${DECLINE}” to end it, or “${RECHECK}” to check its saved status.`;
-const RESTARTED_STOPPED = `The plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. Use “${RECHECK}” to check its saved status.`;
+const RESTARTED = `${READY}, but the plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. Use “${DECLINE}” to end it, or “${RECHECK}” to check its saved status.`;
+const RESTARTED_STOPPED = `${READY}, but the plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. Use “${RECHECK}” to check its saved status.`;
 
 /** Draws the served page of the purchase over `ask(route, body)`, with its wallet open. `run` is the page's Start. */
 async function draw({ id, terms, termsHash, address, token }, ask, run) {
@@ -103,13 +104,19 @@ test('a pause of the seller keeps the button away, because only the re-check lif
 });
 
 test('after a restart that paused everything the page offers no Start, because the server takes none, and says what is possible', async t => {
-  const w = await startToDeliveryWorld(t), order = await w.issued('first'), kill = join(w.h.dataDir, 'KILL'), { operation: { id, terms, termsHash } } = w.purchase(order);
+  const w = await startToDeliveryWorld(t), order = await w.issued('first'), kill = join(w.h.dataDir, 'KILL'), { operation } = w.purchase(order);
+  const { id, terms, termsHash } = operation;
+  const signed = signedPageAgreement(w.buyer.user.wallet, operation);
+  w.h.app.services.ops.transition(id, 'agreement_pending', 'agreement_pending', {
+    state: { protocol: { ...operation.state.protocol, ...signed } },
+  });
   let starts = 0;
   const page = () => draw({ id, terms, termsHash, address: w.buyer.wallet, token: order.token }, async (route, body) => { const { status, body: answer } = await w.route(order, route, body); return { status, answer }; },
     async () => { starts += 1; throw new Error('TEST no Start is possible'); });
   writeFileSync(kill, '');
   await w.restartApp();
   const { body: stopped } = await w.route(order, 'view');
+  assert.deepEqual([stopped.agreementSignatureSaved, stopped.delivery.state], [true, 'issued']);
   assert.deepEqual([stopped.writesStopped, stopped.writesSuspended, stopped.startPossible], [true, true, false]);
   const first = await page();
   assert.deepEqual([first.says(RESTARTED_STOPPED), first.button(SIGN)], [1, null], first.text());
