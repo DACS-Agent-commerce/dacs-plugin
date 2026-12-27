@@ -34,6 +34,7 @@ import { enabledBinEnv, spawnBin, startEnabledHttpsNode } from './helpers/enable
 import { TEST_FEE_LIMIT } from './helpers/fee-limits.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { startHarness } from './helpers/harness.mjs';
+import { saveTermsHash } from './helpers/saved-terms-hash.mjs';
 import { NODE_ORIGIN, TRANSPORT_AUTHORITY, accountOf, postJson, routedFetch, seedHandoffPurchase, tp1Node } from './helpers/switch-on-world.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/dacs-chatgpt-plugin.mjs', import.meta.url));
@@ -164,7 +165,9 @@ async function retainedOffApp(t) {
   const user = await linkedUser(h), accountId = accountOf(h, user), wallet = user.wallet.address, jobId = 'job-retained';
   const purchase = seedHandoffPurchase(h, { accountId, wallet, jobId, status: 'agreement_pending', terms: { network: 'testnet' }, state: { protocol: { stage: 'agreement-signing' } } });
   const { db, services: { ops, switchOn: { starts }, clientJournal } } = h.app;
-  const gates = { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false };
+  saveTermsHash(db, purchase.id);
+  const gates = { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false,
+    deliveryIdFor: id => db.prepare('SELECT delivery_id FROM purchase_session_recovery WHERE operation_id = ?').get(id).delivery_id };
   const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: createSignedLaneReader({ db }) });
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: 'testnet', owner: `did:demos:agent:${wallet.slice(2)}`,
     jobId, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };

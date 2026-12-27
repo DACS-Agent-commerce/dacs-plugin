@@ -19,6 +19,7 @@ import { describeRequest } from '../public/portal/embedded-wallet/approval.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';
 import { nodeTook } from './helpers/node-broadcast-answer.mjs';
+import { localEffect } from './helpers/wallet-check.mjs';
 import { startAnchorFixture, anchorRequest, memoryAnchorJournal, digest, FIXTURE_IDENTITY } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 // Exact installed pin's pure projection helper; the package root does not
 // export it and the substrate barrel eagerly loads its optional demosdk peer.
@@ -175,7 +176,8 @@ async function sendLimitRequest(wide, anchorJournal) {
       transactionTransport: { network, profile: request.profile, transportBinding, ...(settlementPublication ? { settlementPublication } : {}),
         rpcUrl: origin + '/portal/api/devnet-native-wallet-rpc', bindingUrl: origin + '/portal/api/devnet-native-wallet-binding' } });
     await wallet.importMnemonic('fixture');
-    const result = await wallet.request({ method: 'sendTransaction', params: [request] });
+    const effect = localEffect(request.jobId, 'agreementCreate', () => wallet.getPublicAccount()?.address === buyer.address);
+    const result = await wallet.request({ method: 'sendTransaction', params: [request], effect });
     assert.equal(result.success, true, JSON.stringify(result.error));
     assert.equal(result.data.status, 'broadcast_accepted');
   } finally { globalThis.fetch = savedFetch; }

@@ -12,9 +12,11 @@ import { walletLane } from '../src/portal/agreement-create-lane.mjs';
 import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { deliveryWorld, signedHistory, SIGNED_HASH } from './helpers/create-delivery-world.mjs';
+import { testCreateAdmission } from './helpers/create-grant.mjs';
 import { TEST_FEE_LIMIT } from './helpers/fee-limits.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { testClock } from './helpers/relay-world.mjs';
+import { saveTermsHash } from './helpers/saved-terms-hash.mjs';
 import { seedHandoffPurchase } from './helpers/switch-on-world.mjs';
 import { databaseRows, tenant } from './helpers/two-tenants.mjs';
 import { linkSession } from './helpers/wallet-link.mjs';
@@ -70,7 +72,7 @@ async function setup(t) {
     },
     agreementCreate(options) {
       return createAgreementCreateRouter({ ...options, delivery: w.delivery, starts: w.starts, challenges: w.challenges,
-        relayAccess: w.relayAccess, purchases: { ...options.purchases, portalOperation: readPurchase } });
+        relayAccess: w.relayAccess, signedAdmission: testCreateAdmission({ ...w, now: w.clock.now }).admission, purchases: { ...options.purchases, portalOperation: readPurchase } });
     },
   };
   h = await startHarness({ env: { DACS_DATABASE_PATH: path, DACS_INTENT_APPROVAL: 'on', DACS_SDK_PURCHASES: 'off' },
@@ -82,6 +84,7 @@ async function setup(t) {
   const { id, token } = seedHandoffPurchase(h, { accountId: buyer.accountId, wallet: buyer.address, jobId,
     status: 'agreement_pending', terms: { network },
     state: { protocol: { stage: 'agreement-signing', planned: { plan: { agreementHash: 'agreement' } } } } });
+  saveTermsHash(w.db, id);
   const operation = h.app.services.ops.get(buyer.accountId, id);
   const chainIdentity = 'c1'.repeat(32), nonce = 1;
   const request = { ...w.request, transaction: { content: { chainIdentity, nonce } } };

@@ -19,7 +19,7 @@ const { RELAY_ACCESS_HEADER, RELAY_PHASES } = await import('../src/wallet/relay-
 const { transaction } = await import('../src/store/database.mjs');
 const { deliveryWorld } = await import('./helpers/create-delivery-world.mjs');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
-const { OTHER_WALLET, PUBLIC_ORIGIN, START, openHeldTransport } = await import('./helpers/relay-world.mjs');
+const { OTHER_WALLET, PUBLIC_ORIGIN, openHeldTransport, testClock } = await import('./helpers/relay-world.mjs');
 const {
   JOURNAL_FULL_CODE,
   JOURNAL_LIMITS,
@@ -31,6 +31,8 @@ const {
   journalHealth,
 } = await import('../src/wallet/relay-journal-room.mjs');
 
+// A purchase link is also checked against the real time, so the purchases start there.
+const START = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 const sha = (v) => createHash('sha256').update(v).digest('hex');
 const payee = OTHER_WALLET;
@@ -92,7 +94,7 @@ async function makeRelayWorld(t, { maxRecords = 64, maxTotalBytes = 4 * 1024 * 1
   const dir = tempDir(t);
   const journal = openDurableWalletJournal({ path: join(dir, 'wallet-journal.sqlite'), mode: 'create', maxRecords, maxValueBytes: 541_395, maxTotalBytes });
   t.after(() => journal.close());
-  const w = deliveryWorld({ seed: false });
+  const w = deliveryWorld({ seed: false, clock: testClock(START) });
   t.after(() => w.close());
   const held = await openHeldTransport({
     feeCeilingOs,

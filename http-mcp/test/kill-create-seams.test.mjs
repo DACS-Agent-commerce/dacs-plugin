@@ -25,6 +25,7 @@ const { createLogger } = await import('../src/util/log.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { deliveryWorld, SIGNED_HASH, signedHistory } = await import('./helpers/create-delivery-world.mjs');
 const { claimEvidence, evidenceApp, mountEvidence } = await import('./helpers/create-evidence-world.mjs');
+const { testCreateAdmission } = await import('./helpers/create-grant.mjs');
 const { PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
 const { issuedCreate, lane, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 
@@ -44,8 +45,8 @@ async function serveCreateWithStop(t, { stopWrap = null, dbPath = null, world = 
   const stopGuard = createStopGuard({ stopped, db: w.db, dataDir, now: w.clock.now, logger: SILENT_LOGGER });
   stopGuard.start();
 
-  const app = express();
-  app.use(createAgreementCreateRouter({ ...w, signedAdmission: w.admission, stopGuard, logger: SILENT_LOGGER, now: w.clock.now }));
+  const app = express(), signedAdmission = w.admission ?? testCreateAdmission({ ...w, now: w.clock.now }).admission;
+  app.use(createAgreementCreateRouter({ ...w, signedAdmission, stopGuard, logger: SILENT_LOGGER, now: w.clock.now }));
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); }));
