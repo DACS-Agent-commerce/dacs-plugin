@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { SCOPES } from '../src/auth/scopes.mjs';
+import { sellerData } from '../src/mcp/seller-content.mjs';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { openDatabase } from '../src/store/database.mjs';
@@ -12,7 +13,7 @@ const id = 'op-relay';
 const review = `A payment was found for purchase ${id} and needs to be checked. Do not pay again.`;
 const config = { publicOrigin: PUBLIC_ORIGIN };
 
-function purchase(status, found) {
+function purchase(status, found, outcome = 'pending') {
   const operation = purchaseOperation(id, status);
   Object.assign(operation.terms, {
     network: 'testnet', rail: 'demos-native:DEM', protocol: {},
@@ -28,7 +29,7 @@ function purchase(status, found) {
     portalOperation: () => operation,
     portalEvidence: () => ({ protocol: { stage: 'agreement-anchored', layers: {}, nativePayment: {}, next: 'Check the order.' } }),
     status: () => ({ operation, history: [], recoveryHeld: held, approvalUrl: `${PUBLIC_ORIGIN}/portal/purchase/${id}` }),
-    verifyDeal: async () => ({ operation, verification: { outcome: 'pending' } }),
+    verifyDeal: async () => ({ operation, verification: { outcome } }),
   };
   return { purchases, shownPurchase, accounts: { resolveFromToken: () => ({ id: operation.accountId }) } };
 }
@@ -78,9 +79,16 @@ for (const status of ['payment_handoff', 'cancelled']) {
       assert.equal(out.approvalUrl, null);
       assert.ok(text.startsWith(`Purchase ${id}: ${status}. ${review}`), text);
       assert.doesNotMatch(text, /Payment status: unknown|Check the order/);
-      if (tool === 'verify_deal') assert.equal(out.verification.outcome, 'pending');
+      if (tool === 'verify_deal') assert.deepEqual(out.verification.outcome, sellerData('pending'));
     });
   }
+  test(`verification keeps the payment_to_check outcome and shows one named review for ${status}`, async t => {
+    const { out, text } = await chat(t, purchase(status, true, 'payment_to_check'), 'verify_deal');
+    assert.equal(out.verification.outcome, 'payment_to_check');
+    assert.equal(out.next, review);
+    assert.ok(text.includes(review), text);
+    assert.equal(text.split('A payment was found').length, 2);
+  });
   test(`the ${status} page shows the payment review and terms without action buttons`, async t => {
     const { view, flow } = await page(t, purchase(status, true));
     assert.equal(view.paymentReview, review);
