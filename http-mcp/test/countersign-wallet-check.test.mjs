@@ -48,7 +48,9 @@ async function world(t) {
     async completionRequest({ operationId, token }) {
       const operation = service.portalOperation(operationId, token);
       const { bundle } = operation.state.protocol;
-      return { operation, request: { bundleHash: bundle.bundleHash, bundleMessage: bundle.message, anchorMessage: bundle.anchorMessage } };
+      const request = { bundleHash: bundle.bundleHash, bundleMessage: bundle.message, anchorMessage: bundle.anchorMessage };
+      gates.onRequest?.(request);
+      return { operation, request };
     },
     async completionCountersign({ operationId, token, bundleSignature, anchorSignature }) {
       const operation = service.portalOperation(operationId, token);
@@ -231,6 +233,18 @@ const refusals = [
   ['a recovery hold', 'bundle', w => { w.gates.held = true; }, 'recovery_held'],
   ['a seller pause', 'bundle', w => saveProtocol(w, { sellerSuspension: { id: 'pause' } }), 'seller_suspended'],
   ['a stop', 'bundle', w => { w.gates.stopped = true; }, 'writes_stopped'],
+  ['a stop during the completion read', 'bundle', w => {
+    w.gates.onRequest = () => { w.gates.stopped = true; };
+  }, 'writes_stopped'],
+  ['a hold during the completion read', 'bundleAnchor', w => {
+    w.gates.onRequest = () => { w.gates.held = true; };
+  }, 'recovery_held'],
+  ['an incomplete message pair', 'bundle', w => {
+    w.gates.onRequest = request => { delete request.anchorMessage; };
+  }],
+  ['an unreadable completion request', 'bundle', w => {
+    w.gates.onRequest = () => { throw new Error('No current request'); };
+  }, 'server_error', 500],
 ];
 
 for (const [label, target, change, error = 'invalid_state', status = 409] of refusals) {
