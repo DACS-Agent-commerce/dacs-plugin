@@ -293,6 +293,7 @@ export function createAnchorPermitPort({ feeCeilingOs, bridgeWalletFactory, getP
     demand(await step.readCharge() === armed.content.content.debit.totalOs, CHANGED);
     const permit = await paid.authorizePaidWrite(armed.prepared, armed.content);
     livePass(step);
+    savedFor(step, request);
     sent.claim = 'unknown';
     try { await step.guard.claimPreparedWrite(owner, { purchaseId, ...ANCHOR_WRITE, operationId }); } catch (error) {
       // After a coded refusal the saved approval says whether it was claimed.
