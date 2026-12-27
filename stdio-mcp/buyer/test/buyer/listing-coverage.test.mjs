@@ -66,6 +66,7 @@ const supportTitle = 'the Listing support check names every failed requirement i
 const readerTitles = [
   'signature invalid: same signed scope, wrong signature or wrong signer',
   'revoked: catalog binding plus a seller-signed marker read from chain refuses the listing',
+  'the revocation fixture names the version of its Listing, so a later version is refused as revoked too',
   'complete rail references with different parameters are distinct, including unused advertised rails',
   'fixed-DEM pricing gate: verified but not purchasable listings carry a reason code',
   'verified listing: chain bytes hash to the Directory contentHash, signature and coordinates check, fixed DEM is purchasable',
@@ -147,8 +148,8 @@ test('every Listing case runs in the buyer test glob', async () => {
   assert.deepEqual(listings.filter(path => !included.includes(path)), ['buyer/test/floor/listing-reader-floor.test.mjs']);
   for (const name of ['listing.test.mjs', 'listing-reader.test.mjs']) assert.ok(included.includes(join('buyer/test/buyer', name)), name);
 
-  assert.deepEqual([serverTitles.length, readerTitles.length], [47, 41]);
-  assert.equal(new Set([...serverTitles, ...readerTitles]).size, 88);
+  assert.deepEqual([serverTitles.length, readerTitles.length], [47, 42]);
+  assert.equal(new Set([...serverTitles, ...readerTitles]).size, 89);
   assert.deepEqual(await registeredTitles('listing.test.mjs'), [...serverTitles, supportTitle, ...displayTitles]);
   assert.deepEqual(await registeredTitles('listing-reader.test.mjs'), readerTitles);
 });
