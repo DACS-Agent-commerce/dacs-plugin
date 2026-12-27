@@ -823,9 +823,15 @@ async function purchaseFlow(id) {
   // continues from a plan saved meanwhile: the server returns a saved plan as
   // it is, without a signature.
   async function savedPlan() {
+    return readPlan({ clicked: true });
+  }
+  async function readPlan({ clicked = false, refusal }) {
     const view = await signatureRead(`/portal/api/purchase/${id}/view`, { token });
     const p = view.evidence?.protocol, pending = view.status === 'agreement_pending' && !view.evidence?.outcomeUnknown;
-    if (!pending || view.agreementSignatureSaved === true) {
+    // A token-only plan request resumes a saved pause. Leave that step to the next click.
+    const paused = !clicked && (STOP_REFUSALS.has(refusal) || refusal === 'seller_suspended'
+      || view.writesSuspended === true || view.writesStopped === true || view.sellerSuspension);
+    if (paused || !pending || view.agreementSignatureSaved === true) {
       render(view);
       return false;
     }
@@ -857,7 +863,7 @@ async function purchaseFlow(id) {
       if (!planned.signRequest) throw Object.assign(new Error(planned.message || 'the Agreement plan step is still running'), { code: planned.error ?? 'plan_in_progress', indeterminate: true });
       return planned;
     } catch (error) {
-      const saved = await savedPlan().catch(() => null);
+      const saved = await readPlan({ refusal: error.code }).catch(() => null);
       if (saved === false) return false;
       if (saved) return saved;
       // Only a 202 or an answer that never arrived can leave the step
