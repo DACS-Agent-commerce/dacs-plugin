@@ -103,7 +103,7 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
   assert.equal(await invoke('countersign'), 'native_completion_held');
   held = false;
   for (const site of ['planAgreement', 'signAgreement', 'broker', 'countersign']) assert.equal(await invoke(site), 'tp1_effect_context_required');
-  assert.deepEqual(posts, ['request', 'identity', 'view', 'plan', 'request']);
+  assert.deepEqual(posts, ['request', 'identity', 'wallet-check', 'view', 'plan', 'view', 'wallet-check', 'request', 'wallet-check']);
   assert.equal(await page.evaluate(() => window.primitives), 0);
 });
 
