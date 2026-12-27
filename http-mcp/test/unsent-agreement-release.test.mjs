@@ -214,6 +214,7 @@ test('a saved plan needs its original verified connection across repeated releas
   const { delivery, signedLane, currentBindingDigest, restartParts } = switchOn;
   assert.notEqual(currentBindingDigest(), row.startup_binding_digest);
   const before = await w.saved(), counts = wireCounts(w), refusals = [], answers = [];
+  const originCount = w.origins.length, readCount = w.node.reads.length;
   for (let attempt = 0; attempt < 2; attempt++) {
     const release = await releaseUnsentAgreement({
       ops, delivery, signedLane, accountId: buyer.accountId, wallet: buyer.wallet, now: Date.now,
@@ -224,6 +225,7 @@ test('a saved plan needs its original verified connection across repeated releas
     assert.deepEqual(await old.plan(), plan);
     assert.deepEqual(w.row(old), row);
     assert.equal(await w.saved(), before);
+    assert.deepEqual({ origins: w.origins.slice(originCount), reads: w.node.reads.slice(readCount) }, { origins: [], reads: [] });
     assert.deepEqual(wireCounts(w), counts);
   }
   assert.deepEqual(refusals, ['recovery_binding_changed', 'recovery_binding_changed']);

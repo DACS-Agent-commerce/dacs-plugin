@@ -1262,7 +1262,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (effect === 'cancel') return mayCancelRelinked(buyer);
     if (effect === 'protocolRecheck') return (marks?.plain === true && mayRecheckRelinked(buyer))
       || ((marks?.plain === true || marks?.resume === true) && mayRecheckBindingChanged(buyer));
-    try { return effect === 'retireUnsentAgreementPlan' && delivery.provenUnfetched(operationId); } catch { return false; }
+    try { return effect === 'retireUnsentAgreementPlan' && row.startup_binding_digest === digest && delivery.provenUnfetched(operationId); } catch { return false; }
   }
   const tokens = new WeakMap();
   const off = createPurchasesOff();
