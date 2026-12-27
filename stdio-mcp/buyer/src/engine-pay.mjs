@@ -492,12 +492,9 @@ export function createPayDriver({
               if (guard.finalCheck({ phase: 'sign', ahead: true }) !== undefined) refuse('purchase_composition_invalid');
               // The journal owner excludes a concurrent ending through the wallet's own final key check.
               const current = readers.operation(purchaseId);
-              if (current?.id !== purchaseId || current.status !== 'payment_handoff' || !(clock.now() < Date.parse(current.expiresAt))) {
-                throw new ShortCircuit(mapPurchaseView(readers.operation(purchaseId), { historyMark: sendMark, clientResult: { code: 'approval_expired' } }));
-              }
+              if (current?.id !== purchaseId || current.status !== 'payment_handoff' || !(clock.now() < Date.parse(current.expiresAt))) refuse('approval_expired');
               sendAnswer = await wallet.request(request, { paidApproval: permit });
             } catch (error) {
-              if (error instanceof ShortCircuit) throw error;
               sendError = error;
               if (isStopped?.() || ['writes_stopped', 'approval_expired', 'seller_delegation_expired'].includes(error?.code)) {
                 preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: sendMark, clientResult: error }); return;

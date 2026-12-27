@@ -126,15 +126,27 @@ for (const interruption of ['stop', 'process exit', 'busy lock', 'one failed clo
   });
 }
 
-for (const reason of ['ended', 'elapsed']) test(`the final wallet request checks the saved purchase when it has ${reason}`, async t => {
-  const { world, anchored } = await open(t);
-  let checked = false;
+for (const reason of ['ended', 'elapsed', 'been superseded']) test(`the final wallet request checks the saved purchase when it has ${reason}`, async t => {
+  const { world, anchored } = await open(t), { id } = anchored;
+  const superseded = reason === 'been superseded';
+  let checked = false, withdrawal;
+  world.on('guard.withdrawPreparedWrite', async (run, owner) => {
+    const result = await run(), { entries, active } = await world.journal.read();
+    const slot = world.journal.approvalView(owner).useIntents[id]['2:payment'];
+    const debits = world.ledger.keyedAll().filter(row => row.purchaseId === id && !row.released);
+    withdrawal = [entries[id].payment, slot.writeState, active, debits.length, world.count('service.cancel')];
+    return result;
+  });
   world.on('guard.finalCheck', (run, { phase, ahead }) => {
     const result = run();
     if (phase === 'sign' && ahead) {
       world.on('readers.operation', read => {
         world.on('readers.operation');
         checked = true;
+        if (superseded) {
+          world.ops.transition(id, 'payment_handoff', 'superseded', { data: { reason: 'test' } });
+          return read();
+        }
         const operation = read();
         return reason === 'ended' ? { ...operation, status: 'cancelled' } : { ...operation, expiresAt: new Date(world.clock.now()).toISOString() };
       });
@@ -144,7 +156,19 @@ for (const reason of ['ended', 'elapsed']) test(`the final wallet request checks
   await world.pay(anchored);
   assert.equal(world.count('wallet.request'), 1);
   assert.equal(checked, true);
-  await held(world, anchored.id);
+  assert.deepEqual(withdrawal, ['approved', 'approved', null, 2, 0]);
+  const { signatures, confirms, broadcasts } = world.effects();
+  assert.deepEqual([signatures, confirms, broadcasts], [0, 0, 0]);
+  const saved = await world.saved(id);
+  assert.deepEqual([saved.slots['2:payment'].writeState, saved.active], ['approved', null]);
+  assert.equal(saved.entry.payment, superseded ? 'approved' : 'failed');
+  assert.equal(world.readers.operation(id).status, superseded ? 'superseded' : 'cancelled');
+  assert.equal(world.count('service.cancel'), 1);
+  assert.deepEqual(saved.held, superseded ? ['anchor', 'payment'] : ['anchor']);
+  const next = await world.startAnchored('second-report', { newPurchase: true });
+  assert.equal(next.startRes.code, null, next.startRes.error?.stack);
+  assert.notEqual(next.id, id);
+  assert.deepEqual((await world.saved(id)).debits, saved.debits);
 });
 
 test('the purchase ending and a payment in a second process share the same lock', { timeout: 90_000 }, async t => {
