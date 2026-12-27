@@ -220,7 +220,7 @@ test('a purchase that ended with an unclaimed order record says that it was not 
   const p = await openWorld(t, await filesOf(DROPPED)), { w, id } = p, messageOf = async (call, name) => (await call(...QUESTIONS[name](p))).structuredContent.message;
   let call = await w.serverTools();
   const kept = await messageOf(call, STATUS);
-  assert.ok(kept.startsWith(`${unknownText(id)} `) && kept.includes('still counts toward a daily limit'), kept);
+  assert.ok(kept.startsWith(`${unknownText(id)} `) && kept.includes('The reserved amount still counts toward the daily limit of the day it is counted for.'), kept);
   assert.doesNotMatch(kept, SAYS_FREED);
   for (const name of [ID, AGAIN, STATUS]) assert.equal(await messageOf(call, name), unsentText(id), name);
   await w.closeServer();

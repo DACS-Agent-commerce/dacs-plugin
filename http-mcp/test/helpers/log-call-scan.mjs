@@ -36,7 +36,7 @@ export const LOGGER_HANDOFFS = Object.freeze([
 ]);
 /** The installed package calls checked against the same field table as the server. */
 export const PACKAGE_EVENTS = Object.freeze({
-  '@kynesyslabs/dacs-client': ['buyer_funds_read_failed', 'delivery_deadline_purchase_check_failed', 'delivery_deadline_sweep_failed'],
+  '@kynesyslabs/dacs-client': ['buyer_funds_read_failed', 'payment_close_unresolved', 'delivery_deadline_purchase_check_failed', 'delivery_deadline_sweep_failed'],
 });
 /** An OAuth error line carries the provider's event name in place of its own. */
 export const LINE_EVENT_ALIASES = Object.freeze({ 'grant.error': 'oauth_error', 'authorization.error': 'oauth_error', server_error: 'oauth_error' });

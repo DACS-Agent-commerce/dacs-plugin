@@ -22,15 +22,18 @@ async function unpaid(world, id, result, proofs = 0) {
   assert.deepEqual([world.count('service.cancel'), world.effects(), (await world.saved(id)).debits], [1, effects, saved.debits]);
 }
 
-test('resume checks the time left before opening the first payment page', async t => {
-  const world = await createPayWorld(t), anchored = await world.startAnchored();
-  world.events.length = 0;
-  const before = world.effects();
-  left(world, anchored, 6);
-  const result = await resume(world, anchored.id);
-  assert.deepEqual([result.code, result.value?.outcome.code, result.value?.outcome.cause], [null, 'order_recorded_never_paid', 'approval_expired']);
-  assert.deepEqual([world.effects(), world.count('service.cancel'), (await world.saved(anchored.id)).held], [before, 1, held]);
-});
+for (const minutes of [7, 6]) {
+  test(`resume opens no payment page with exactly ${minutes} minutes left`, async t => {
+    const world = await createPayWorld(t), anchored = await world.startAnchored();
+    world.events.length = 0;
+    const before = world.effects();
+    const end = anchored.operation.state.protocol.sessionDelegation.payload.expiresAt;
+    world.clock.now = () => end - minutes * MINUTE;
+    const result = await resume(world, anchored.id);
+    assert.deepEqual([result.code, result.value?.outcome.code, result.value?.outcome.cause], [null, 'order_recorded_never_paid', 'approval_expired']);
+    assert.deepEqual([world.effects(), world.count('page.prepare'), world.count('service.cancel'), (await world.saved(anchored.id)).held], [before, 0, 1, held]);
+  });
+}
 
 for (const stage of ['reservation', 'challenge', 'approve', 'prepareHandoff', 'saved approval']) {
   test(`the client confirms too little time before handoff at ${stage}`, async t => {
