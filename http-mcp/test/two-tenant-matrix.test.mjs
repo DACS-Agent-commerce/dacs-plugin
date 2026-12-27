@@ -317,13 +317,16 @@ test('refused purchase actions keep both buyers’ saved pauses and all other ro
   const actions = actionsOf(ON, ['purchase action']);
   assert.equal(actions.length, 10);
   for (const action of actions) {
+    const refusal = ['approve', 'agreement/plan', 'agreement/sign', 'completion/countersign'].includes(action)
+      ? 'writes_suspended' : 'purchase_path_held';
     for (const [token, address, status, code] of [
       [yours.token, b.address, 404, 'not_found'],
-      [mine.token, b.address, 409, 'purchase_path_held'],
-      [mine.token, a.address, 409, 'purchase_path_held'],
+      [mine.token, b.address, 409, refusal],
+      [mine.token, a.address, 409, refusal],
     ]) {
       const answer = await withoutEffect(h, counters, action, () => act(h, mine.id, action, { token, address }));
       assert.deepEqual([answer.status, answer.body.error], [status, code], action);
+      assert.equal(Object.hasOwn(answer.body, 'payload'), false, action);
     }
   }
 });

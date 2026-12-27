@@ -21,7 +21,7 @@ export const LOG_EVENT_FIELDS = Object.freeze({
   mcp_protocol_error: ['message'],
   mcp_adapter_error: ['message'],
   tool_error: ['tool', 'message'],
-  agreement_create_error: ['path', 'message', 'code'],
+  agreement_create_error: ['path', 'code'],
   portal_error: ['path', 'message'],
   oauth_auth_request: ['request', 'phase', 'method', 'ms', 'status'],
   http: ['method', 'path', 'status', 'ms'],

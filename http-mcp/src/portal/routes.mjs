@@ -264,7 +264,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (status === 500) logger.error('portal_error', { path: req.route.path, message: 'portal_internal_error' });
   };
   const api = (handler, { read = false, beforeRead } = {}) => async (req, res) => {
-    let operation = null;
+    let operation;
     try {
       const path = req.route.path;
       const route = req.params.id && path.startsWith(PURCHASE_PREFIX) ? path.slice(PURCHASE_PREFIX.length) : null;

@@ -14,6 +14,8 @@ import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter, linkProofCode, linkToken } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
+import { createRecoveryRows } from '../../src/sdk/purchase-recovery.mjs';
+import { PURPOSES } from '../../src/wallet/challenges.mjs';
 import { IDENTITY_READ_LIMITS } from '../../src/identities.mjs';
 import { GITHUB_VET_STATUS } from '../../src/identity-signals/github.mjs';
 import { AccountError } from '../../src/accounts.mjs';
@@ -192,11 +194,39 @@ async function withdrawal(world, path) {
     return await request(path);
   } finally { fixture.signedCreate = false; save.run(status, operation.id); }
 }
-// The check before the wallet is asked for a payment: the fixture's purchase waits for its payment while it is asked.
-async function walletCheck({ operation, request }, path) {
-  const { status } = operation;
-  operation.status = 'approved';
-  try { return await request(path); } finally { operation.status = status; }
+// The payment, approval and signature checks return the same two fields, in separate branches.
+async function walletCheck(world, path) {
+  const { accounts, challenges, db, operation, request, token } = world;
+  const { id, accountId, termsHash, terms, state, status, expiresAt } = operation;
+  const wallet = terms.buyer.wallet, bound = { id, termsHash, wallet, contentHash: terms.listing.contentHash };
+  const surface = 'portal:POST ' + path, binding = { operation: id, 'terms-hash': termsHash };
+  const check = async (body, suffix) => {
+    const answer = await request(path, { token, ...body });
+    assert.deepEqual(answer, { id, ready: true });
+    if (suffix) {
+      classify(world.discovered, surface, answer, 'answer');
+      reach(world, surface, world.fixture.answer, branch(Object.keys(answer)) + suffix);
+    }
+    return answer;
+  };
+  createRecoveryRows({ db }).create({ operationId: id, accountId, wallet, accounts, currentBindingDigest: () => '0'.repeat(64) });
+  try {
+    operation.status = 'approved';
+    await check({}, '-2');
+    operation.status = 'awaiting_approval';
+    operation.terms = { ...terms, approvalExpiresAt: expiresAt };
+    const approval = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, accountId, address: wallet, binding });
+    await check({ approval: { ...bound, ...approval } }, '-1');
+    operation.status = 'agreement_pending';
+    const draft = { terms: { deadline: Date.parse(expiresAt) } }, agreementHash = contentHash(draft);
+    operation.state = { ...state, protocol: { stage: 'agreement-signing', planned: { draft, plan: { agreementHash } } } };
+    const { message } = challenges.issue({ purpose: PURPOSES.OFFLINE_AGREEMENT_BROKER, accountId, address: wallet,
+      binding: { ...binding, 'agreement-hash': agreementHash } });
+    return await check({ signature: { ...bound, step: 'brokerSession', message } });
+  } finally {
+    Object.assign(operation, { status, terms, state });
+    db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(id);
+  }
 }
 function route(method, path, type) {
   const spec = { method, path, class: type }, ask = path === purchase + 'withdraw-approval' ? withdrawal : path === purchase + 'wallet-check' ? walletCheck : (world) => world.request(path);
@@ -623,6 +653,7 @@ function branches(path) {
   if (path === authorize + 'view') return all([branch(keys), branch([...keys].filter(key => key !== 'clientNote'))]);
   if (!path.startsWith(purchase)) return all([branch(keys)]);
   const action = path.slice(purchase.length);
+  if (action === 'wallet-check') return all([branch(keys), branch(keys) + '-1', branch(keys) + '-2']);
   if (standalone.includes(action)) return all(action === 'withdraw-approval' ? ['200-withdrawn', '200-note,withdrawn'] : [fromClient.includes(action) ? '200-sdk' : branch(keys)]);
   const sellers = [[], ['sellerName'], ['sellerName', 'sellerIdentity']];
   if (START_ROUTES.includes(action)) return all(combine([[...keys].filter(key => !words(optional).includes(key))], sellers).map(answer => branch(answer)));
@@ -1212,7 +1243,7 @@ async function compose(env, mounted, kind) {
   };
   const harness = await startHarness({ env: { ...env, DACS_RATE_LIMIT_PER_MINUTE: '10000' }, appOptions: { routerFactories: { portal, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter } } });
   try {
-    const { origin, config, app: { app, services: { ops, accounts, linkSecret } } } = harness;
+    const { origin, config, app: { app, services: { ops, accounts, challenges, linkSecret } } } = harness;
     if (env.DACS_SHOWCASE_LEDGER) assert.equal(config.showcaseLedger, true);
     const accountId = accounts.loginWithWallet({ address: wallet.address, challengeId: 'fixture' }).id;
     operation.terms.buyer.wallet = wallet.address;
@@ -1260,7 +1291,7 @@ async function compose(env, mounted, kind) {
     };
     const here = new Set();
     walkRoutes(app.router, here);
-    const world = { fixture, delivery, reached: new Set(), shapes: () => driveShapes(world), consent, summary, verification, db: harness.app.db, ops, app, config, operation, result, protocol, identity, origin, token: stored.handoffToken, tools, resources, call, request, refusal, here, mounted,
+    const world = { fixture, delivery, reached: new Set(), shapes: () => driveShapes(world), consent, summary, verification, db: harness.app.db, ops, accounts, challenges, app, config, operation, result, protocol, identity, origin, token: stored.handoffToken, tools, resources, call, request, refusal, here, mounted,
       errors: () => errorAnswers(call, services.purchases, world.discovered), post: action => request(purchase + action), drive: () => drive(world, services, wallet, harness), close: () => harness.close() };
     return world;
   } catch (error) { await harness.close(); throw error; }
