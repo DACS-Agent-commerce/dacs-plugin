@@ -570,7 +570,8 @@ export function createPayDriver({
   /** End a purchase whose payment went to the wallet step and has no claim, as this step ends one. The client cancels it only on its own proof. */
   const endUnclaimed = (owner, purchaseId) => {
     const saved = savedState(owner, purchaseId);
-    if (saved.isOut || unconfirmedOrder(saved)) return { view: mapPurchaseView(saved.operation) };
+    if (!saved.history?.some(row => row.type === 'payment_handoff') || !['payment_handoff', 'payment_uncertain'].includes(saved.operation.status)
+      || saved.entry?.payment === 'done' || unconfirmedOrder(saved)) return { view: mapPurchaseView(saved.operation) };
     return boundDecisionRefused(owner, purchaseId, purchaseId, 'unresolved_payment', () => historyLength(readers, purchaseId));
   };
 
