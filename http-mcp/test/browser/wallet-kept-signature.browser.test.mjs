@@ -18,7 +18,7 @@ export async function openWallet({ base, profile, phrase, at }) {
   class Counted extends Demos {
     async signMessage(...args) { page.signed += 1; return super.signMessage(...args); }
   }
-  page.gate = createIntentGate({ approve: async () => true, now: () => at, claimSignature: createSignatureJournal() });
+  page.gate = createIntentGate({ checkSignature: async () => true, approve: async () => true, now: () => at, claimSignature: createSignatureJournal() });
   page.session = createSdkWalletSession({ DemosCtor: Counted, validateMnemonic, approve: page.gate.approve, transactionTransport: profile });
   const { address } = phrase ? await page.session.importMnemonic(phrase) : await page.session.create();
   page.gate.attach(page.session);

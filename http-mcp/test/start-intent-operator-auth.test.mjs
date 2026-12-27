@@ -37,7 +37,7 @@ const SIG = { type: 'ed25519', data: 'ab'.repeat(64) };
 function fenced({ pause = null, clock = () => now } = {}) {
   const signed = [];
   const steps = [];
-  const gate = createIntentGate({ approve: async () => true, now: clock });
+  const gate = createIntentGate({ checkSignature: async () => true, approve: async () => true, now: clock });
   gate.attach(w.session);
   class Base {
     async signMessage(message) { if (pause) await pause(message); signed.push(message); return SIG; }
@@ -139,7 +139,7 @@ test('a peer Start while an auth signature is pending: nothing is signed', async
 
 test('a write approval inside the covered CREATE request after the Start was dropped gets no dialog', async () => {
   let dialogs = 0;
-  const gate = createIntentGate({ approve: async () => { dialogs++; return true; }, now: () => now });
+  const gate = createIntentGate({ checkSignature: async () => true, approve: async () => { dialogs++; return true; }, now: () => now });
   gate.attach(w.session);
   gate.fenceSdk(class {}, EmbeddedWalletError);
   await gate.open(intentA);

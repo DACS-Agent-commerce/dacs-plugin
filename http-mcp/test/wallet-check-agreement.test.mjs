@@ -9,9 +9,10 @@ const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { openTab } = await import('./helpers/start-tab.mjs');
 
 const SUSPENSION = { id: '5d1f0f5e-0000-4000-8000-000000000001', cause: 'writes_stopped', path: '/dacs/v1/agreements/proposals', at: '2026-01-01T00:00:00.000Z' };
-const PAUSED = 'This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps after the pause.';
-const SELLER_PAUSED = 'The seller steps of this purchase are paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on after “Re-check DACS steps”.';
-const NO_WORD = 'The server did not confirm that this purchase still waits for your signature, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps.';
+const refused = state => `${state} Your wallet was not asked to sign. Check the saved purchase.`;
+const PAUSED = refused('This purchase is paused.');
+const NO_WORD = refused('Purchase status is unknown.');
+const CHANGED = refused('The saved step, purchase or wallet link changed or expired.');
 
 /** Writes members of the purchase's saved protocol progress; `undefined` takes one out. */
 function patch(w, members) {
@@ -34,14 +35,14 @@ function assertSignedOnce(w, tabs, label) {
 // Every case is a click on Start of the same purchase, so each one is also the repeat after the case before it.
 test('a pause that is saved after the start answer and before the signature leaves the wallet unasked, and a repeat goes on after the pause', async t => {
   const pauses = {
-    'the stop file': { code: 'writes_stopped', text: PAUSED, on: w => w.stopFile.create(), off: w => w.stopFile.remove() },
+    'the stop file': { code: 'writes_stopped', text: refused('Purchase writes are stopped.'), on: w => w.stopFile.create(), off: w => w.stopFile.remove() },
     'a pause saved while the stop file was there': { code: 'writes_suspended', text: PAUSED, off: () => {}, async on(w) {
       w.stopFile.create();
       assert.equal((await w.post('intent/sign', { intent: w.record().id, agreementSignature: 'ab'.repeat(64) })).error, 'writes_stopped');
       w.stopFile.remove();
       assert.equal(w.paused(), true);
     } },
-    'a pause of the seller': { code: 'seller_suspended', text: SELLER_PAUSED, on: w => patch(w, { sellerSuspension: SUSPENSION }), off: w => patch(w, { sellerSuspension: undefined }) },
+    'a pause of the seller': { code: 'seller_suspended', text: PAUSED, on: w => patch(w, { sellerSuspension: SUSPENSION }), off: w => patch(w, { sellerSuspension: undefined }) },
   };
   const w = await installedStart(t), tab = openTab(w);
   for (const [name, { code, text, on, off }] of Object.entries(pauses)) {
@@ -78,7 +79,7 @@ test('no answer, an error and an answer of another shape leave the wallet unaske
     if (after) tab.after['wallet-check'] = after;
     const error = await failed(tab.start());
     terms.run(termsHash, w.purchase.id);
-    assert.deepEqual([error.message, error.code, error.outcomeUnknown], [NO_WORD, code, undefined], name);
+    assert.deepEqual([error.message, error.code, error.outcomeUnknown], [code === 'intent_refused' ? CHANGED : NO_WORD, code, undefined], name);
     assert.deepEqual(tab.posts, ['intent/start', 'wallet-check'], name);
     assertUnsigned(w, tab, name);
   }
@@ -120,7 +121,7 @@ test('after a failed request with the Agreement signature the Start reads the sa
     arrange(tab, w);
     const error = await failed(tab.start());
     assert.deepEqual([error.code, error.signatureSent, error.viewRead, tab.agreements()], [code, true, true, 1], name);
-    assert.deepEqual([tab.posts, tab.reads], [['intent/start', 'wallet-check', 'intent/sign'], ['view']], name);
+    assert.deepEqual([tab.posts, tab.reads], [['intent/start', 'wallet-check', 'wallet-check', 'intent/sign'], ['view']], name);
     assert.deepEqual(seen(error.view), saved, name);
     assert.equal(error.message.endsWith('Nothing was paid. This purchase is paused, and it goes on from its saved steps after the stop.'), name === 'a stop', error.message);
   }
@@ -130,7 +131,7 @@ test('two tabs: the one whose Start was replaced does not ask its wallet, and th
   const w = await installedStart(t), first = openTab(w), second = openTab(w);
   first.before['wallet-check'] = () => second.start();
   const error = await failed(first.start());
-  assert.deepEqual([error.message, error.code], [NO_WORD, 'intent_refused']);
+  assert.deepEqual([error.message, error.code], [CHANGED, 'intent_refused']);
   assert.deepEqual([first.agreements(), second.agreements()], [0, 1]);
   assertSignedOnce(w, [first, second], 'two tabs');
   assert.equal(error.view.agreementSignatureSaved, true, 'the first tab draws what the second one saved');

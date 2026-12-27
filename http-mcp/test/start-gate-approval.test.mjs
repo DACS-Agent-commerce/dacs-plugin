@@ -22,6 +22,7 @@ async function fixture() {
     submit(...args) { w.submitted.push(args); return input.start.delegation; },
   };
   const gate = createIntentGate({
+    checkSignature: async () => true,
     approve(request) { w.dialogs.push(request); return w.dialog?.(request) ?? true; },
     checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD,
     now: () => w.time,

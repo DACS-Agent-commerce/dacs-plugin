@@ -69,6 +69,7 @@ function boundaryGate({ dialog = () => true, claimSignature, onHistory, onWorld,
     sessionCalls: [], signed: [], resumed: [], submits: [], approvalTrace: [], lastEffect: null, lastWorld: null,
   };
   w.gate = createIntentGate({
+    checkSignature: async () => true,
     approve: async (request) => { w.dialogs.push(request); return dialog(request, w.dialogs.length); },
     checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD,
     now: () => w.time,
@@ -369,6 +370,7 @@ test('gate.approve refuses retained-signature requests (including real session r
   const wallet = party(1).address;
   const dialogs = [];
   const gate = createIntentGate({
+    checkSignature: async () => true,
     approve: async (req) => { dialogs.push(req); return true; },
     checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => now,
   });
@@ -896,6 +898,7 @@ test('a Start dropped after sign starts but before wallet consent shows no norma
   const delegationMsg = portal.delegationMessage(intent, input.start.delegation.payload, { now, check: checkSellerSessionDelegation }).message;
   const dialogs = [];
   const gate = createIntentGate({
+    checkSignature: async () => true,
     approve: async (req) => { dialogs.push(req); return true; },
     checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => now,
   });
