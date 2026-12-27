@@ -1,6 +1,8 @@
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { canonicalize } from '@kynesyslabs/dacs';
 
 const { createAccountService } = await import('../src/accounts.mjs');
@@ -87,12 +89,17 @@ async function checkEffects(w, { closed, approvals, handed = false }) {
   assert.equal(debit, storage + 3000000000n);
 }
 
-async function restarted(w, journalOf = () => w.opened.journal) {
+async function recover(w) {
   const { db, ops, coordinates, signedLane, journal, world: { delivery } } = w.opened;
   const accounts = createAccountService({ db }), held = new Map(), now = w.clock.now;
   const descriptor = { ...createRecoveryReaders({ db, accounts }), currentBindingDigest };
   await recoverAtStartup({ descriptor, journal, db, held, logger: { info() {}, warn() {} }, now });
   assert.equal(held.get(w.purchase.id), 'recovery_readback_only');
+  return { db, ops, accounts, coordinates, signedLane, delivery, held, now };
+}
+
+async function restarted(w, journalOf = () => w.opened.journal) {
+  const { db, ops, accounts, coordinates, signedLane, delivery, held, now } = await recover(w);
   const cancel = createRestartCancel({ db, ops, accounts, coordinates, held, now, currentBindingDigest,
     journalOf, deliveryOf: () => delivery, signedLaneOf: () => signedLane, stopped: () => false });
   const repeated = createRepeatedCancel({ db, ops });
@@ -213,6 +220,33 @@ for (const winner of ['cancellation', 'handout']) {
       mark.release();
       closing.release();
       await Promise.allSettled([handout, cancellation]);
+    }
+  });
+}
+
+for (const point of ['transition', 'commit']) {
+  test(`reopen after the process ends at the recorded cancellation ${point}`, async t => {
+    const w = await recorded(t), { id } = w.purchase;
+    const { db, held } = await recover(w), { journal } = w.opened;
+    const before = databaseRows(db), entries = await journal.entries();
+    const child = fileURLToPath(new URL('./helpers/restart-recorded-order-close-child.mjs', import.meta.url));
+    const input = { path: db.location(), journalPath: journal.path, owner: owner(w), binding: currentBindingDigest(),
+      cause: held.get(id), at: w.clock.now(), point };
+    const result = spawnSync(process.execPath, [child, JSON.stringify(input)], { encoding: 'utf8', timeout: 30000, killSignal: 'SIGKILL' });
+    assert.ifError(result.error);
+    assert.deepEqual([result.stdout, result.signal], [point, 'SIGKILL'], result.stderr);
+    w.reopen();
+    assert.deepEqual(await w.opened.journal.entries(), entries);
+    if (point === 'transition') {
+      assert.equal(databaseRows(w.opened.db), before);
+      await checkEffects(w, { closed: false, approvals: 0 });
+      await checkCancel(w, await restarted(w), { closed: true, approvals: 0 });
+    } else {
+      const after = databaseRows(w.opened.db);
+      const repeated = createRepeatedCancel(w.opened);
+      assert.equal(repeated(owner(w)).cancelled, true);
+      assert.equal(databaseRows(w.opened.db), after);
+      await checkEffects(w, { closed: true, approvals: 0 });
     }
   });
 }
