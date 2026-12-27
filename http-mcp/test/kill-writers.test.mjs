@@ -921,6 +921,45 @@ test('an approval keeps a pause and a handoff lifts it only when the client acce
   }
 });
 
+test('a saved plan resumes on an accepted click without signature fields', async t => {
+  let accept = false;
+  const calls = [];
+  const world = makeMountedPortal(t, { purchasesOverride: {
+    async agreementPlan(args) {
+      calls.push([args.signature, args.delegationSignature]);
+      if (!accept) throw new OperationError('wrong_wallet', 'Connect the wallet bound to this purchase.');
+      return { operation: world.purchases.portalOperation(args.operationId, args.token), request: { message: 'saved plan' } };
+    },
+  } });
+  const server = await listenApp(world.app);
+  t.after(() => server.close());
+  const p = world.seed('saved-plan', { status: 'agreement_pending', state: { protocol: { stage: 'agreement-signing', planned: { agreementMessage: 'saved plan' } } } });
+  const plan = body => postRaw(server.origin, `/portal/api/purchase/${p.id}/agreement/plan`, { token: p.token, ...body });
+  world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
+  const changes = () => world.db.prepare('SELECT total_changes() AS n').get().n;
+  const before = changes();
+  for (const field of ['signature', 'delegationSignature']) {
+    for (const value of ['sig', '', null, false, 0, [], {}]) {
+      const result = await plan({ [field]: value });
+      assert.deepEqual([result.status, result.body.error], [409, 'writes_suspended'], field);
+      assert.equal(world.stopGuard.isSuspended(p.id), true);
+      assert.deepEqual(calls, []);
+      assert.equal(changes(), before);
+    }
+  }
+  const refused = await plan({});
+  assert.deepEqual([refused.status, refused.body.error], [409, 'wrong_wallet']);
+  assert.equal(world.stopGuard.isSuspended(p.id), true);
+  assert.deepEqual(calls, [['', undefined]]);
+  accept = true;
+  const accepted = await plan({});
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(accepted.body.signRequest, { kind: 'agreement', message: 'saved plan' });
+  assert.equal(accepted.body.writesSuspended, false);
+  assert.equal(world.stopGuard.isSuspended(p.id), false);
+  assert.deepEqual(calls, [['', undefined], ['', undefined]]);
+});
+
 test('a No lifts a pause only when the purchase is saved as ended with a known outcome', async (t) => {
   let record = null, walletRelease = null;
   const delivery = { releaseRecord: args => record ?? saved.releaseRecord(args) };
