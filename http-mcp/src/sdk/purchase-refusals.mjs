@@ -3,6 +3,7 @@ export const canReleaseRetired = false;
 
 // The fixed sentences for a purchase that is refused, ended or not proven, each with the buyer's next step.
 const REFUSALS = Object.freeze({
+  buyer_journal_tie_refused: 'Nothing was sent by this step. Do not pay again. Try again later.',
   'write-fee-cap': 'The fees, gas and storage of this purchase would pass its limit, or could not be read. Nothing was offered for signing by this step. Try again when the network fee is lower.',
   payment_recovery_uncertain: 'It is not known whether the payment was sent. Nothing was changed. Do not pay again. Check again later.',
 });
