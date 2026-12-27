@@ -132,7 +132,7 @@ test('the wallet authenticates through the runtime\'s raw option under its lock,
     } });
     const { request } = w.locks;
     w.locks.request = (name, options, work) => request(name, options, async (lock) => {
-      if (name !== `dacs-wallet-effects:${w.request.content.from}`) return work(lock);
+      if (name !== 'dacs-wallet-effects:' + w.demos.getAddress()) return work(lock);
       locked = true;
       try { return await work(lock); } finally { locked = false; }
     });
