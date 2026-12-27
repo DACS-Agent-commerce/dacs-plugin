@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { contentHash } from '@kynesyslabs/dacs';
-import { OperationError } from '@kynesyslabs/dacs-client';
+import { createCoordinateStore, OperationError } from '@kynesyslabs/dacs-client';
 import { openDatabase } from '../src/store/database.mjs';
 import { createAccountService } from '../src/accounts.mjs';
 import { createOperationStore } from '../src/operations.mjs';
@@ -18,6 +18,7 @@ import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.m
 import { createStopGuard } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
+import { createRecoveryRows } from '../src/sdk/purchase-recovery.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
@@ -65,7 +66,9 @@ function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, pro
   db.prepare('INSERT INTO wallets (address, account_id, scheme, linked_at, link_challenge_id) VALUES (?, ?, ?, ?, ?)')
     .run(BUYER, account.id, 'ed25519', new Date(now()).toISOString(), ch.challengeId);
 
-  const tokens = new WeakMap(), held = new Set();
+  // The evidence of the purchases in `unshown` names no protocol.
+  const tokens = new WeakMap(), held = new Set(), unshown = new Set();
+  const links = createRecoveryRows({ db, now }), payments = createCoordinateStore({ db, now });
   const calls = [];
   const baseTerms = {
     profile: 'dacs-chatgpt-plugin/fixed-price-dem-purchase/v1', operation: 'purchase',
@@ -82,8 +85,11 @@ function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, pro
     const { operation, handoffToken } = ops.createIdempotent({
       accountId: account.id, kind: 'purchase', idempotencyKey: key, request: { key },
       status, terms: baseTerms, termsHash: contentHash(baseTerms), expiresAt: new Date(now() + HOUR).toISOString(),
-      state: { protocol: protocol === null ? null : { stage: 'payment-handoff', ...protocol } },
+      state: { protocol: { stage: 'payment-handoff', sessionBegin: { scope: { expiresAt: now() + HOUR } }, ...protocol } },
     });
+    if (protocol === null) unshown.add(operation.id);
+    // A prepared purchase has its wallet link saved with it.
+    links.create({ operationId: operation.id, accountId: account.id, wallet: BUYER, accounts, currentBindingDigest: () => '0'.repeat(64) });
     return { id: operation.id, token: handoffToken, accountId: account.id };
   };
 
@@ -97,14 +103,16 @@ function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, pro
     },
     portalEvidence(snapshot) {
       if (!tokens.has(snapshot)) throw new OperationError('not_found', 'snapshot not from facade');
-      const protocol = Object.hasOwn(snapshot.state ?? {}, 'protocol') ? snapshot.state.protocol : { stage: 'payment-handoff' };
+      const protocol = unshown.has(snapshot.id) ? null : Object.hasOwn(snapshot.state ?? {}, 'protocol') ? snapshot.state.protocol : { stage: 'payment-handoff' };
       return { paymentMode: 'native', reportedTxHash: snapshot.state?.reportedTxHash ?? null, protocol,
         ...(snapshot.status === 'settled_verified' ? { receipt: { txHash: snapshot.state.reportedTxHash, verifiedAt: snapshot.updatedAt } } : {}) };
     },
-    // The native payment is handed out once, as the terms name it.
+    // The native payment is handed out once, as the terms name it, and saved as it is handed out.
     async prepareHandoff({ operationId, token }) {
-      db.prepare("UPDATE operations SET status = 'payment_handoff' WHERE id = ? AND status = 'approved'").run(operationId);
-      return { operation: purchases.portalOperation(operationId, token), payload: matchingPayment(baseTerms, BUYER, { nonce: 7 }) };
+      const payload = matchingPayment(baseTerms, BUYER, { nonce: 7 }), { to: target, amount: amountOs } = payload.content;
+      const { changes } = db.prepare("UPDATE operations SET status = 'payment_handoff' WHERE id = ? AND status = 'approved'").run(operationId);
+      if (changes) payments.save({ operationId, kind: 'dem-transfer', network: baseTerms.network, from: BUYER, nonceFence: 6, expectedNonce: 7, target, amountOs, payload });
+      return { operation: purchases.portalOperation(operationId, token), payload };
     },
     planRunning(snapshot) {
       if (!tokens.has(snapshot)) throw new OperationError('not_found', 'snapshot not from facade');

@@ -69,7 +69,7 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, o
         // not_configured: the passive purchase reader that authenticates the purchase is not in the installed client.
         const status = error.code === 'not_found' ? 404 : error.code === 'invalid_request' || error instanceof ChallengeError ? 400
           : error.code === 'not_configured' ? 503 : error instanceof RelayAccessError ? 403 : error instanceof OperationError ? 409 : 500;
-        if (status === 500) logger?.error('agreement_create_error', { path: req.path, message: error.message });
+        if (status === 500) logger?.error('agreement_create_error', { code: 'server_error', path: req.route.path });
         res.status(status).json({ error: status === 500 ? 'server_error' : error.code, message: status === 500 ? 'internal error' : error instanceof WritesStopped ? error.message : error.code,
           ...(error.code === 'profile_not_admitted' && /^[a-z0-9_]{1,64}$/.test(error.cause?.code) ? { cause: error.cause.code } : {}) });
       }
@@ -98,23 +98,24 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, o
   // A refused grant rolls the claim back with its capability. A recovery pass mints a capability with no grant.
   const claimRelay = (operation, start) => {
     const relay = mint(operation, start);
-    signedAdmission?.grantCreate({ operationId: operation.id, relay, issuer: 'claim' });
+    try { signedAdmission?.grantCreate({ operationId: operation.id, relay, issuer: 'claim' }); } catch (error) {
+      // A stop that the grant meets answers as a stop, and its pause is saved.
+      stopGuard?.checkEffect({ operationId: operation.id, route: 'agreement-create/claim' });
+      throw error;
+    }
     return relay;
   };
   // The page repeats the saved fee limit that its wallet will keep; nothing is used up when it differs.
   route('claim', ['token', 'challengeId', 'signature', 'feeCeilingOs'], (req, operation) => {
     const retained = delivery.forOperation(operation.id), start = starts.current(operation.id);
     if (retained && req.body.feeCeilingOs !== retained.feeCeilingOs) fail('fee_limit_changed');
-    let resume;
-    const answer = delivery.claim({ operationId: operation.id, start,
+    return delivery.claim({ operationId: operation.id, start,
       consume: () => challenges.verifyAndConsume({ challengeId: req.body.challengeId, signature: req.body.signature,
         purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, expectedBinding: { ...binding(operation, start, retained), account: operation.accountId, address: start.wallet }, consumedBy: operation.id,
         beforeConsume: () => {
-          resume = stopGuard?.beginResume({ operationId: operation.id, route: 'agreement-create/claim', inTransaction: true });
+          stopGuard?.checkEffect({ operationId: operation.id, route: 'agreement-create/claim', automatic: true });
         } }),
       mintRelay: () => claimRelay(operation, start) });
-    if (answer.journalCapability) resume?.taken();
-    return answer;
   });
   route('pass', ['token', 'start', 'hash', 'history'], (req, operation) => {
     const retained = delivery.admitJournal({ operationId: operation.id, presented: req.get(CREATE_JOURNAL_HEADER) });

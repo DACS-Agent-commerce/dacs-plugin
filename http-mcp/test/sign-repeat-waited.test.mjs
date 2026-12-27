@@ -89,13 +89,17 @@ test('a withdrawal during the wait ends the purchase before the client is asked'
   for (const name of ['re-check', 'step-by-step sign']) await t.test(name, async t => {
     const w = await installedStart(t);
     await undecided(w);
-    const calls = asked(w), view = await waited(w, WAYS[name], withdraw);
+    // Only a record with its one claim can end, so the second event goes before the withdrawal is asked.
+    const calls = asked(w), view = await waited(w, WAYS[name], async w => {
+      assert.equal(w.db.prepare("DELETE FROM operation_events WHERE operation_id = ? AND seq = 9999 AND type = 'protocol_wallet_anchor_claimed'").run(w.purchase.id).changes, 1);
+      await withdraw(w);
+    });
     assert.deepEqual([view.http, view.status, w.ended, await w.planStage(), asked(w)], [200, 'cancelled', ['withdrawn'], 'denied-unsigned', calls]);
   });
 });
 
 test('the end of the time to approve during the wait refuses the call, and a later re-check lets the client save it', async t => {
-  const w = await installedStart(t);
+  const w = await installedStart(t, { passiveLink: true });
   await undecided(w);
   const over = Date.parse(w.purchase.read().expiresAt), { at } = w.clock;
   // The purchase link stays open longer than the time to approve.
@@ -105,7 +109,7 @@ test('the end of the time to approve during the wait refuses the call, and a lat
     const { error, message } = await waited(w, way, async w => { await withdraw(w); w.clock.at = over; });
     assert.deepEqual([error, message], name === 'sign step' ? ['intent_refused', 'this purchase start expired. Start again to go on from the saved steps.']
       : ['invalid_state', 'The time to approve this purchase is over. Check it again to see where it stands.'], name);
-    // The reader of this world is the client's own, which may save that the time is over.
+    assert.equal(w.purchase.status(), before.status, name);
     assert.deepEqual([{ ...await facts(w), status: before.status }, asked(w), w.ended], [before, calls, []], name);
     w.clock.at = at;
     again(w);
@@ -144,18 +148,23 @@ test('a pause saved while the wallet journal is read refuses the call before the
 test('a call gives up after the limit of its wait and changes nothing, and the call after it still waits its turn', async t => {
   const w = await installedStart(t, { askWaitMs: 150 });
   await undecided(w);
-  await pause(w);
-  const before = await facts(w), rows = pauseRows(w), calls = asked(w), other = running(w), click = w.stopGuard.beginResume({ operationId: w.purchase.id, route: 'TEST' });
+  const before = await facts(w), calls = asked(w), other = running(w);
   let answer;
-  try {
-    for (const name of ['clicked re-check', 'step-by-step sign']) {
-      const late = Promise.withResolvers(), timer = setTimeout(late.resolve, 10_000, { error: 'TEST no answer after the limit' });
+  async function check(name, expected, rows) {
+    const late = Promise.withResolvers(), timer = setTimeout(late.resolve, 10_000, { error: 'TEST no answer after the limit' });
+    try {
       answer = WAYS[name](w);
       const { http, error, message } = await Promise.race([answer, late.promise]);
-      clearTimeout(timer);
-      assert.deepEqual([http, error, message], [409, ...BUSY], name);
+      assert.deepEqual([http, error, message], [409, ...expected], name);
       assert.deepEqual([await facts(w), pauseRows(w), asked(w), w.ended], [before, rows, calls, []], name);
-    }
+    } finally { clearTimeout(timer); }
+  }
+  try {
+    await check('step-by-step sign', BUSY, []);
+    await pause(w);
+    const rows = pauseRows(w), click = w.stopGuard.beginResume({ operationId: w.purchase.id, route: 'TEST' });
+    await check('clicked re-check', BUSY, rows);
+    await check('step-by-step sign', ['writes_suspended', 'this purchase was paused while writes were stopped; open it and continue'], rows);
     assert.doesNotThrow(() => click.still(), 'no pause was saved for it');
     assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'the first call still runs');
   } finally {

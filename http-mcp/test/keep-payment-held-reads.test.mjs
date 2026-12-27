@@ -91,7 +91,7 @@ test('one unavailable lane read keeps the payment held and the next cancel repor
   await heldWithLease(t, ({ db }) => {
     const prepare = db.prepare;
     const read = t.mock.method(db, 'prepare', function (sql, ...args) {
-      if (sql.includes('FROM signed_relay_grants') && sql.includes("lane_stage='signed'")) {
+      if (sql.includes('FROM signed_relay_grants WHERE operation_id=? AND kind=?')) {
         read.mock.restore();
         unreadable();
       }

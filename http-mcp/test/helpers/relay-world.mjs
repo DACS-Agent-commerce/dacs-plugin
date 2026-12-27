@@ -106,7 +106,7 @@ export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock, s
   const session = await createNodeWalletSession({ admission, owner, journal,
     key: new TextEncoder().encode(TEST_PHRASE), approve: async () => false, stopped, feeCeilingOs, clock });
   return {
-    transport: session.transport, admission, owner, nodeRequests,
+    transport: session.transport, admission, owner, nodeRequests, journalPath: journal.path,
     async close() { await session.close(); journal.close(); owner.close(); rmSync(dir, { recursive: true, force: true }); },
   };
 }

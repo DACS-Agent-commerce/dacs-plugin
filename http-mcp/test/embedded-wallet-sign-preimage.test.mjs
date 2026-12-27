@@ -1,6 +1,7 @@
 // Ordinary message signing stays separate from transaction signing: `sign`
 // refuses a transaction hash and any "demos-tx:v1:" string before consent, while
 // the wallet's own RPC-auth digest still signs through a module-private path.
+import { localEffect } from './helpers/wallet-check.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
@@ -313,7 +314,7 @@ test('the seller session delegation the portal builds signs its exact bytes afte
     message.replace(':v1:', ':v2:'), SELLER_SESSION_DELEGATION_PREFIX, `${SELLER_SESSION_DELEGATION_PREFIX}[]`, BOM + message,
   ]) refusal(await wallet.request({ method: 'sign', params: [other] }), other);
   assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
-  const result = await wallet.request({ method: 'sign', params: [message] });
+  const result = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'delegation', () => wallet.getPublicAccount()?.address === address), params: [message] });
   assert.equal(result.success, true, JSON.stringify(result.error));
   assert.deepEqual(approvals, [{ method: 'sign', address, message }]);
   assert.deepEqual(handed, [Buffer.from(message, 'utf8')]);
@@ -366,11 +367,11 @@ test('the session begin proof the SDK and gate build signs its exact bytes after
   for (const [label, other] of nearMisses) refusal(await wallet.request({ method: 'sign', params: [other] }), label);
   assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
   accept = false;
-  const denied = await wallet.request({ method: 'sign', params: [message] });
+  const denied = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'begin', () => wallet.getPublicAccount()?.address === address), params: [message] });
   assert.equal(denied.error.code, 'user_rejected');
   assert.deepEqual([signed.length, handed.length], [0, 0]);
   accept = true;
-  const result = await wallet.request({ method: 'sign', params: [message] });
+  const result = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'begin', () => wallet.getPublicAccount()?.address === address), params: [message] });
   assert.equal(result.success, true, JSON.stringify(result.error));
   const prompt = { method: 'sign', address, message };
   assert.deepEqual(approvals, [prompt, prompt]);
@@ -397,7 +398,7 @@ test('other portal messages through real createSdkWalletSession: presentation an
   ]) refusal(await wallet.request({ method: 'sign', params: [refused] }), refused);
   assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
   for (const message of allowed) {
-    const res = await wallet.request({ method: 'sign', params: [message] });
+    const res = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'signature', () => wallet.getPublicAccount()?.address === address), params: [message] });
     assert.equal(res.success, true, JSON.stringify(res.error));
     assert.equal(verifyDemosSignature({ address, message, signature: res.data.signature }), true);
   }
@@ -506,11 +507,11 @@ test('a dacs- portal signs the exact bytes of an Agreement record claim only aft
     const message = issueAt(origin, claimRequest(address));
     const before = signed.length, prompts = approvals.length;
     accept = false;
-    const denied = await wallet.request({ method: 'sign', params: [message] });
+    const denied = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'createClaim', () => wallet.getPublicAccount()?.address === address), params: [message] });
     assert.equal(denied.error.code, 'user_rejected');
     assert.deepEqual([signed.length, handed.length], [before, before]);
     accept = true;
-    const result = await wallet.request({ method: 'sign', params: [message] });
+    const result = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'createClaim', () => wallet.getPublicAccount()?.address === address), params: [message] });
     assert.equal(result.success, true, JSON.stringify(result.error));
     const prompt = { method: 'sign', address, message };
     assert.deepEqual(approvals.slice(prompts), [prompt, prompt]);
@@ -574,7 +575,7 @@ async function assertAlteredRefused(t, request, alter) {
   }
   assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
   // The unaltered challenge is accepted, so each refusal above is for its alteration.
-  assert.equal((await wallet.request({ method: 'sign', params: [message] })).success, true);
+  assert.equal((await wallet.request({ method: 'sign', effect: localEffect('purchase', 'createClaim', () => wallet.getPublicAccount()?.address === address), params: [message] })).success, true);
 }
 
 // The challenge of `request` with another header, and every alteration of its later lines.
@@ -624,11 +625,11 @@ test('a dacs- portal signs the exact bytes of a purchase approval, with and with
       assert.equal(DACS_FIELDS.every((name) => message.includes(`\n${name}: `)), Object.hasOwn(request.binding, 'dacs-job'));
       const before = signed.length, prompts = approvals.length;
       accept = false;
-      const denied = await wallet.request({ method: 'sign', params: [message] });
+      const denied = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'approval', () => wallet.getPublicAccount()?.address === address), params: [message] });
       assert.equal(denied.error.code, 'user_rejected', message);
       assert.deepEqual([signed.length, handed.length], [before, before]);
       accept = true;
-      const result = await wallet.request({ method: 'sign', params: [message] });
+      const result = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'approval', () => wallet.getPublicAccount()?.address === address), params: [message] });
       assert.equal(result.success, true, JSON.stringify(result.error));
       const prompt = { method: 'sign', address, message };
       assert.deepEqual(approvals.slice(prompts), [prompt, prompt]);
@@ -728,7 +729,7 @@ test('a portal whose host does not start with dacs- signs all five challenges as
   assert.deepEqual(new Set(requests.map(({ purpose }) => purpose)), new Set(Object.values(PURPOSES)));
   const messages = requests.map((request) => issueAt(origin, { ...request, address }));
   for (const message of messages) {
-    const result = await wallet.request({ method: 'sign', params: [message] });
+    const result = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'signature', () => wallet.getPublicAccount()?.address === address), params: [message] });
     assert.equal(result.success, true, JSON.stringify(result.error));
     assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
   }
@@ -758,7 +759,7 @@ test('ordinary messages still sign after exact approval: DACS agreement, portal 
     `x demos-tx:v1:7:${HASH}`,
   ];
   for (const message of messages) {
-    const res = await wallet.request({ method: 'sign', params: [message] });
+    const res = await wallet.request({ method: 'sign', effect: localEffect('purchase', 'signature', () => wallet.getPublicAccount()?.address === address), params: [message] });
     assert.equal(res.success, true, message);
     assert.equal(verifyDemosSignature({ address, message, signature: res.data.signature }), true);
   }
@@ -776,7 +777,8 @@ test('RPC authentication still signs its digest; the digest itself is refused as
   globalThis.fetch = async (url, init) => { calls.push({ url: String(url), init }); return { ok: false, json: async () => ({ error: 'network_binding_unavailable' }) }; };
   t.after(() => { globalThis.fetch = realFetch; });
   const tx = { content: { type: 'native', from: address, to: PAYEE, amount: '2500000000', nonce: 1, data: ['native', { nativeOperation: 'send', args: [PAYEE, '2500000000'] }] } };
-  const res = await wallet.request({ method: 'sendTransaction', params: [tx] });
+  const res = await wallet.request({ method: 'sendTransaction', params: [tx],
+    effect: localEffect('purchase', 'payment', () => wallet.getPublicAccount()?.address === address) });
   assert.equal(res.success, false);
   assert.equal(calls.length, 1);
   const headers = calls[0].init.headers;

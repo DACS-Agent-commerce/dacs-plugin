@@ -4,6 +4,7 @@
 // reads the one network answer the SDK signed with. An answer that does not say
 // which, or gives no safe chain id when active, refuses before anything is sent.
 // Real bundled SDK; SIMULATED loopback nodes that verify independently of it.
+import { localEffect } from './helpers/wallet-check.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -255,7 +256,8 @@ async function nativeSession(t, { DemosCtor = Demos, domain } = {}) {
   const session = createSdkWalletSession({ DemosCtor, IdentitiesCtor: Identities, validateMnemonic, transactionTransport: transport, approve: async (request) => { approvals.push(request); return true; } });
   const { address } = await session.create();
   t.after(() => session.lock());
-  const send = () => session.request({ method: 'sendTransaction', params: [{ content: { type: 'native', from: address, to: PAYEE, amount: '2500000000', nonce: chain.nonceOf(address) + 1, data: ['native', { nativeOperation: 'send', args: [PAYEE, '2500000000'] }] },
+  const send = () => session.request({ method: 'sendTransaction',
+    effect: localEffect('purchase', 'payment', () => session.getPublicAccount()?.address === address), params: [{ content: { type: 'native', from: address, to: PAYEE, amount: '2500000000', nonce: chain.nonceOf(address) + 1, data: ['native', { nativeOperation: 'send', args: [PAYEE, '2500000000'] }] },
     signature: null, hash: '', status: '', blockNumber: null }] });
   return { chain, session, address, phases, rpcAuth, approvals, send };
 }
@@ -312,7 +314,7 @@ test('native send, fork inactive: the bare-hash control still verifies and is se
 test('ordinary messages still sign and verify under SDK 4.0.35, and a page request for the RPC-auth digest is still refused', async (t) => {
   const w = await nativeSession(t, { domain: { active: true, chainId: 7 } });
   const message = `dacs-payee-bound-agreement:v1:${sha256('scope')}`;
-  const out = await w.session.request({ method: 'sign', params: [message] });
+  const out = await w.session.request({ method: 'sign', effect: localEffect('purchase', 'agreement', () => w.session.getPublicAccount()?.address === w.address), params: [message] });
   assert.equal(out.success, true, JSON.stringify(out));
   assert.equal(verifiesOver(w.address, message, out.data.signature), true);
   const digest = sha256(`ed25519:${w.address}:${Date.now()}`);

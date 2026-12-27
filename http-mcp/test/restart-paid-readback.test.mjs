@@ -62,7 +62,7 @@ test("a delivery that stops with the server, or meets a seller who is offline, i
   const token = ops.handoffTokenFor(p.operationId), post = (path) => postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${path}`, { token });
   const open = (text, place) => {
     assert.match(text, /^Paid: one node shows your payment on the chain\. The delivery is still open\. Do not pay again\./);
-    assert.ok(text.includes(p.operationId) && text.includes(`Check again ${place} to go on with the delivery.`), text);
+    assert.ok(text.includes(p.operationId) && text.includes(`Check again ${place} to read the delivery status. A check may resume delivery only while this server can still report your payment to the seller. If that access has ended, the seller must finish the delivery.`), text);
     assert.doesNotMatch(text, /approve/i);
   };
   const told = async () => {

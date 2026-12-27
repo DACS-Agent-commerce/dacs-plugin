@@ -8,7 +8,7 @@ const { act, databaseRows, exposesKeyOf, said } = await import('./helpers/two-te
 
 const UNKNOWN = 'pur_AAAAAAAAAAAAAAAA', HASH = 'ab'.repeat(32);
 // Every purchase action of the portal that this world mounts.
-const ACTIONS = ['view', 'challenge', 'approve', 'handoff', 'withdraw-approval', 'report', 'native-payment/lane', 'agreement/identity', 'agreement/plan', 'agreement/sign', 'completion/request', 'completion/countersign', 'protocol/recheck'];
+const ACTIONS = ['view', 'challenge', 'approve', 'handoff', 'withdraw-approval', 'report', 'native-payment/lane', 'agreement/identity', 'agreement/plan', 'agreement/sign', 'completion/request', 'completion/countersign', 'protocol/recheck', 'wallet-check'];
 
 /** Two buyers, each with one purchase the seller has committed to. */
 async function committedPair(t) {

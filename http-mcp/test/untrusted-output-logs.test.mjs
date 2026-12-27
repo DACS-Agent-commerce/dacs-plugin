@@ -50,7 +50,7 @@ const edits = [
   { file: offline, find: loadLog, replace: loadLog + "\nconst audit = createLogger(); audit.warn('tool_error', { unexpected: true });" },
   { file: app, find: 'const entry = { operationId: args.operationId, cause:', replace: 'const entry = { note: 1, operationId: args.operationId, cause:' },
   { file: app, find: anchor, replace: anchor + added.join('\n') + '\n' },
-  { file: 'src/portal/routes.mjs', find: "logger.error('portal_error', { path: req.path, message: error.message });", replace: "logger.error('portal_error', { path: req.path, message: error.message, detail: req.body });" },
+  { file: 'src/portal/routes.mjs', find: "logger.error('portal_error', { path: req.route.path, message: 'portal_internal_error' });", replace: "logger.error('portal_error', { path: req.route.path, message: 'portal_internal_error', detail: req.body });" },
   { file: authz, find: providers, replace: providers.replace("'server_error'", "'server_error', 'interaction.ended'") },
   { file: switchOn, find: secondCall, replace: secondCall.replace('createPurchaseService(', 'renamedPurchaseService(') },
 ];
@@ -124,6 +124,11 @@ test('an event and a field that a line does not declare are refused when the lin
   assert.equal(checkLine(line({ signal: 'SIGTERM' })), 'shutdown');
   assert.equal(checkLine(line({ event: 'recovery_unreadable', operationId: 'x' })), 'code');
   assert.equal(checkLine(line({ event: 'buyer_funds_read_failed', message: 'x' })), 'buyer_funds_read_failed');
+  const event = 'agreement_create_error', fields = { path: '/purchase', code: 'server_error', message: 'detail' };
+  const creation = { event, ...scrubFields(fields, event) };
+  assert.deepEqual(creation, { event, path: fields.path, cause: fields.code });
+  assert.equal(checkLine(line(creation)), event);
+  assert.throws(() => checkLine(line({ ...creation, message: fields.message })), { message: /log-line:undeclared-member:agreement_create_error#message/ });
   assert.throws(() => checkLine(line({ event: 'other' })), { message: /log-line:no-row:other/ });
   assert.throws(() => checkLine(line({ detail: 1 })), { message: /log-line:undeclared-member:shutdown#detail/ });
   assert.throws(() => checkLine(line({ event: 'buyer_funds_read_failed', operationId: 'x' })), { message: /log-line:undeclared-member:buyer_funds_read_failed#operationId/ });

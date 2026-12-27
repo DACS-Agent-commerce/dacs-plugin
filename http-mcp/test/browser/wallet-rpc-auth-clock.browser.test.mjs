@@ -46,13 +46,13 @@ test('binding calls and the runtime\'s own calls of one wallet draw from one seq
   const other = await w.tab();
   // Every read of the device clock gives the same time, so only the shared row can keep two timestamps apart.
   t.mock.method(Date, 'now', () => start);
-  const answers = await Promise.all([w.send(), w.send({ ...w.effect, operationId: 'other' }, other)]);
+  const answers = await Promise.all([w.send(), w.send(w.effectFor('other'), other)]);
   assert.deepEqual(answers.map(({ success }) => success), [true, true]);
   const stamps = authenticated(w, 2).map((headers) => checkAuthentication(address, headers));
   assert.deepEqual(stamps, Array.from({ length: 10 }, (_, i) => start + i));
   assert.deepEqual([...clockRows(w)], [[JSON.stringify(address), start + 9]]);
   await w.reload();
-  assert.equal((await w.send({ ...w.effect, operationId: 'later' })).success, true);
+  assert.equal((await w.send(w.effectFor('later'))).success, true);
   assert.equal(checkAuthentication(address, w.bindingHeaders[8]), start + 10);
   assert.deepEqual([...clockRows(w)], [[JSON.stringify(address), start + 14]]);
 });
@@ -132,7 +132,7 @@ test('the wallet authenticates through the runtime\'s raw option under its lock,
     } });
     const { request } = w.locks;
     w.locks.request = (name, options, work) => request(name, options, async (lock) => {
-      if (!name.startsWith('dacs-wallet-effects:')) return work(lock);
+      if (name !== 'dacs-wallet-effects:' + w.demos.getAddress()) return work(lock);
       locked = true;
       try { return await work(lock); } finally { locked = false; }
     });

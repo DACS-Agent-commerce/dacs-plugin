@@ -2,6 +2,7 @@
 // session dynamic binding, three-hop nested locks, pre-sign size checks,
 // canonical readback, concurrent-pass single-signature guarantee, and installed
 // client bridge finish transition over the real mounted server routes.
+import { createEffect } from './helpers/wallet-check.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -257,7 +258,7 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
   // Rule 2: purchase journal refused before bind (not_configured), accepted while bound, refused after unbind / lock / another wallet.
   assert.deepEqual(d.session.getWriteProfile().transactionKinds, ['native-send']);
   assert.equal(d.session.getWriteProfile().nativeOnly, true);
-  const preBind = await d.session.request({ method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId: id } }, { feeCeilingOs });
+  const preBind = await d.session.request({ method: 'sendTransaction', params: [JSON.parse(requestText)], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs });
   assert.equal(preBind.success, false);
   assert.equal(preBind.error.code, 'not_configured');
 
@@ -360,7 +361,7 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
   const covered = d.gate.coverCreate(d.session);
   const [firstPass, secondPass] = await Promise.allSettled([
     covered.request({ method: 'sendTransaction', params: [reqObj], effect: { operationId: id } }, { feeCeilingOs }),
-    d.session.request({ method: 'sendTransaction', params: [reqObj], effect: { operationId: id } }, { feeCeilingOs }),
+    d.requestDuringCreate({ method: 'sendTransaction', params: [reqObj], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs }),
   ]);
   assert.equal(firstPass.status, 'fulfilled');
   assert.equal(firstPass.value.success, true, JSON.stringify(firstPass.value));
@@ -376,7 +377,7 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
   // After unbind, refused not_configured again; stale unbind does not disturb a newer binding.
   binding.unbind();
   assert.deepEqual(d.session.getWriteProfile().transactionKinds, ['native-send']);
-  const afterUnbind = await d.session.request({ method: 'sendTransaction', params: [reqObj], effect: { operationId: id } }, { feeCeilingOs });
+  const afterUnbind = await d.session.request({ method: 'sendTransaction', params: [reqObj], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs });
   assert.equal(afterUnbind.success, false);
   assert.equal(afterUnbind.error.code, 'not_configured');
 
@@ -537,7 +538,7 @@ test('a purchase journal read that fails before signing starts leaves the purcha
   const binding = session.bindCreateJournal(adapter, id);
   adapter.useLane(binding.lane);
   session.setRelayAccess(claimed.relayAccess.capability);
-  const send = () => session.request({ method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId: id } }, { feeCeilingOs });
+  const send = () => session.request({ method: 'sendTransaction', params: [JSON.parse(requestText)], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs });
   for (const [code, answer] of [
     ['journal_locked', async () => Response.json({ error: 'journal_locked' }, { status: 503 })],
     ['evidence_conflict', async () => Response.json({ error: 'evidence_conflict' }, { status: 409 })],
@@ -570,7 +571,7 @@ test('a journal bound for one purchase refuses the CREATE of another before anyt
   const binding = session.bindCreateJournal(adapter, id);
   adapter.useLane(binding.lane);
   session.setRelayAccess(claimed.relayAccess.capability);
-  const send = (operationId) => session.request({ method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId } }, { feeCeilingOs });
+  const send = (operationId) => session.request({ method: 'sendTransaction', params: [JSON.parse(requestText)], effect: createEffect(operationId, d.ports.delivery) }, { feeCeilingOs });
   const refused = await send('pur_another');
   assert.equal(refused.success, false);
   assert.equal(refused.error.code, 'not_configured', JSON.stringify(refused));
@@ -593,7 +594,7 @@ test('two passes at once in one tab on the bound journal give one signature and 
   session.setRelayAccess(claimed.relayAccess.capability);
   const signedBefore = d.innerSignCalls.length;
   const answers = await Promise.all([1, 2].map(() => session.request(
-    { method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId: id } }, { feeCeilingOs })));
+    { method: 'sendTransaction', params: [JSON.parse(requestText)], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs })));
   assert.equal(d.signEvents.length, 1, JSON.stringify(answers));
   assert.equal(d.innerSignCalls.length - signedBefore, 1);
   assert.equal(d.node.broadcasts.length, 1);
@@ -620,7 +621,7 @@ test('two tabs that both approved the CREATE on the bound journal give one signa
   }));
   const signedBefore = d.innerSignCalls.length;
   const answers = await Promise.all(tabs.map((session) => session.request(
-    { method: 'sendTransaction', params: [JSON.parse(requestText)], effect: { operationId: id } }, { feeCeilingOs })));
+    { method: 'sendTransaction', params: [JSON.parse(requestText)], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs })));
   assert.equal(approvals, 2, 'both tabs passed their opening checks');
   assert.equal(d.signEvents.length, 1, JSON.stringify(answers));
   assert.equal(d.innerSignCalls.length - signedBefore, 1);
@@ -679,7 +680,7 @@ test('the largest record whose accepted form fits the journal is sent, and one b
     session.setRelayAccess(claimed.relayAccess.capability);
     const signed = d.innerSignCalls.length, sent = d.node.broadcasts.length;
     const request = await buildLargeCreateRequest(d, 'TEST-' + label, shape);
-    const answer = await session.request({ method: 'sendTransaction', params: [request], effect: { operationId: id } }, { feeCeilingOs });
+    const answer = await session.request({ method: 'sendTransaction', params: [request], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs });
     return { answer, bodies, signed: d.innerSignCalls.length - signed, sent: d.node.broadcasts.length - sent };
   };
   const fits = await run('"'.repeat(19_436) + 'x', { relay: { relayAnswer: largeRequestRelay() }, lineBreaks: 2 });
@@ -757,7 +758,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     let answer;
     try {
       answer = await overSession.request(
-        { method: 'sendTransaction', params: [overReq], effect: { operationId: id } },
+        { method: 'sendTransaction', params: [overReq], effect: createEffect(id, d.ports.delivery) },
         { feeCeilingOs },
       );
     } finally {
@@ -962,7 +963,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
       adapter.useLane(binding.lane);
       plainSession.setRelayAccess(claimed.relayAccess.capability);
       passAnswer = await plainSession.request(
-        { method: 'sendTransaction', params: [JSON.parse(reqText)], effect: { operationId: opId } },
+        { method: 'sendTransaction', params: [JSON.parse(reqText)], effect: createEffect(opId, d.ports.delivery) },
         { feeCeilingOs: served.delivery.feeCeilingOs },
       );
     } finally {

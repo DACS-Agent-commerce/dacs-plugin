@@ -2,6 +2,7 @@
 // approval, and over the stores of the signed admission.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { databaseRows } from './helpers/database-rows.mjs';
 await import('./helpers/lift-purchase-hold.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { paymentApproval, paymentWorld } = await import('./helpers/payment-approval.mjs');
@@ -11,7 +12,7 @@ const { signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { OTHER_WALLET } = await import('./helpers/relay-world.mjs');
 const { furtherBuyer, prepareMany, saveRow } = await import('./helpers/more-buyers.mjs');
 const { PURPOSES } = await import('../src/wallet/challenges.mjs');
-const { PAYMENT_REPORT_MARGIN_MS, PAYMENT_WINDOW_ENDED, PAYMENT_WINDOW_ENDED_MESSAGE } = await import('../src/wallet/signed-relay-admission.mjs');
+const { createSignedLaneReader, PAYMENT_REPORT_MARGIN_MS, PAYMENT_WINDOW_ENDED, PAYMENT_WINDOW_ENDED_MESSAGE } = await import('../src/wallet/signed-relay-admission.mjs');
 const { approvalBinding } = await import(new URL('./purchases.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
@@ -70,14 +71,21 @@ test('the hand-out asks the time of the grant before it saves its mark', async t
   const s = await signedWorld(t), { w } = s, at = w.clock.now(), margin = PAYMENT_REPORT_MARGIN_MS;
   const session = expiresAt => ({ stage: 'payment', sessionCommandCapability: { expiresAt } }), good = session(at + HOUR);
   const marks = id => w.db.prepare("SELECT count(*) AS n FROM operation_events WHERE operation_id=? AND type='payment_handout_marked'").get(id).n;
+  const grants = w.db.prepare('SELECT lane_stage FROM signed_relay_grants WHERE operation_id=?');
+  const lane = createSignedLaneReader({ db: w.db, now: w.clock.now });
   const refused = { 'the session ends at the margin': { protocol: session(at + margin) }, 'the delegation ends at the margin': { protocol: { ...good, sessionDelegation: { payload: { expiresAt: at + margin } } } },
     'the begun session ends at the margin': { protocol: { ...good, sessionBegin: { scope: { expiresAt: at + margin } } } }, 'the purchase ends at the margin': { protocol: good, expiresAt: at + margin },
-    'no session time is saved': { protocol: { stage: 'payment' } }, 'a session time is unreadable': { protocol: session('later') }, 'the state is unreadable': { state: '{' } };
-  for (const [name, row] of Object.entries(refused)) for (const status of ['awaiting_approval', 'approved']) {
+    'no session time is saved': { protocol: { stage: 'payment' } }, 'a session time is unreadable': { protocol: session('later') },
+    'the state is unreadable': { state: '{', expectedLane: 'unknown', causeCode: 'signed_relay_recovery_unavailable' } };
+  for (const [name, { expectedLane = 'unsigned', causeCode = PAYMENT_WINDOW_ENDED, ...row }] of Object.entries(refused)) for (const status of ['awaiting_approval', 'approved']) {
     const id = `${name}: ${status}`;
     saveRow(w, id, { status, ...row });
-    assert.throws(() => w.admission.preparePaymentGrant({ operationId: id }), error => error.causeCode === PAYMENT_WINDOW_ENDED, id);
+    const before = databaseRows(w.db);
+    assert.equal(lane({ operationId: id, kind: 'pay' }), expectedLane, id);
+    assert.throws(() => w.admission.preparePaymentGrant({ operationId: id }), { causeCode }, id);
     assert.equal(marks(id), 0, id);
+    assert.deepEqual(grants.all(id), [], id);
+    assert.equal(databaseRows(w.db), before, id);
   }
   saveRow(w, 'in time', { status: 'approved', protocol: session(at + margin + 1), expiresAt: at + margin + 1 });
   assert.ok(w.admission.preparePaymentGrant({ operationId: 'in time' }));

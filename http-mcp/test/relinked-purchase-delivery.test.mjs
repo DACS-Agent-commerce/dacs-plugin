@@ -180,7 +180,7 @@ async function checkLateReport(paid, transfer, next) {
     assert.equal(protocol.sessionBegin.approvalSnapshot.approved.approvedAmountOs, terms.price.amountOs);
     assert.deepEqual([evidence.reportedTxHash, evidence.receipt.txHash, evidence.receipt.blockNumber, evidence.receipt.amountOs], [txHash, txHash, blockNumber, terms.price.amountOs]);
     assert.equal(evidence.next, next);
-    assert.equal(evidence.protocol.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${order.id}. Check again on this page to go on with the delivery.`);
+    assert.equal(evidence.protocol.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${order.id}. Check again on this page to read the delivery status. A check may resume delivery only while this server can still report your payment to the seller. If that access has ended, the seller must finish the delivery.`);
     assert.deepEqual([protocol.stage, protocol.delivery, protocol.attempts.at(-1)], ['payment-evidenced', null,
       { at: new Date(world.clock).toISOString(), step: 'native-evidence', outcome: 'verified-source-native-read' }]);
     assert.deepEqual(protocol.paymentEvidence, { ref: seller.paid.ref, anchorReceipt: seller.paid.receipt, txHash, blockNumber });

@@ -623,7 +623,7 @@ test('the wallet classifies every request and records only effect signatures', a
   }
   const unsupported = ['addGithubIdentity', 'addTwitterIdentity', 'addDiscordIdentity', 'addTelegramIdentity', 'removeWeb2Identity',
     'inferWeb2Identity', 'inferXmIdentity', 'removeXmIdentity', 'signTransaction', 'pay', 'transfer', 'broadcast', 'confirm', 'getWeb2IdentityProofPayload'];
-  assert.deepEqual(methods, new Set([...unsupported, 'sign', 'connect', 'sendTransaction', 'readNativeTransfer', 'readEffectHistory', 'resumeEffect']));
+  assert.deepEqual(methods, new Set([...unsupported, 'sign', 'connect', 'sendTransaction', 'readNativeTransfer', 'readEffectHistory', 'resumeEffect', 'readLease', 'giveBackLease']));
   for (const method of unsupported) assert.equal((await w.call(method)).error.code, 'unsupported');
   const kinds = ['devnet-agreement-storage-create', 'devnet-settlement-evidence-storage-create', 'devnet-deliverable-storage-create',
     'devnet-demo-artifact-storage-create', DACS_STORAGE_ANCHOR_KIND];

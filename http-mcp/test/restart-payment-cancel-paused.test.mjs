@@ -34,7 +34,8 @@ function signClick({ w, address, transfer, clock }, copy) {
 
 test('the cancel of a payment that stopped before signing, while the purchase carries its own pause', async (t) => {
   const p = await recoveredPayment(t), { id, native, nonce, clock, claim, claimsKey } = p, kept = `devnet/native-transfer/${HASH}`;
-  const paused = () => { const copy = p.open(); pause(copy, id); return { copy, held: new Map([[id, 'recovery_readback_only']]) }; };
+  // A saved pause admits no new sign request, so `before` lets one in ahead of it.
+  const paused = (before) => { const copy = p.open(); before?.(copy); pause(copy, id); return { copy, held: new Map([[id, 'recovery_readback_only']]) }; };
   const lose = async () => { throw new Error('TEST unreadable'); };
   const CASES = {
     'a signature was released': { change: (copy) => copy.run("UPDATE signed_relay_grants SET lease_hash=? WHERE kind='pay'", HASH) },
@@ -95,16 +96,16 @@ test('the cancel of a payment that stopped before signing, while the purchase ca
   });
 
   await t.test('a sign click that is answered while the cancel asks the chain: the payment is signed and the cancel refuses', async () => {
-    const { copy, held } = paused(), click = signClick(p, copy);
-    await assert.rejects(p.cancel(copy, { held, payerNonce: async () => { click.request(); click.lease(); return nonce - 1; } }), { code: 'recovery_held' });
+    let click;
+    const { copy, held } = paused((copy) => { click = signClick(p, copy); click.request(); });
+    await assert.rejects(p.cancel(copy, { held, payerNonce: async () => { click.lease(); return nonce - 1; } }), { code: 'recovery_held' });
     const { lease_hash: lease, expires_at: expires } = copy.grant(id);
     assert.deepEqual([lease, expires > 0, copy.status(id), held.has(id)], [sha256Hex(LEASE), true, 'payment_handoff', true]);
   });
 
   for (const asked of [false, true]) await t.test(`a sign click ${asked ? 'whose request was admitted before the cancel' : 'that comes after the close'}: the wallet gets no signature and the cancel is done`, async () => {
-    const { copy, held } = paused(), click = signClick(p, copy);
-    if (asked) click.request();
-    let refusals = 0;
+    let click, refusals = 0;
+    const { copy, held } = paused((copy) => { click = signClick(p, copy); if (asked) click.request(); });
     const refused = () => { if (!asked) assert.throws(() => click.request(), { code: 'relay_access_denied' }); assert.throws(() => click.lease(), { code: 'relay_access_denied' }); refusals += 1; };
     const closePayment = () => (input) => { const answer = copy.closePayment(input); if (input.step === 'close') refused(); return answer; };
     assert.equal((await p.cancel(copy, { held, closePayment })).cancelled, true);

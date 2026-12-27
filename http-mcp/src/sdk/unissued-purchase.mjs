@@ -7,26 +7,42 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 // A CREATE that the wallet fetched is over once the seller has committed and the receipt of its read-back is saved.
 const isSettled = (status, protocol) => AFTER_COMMITMENT.includes(status) && protocol.stage === 'seller-committed' && isObject(protocol.agreement?.anchorReceipt);
 
-// Whether the relay or the page kept a record of this purchase's payment: a lane that is not read as unsigned, a grant or a report.
-const paymentRecorded = ({ db, signedLane, operationId }) => signedLane({ operationId, kind: 'pay' }) !== 'unsigned' || hasPayGrant(db, operationId)
-  || Boolean(db.prepare('SELECT 1 FROM purchase_wallet_reports WHERE operation_id = ? LIMIT 1').get(operationId));
+// Whether a relay capability exists for this purchase that is not tied to its own CREATE grant.
+const hasPaymentCapableCapability = (db, operationId, accountId, wallet) => Boolean(db.prepare(`SELECT 1 FROM relay_capabilities c
+  WHERE c.operation_id = ? AND NOT (
+    c.account_id = ? AND lower(c.wallet) = lower(?) AND EXISTS (
+      SELECT 1 FROM signed_relay_grants g
+      WHERE g.capability_hash = c.capability_hash AND g.operation_id = c.operation_id
+        AND g.account_id = c.account_id AND lower(g.wallet) = lower(c.wallet) AND g.kind = 'create'
+    )
+  ) LIMIT 1`).get(operationId, accountId, wallet));
+
+// Whether the relay, the history or the page kept a record of this purchase's payment: a lane that is not read as unsigned,
+// a payment handoff or ungranted handout event, a grant, a payment-capable relay capability or a report.
+const paymentRecorded = ({ db, signedLane, operationId, accountId, wallet }) => signedLane({ operationId, kind: 'pay' }) !== 'unsigned'
+  || hasPayGrant(db, operationId)
+  || Boolean(db.prepare("SELECT 1 FROM operation_events WHERE operation_id = ? AND type IN ('payment_handoff','payment_handout_ungranted') LIMIT 1").get(operationId))
+  || Boolean(db.prepare('SELECT 1 FROM purchase_wallet_reports WHERE operation_id = ? LIMIT 1').get(operationId))
+  || hasPaymentCapableCapability(db, operationId, accountId, wallet);
 
 /**
  * Whether no payment of a purchase was ever handed to a wallet and its Agreement CREATE was never fetched, or was fetched and is
- * read back. It reads the saved purchase, its payment coordinates, the relay's grants, the page's reports and the delivery's
- * `releaseRecord` and writes nothing, so the caller's transaction decides what the answer holds for. A record that does not fit
- * the status, and a field that is missing or cannot be read, answer false.
+ * read back. It reads the saved purchase, its payment coordinates, the payment events, the relay's grants and capabilities, the
+ * page's reports and the delivery's `releaseRecord` and writes nothing, so the caller's transaction decides what the answer holds
+ * for. A record that does not fit the status, and a field that is missing or cannot be read, answer false.
  */
 export function unissuedPurchase({ db, coordinates, delivery, signedLane, accountId, operationId }) {
   try {
     const row = db.prepare("SELECT status, terms, state FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'").get(operationId, accountId);
-    if (![BEFORE_APPROVAL, ...AFTER_COMMITMENT].includes(row?.status) || !isObject(JSON.parse(row.terms)) || coordinates.get(operationId)) return false;
-    if (paymentRecorded({ db, signedLane, operationId })) return false;
+    const terms = row && JSON.parse(row.terms), wallet = terms?.buyer?.wallet;
+    if (![BEFORE_APPROVAL, ...AFTER_COMMITMENT].includes(row?.status) || !isObject(terms) || typeof wallet !== 'string' || !wallet || coordinates.get(operationId)) return false;
+    if (paymentRecorded({ db, signedLane, operationId, accountId, wallet })) return false;
     const { protocol } = JSON.parse(row.state), { complete, delivery: request } = delivery.releaseRecord({ accountId, operationId });
     if (complete !== true || !isObject(protocol)) return false;
     // The relay's grant of a CREATE is saved with the fetch of its request, so a request without a fetch has none. No later status
     // comes before that fetch.
-    if (request === null || request.state === 'issued') return row.status === BEFORE_APPROVAL && !hasSignedRelayGrant(db, operationId);
+    if (request === null || request.state === 'issued') return row.status === BEFORE_APPROVAL
+      && signedLane({ operationId, kind: 'create' }) === 'unsigned' && !hasSignedRelayGrant(db, operationId);
     return request.state === 'claimed' && isSettled(row.status, protocol);
   } catch { return false; }
 }

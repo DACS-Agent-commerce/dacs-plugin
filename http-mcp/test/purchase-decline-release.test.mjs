@@ -4,6 +4,7 @@ import './helpers/lift-purchase-hold.mjs';
 import { transport } from './helpers/signed-transport-calls.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs'), { toolRaw } = await import('./helpers/flows.mjs');
@@ -39,7 +40,7 @@ async function assertReleasedByCancel(w, a, code, dialogs) {
 }
 
 test('a declined payment is cancelled and the same wallet pays its next purchase once', async (t) => {
-  const held = spawnSync(process.execPath, ['--input-type=module', '-e', `import { purchasePathHeld } from ${JSON.stringify(new URL('../src/sdk/purchase-hold.mjs', import.meta.url).href)}; console.log(purchasePathHeld());`], { encoding: 'utf8' });
+  const held = spawnSync(process.execPath, [fileURLToPath(new URL('./helpers/read-purchase-hold.mjs', import.meta.url))], { encoding: 'utf8' });
   assert.equal(held.stdout, 'true\n', `only this process lifts the hold: ${held.stderr}`);
   const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
   assert.deepEqual((await w.pay(a, { fails: { step: 'dialog', code: 'user_rejected' } })).refused, ['dialog', null, 'user_rejected']);
@@ -306,15 +307,21 @@ test('a cancel that the store refuses for want of proof is answered as a payment
   });
 });
 
-test('any other refusal of the store during a cancel stays an error and changes nothing', async (t) => {
+test('the purchase and wallet remain held when the store refuses cancellation', async (t) => {
   const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
   await w.pay(a, { fails: { step: 'dialog', code: 'user_rejected' } });
   await w.report(a, 'user_rejected');
   for (const message of ['TEST another refusal', 'native_payment_cancel_unproven of another kind']) {
     w.h.app.db.exec(`CREATE TEMP TRIGGER test_refusal BEFORE UPDATE ON operations WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(ABORT, '${message}'); END`);
     const answer = await cancelText(w, a);
-    assert.deepEqual([answer.isError, answer.status, answer.cancelled], [true, undefined, undefined], message);
-    assert.match(answer.text, /The server failed to complete this request/);
+    if (readsClaimedCreate(w.captured.serviceOptions.at(-1).protocol)) {
+      assert.deepEqual(answer, { isError: false, status: 'payment_handoff', cancelled: false,
+        text: 'This payment is still unresolved. The wallet remains held.' }, message);
+    } else {
+      assert.deepEqual([answer.isError, answer.status, answer.cancelled], [true, undefined, undefined], message);
+      assert.match(answer.text, /The server failed to complete this request/);
+    }
+    assert.equal(w.events(a, 'cancelled').length, 0);
     assert.equal(w.status(a), 'payment_handoff');
     await assert.rejects(w.prepare('next'), unresolved(a));
     w.h.app.db.exec('DROP TRIGGER temp.test_refusal');

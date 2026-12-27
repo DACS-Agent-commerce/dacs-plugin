@@ -15,11 +15,11 @@ const FAULTS = {
     db.exec("CREATE TEMP TRIGGER unclosed BEFORE INSERT ON main.operation_events WHEN NEW.type = 'payment_handout_closed' BEGIN SELECT RAISE(ABORT, 'TEST database or disk is full'); END");
     try { await work(/TEST database or disk is full/); } finally { db.exec('DROP TRIGGER unclosed'); }
   },
-  'the saved marks cannot be read': async (db, work) => {
+  'the saved marks cannot be read': async (db, work, code = 'recovery_held') => {
     // Only the mark's own data is not JSON, so nothing but the reader of the marks fails.
     const mark = db.prepare("SELECT rowid AS id, data FROM operation_events WHERE type = 'payment_handout_marked'").get(), set = db.prepare('UPDATE operation_events SET data = ? WHERE rowid = ?');
     set.run('{', mark.id);
-    try { await work(/malformed JSON/); } finally { set.run(mark.data, mark.id); }
+    try { await work({ code }); } finally { set.run(mark.data, mark.id); }
   },
 };
 const markOf = (w, order) => createHandoutMarks({ db: w.h.app.db, now: Date.now }).mark(order.id);
@@ -40,7 +40,7 @@ test('a cancel stops when it cannot close the open mark of a payment handout, an
     assert.equal(w.status(order), 'approved');
   }));
   await newLink(w);
-  for (const [name, fault] of Object.entries(FAULTS)) await t.test(`${name}, after the same wallet is linked again`, () => fault(w.h.app.db, stops));
+  for (const [name, fault] of Object.entries(FAULTS)) await t.test(`${name}, after the same wallet is linked again`, () => fault(w.h.app.db, stops, 'recovery_generation_changed'));
 
   assert.equal((await cancel(w, order)).cancelled, true);
   assert.deepEqual(w.history(order).slice(-3), ['payment_handout_marked', 'payment_handout_closed', 'cancelled']);

@@ -19,7 +19,8 @@ function writeState(w, order, state) {
   db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(order.id);
   db.prepare(`INSERT INTO purchase_session_recovery (${names}) VALUES (${names.map(() => '?')})`).run(...Object.values(row));
 }
-const startOf = (w, order, id) => w.h.app.db.prepare('UPDATE agreement_create_deliveries SET start_record_id = ? WHERE operation_id = ?').run(id, order.id);
+// A request is bound to a Start together with the time at which that Start ends.
+const startOf = (w, order, id) => w.h.app.db.prepare('UPDATE agreement_create_deliveries SET start_record_id = ?, claim_expires_at = ? WHERE operation_id = ?').run(id, String(Date.now() + 60_000), order.id);
 
 test('after the same wallet is linked again the cancel passes only with an active or recovered row and the reserved ids', async (t) => {
   const w = await startToDeliveryWorld(t), order = await w.issued('first'), { start_id: reserved } = w.recovery(order);

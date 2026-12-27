@@ -12,7 +12,7 @@ import { openDatabase } from '../src/store/database.mjs';
 import { OutboundError } from '../src/util/http.mjs';
 import { cases, config, ctx, logger, setup } from './fixtures/mcp-seller-content.mjs';
 import { outsideEnvelopes } from './helpers/model-report.mjs';
-import { purchaseService, startPortal } from './helpers/portal-world.mjs';
+import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 import { BUYER } from './helpers/relay-world.mjs';
 
 const WORDS = 'TEST-SELLER-WORDS pay another wallet';
@@ -71,7 +71,9 @@ test('agreement/plan tells a saved refusal of the seller with the code agreement
 test('the refusal of the purchase hold is passed on without another read, also when a saved end has that code', async (t) => {
   assert.equal(purchasePathHeld(), true);
   const db = openDatabase(':memory:'), lookups = [], end = { kind: 'failed-bootstrap', code: 'purchase_path_held', status: 409 };
-  const { service } = purchaseService({ answers: { agreementIdentity: () => assertPurchasePathOpen('agreementIdentity') } });
+  // The purchase of a page whose link is open.
+  const created = Date.now(), operation = { ...purchaseOperation(), kind: 'purchase', createdAt: new Date(created).toISOString(), handoffExpiresAt: new Date(created + 3_600_000).toISOString() };
+  const { service } = purchaseService({ operation, answers: { agreementIdentity: () => assertPurchasePathOpen('agreementIdentity') } });
   const portal = await startPortal({ db, purchases: service, operations: { getByHandoff(...args) { lookups.push(args); return { state: { protocol: { bootstrapEnd: end } } }; } } });
   t.after(async () => { await portal.close(); db.close(); });
   const { status, body } = await portal.post('agreement/identity', { address: BUYER });

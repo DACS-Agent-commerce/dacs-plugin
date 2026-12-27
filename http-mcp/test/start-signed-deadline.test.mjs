@@ -135,8 +135,8 @@ test('start-flow logs the unknown-outcome warning before /view settles, limits t
   });
   await waitSign;
   await clock.advance(36_000);
-  await Promise.resolve();
-  await Promise.resolve();
+  // Drain the signed submit and its readback microtasks at the same clock time.
+  await new Promise(resolve => setImmediate(resolve));
   // Warning must already be logged before /view starts or settles.
   const warnIdx = events.findIndex((e) => e.kind === 'log' && e.cls === 'warn');
   const viewStartIdx = events.findIndex((e) => e.kind === 'view-start');

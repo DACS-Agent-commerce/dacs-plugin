@@ -105,11 +105,12 @@ export async function signedWorld(t, { signed = true, wallet, stopFile = false, 
   let w;
   const closeAll = async () => { for (const close of state.opened.splice(0).reverse()) await close(); };
   t.after(async () => { await closeAll(); rmSync(dir, { recursive: true, force: true }); });
+  let purchaseLink;
   async function open(seed) {
     await closeAll();
     let signedLane;
     const delivery = deliveryWorld({ path: join(dir, 'app.sqlite'), clock, seed, signedLane: input => signedLane(input), ...(wallet && { wallet }) });
-    signedLane = createSignedLaneReader({ db: delivery.db }); wallet = delivery.wallet;
+    signedLane = createSignedLaneReader({ db: delivery.db, now: clock.now }); wallet = delivery.wallet;
     const until = new Date(clock.now() + HOUR).toISOString();
     if (seed) delivery.db.prepare("UPDATE operations SET handoff_expires_at=?, expires_at=? WHERE id='purchase'").run(until, until);
     const owner = createNodeTransportOwner({ endpoint: 'https://node.test/', transportAuthority: 'signed-relay-test', fetchImpl: node.fetch }), local = owner.currentLocal();
@@ -120,6 +121,15 @@ export async function signedWorld(t, { signed = true, wallet, stopFile = false, 
     const bound = () => {
       try { if (owner.currentLocal() === local) return { current: true, binding }; } catch { /* The connection has closed. */ }
       return { current: false, code: 'tp1_local_binding_changed' };
+    };
+    const link = delivery.db.prepare('SELECT link_challenge_id FROM wallets WHERE address = ?');
+    delivery.accounts.walletLinkGeneration = address => link.get(address)?.link_challenge_id ?? null;
+    if (seed) purchaseLink = delivery.accounts.walletLinkGeneration(wallet.address);
+    delivery.gates.linkCurrent = id => {
+      const order = delivery.load(id);
+      return Boolean(purchaseLink && order?.terms.buyer.wallet === wallet.address
+        && delivery.accounts.walletOwner(wallet.address) === order.accountId
+        && delivery.accounts.walletLinkGeneration(wallet.address) === purchaseLink);
     };
     const admission = createSignedRelayAdmission({ db: delivery.db, relayAccess: delivery.relayAccess, accounts: delivery.accounts, delivery: delivery.delivery,
       signedLane, registeredNativeTransport: nativeTransport, currentBinding: () => state.verdict ?? bound(), stopped, clientNamespace, feeCeilingOs: CEILING, journalOf: journalOf ?? (() => journal), now: clock.now });

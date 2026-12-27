@@ -80,7 +80,8 @@ function purchaseRenderer(enabled) {
   const code = source.slice(start, end);
   // lastSellerIdentity: the seller identity panel's memory, declared just above the render slice (no identity in these views).
   // ENDED: the statuses that remove a saved approval, none here. keptPayment: a payment kept for the right wallet, none here.
-  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: enabled, renderShowcaseProgress, sellerTextLine, lastSellerIdentity: undefined, ENDED: new Set(), keptPayment: null,
+  // lastView: the view drawn before, none here. UNKNOWN_STATUSES: the statuses of an open payment, as the page names them.
+  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: enabled, renderShowcaseProgress, sellerTextLine, lastSellerIdentity: undefined, leaseNotice: null, ENDED: new Set(), keptPayment: null, lastView: null, UNKNOWN_STATUSES: new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']),
     simulatedProfile: false, sim: (s) => s, simLabel: (s) => s, simulatedBanner: () => null,
     compact: (...nodes) => nodes.filter(Boolean), termsRows: () => [], flow: (...nodes) => dom.app.replaceChildren(...nodes),
     modeText: (s) => s ?? 'TEST mode', action: () => new ReportNode('button'), recheckAction: () => new ReportNode('button') });
@@ -112,7 +113,7 @@ test('portal purchase hooks show the report in receipt and status branches, with
 test('portal failed status reads clear the shown report for transport, HTTP and JSON errors; successful unavailable projection also clears it', async () => {
   const dom = reportDocument(), context = vm.createContext({ document: dom.document, showcaseReportView: true, sellerTextLine,
     $: () => dom.app, fetch: async () => { throw new Error('TEST transport unavailable'); } });
-  vm.runInContext(`${PURCHASED_REPORT_SCRIPT}${slice('async function api(path, body)', '// Re-check DACS steps')}`, context);
+  vm.runInContext(`${PURCHASED_REPORT_SCRIPT}${slice('const viewReceivedAt = new WeakMap();', '// Re-check DACS steps')}`, context);
   context.p = reportProjection();
   const fresh = () => vm.runInContext('renderPurchasedReport(document.getElementById("purchased-report"),p)', context);
   for (const fetch of [async () => { throw new Error('TEST transport unavailable'); }, async () => ({ ok: false, status: 503, json: async () => ({ message: 'TEST read unavailable' }) }), async () => ({ ok: true, json: async () => { throw new Error('TEST malformed JSON'); } })]) {

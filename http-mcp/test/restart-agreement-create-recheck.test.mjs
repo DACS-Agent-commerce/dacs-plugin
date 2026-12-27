@@ -15,6 +15,7 @@ const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/pu
 const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
 const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { withWithdrawalGuard } = await import('../src/sdk/approval-withdrawal.mjs');
 const { RECHECK_BOUNDS, createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
 const { SELLER, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
@@ -107,9 +108,15 @@ async function claimedCreateWorld(t, { withLane = true, olderLane = false, withd
   assert.equal(anchored.status, 'indeterminate');
   assert.ok(capturedRequest, 'CREATE request saved to delivery store');
 
-  // Mark the delivery as claimed (as after the wallet claimed it) and write the signed lane record into the wallet journal.
-  db.prepare("UPDATE agreement_create_deliveries SET state = 'claimed', claimed_at = ? WHERE operation_id = ?")
-    .run(new Date(clock.now()).toISOString(), operationId);
+  const { starts, delivery, relayAccess, routeInputs } = services().switchOn;
+  const start = starts.issue(services().ops.get(accountId, operationId), wallet);
+  assert.equal(delivery.bindStart({ operationId, start }), true);
+  const claimed = delivery.claim({ operationId, start, consume() {}, mintRelay() {
+    const relay = relayAccess.mint({ operationId, phases: RELAY_PHASES, expiresAt: start.expiresAt });
+    routeInputs.portal.signedAdmission.grantCreate({ operationId, relay, issuer: 'claim' });
+    return relay;
+  } });
+  assert.equal(claimed.delivery.state, 'claimed');
 
   const buyerSigner = asSigner('buyer', buyer.user.wallet);
   const baseRecord = await signedCreateRecord(buyerSigner, capturedRequest, '1000000000');
@@ -142,7 +149,7 @@ async function claimedCreateWorld(t, { withLane = true, olderLane = false, withd
 test('a changed node proves its chain before a claimed Agreement CREATE is read back', async (t) => {
   const c = await claimedCreateWorld(t);
   c.node.storage.include(c.signedCreate);
-  for (const proof of ['paused', 'stopped on resume', 'other chain', 'no answer', 'same chain']) await t.test(proof, async (t) => {
+  for (const proof of ['paused', 'stopped on resume', 'a stop', 'other chain', 'no answer', 'same chain']) await t.test(proof, async (t) => {
     const base = c.services().switchOn.restartParts, calls = [];
     const pins = { network: NETWORK, chainIdentity: CHAIN };
     const observed = { ...pins, chainIdentity: proof === 'other chain' ? 'f'.repeat(64) : CHAIN };
@@ -150,13 +157,15 @@ test('a changed node proves its chain before a claimed Agreement CREATE is read 
       openSource: async () => ({ pins, close() {}, async observeBinding() {
         calls.push('proof');
         if (proof === 'no answer') throw new Error('offline');
+        if (proof === 'a stop') { stop = true; throw new Error('writes are stopped'); }
         return observed;
       } }),
       openCreateSource: async (copy) => { calls.push('CREATE'); return base.openCreateSource(copy); },
     };
     const writes = [];
+    let stop = false;
     const resume = proof === 'stopped on resume';
-    const { rc, holds, real, op, walletKey } = checkOver(t, c, { parts, paused: () => proof === 'paused', stopped: () => resume, journal: {
+    const { rc, holds, real, op, walletKey } = checkOver(t, c, { parts, paused: () => proof === 'paused', stopped: () => resume || stop, journal: {
       put(key, value) { writes.push(key); return c.services().clientJournal.put(key, value); },
     } });
     holds.set(op.id, 'recovery_binding_changed');
@@ -180,7 +189,7 @@ test('a changed node proves its chain before a claimed Agreement CREATE is read 
       assert.equal(writes.length, written);
       assert.deepEqual(await real.entries(), finished);
     } else {
-      assert.equal(result.outcome, 'chain_unproven');
+      assert.equal(result.outcome, proof === 'a stop' ? 'readback_only' : 'chain_unproven');
       assert.deepEqual(calls, ['proof']);
       assert.deepEqual(writes, []);
       assert.deepEqual(await real.entries(), before);

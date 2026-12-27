@@ -1,7 +1,9 @@
 // A wallet that fetched the Agreement request and signed nothing with it: its purchase ends once the chain shows another transaction
 // with the request's account number and an empty address. Everything else keeps the purchase and its wallet held. Over the enabled app,
 // its routes, its database and the installed client.
+import { numberUsed } from './helpers/fetched-guidance.mjs';
 import { test } from 'node:test';
+import { separateConnections, recordCreateSigning } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -11,6 +13,8 @@ import { canonicalize } from '@kynesyslabs/dacs';
 import { agreementRequestHash } from '@kynesyslabs/dacs-client';
 import './helpers/lift-purchase-hold.mjs';
 
+separateConnections();
+
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
 const { releaseWorld } = await import('./helpers/stranded-agreement.mjs');
 const { fetchWithBridgeReads } = await import('./helpers/fetched-request-reads.mjs');
@@ -19,7 +23,7 @@ const { fetched } = await import('./helpers/sign-repeat-matrix.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 
-const HELD = 'The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. Any other transaction from this wallet uses up the account number of that request; after it, check this page again.';
+const HELD = `The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again. ${numberUsed} this page again.`;
 const PROVEN = 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
 const REASON = 'a wallet fetched the Agreement request; another transaction of that wallet used its account number, and no Agreement stands at its address';
 const PROOF_READS = ['getTransactionHistory', 'getTxByHash', 'getNetworkInfo', 'getTransactionStatus', 'getStorageProof'];
@@ -160,8 +164,7 @@ test('an answer of the node that does not prove both parts keeps the purchase he
 test('a sign of a signature in the records of the server keeps the purchase held on the same chain, and nothing is saved', async t => {
   const { w, chain, statusOf } = await world(t), { db } = w.h.app;
   const stage = 'dispatch-started', hash = 'e'.repeat(64), event = (kind, body) => (_buyer, purchase) => deliveryOf(w).appendEvent({ deliveryId: w.delivered(purchase).delivery_id, kind, body });
-  const lane = lease => (_buyer, { operationId }) => assert.equal(db.prepare(`UPDATE signed_relay_grants SET lane_stage = 'signed', first_signed_phase = 'bind', signed_at = ?, lease_hash = ?
-    WHERE operation_id = ? AND kind = 'create'`).run(Date.now(), lease, operationId).changes, 1);
+  const lane = lease => (_buyer, { operationId }) => recordCreateSigning(db, operationId, lease);
   const cases = {
     'a lease was given': lane('a'.repeat(64)),
     'a lease can still be given': lane(null),
@@ -342,7 +345,8 @@ test('two servers end one purchase once, and a server that dies between the proo
   // What the other server answers to one message. When it ends instead, that is the answer, so no wait outlasts it.
   function start() {
     const child = fork(new URL('./helpers/retire-child.mjs', import.meta.url), [w.h.config.databasePath]), exit = once(child, 'exit');
-    return { ask: message => { const answer = once(child, 'message').then(([value]) => value); child.send(message); return Promise.race([answer, exit]); },
+    const signal = t.signal;
+    return { ask: message => { const answer = once(child, 'message', { signal }).then(([value]) => value); child.send(message); return Promise.race([answer, exit]); },
       end: () => { if (child.connected) child.disconnect(); return exit; } };
   }
   async function spentPurchase() {
@@ -380,8 +384,16 @@ test('two servers end one purchase once, and a server that dies between the proo
   });
 });
 
+// The installed Start router mounts signedAdmission, so the claim already records its CREATE grant.
+async function fetchedWithGrant(w) {
+  const claim = await fetched(w);
+  const { capabilityHash } = w.opened.world.relayAccess.admit({ presented: claim.relayAccess.capability, wallet: w.buyer.address, phase: 'bind' });
+  assert.equal(w.db.prepare("SELECT capability_hash FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create'").get(w.purchase.id)?.capability_hash, capabilityHash);
+  return claim;
+}
+
 test('a retirement without any one part of the proof stays pending and leaves the purchase open', async t => {
-  const w = await installedStart(t), claim = await fetched(w), { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction;
+  const w = await installedStart(t), claim = await fetchedWithGrant(w), { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction;
   const whole = { nonce: { planned: content.nonce, transaction: { hash: 'a'.repeat(64), blockNumber: 3 } }, absence: { storageAddress: content.to, blockNumber: 4 } };
   const parts = {
     'no proof': () => null,
@@ -399,12 +411,15 @@ test('a retirement without any one part of the proof stays pending and leaves th
   for (const [name, change] of Object.entries(parts)) {
     const proof = structuredClone(whole), changed = change(proof);
     assert.deepEqual([retire(changed === undefined ? proof : changed), w.purchase.status()], [{ state: 'pending-retirement' }, 'agreement_pending'], name);
+    assert.equal(w.purchase.history('cancelled').length, 0, name);
   }
   assert.deepEqual([retire(whole), w.purchase.status()], [{ state: 'retired' }, 'cancelled']);
+  assert.deepEqual([retire(whole), w.purchase.history('cancelled').length, w.sent()], [{ state: 'retired' }, 1, [0, 0]]);
+  assert.deepEqual([w.agreementPrompts, w.agreements.length], [1, 1]);
 });
 
 test('a record of the request that lands after the end leads to no payment', async t => {
-  const w = await installedStart(t), claim = await fetched(w), { id } = w.purchase, { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction;
+  const w = await installedStart(t), claim = await fetchedWithGrant(w), { id } = w.purchase, { content } = JSON.parse(Buffer.from(claim.request, 'base64')).transaction;
   const proof = { nonce: { planned: content.nonce, transaction: { hash: 'a'.repeat(64), blockNumber: 1 } }, absence: { storageAddress: content.to, blockNumber: 2 } };
   assert.deepEqual(w.delivery.retire({ operationId: id, hash: null, history: [], lane: 'TEST', proof }), { state: 'retired' });
   await w.sendCreate(claim.request);
@@ -416,4 +431,5 @@ test('a record of the request that lands after the end leads to no payment', asy
   }
   assert.deepEqual([w.purchase.status(), w.purchase.history('payment_handoff').length], ['cancelled', 0]);
   assert.equal((await w.recheck()).status, 'cancelled');
+  assert.deepEqual([w.purchase.history('cancelled').length, w.agreementPrompts, w.agreements.length, w.sent()], [1, 1, 1, [1, 1]]);
 });

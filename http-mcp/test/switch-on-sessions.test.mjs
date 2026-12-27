@@ -8,6 +8,7 @@ import './helpers/lift-purchase-hold.mjs';
 
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
+const { contentHash } = await import('@kynesyslabs/dacs');
 const client = await import('@kynesyslabs/dacs-client');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
@@ -125,6 +126,8 @@ test('the purchase facade routes every member by startup state and buyer session
   const { purchases } = h.app.services;
   const user = await linkedUser(h);
   const proven = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address, key: 'proven' });
+  // A purchase saves the hash of its own terms.
+  h.app.db.prepare('UPDATE operations SET terms_hash = ? WHERE id = ?').run(contentHash(h.app.services.ops.get(accountOf(h, user), proven.id).terms), proven.id);
   const unproven = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: `0x${'cd'.repeat(32)}`, key: 'unproven' });
   const check = observe();
   const { portalOperation } = purchases;
@@ -725,9 +728,9 @@ test('the portal view, get_purchase_status and verify_deal answer through the sh
     assert.equal((await portal('view')).body.id, operationId);
     assert.equal((await raw('get_purchase_status')).structuredContent.operationId, operationId);
     assert.equal((await raw('verify_deal')).structuredContent.operationId, operationId);
-    // The view asks for the status too, and both tools also read the Agreement's progress for their answer.
+    // The view asks for the status twice, for its answer and for the hold it names, and both tools also read the Agreement's progress for their answer.
     const evidence = ['portalEvidence', [operationId, token]], statusRead = ['status', [accountId, operationId, token]];
-    assert.deepEqual(calls.map(c => [c.name, c.args]), [statusRead, evidence, statusRead, evidence,
+    assert.deepEqual(calls.map(c => [c.name, c.args]), [statusRead, statusRead, evidence, statusRead, evidence,
       ['verifyDeal', [{ accountId, operationId, token, txHash: undefined }]], evidence]);
     if (expired) {
       await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'native_payment_lane_held' });

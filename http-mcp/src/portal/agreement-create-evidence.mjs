@@ -253,7 +253,7 @@ export function createAgreementCreateEvidenceRouter({ delivery, journal, readPur
       const status = error.code === 'not_found' ? 404 : error.code === 'invalid_request' ? 400 : error.code === 'not_configured' ? 503 : 409;
       return res.status(status).json({ error: error.code, message: status === 503 || error instanceof WritesStopped ? error.message : error.code });
     }
-    logger?.error('agreement_create_error', { code: 'server_error', path: req.originalUrl.split('?')[0] });
+    logger?.error('agreement_create_error', { code: 'server_error', path: req.route.path });
     res.status(500).json({ error: 'server_error' });
   });
   return router;

@@ -853,7 +853,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     const isEndedHeightRefusal = view.outcome.cause === 'paid_approval_height'
       && ENDED.includes(view.status)
       && (view.message === HEIGHT_REFUSED_TEXT || view.message === UNSIGNED_PAYMENT_TEXT);
-    if ((view.outcome.cause === 'paid_approval_stale' && view.message === FEE_CHANGED_TEXT) || isEndedHeightRefusal) {
+    if ((view.outcome.cause === 'paid_approval_stale' && ENDED.includes(view.status) && (view.message === FEE_CHANGED_TEXT || view.message === UNSIGNED_PAYMENT_TEXT)) || isEndedHeightRefusal) {
       return nameKept(view, hasDebit(purchaseId, row => !row.released && row.day >= new Date(clock.now()).toISOString().slice(0, 10)));
     }
     return ENDED.includes(view.status) ? view : nameKept(view, isKept(purchaseId));

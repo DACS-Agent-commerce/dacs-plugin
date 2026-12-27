@@ -21,6 +21,7 @@ const LANE = '["pay","TEST",7]';
 const SEND_LABEL = 'Send payment from wallet';
 const APPROVE_LABEL = 'Approve exact terms';
 const RECHECK_LABEL = 'Re-check DACS steps';
+const KEPT_PAUSE = 'This payment stays on this page while the purchase is paused.';
 const PAUSED = 'Checking this payment was paused while writes were stopped.';
 const CHANGED = 'The wallet was changed before it was asked, so no wallet was asked.';
 const NEXT_SIGNATURE = 'The wallet was changed, so it was not asked for the next signature.';
@@ -228,7 +229,7 @@ for (const auto of [false, true]) {
     }
   });
 
-  test(`${entry} page: a repeated payment shows the pause the page just read, while the wallet is asked, after its /report fails and when the wallet changes again`, async () => {
+  test(`${entry} page: a repeated payment shows the saved pause beside a kept payment, during the wallet request and after a pending report`, async () => {
     for (const changedAgain of [false, true]) {
       const ext = extensionWallet(), second = embeddedWallet();
       let shown = null;
@@ -242,7 +243,7 @@ for (const auto of [false, true]) {
       if (changedAgain) {
         setWallet(h, { provider: second.provider });
         await refuseOnce(h, CHANGES.at(-1)[1], { ext });
-        assert.ok(h.text().includes(CHANGED) && h.text().includes(PAUSED), h.text());
+        assert.ok(h.text().includes(CHANGED) && h.text().includes(KEPT_PAUSE) && !h.text().includes(PAUSED), h.text());
         assert.deepEqual(h.buttons(), [SEND_LABEL, RECHECK_LABEL]);
         assert.deepEqual([...second.calls, ...ext.calls, ...h.reports()], []);
       }
@@ -252,7 +253,7 @@ for (const auto of [false, true]) {
       assert.deepEqual(right.relayAccess, ['TEST-relay-cap']);
       assert.deepEqual(right.calls.map((c) => c.method), ['sendTransaction']);
       assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
-      for (const text of [shown, h.text()]) assert.ok(text.includes(PAUSED) && !text.includes(CHANGED), text);
+      for (const text of [shown, h.text()]) assert.ok(text.includes(PAUSED) && !text.includes(KEPT_PAUSE) && !text.includes(CHANGED), text);
       assert.deepEqual(h.buttons(), [RECHECK_LABEL]);
 
       // The click resumes the pause that the page read.
@@ -293,13 +294,13 @@ for (const auto of [false, true]) {
     h.state.pause = { id: 'TEST-pause' };
     setWallet(h, { provider: second.provider });
     await refuseOnce(h, CHANGES.at(-1)[1], { ext });
-    assert.deepEqual([h.buttons(), h.text().includes(PAUSED)], [[SEND_LABEL, RECHECK_LABEL], true]);
+    assert.deepEqual([h.buttons(), h.text().includes(KEPT_PAUSE), h.text().includes(PAUSED)], [[SEND_LABEL, RECHECK_LABEL], true, false]);
 
     // The purchase the click reads has another status, so the kept payment is dropped and its outcome is unknown.
     Object.assign(h.state, { pause: null, status: 'payment_uncertain' });
     setWallet(h, { provider: right.provider });
     await h.click(SEND_LABEL);
-    assert.deepEqual([h.buttons(), h.text().includes(PAUSED), h.text().includes(CHANGED)], [[RECHECK_LABEL], false, false]);
+    assert.deepEqual([h.buttons(), h.text().includes(PAUSED), h.text().includes(CHANGED), h.text().includes(KEPT_PAUSE)], [[RECHECK_LABEL], false, false, false]);
     assert.deepEqual([...second.calls, ...right.calls, ...ext.calls, ...h.reports()], []);
     if (auto) h.destroy();
   });
@@ -426,7 +427,7 @@ for (const auto of [false, true]) {
       ] : []),
     ];
     for (const c of cases) {
-      const view = { status: 'agreement_pending', autoAdvance: { requiresSignature: c.signs }, evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } } };
+      const view = { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: c.signs }, ...(!c.signs ? { delivery: { state: 'issued' } } : {}), evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } } };
       const switched = embeddedWallet({ profile });
       const change = () => setWallet(h, { provider: switched.provider });
       const first = embeddedWallet({ profile, answer: async () => { if (first.calls.length === c.onSign) change(); return { success: true, data: 'TEST-signature' }; } });
@@ -724,7 +725,7 @@ test('purchase walletSign steps with a wait before the request refuse a switched
     },
     {
       name: 'signAgreement agreement signature after /agreement/plan wait',
-      initial: { status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
+      initial: { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
       button: 'Sign the DACS Agreement',
       onApi(path, h, switched) {
         if (path.endsWith('/agreement/plan')) {
@@ -737,7 +738,7 @@ test('purchase walletSign steps with a wait before the request refuse a switched
     },
     {
       name: 'signAgreement anchor signature after agreement walletSign wait',
-      initial: { status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
+      initial: { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
       button: 'Sign the DACS Agreement',
       onApi(path) {
         if (path.endsWith('/agreement/plan')) {
@@ -819,24 +820,22 @@ const JOURNALED_STEPS = [
     signed: ['TEST-identity'], held: ['agreement-plan-presentation'], signs: ['TEST-agreement', 'TEST-anchor'], journal: ['agreement-plan-presentation', 'agreement-signature'] },
   { name: 'the completed bundle', status: 'settled_verified', stage: 'awaiting-countersignature', button: 'Counter-sign completed bundle', route: '/completion/request',
     signed: [], held: [], signs: ['TEST-bundle', 'TEST-bundle-anchor'], journal: ['bundle'] },
-  // The approval is bound to the address and the network, so another wallet with the same address may sign it.
   { name: 'the purchase approval', status: 'awaiting_approval', stage: 'agreement-anchored', button: APPROVE_LABEL, route: '/challenge',
-    signed: [], held: [], signs: ['TEST-approval'], journal: ['approval'], accepts: 'another wallet has the same address',
-    says: /Nothing was signed or sent\.|Your wallet was not asked for the payment this time\./ },
+    signed: [], held: [], signs: ['TEST-approval'], journal: ['approval'] },
 ];
 
 for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while ${step.route} is answered is not asked for ${step.name}, the step is not journaled, and after switching back one click signs once`, async () => {
   const profile = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
   for (const [name, change] of CHANGES.filter(([changed]) => changed !== step.accepts)) {
     const first = embeddedWallet({ profile }), other = embeddedWallet({ profile }), ext = extensionWallet();
-    const view = { status: step.status, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: step.stage } } };
+    const view = { id: 'TEST', status: step.status, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: step.stage } } };
     let changing = true, approval = null;
     const h = portalHarness(view, async (path, _body, enrich) => {
       if (path.endsWith('/agreement/plan')) view.evidence.protocol.stage = 'agreement-signing';
       if (changing && path.endsWith(step.route)) { changing = false; change(h, { first, other, ext }); }
       if (path.endsWith('/challenge')) {
         approval = approvalMessage({ id: 'TEST', ...enrich(view), address: BUYER });
-        return { ok: true, data: { challengeId: 'TEST-challenge', message: approval } };
+        return { ok: true, data: { challengeId: 'TEST-challenge', message: approval, expiresAt: new Date(Date.now() + 60_000).toISOString() } };
       }
       if (path.endsWith('/approve')) return { ok: true, data: enrich({ status: 'approved' }) };
       const signRequest = path.endsWith('/agreement/identity') ? { message: 'TEST-identity' }
@@ -1117,6 +1116,42 @@ test('automatic page: a wallet unlocked after a finally refused check is locked 
       await h.unlock();
       assert.deepEqual([h.locked(), h.connected()], [final, !final], name);
       assert.deepEqual(h.asked(), [], name);
+    } finally { h.destroy(); }
+  }
+});
+
+test('the extension payment hold precedes approval and every wallet request', async () => {
+  for (const auto of [false, true]) {
+    const h = openNative({ auto, initial: 'awaiting_approval' }), extension = extensionWallet();
+    try {
+      await h.start();
+      setWallet(h, { provider: extension.provider, source: 'extension' });
+      await h.click(APPROVE_LABEL);
+      assert.match(h.log(), /extension are held/);
+      assert.deepEqual([extension.calls, h.checks, h.reports(), h.shared.keys()], [[], [], [], []]);
+      assert.equal(h.requests.some(({ path }) => /\/(challenge|approve)$/.test(path)), false);
+    } finally { h.destroy(); }
+  }
+});
+
+test('the last payment read keeps the handoff for the original wallet across a provider change', async () => {
+  for (const auto of [false, true]) for (const address of [BUYER, OTHER_ADDR]) {
+    const wallet = embeddedWallet(), other = embeddedWallet(), h = openNative({ auto, wallet });
+    const fetch = h.context.fetch;
+    h.context.fetch = async (...args) => {
+      const response = await fetch(...args);
+      if (args[0].endsWith('/wallet-check') && h.checks.length === 2) setWallet(h, { provider: other.provider, address });
+      return response;
+    };
+    try {
+      await h.start();
+      await h.click(SEND_LABEL);
+      assertStorageClean(h, 'TEST-relay-cap');
+      assert.deepEqual([wallet.calls, other.calls, h.reports()], [[], [], []]);
+      assert.match(h.text(), /wallet was changed/i);
+      setWallet(h, { provider: wallet.provider });
+      await h.click(SEND_LABEL);
+      assert.deepEqual([wallet.calls.map(call => call.method), other.calls, h.handoffs(), h.reports().length], [['sendTransaction'], [], 1, 1]);
     } finally { h.destroy(); }
   }
 });

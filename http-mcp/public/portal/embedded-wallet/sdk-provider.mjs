@@ -59,12 +59,13 @@
 //    integration remain held. Existing Listing validation is unchanged.
 
 import { txSignatureText } from './tx-signature.mjs';
-import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
+import { RELAY_ACCESS_HEADER, TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 import { canonicalValue, sha256Hex as sha256HexOfText, utf8Length } from './canonical-value.mjs';
 import {
   AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES,
   AGREEMENT_CREATE_RELAY_BROADCAST_HEADROOM_BYTES, AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES,
 } from '../agreement-create-limits.mjs';
+import { createLeaseRecords, HELD_UNTIL } from './lease-records.mjs';
 import { createInnerSigner } from './inner-signer.mjs';
 import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
 import { createStopStateReader } from './stop-state.mjs';
@@ -407,7 +408,10 @@ const purposes = new Set(['identity-presentation', 'delegation', 'agreement', 'a
 const startPurposes = new Set(['identity-presentation', 'delegation', 'agreement']);
 const nonempty = (text) => typeof text === 'string' && text.length > 0;
 function messageEffect(effect, pinVersion) {
-  if (!effect) throw new EmbeddedWalletError('tp1_effect_context_required', 'This signature needs an approved operation.');
+  // A step-by-step readiness check carries neither an approved revision nor a submission.
+  if (!effect || (typeof effect.approvalRefresh === 'function' && effect.approvalRevision === undefined && effect.submit === undefined)) {
+    throw new EmbeddedWalletError('tp1_effect_context_required', 'This signature needs an approved operation.');
+  }
   const { operationId, approvalRevision, purpose, approval, approvalRefresh, submit } = effect;
   if (!nonempty(operationId) || !nonempty(approvalRevision) || approvalRevision.length > 128 || !purposes.has(purpose)
     || typeof approval !== 'function' || typeof submit !== 'function'
@@ -517,7 +521,7 @@ async function postToNetworkBinding(url, init, pin, clock) {
   if (pin) {
     try {
       const { status, json } = await boundedJson(url, { ...init, maxBytes: BINDING_MAX_BYTES, accept: isPlainObject, clock });
-      return { httpOk: status >= 200 && status < 300, result: json };
+      return { httpOk: status >= 200 && status < 300, status, result: json };
     } catch (error) {
       if (error.code === 'bounded_timeout') throw new EmbeddedWalletError('network_binding_unavailable', 'the network binding did not answer in time; nothing is retried');
       if (error.code === 'bounded_too_large') throw new EmbeddedWalletError('network_binding_unavailable', 'the network binding answered with more data than is allowed; nothing is retried');
@@ -1294,7 +1298,21 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       try { return await demos.signMessage(message, { algorithm: 'ed25519', raw }); }
       catch (error) { if (pin && live?.demos !== demos) throw refuse('locked'); throw error; }
     };
-    if (!pin) { await prompt(); return signatureAnswer(await signMessage(), address); }
+    if (!pin) {
+      const purchase = effect !== undefined || /^(?:dacs-(?:bundle-presentation|payee-bound-agreement|session-begin|seller-http):|dacs-chatgpt-plugin\/fixture-sr2-write\/v1:dacs3:agreement:)/.test(message)
+        || /^purpose: (?:approve-purchase|agreement-create-claim|offline-agreement-browser-session)$/m.test(message);
+      const started = generation, refresh = effect?.approvalRefresh, current = effect?.approval;
+      const held = () => new EmbeddedWalletError('approval_consumed', 'This purchase signature is on hold. Check the saved purchase.');
+      if (purchase && (typeof refresh !== 'function' || typeof current !== 'function')) throw held();
+      await prompt();
+      if (purchase) {
+        let ready = false;
+        try { ready = await refresh() === true && current() === true; } catch { /* An unreadable check stays held. */ }
+        stillCurrent(started);
+        if (!ready) throw held();
+      }
+      return signatureAnswer(await signMessage(), address);
+    }
     const bytes = new TextEncoder().encode(message);
     if (isPortalLoginShape(message, address) || isPortalLinkShape(message, address)) {
       const digest = () => connectionDigest(pin, transport.rpcUrl, rpcUrl);
@@ -1490,8 +1508,72 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     await checkOpenBroadcast(operationId, plan, started);
   }
 
+  const leaseRecords = (address, lane) => createLeaseRecords({ address, lane, indexedDB, locks, clock,
+    network: transport.network, chainIdentity: transport.chainIdentity, bindingUrl: transport.bindingUrl });
+
+  const unsavedGrants = new Map();
+  const unsavedKey = (address, lane) => JSON.stringify([address, lane]);
+
+  // Save the purchase access used by this request. A later connection can have different access.
+  async function bindingPhase(phase, init, context, address, started) {
+    const capability = init.headers[RELAY_ACCESS_HEADER];
+    if (!pin || phase !== 'signature') return postToNetworkBinding(transport.bindingUrl, init, pin, clock);
+    const records = context.lease = leaseRecords(address, context.lane);
+    context.linked = capability !== undefined;
+    const unused = async state => {
+      context.requestState = state;
+      await records.unused(context.passId, state).catch(() => {});
+    };
+    context.requestState = 'not-requested';
+    await records.ask(context.passId, capability ?? null);
+    try { stillCurrent(started); } catch (error) { await unused('not-requested'); throw error; }
+    context.requestState = null;
+    const answer = await postToNetworkBinding(transport.bindingUrl, init, pin, clock);
+    const { leaseId, error } = answer.result;
+    if ([403, 409].includes(answer.status) && typeof error === 'string' && leaseId === undefined) await unused('refused');
+    if (answer.httpOk && !error) {
+      try { await records.granted(context.passId, leaseId); }
+      catch (failure) {
+        if (context.linked) {
+          const fenceFailed = failure.code === 'tp1_fence_timeout' || failure.code === 'eb_fence_failed';
+          if (typeof leaseId === 'string' && /^[0-9a-f]{32}$/.test(leaseId)) {
+            const leaseHash = await sha256HexOfText(leaseId);
+            context.unsaved = { passId: context.passId, leaseHash, capability };
+            unsavedGrants.set(unsavedKey(address, context.lane), context.unsaved);
+            if (!fenceFailed) await records.unused(context.passId, 'unsaved', leaseHash).catch(() => {});
+          }
+        } else if (typeof leaseId === 'string' && leaseId) {
+          await unused('unsaved');
+          // This call still has the ID. Release it once, without reusing the signature request's authentication.
+          await postToNetworkBinding(transport.bindingUrl, {
+            headers: { 'content-type': 'application/json' },
+            credentials: 'same-origin', body: JSON.stringify({ phase: 'release', address, leaseId }),
+          }, pin, clock).catch(() => {});
+        }
+        throw failure;
+      }
+    }
+    return answer;
+  }
+
+  async function giveBackLease(lane, readOnly = false, options) {
+    if (!live || !pin || JSON.parse(lane)[0] === 'msg') return 'unknown';
+    const { address, boundary } = live, started = generation;
+    const key = unsavedKey(address, lane), unsaved = options?.unsaved ?? unsavedGrants.get(key);
+    const state = await leaseRecords(address, lane).giveBack(() => boundary.history(lane), readOnly ? null : async (body, capability) => {
+      stillCurrent(started);
+      const { httpOk, result } = await postToNetworkBinding(transport.bindingUrl, {
+        headers: { 'content-type': 'application/json', [RELAY_ACCESS_HEADER]: capability },
+        credentials: 'same-origin', body: JSON.stringify(body),
+      }, pin, clock);
+      return httpOk ? result : null;
+    }, () => boundary.laneHeld(lane), unsaved ? { ...options, unsaved } : options);
+    if (['ended', 'key-called', 'refused', 'not-requested'].includes(state) && unsavedGrants.get(key) === unsaved) unsavedGrants.delete(key);
+    return state;
+  }
+
   // The public answer of a testnet-tp1 payment or CREATE that did not finish, from its lane's saved records.
-  async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, passId, resume }) {
+  async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, passId, resume, linked, keyCalled, requestState, unsaved }) {
     const laneBusy = await boundary.laneHeld(lane);
     const history = await boundary.history(lane).catch(() => null), records = history?.records, last = records?.at(-1);
     const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
@@ -1504,6 +1586,23 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const answer = boundaryAnswer(error, { lane, hash: hash ?? history?.hash ?? openingHash ?? undefined, nonce,
       kinds: elsewhere || !records ? undefined : records.map(({ kind }) => kind),
       suspended: held?.cause && { lane, kind: held.kind, code: held.cause.code } });
+    if (linked && !keyCalled) {
+      const saved = live?.boundary === boundary ? await giveBackLease(lane, !!requestState, { unsaved }) : 'unknown';
+      const state = answer.data.lease = saved === 'missing' ? requestState ?? 'unknown' : saved;
+      if (answer.state !== 'unknown') {
+        if (state === 'key-called') answer.message = `The wallet may have signed. ${HELD_UNTIL}`;
+        else if (state === 'not-requested') answer.message = "No permission was requested. Nothing was signed or sent. This purchase can't go on. You can ask to cancel this purchase.";
+        else if (state === 'refused') answer.message = "The server refused permission. Nothing was signed or sent. This purchase can't go on. You can ask to cancel this purchase.";
+        else if (state === 'unsaved') answer.message = `The wallet could not save the permission for signing. Nothing was signed or sent. The return is unconfirmed. ${HELD_UNTIL} Use “Ask again” to check the return.`;
+        else if (state === 'ended') answer.message = 'The unused permission was given back. Nothing was signed or sent.';
+        else if (state === 'held') answer.message = `The server has not confirmed that the permission was given back. ${HELD_UNTIL} Use “Ask again” to check the return.`;
+        else answer.message = `The wallet cannot confirm the permission request. ${HELD_UNTIL}`;
+      }
+    } else if (linked && answer.state === 'withheld') {
+      // The key was called and nothing left the wallet. Only a saved record proves that there is a signature.
+      const made = records.some(({ kind }) => kind === 'signed') ? 'A signature was made' : 'The wallet may have made a signature';
+      answer.message = `${made} for this ${JSON.parse(lane)[0] === 'pay' ? 'payment' : 'Agreement'}, but nothing was sent. ${HELD_UNTIL}`;
+    }
     const code = resume ? error.code : answer.code, cause = answer.cause !== code && answer.cause;
     return { success: false, data: { ...answer.data, state: answer.state }, error: { code, message: resume ? error.message : answer.message, ...(cause && { cause }) } };
   }
@@ -1531,7 +1630,12 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     stillCurrent(started);
     const approval = () => generation === started || 'locked';
     const { boundary, innerSigner } = live;
-    const sign = (handle, journalLock) => steps.sign(spec => innerSigner.armStep({ ...spec, handle, kind: 'transaction' }), { handle, journalLock });
+    const beforeKey = async () => {
+      await context.lease.callKey(context.passId);
+      context.keyCalled = true;
+    };
+    const sign = (handle, journalLock) => steps.sign(spec => innerSigner.armStep({ ...spec, handle, kind: 'transaction',
+      beforeKey: context.lease && beforeKey }), { handle, journalLock });
     // Every record of this pass carries this id, so its records can be told from another tab's.
     const passId = context.passId = crypto.randomUUID();
     const { outcomes } = await boundary.transaction({ ...steps, sign, passId, lane: consent.lane, identity: consent.identity, approvedHash: consent.approvedHash, approval });
@@ -1549,12 +1653,20 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
   }
 
-  async function signApproved({ demos, transaction, nonce, consent, arm, matches, started, view, checkEnvelope }) {
+  async function signApproved({ demos, transaction, nonce, consent, arm, matches, started, view, checkEnvelope, refresh }) {
     const tx = structuredClone(transaction);
-    let network;
+    let network, chainIdentity;
     if (pin) {
-      // The node's genesis is read again before the runtime is asked to sign; another one, or a failed read, refuses here.
-      const { chainIdentity } = await pin.refresh();
+      ({ chainIdentity } = await pin.refresh());
+      stillCurrent(started);
+    }
+    if (refresh) {
+      let ready = false;
+      try { ready = await refresh() === true; } catch { /* No confirmation. */ }
+      stillCurrent(started);
+      if (!ready) throw new EmbeddedWalletError('approval_consumed', 'This purchase is on hold. Check the saved purchase.');
+    }
+    if (pin) {
       // The inner signer runs both in the tick in which it uses the key, on the one answer the runtime signs with.
       arm({ tx, signatureText: () => readableForkAnswer(network) ? txSignatureText(network, tx.hash, activatedChains) : null,
         check(content) {
@@ -1586,6 +1698,11 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       || (transport.devnetDemo && tx?.kind === DEVNET_DEMO_STORAGE_KIND);
     if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review',pin ? HELD_MESSAGE : 'the native-only source capability does not enable this CREATE, listing or identity write');
     const operationId = effect?.operationId;
+    const purchase = tx?.content?.type === 'native' || (sourceCreate && tx.kind === DEVNET_AGREEMENT_STORAGE_KIND);
+    if ((purchase && (!pin || effect?.approvalRefresh !== undefined)) || effect?.purpose === 'payment' || effect?.purpose === 'agreementCreate') {
+      if (typeof effect?.approvalRefresh !== 'function') throw new EmbeddedWalletError('approval_consumed', 'This purchase needs a current signature check.');
+      context.refresh = effect.approvalRefresh;
+    }
     if (pin && !nonempty(operationId)) throw new EmbeddedWalletError('tp1_effect_context_required', 'This transaction needs an approved operation.');
     if (tx?.kind === DACS_STORAGE_ANCHOR_KIND || sourceCreate) return storageProgramAnchor(tx, operationId, context, feeCeilingOs);
     if (tx?.content?.type === 'storageProgram') return storageProgramCreate(tx);
@@ -1597,7 +1714,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const bindingCall = async (body) => {
       const auth=!AUTHENTICATED_PHASES[pin ? 'tp1' : 'source'].includes(body.phase) ? null
         : pin ? await authHeaders({ ...rpcAuth, claimCall: body.phase === 'broadcast' }) : await sourceAuthHeaders(demos,address); if(auth) stillCurrent(started);
-      const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...auth,...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ address,...body }) }, pin, clock); stillCurrent(started);
+      const { httpOk,result }=await bindingPhase(body.phase,{ headers:{ 'content-type':'application/json',...auth,...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ address,...body }) }, context, address, started); stillCurrent(started);
       if(!httpOk) throw sourceRefusal(result.error ?? 'network_binding_unavailable','the independently supplied network binding is unavailable; nothing is retried', body.phase);
       return result;
     };
@@ -1664,7 +1781,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         if(demos.rpc_url !== transport.rpcUrl || lease.binding?.network !== networkFence.network || lease.binding?.chainIdentity !== networkFence.chainIdentity) throw new EmbeddedWalletError('network_binding_unavailable','the approved native binding differs; nothing was signed');
         if(await nextNonce(demos,started,address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan','the native nonce changed during approval; nothing was signed');
       }
-      ({ signed, answer } = await signApproved({ demos, transaction: tx, nonce: plan.nonce, consent, arm, matches, started, view }));
+      ({ signed, answer } = await signApproved({ demos, refresh: context.refresh, transaction: tx, nonce: plan.nonce, consent, arm, matches, started, view }));
       stillCurrent(started);
       return signed;
     };
@@ -1708,7 +1825,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     } catch (error) {
       throw sendFailure(attempt, error, signed?.hash, plan.nonce);
     } finally {
-      if(lease?.leaseId) { try { await bindingCall({ phase:'release',leaseId:lease.leaseId }); } catch { /* no retry: app/owner close must release a lost lease */ } }
+      if(lease?.leaseId && (!context.linked || context.keyCalled)) { try { await bindingCall({ phase:'release',leaseId:lease.leaseId }); } catch { /* no retry: app/owner close must release a lost lease */ } }
     }
   }
 
@@ -1747,9 +1864,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const sourcePhase=async(body)=>{const auth=!AUTHENTICATED_PHASES[pin ? 'tp1' : 'source'].includes(body.phase) ? null
         : pin ? await authHeaders({ ...rpcAuth, claimCall: body.phase === 'broadcast' }) : await sourceAuthHeaders(demos, address);
       if (auth) stillCurrent(started);
-      const { httpOk, result: v } = await postToNetworkBinding(transport.bindingUrl, {
+      const { httpOk, result: v } = await bindingPhase(body.phase, {
         headers: { 'content-type': 'application/json', ...auth, ...pin?.relayHeaders() },
-        body: JSON.stringify({ ...body, address }), credentials: 'same-origin', redirect: 'error' }, pin, clock);
+        body: JSON.stringify({ ...body, address }), credentials: 'same-origin', redirect: 'error' }, context, address, started);
       stillCurrent(started);
       if (!httpOk || v.error) throw sourceRefusal(v.error ?? 'network_binding_required', 'fresh source network binding is unavailable', body.phase);
       if (pin && body.phase !== 'release' && !sameBinding(pin.check(v.binding), { ...expected, connectionId: (binding ?? v.binding).connectionId })) {
@@ -1848,7 +1965,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const sign = async (arm, signStep) => {
       if (usingBound) await storeLock(lane, () => checkNonceLane(), signStep && Object.freeze({ handle: signStep.handle, journalLock: signStep.journalLock }));
       if (source) lease = await sourcePhase({ phase: 'signature', binding });
-      ({ signed, answer } = await signApproved({ demos, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started, view, checkEnvelope: pin ? checkEnvelope : undefined }));
+      ({ signed, answer } = await signApproved({ demos, refresh: context.refresh, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started, view, checkEnvelope: pin ? checkEnvelope : undefined }));
       stillCurrent(started);
       return signed;
     };
@@ -1890,7 +2007,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     };
     const beforeBroadcast = async () => {
       const claim = source && await sourcePhase({ phase: 'broadcast', leaseId: lease.leaseId, hash: signed.hash });
-      if (tp1 && claim.leaseId !== lease.leaseId) throw new EmbeddedWalletError('network_binding_required', 'The Agreement lease changed before broadcast.');
+      if (tp1 && claim.leaseId !== lease.leaseId) throw new EmbeddedWalletError('network_binding_required', 'The permission for this Agreement changed before broadcast.');
       if (pin) await pinnedView(await readNetwork(demos, started), view);
       stillCurrent(started);
       // A failed/ambiguous persistence operation prevents sending. Preserve
@@ -1926,7 +2043,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     } catch (error) {
       throw sendFailure(attempt, error, signed?.hash, plan.nonce);
     } finally {
-      if (lease) try { await sourcePhase({ phase: 'release', leaseId: lease.leaseId }); } catch { /* Keep the anchor result. */ }
+      if (lease && (!context.linked || context.keyCalled)) try { await sourcePhase({ phase: 'release', leaseId: lease.leaseId }); } catch { /* Keep the anchor result. */ }
     }
   }
 
@@ -2185,6 +2302,16 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         if (writable) return ok(await exclusive(() => write(method, params, effect, context, options?.feeCeilingOs)));
         if (method === 'connect') return ok(live.address);
         if (pin && method === 'getWeb2IdentityProofPayload') throw new EmbeddedWalletError('unsupported', HELD_MESSAGE);
+        if (pin && method === 'readLease') {
+          let lost = false;
+          const state = await giveBackLease(effectLane(params), true, { cancelledPurchase: params[0].cancelledPurchase, onLost: () => { lost = true; } });
+          return ok(lost ? { state, lost: true } : { state });
+        }
+        if (pin && method === 'giveBackLease') {
+          let lost = false;
+          const state = await giveBackLease(effectLane(params), false, { onLost: () => { lost = true; } });
+          return ok(lost ? { state, lost: true } : { state });
+        }
         if (pin && method === 'readEffectHistory') return ok(await live.boundary.history(effectLane(params)));
         if (pin && method === 'resumeEffect') return ok(await resume(params, effect, context));
         if (method === 'sign') return ok(await sign(params, effect));

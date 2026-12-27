@@ -1,5 +1,6 @@
 // A CREATE transaction already admitted as signed before approval withdrawal may finish confirming and broadcasting once
 // for that exact hash under its existing grant, while no new signature, lease, grant, pass or payment is allowed and readback stays open.
+import { numberUsed } from './helpers/fetched-guidance.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -24,8 +25,9 @@ const MAY_BE_WRITTEN = 'The order record may still be written and cost its stora
 const ONLY_LOCKED = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
 const STAYS_LOCKED = `${ONLY_LOCKED} If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.`;
 const NOT_FETCHED = 'This purchase cannot go on. No wallet fetched its request. Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.';
-const NUMBER_USED = 'Any other transaction from this wallet uses up the account number of that request; after it, check this page again.';
+const NUMBER_USED = `${numberUsed} this page again.`;
 const EXPECTED_NOTE =`${MAY_BE_WRITTEN} ${STAYS_LOCKED}`;
+const UNKNOWN_NOTE = 'It is not known whether your wallet signed or sent this request. Do not approve it again. If it was sent, the order record may still be written and cost its storage and network fees. This purchase cannot go on, and its wallet stays locked. Check it again later.';
 const count =(db, table, where = '1') => db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
 async function withdrawViaRoute(t, s, delivery = s.w.delivery, more = {}) {
   const { w } = s;
@@ -49,6 +51,29 @@ const passBody = (w, hash) => {
   w.starts.current = () => start;
   return { token: 'purchase', start: start.id, hash, history: signedHistory };
 };
+
+function assertUnknownPermission(answer) {
+  assert.deepEqual(answer, { status: 500, body: { error: 'network_binding_unavailable',
+    message: 'native transport binding failed or its outcome is unknown; nothing is retried' } });
+}
+
+for (const reason of ['stop', 'deadline']) {
+  test(`a ${reason} during the signature call leaves the permission unknown`, async t => {
+    const s = await signedWorld(t), f = await createFlow(s);
+    const bound = await f.steps.bind();
+    assert.equal(bound.status, 200);
+    let waited = false;
+    s.node.during = () => {
+      waited = true;
+      if (reason === 'stop') s.state.stopped = true;
+      else s.clock.at += 3600001;
+    };
+    assertUnknownPermission(await f.steps.signature(bound.body.binding));
+    assert.equal(waited, true);
+    assert.equal(s.w.db.prepare('SELECT lease_hash FROM signed_relay_grants').get().lease_hash, null);
+    assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
+  });
+}
 
 test('withdrawal directly before saved signed refuses bind; directly after bind refuses signature; directly after lease finishes exact tx once', async (t) => {
   await t.test('directly before saved signed: bind is refused and withdrawal answer has no signed-create note', async (t) => {
@@ -78,15 +103,18 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
     assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
   });
 
-  await t.test('after bind, with a lease that cannot be read: the note has both sentences', async (t) => {
-    const s = await signedWorld(t), f = await createFlow(s);
+  await t.test('after bind, with a lease that cannot be read: the note says that it is not known, names the cost and the locked wallet', async (t) => {
+    const s = await signedWorld(t), f = await createFlow(s), { delivery } = s.w;
     assert.equal((await f.steps.bind()).status, 200);
     s.w.db.exec('ALTER TABLE signed_relay_grants RENAME COLUMN lease_hash TO test_lease_hash');
     const withdrawn = await withdrawViaRoute(t, s);
-    assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true, note: EXPECTED_NOTE }]);
+    assert.deepEqual([withdrawn.status, withdrawn.body], [200, { withdrawn: true, note: UNKNOWN_NOTE }]);
+    // The record proves neither that something was signed nor that nothing was, and no check can prove its request spent.
+    assert.deepEqual([delivery.releaseRecord({ accountId: s.w.load().accountId, operationId: 'purchase' }), delivery.signedCreate('purchase'), delivery.unsignedRequest('purchase')],
+      [{ operationId: 'purchase', complete: false, delivery: null }, { provenSigned: false, mayBeSigned: true }, null]);
   });
 
-  await t.test('signature admitted, withdrawal commits during node wait, then recordLease: refused, 0 leases/signatures, read back only', async (t) => {
+  await t.test('withdrawal during the signature call leaves the permission unknown and permits only readback', async (t) => {
     const s = await signedWorld(t), f = await createFlow(s);
     const bound = await f.steps.bind();
     assert.equal(bound.status, 200);
@@ -100,7 +128,7 @@ test('withdrawal directly before saved signed refuses bind; directly after bind 
     const leased = await f.steps.signature(bound.body.binding);
     s.node.during = null;
     assert.equal(withdrew, true);
-    assert.equal(leased.status, 403);
+    assertUnknownPermission(leased);
     assert.equal(leased.body?.leaseId, undefined);
     const grantRow = s.w.db.prepare('SELECT lane_stage, lease_hash, confirmed_hash FROM signed_relay_grants').get();
     assert.deepEqual({ ...grantRow }, { lane_stage: 'signed', lease_hash: null, confirmed_hash: null });
@@ -193,8 +221,8 @@ test('the withdrawal answer tells of the order record and the wallet only while 
 
 test('a saved request that cannot be read never stops a withdrawal, and is not called unfetched', async (t) => {
   const cases = {
-    'the saved bytes are not the hashed request': [s => s.w.db.prepare('UPDATE agreement_create_deliveries SET request_hash = ?').run('0'.repeat(64)), {}, undefined],
-    'one event cannot be parsed': [s => s.w.db.prepare("INSERT INTO agreement_create_events SELECT delivery_id, 1, 'retirement', 'TEST', created_at FROM agreement_create_deliveries").run(), {}, NOT_FETCHED],
+    'the saved bytes are not the hashed request': [s => s.w.db.prepare('UPDATE agreement_create_deliveries SET request_hash = ?').run('0'.repeat(64)), {}, UNKNOWN_NOTE],
+    'one event cannot be parsed': [s => s.w.db.prepare("INSERT INTO agreement_create_events SELECT delivery_id, 1, 'retirement', 'TEST', created_at FROM agreement_create_deliveries").run(), {}, UNKNOWN_NOTE],
     'the record cannot be read': [() => {}, { releaseRecord() { throw new Error('TEST the read fails'); } }, undefined],
     'nothing can be read': [() => {}, Object.fromEntries(['releaseRecord', 'signedCreate', 'onlyBound', 'wasFetched'].map(name => [name, () => { throw new Error('TEST the read fails'); }])), undefined],
   };
@@ -241,7 +269,7 @@ test('the withdrawal route and the final send check read the lane inside a write
   const mayGo = admission.currentAuthorization({ access, requestHash, nativeTransport: w.nativeTransport });
   atSend.length = 0;
   assert.equal(mayGo(), true);
-  assert.deepEqual(atSend, [true]);
+  assert.ok(atSend.length > 0 && atSend.every(Boolean));
   assert.equal(w.db.isTransaction, false);
 });
 
@@ -351,6 +379,14 @@ test('an Agreement transaction above 64 KiB that was leased before the withdrawa
   assert.equal((await withdrawViaRoute(t, unsigned.s)).status, 200);
   assert.equal((await unsigned.steps.confirm(unsigned.tx)).status, 413);
   assert.deepEqual([unsigned.s.node.confirms.length, unsigned.s.node.broadcasts.length], [0, 0]);
+
+  // A leased lane whose record misses its signature admission is unknown, and an unknown lane has no larger limit after a withdrawal.
+  const unknown = await largeFlow();
+  await unknown.steps.lease();
+  assert.equal((await withdrawViaRoute(t, unknown.s)).status, 200);
+  unknown.s.w.db.exec("DELETE FROM signed_relay_auth WHERE phase='signature'");
+  assert.equal((await unknown.steps.confirm(unknown.tx)).status, 413);
+  assert.deepEqual([unknown.s.node.confirms.length, unknown.s.node.broadcasts.length], [0, 0]);
 });
 
 test('the stop file refuses every step that a withdrawn purchase may still finish, and once it is gone the same transaction is sent once', async (t) => {

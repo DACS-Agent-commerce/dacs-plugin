@@ -41,6 +41,7 @@ const OTHER = '0x' + '72'.repeat(32), HASH = 'ab'.repeat(32);
 const paymentDiffers = (field) => `The payment does not match the purchase you approved (${field}). ${CHECK_STATUS}`;
 const textDiffers = (field) => `The text to sign does not match the terms shown (${field}). ${CHECK_STATUS}`;
 const NO_RECORD = `This browser has no record of the terms you approved, so the payment cannot be checked. ${CHECK_STATUS} You can also open this purchase in the browser where you approved it.`;
+const ALREADY_ASKED = 'A payment for this purchase may already have been sent, or another tab is asking a wallet for it. This browser cannot tell yet whether the payment was sent. The purchase stays held. Check the purchase status in ChatGPT. Do not buy it again.';
 const steps = (requests) => requests.map(({ url }) => new URL(url).pathname.split('/').at(-1));
 const stored = (page, key) => page.evaluate((name) => localStorage.getItem(name), key);
 const store = (page, key, value) => page.evaluate(([name, text]) => localStorage.setItem(name, text), [key, value]);
@@ -191,8 +192,8 @@ test('after an earlier payment request a refusal points to the check of the paym
       // Another tab writes its note after this page is drawn: a page drawn with a note offers no payment button.
       if (noted) await store(page, NOTE, JSON.stringify({ nonce: 1, txHash: null }));
       await click(SEND);
-      await refused(page, approval ? paymentDiffers('amount') : NO_RECORD);
-      assert.equal(steps(requests).includes('handoff'), approval);
+      await refused(page, noted ? ALREADY_ASKED : approval ? paymentDiffers('amount') : NO_RECORD);
+      assert.equal(steps(requests).includes('handoff'), approval && !noted);
       assert.equal(await sends(page), 0);
     });
   }

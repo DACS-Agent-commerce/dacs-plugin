@@ -250,7 +250,7 @@ test("the shipped purchase approval click dispatches once through the mounted em
     }, mode);
     await page.evaluate(() => {
       Object.defineProperty(window, 'effect', { get: () => window.approvalEffect, set(value) {
-        if (value.purpose) window.approvalEffect = value;
+        if (value.purpose === 'approval') window.approvalEffect = value;
         else window.paymentEffect = value;
       } });
     });
@@ -274,7 +274,8 @@ test("the shipped purchase approval click dispatches once through the mounted em
     assert.equal(posts, ['extension', 'consumed'].includes(mode) ? 0 : 1);
     assert.equal(await page.evaluate(() => window.payCalls), Number(paid));
     if (paid) {
-      assert.deepEqual(await page.evaluate(() => window.paymentEffect), { operationId: 'example' });
+      assert.deepEqual(await page.evaluate(() => ({ ...window.paymentEffect, approvalRefresh: typeof window.paymentEffect.approvalRefresh })),
+        { operationId: 'example', purpose: 'payment', approvalRefresh: 'function' });
       // The scripted relay refuses the payment's first read, so nothing is signed or sent for it.
       await paymentStopped({ access: 'approved', signatures: mode === 'approved' ? 1 : 0 });
       const payments = headers.length;

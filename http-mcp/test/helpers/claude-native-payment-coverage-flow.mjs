@@ -2,6 +2,7 @@
 // one SDK wallet session can drive several purchases in turn: its public
 // journal delegate follows the purchase currently being driven. Nothing is
 // planted; every CREATE/approval/send goes through the actual portal APIs.
+import { purchaseWallet } from './purchase-wallet.mjs';
 import assert from 'node:assert/strict';
 import { startNativeAgreementHarness } from './native-agreement-payment-harness.mjs';
 import { startSr2Seller } from './seller-sr2-agreement-harness.mjs';
@@ -26,29 +27,29 @@ export async function nativeRepeatBuyer(t) {
     approve: async (r) => { approvals.push(structuredClone(r)); return true; } });
   await wallet.create(); t.after(() => wallet.lock());
   const buyer = await linkPackagedWallet(h, wallet), address = wallet.getPublicAccount().address;
-  const sign = async (message) => { const r = await wallet.request({ method: 'sign', params: [message] }); assert.equal(r.success, true); return r.data.signature; };
   const seller = await startSr2Seller(h, { listingId: `claude-native-repeat-${++counter}`, durable: true });
   const account = () => h.app.services.accounts.walletOwner(address);
   async function purchase(tag) {
     const prepared = await tool(h, buyer, 'prepare_purchase', { listingId: seller.listing.listingId, version: 1, seller: seller.wallet.claim, idempotencyKey: `claude-native-repeat-${counter}-${tag}`, protocol: 'dacs-sr2-wallet-agreement' });
     if (prepared.status !== 'agreement_pending') return { prepared };
     const id = prepared.operationId, token = tokenFrom(prepared.approvalUrl);
+    const { sign, payment } = purchaseWallet(h, wallet, id, token);
     const api = (part, body = {}) => post(`${h.origin}/portal/api/purchase/${id}/${part}`, { token, ...body }, h.origin);
     const own = createOfflineAgreementBrokerClient({ id, token, api: async (path, body) => { const r = await post(`${h.origin}${path}`, body, h.origin); if (r.httpStatus !== 200) throw Object.assign(new Error(r.message), { code: r.error }); return r; } });
     return { prepared, id, token, api, op: () => h.app.services.ops.get(account(), id), verify: (txHash) => tool(h, buyer, 'verify_deal', { operationId: id, ...(txHash ? { txHash } : {}) }),
       async agreement() {
         client = own;
         const identity = await api('agreement/identity', { address });
-        const planned = await api('agreement/plan', { signature: await sign(identity.signRequest.message) });
+        const planned = await api('agreement/plan', { signature: await sign(identity.signRequest.message, 'identity') });
         assert.equal(planned.httpStatus, 200, JSON.stringify(planned));
-        const agreementSignature = await sign(planned.signRequest.agreementMessage);
+        const agreementSignature = await sign(planned.signRequest.agreementMessage, 'agreement', planned.signRequest);
         await own.authenticate({ address, sign });
         assert.equal((await api('agreement/sign', { agreementSignature })).httpStatus, 200);
         const delivered = await own.approveOne(wallet);
         return { delivered, verified: await tool(h, buyer, 'verify_deal', { operationId: id }) };
       },
-      async approve() { const challenge = await api('challenge', { address }); assert.equal(challenge.httpStatus, 200, JSON.stringify(challenge)); return api('approve', { challengeId: challenge.challengeId, signature: await sign(challenge.message) }); },
-      send: (payload) => { client = own; own.useNativePaymentLane(); return wallet.request({ method: 'sendTransaction', params: [payload] }); } };
+      async approve() { const challenge = await api('challenge', { address }); assert.equal(challenge.httpStatus, 200, JSON.stringify(challenge)); return api('approve', { challengeId: challenge.challengeId, signature: await sign(challenge.message, 'approval', challenge) }); },
+      send: (payload) => { client = own; own.useNativePaymentLane(); return wallet.request({ method: 'sendTransaction', params: [payload], effect: payment(payload) }); } };
   }
   return { h, wallet, buyer, address, seller, approvals, purchase };
 }

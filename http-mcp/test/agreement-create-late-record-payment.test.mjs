@@ -1,6 +1,8 @@
 // A payment refused because the purchase's Agreement CREATE record was not yet saved stays held even after the
 // missing Agreement record is posted through the real journal route later: retrying the payment makes no new
 // signature, no confirmation or broadcast post and no send, before and after a restart.
+import { purchaseCheck } from './helpers/purchase-wallet.mjs';
+import { portalEffect } from './helpers/wallet-check.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,7 +43,8 @@ function handOut(d, p) {
   });
   return async (session) => {
     session.setRelayAccess(relay.capability);
-    return session.request({ method: 'sendTransaction', params: [payload], effect: { operationId: id } });
+    const effect = portalEffect({ id, terms, termsHash }, 'payment', { payload }, purchaseCheck(d.publicOrigin, id, p.token));
+    return session.request({ method: 'sendTransaction', params: [payload], effect });
   };
 }
 
@@ -70,6 +73,7 @@ test('posting the missing Agreement record later and retrying the refused paymen
   globalThis.fetch = pageFetch;
   assert.ok(capturedPut !== null, 'the page tried to save its signed Agreement record');
   assert.equal(create.outcome, 'unknown');
+  assert.deepEqual([d.claimRequests.length, d.signEvents.length], [1, 1]);
   assert.equal(sent(d, 'storageProgram'), 0);
   assert.equal(d.journalRequests.filter(({ op, status }) => op === 'put' && status === 200).length, 0);
 
@@ -118,6 +122,7 @@ test('posting the missing Agreement record later and retrying the refused paymen
   assert.equal(retryRestarted.success, false);
 
   const retryPhases = phases(d, relayBeforeRetry);
+  assert.equal(sent(d, 'storageProgram'), 0);
   assert.deepEqual(
     [
       d.signEvents.length,

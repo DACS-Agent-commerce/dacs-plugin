@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as client from '@kynesyslabs/dacs-client';
@@ -29,7 +30,7 @@ export const OTHER_ID = 'other-purchase', OTHER_ACCOUNT = 'other-buyer';
 
 /** The stores and the closing action over `db`, as the composition builds them. `state.binding` is the startup binding digest. */
 export function closeParts(db, { now, state = { binding: BINDING_DIGEST } }) {
-  const accounts = createAccountService({ db, builtinIssuer: 'https://test.invalid', now }), rows = createRecoveryRows({ db, now }), signedLane = createSignedLaneReader({ db });
+  const accounts = createAccountService({ db, builtinIssuer: 'https://test.invalid', now }), rows = createRecoveryRows({ db, now }), signedLane = createSignedLaneReader({ db, now });
   const ops = createOperationStore({ db, handoffSecret: 'TEST-only-delivery'.repeat(2), now }), logger = recordingLogger();
   const closePayment = createPaymentClose({ db, accounts, recovery: rows, binding: () => state.binding, signedLane, now, log: logger });
   const one = (sql, ...args) => db.prepare(sql).get(...args), all = (sql, ...args) => db.prepare(sql).all(...args);
@@ -140,7 +141,7 @@ export function payGrant({ db, admission, now }, { id, wallet, proof }) {
 /** A signed relay admission over `db` alone, for requests that end before the relay's transport. */
 export function admissionOver(db, { accounts, now, stopped = () => false }) {
   return createSignedRelayAdmission({ db, relayAccess: createRelayAccess({ db, now }), accounts, delivery: { effectAuthority: () => ({ ok: false }), events: () => [] },
-    signedLane: createSignedLaneReader({ db }), registeredNativeTransport: {}, journalOf: emptyJournalOf, currentBinding: () => ({ current: false }), stopped, clientNamespace: client,
+    signedLane: createSignedLaneReader({ db, now }), registeredNativeTransport: {}, journalOf: emptyJournalOf, currentBinding: () => ({ current: false }), stopped, clientNamespace: client,
     feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now });
 }
 
@@ -159,6 +160,8 @@ export async function stoppedPayment(t) {
   await purchase.submit();
   const { operation, payload, relay } = await purchase.approve();
   assert.equal(operation.status, 'payment_handoff');
+  // The lane reader uses the real time. The wallet's requests start once that has reached the test clock.
+  await wait(Math.max(0, clock.at - Date.now()));
   const { content } = payload, transfer = { nonce: content.nonce, to: content.to, amountOs: opened.coordinates.get(purchase.id).amountOs, payloadDigest: await nativePayloadDigest(content) };
   const access = () => opened.world.relayAccess.admit({ presented: relay.capability, wallet: buyer.address, phase: 'bind' });
   const lane = requests({ wallet: buyer, now, lane: () => ({ admission: opened.admission, access: access() }) });

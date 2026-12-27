@@ -5,6 +5,7 @@
 // read from the routes that the browser helpers register, without a browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { contentHash } from '@kynesyslabs/dacs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { linkedUser, tokenFrom, tool } from './helpers/flows.mjs';
 import { startHarness } from './helpers/harness.mjs';
@@ -70,6 +71,10 @@ test('scripted purchase /view answers match the real server keys for each status
   const baseTerms = seededPurchaseTerms(h, { seller, listingId: 'key-check', price: '4', amountOs: '4000000000' });
   const realView = async (key, purchase) => {
     const { id, token } = seedHandoffPurchase(h, { accountId, wallet, key, terms: baseTerms, ...purchase });
+    if (purchase.protocol) {
+      const { terms } = h.app.services.ops.get(accountId, id);
+      h.app.db.prepare('UPDATE operations SET terms_hash=? WHERE id=?').run(contentHash(terms), id);
+    }
     const res = await postJson(h, `/portal/api/purchase/${id}/view`, { token });
     assert.equal(res.status, 200, `${key}: real /view status`);
     assert.equal(res.body.status, purchase.status);
@@ -77,8 +82,10 @@ test('scripted purchase /view answers match the real server keys for each status
   };
 
   const realByStatus = new Map();
+  const sessionCommandCapability = { expiresAt: Date.parse(baseTerms.approvalExpiresAt) };
   for (const status of ['awaiting_approval', 'approved', 'cancelled']) {
-    realByStatus.set(status, await realView(`view-${status}`, { status, protocol: null }));
+    realByStatus.set(status, await realView(`view-${status}`, { status, protocol: null,
+      ...(status === 'approved' ? { state: { protocol: { sessionCommandCapability } } } : {}) }));
   }
 
   for (const status of ['awaiting_approval', 'approved']) {
@@ -102,7 +109,7 @@ test('scripted purchase /view answers match the real server keys for each status
 
   // An Agreement purchase with a transport source. The server repeats its saved protocol terms and builds `evidence.protocol` from its saved progress.
   const agreement = await realView('view-protocol', { status: 'approved', protocol: { profile: AGREEMENT_PROFILE, jobId: null, transportBinding: { source: SOURCE } },
-    state: { protocol: { stage: 'identity', attempts: [] } } });
+    state: { protocol: { stage: 'identity', attempts: [], sessionCommandCapability } } });
   assert.equal(agreement.evidence.protocol.stage, 'identity');
   assertSameKeys(await opened(t, wallet, { source: SOURCE }, PURCHASE + 'view'), agreement, 'openPortal with a transport source');
 });

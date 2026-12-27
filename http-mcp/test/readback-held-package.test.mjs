@@ -11,7 +11,7 @@ const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { paidPurchase } = await import('./helpers/paid-readback-world.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { paymentOutcomeUnknownText } = await import('../src/sdk/purchase-refusals.mjs');
-const { RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
+const { recordSignedPayment } = await import('./fixtures/payment-record.mjs');
 
 async function postJson(origin, path, body) {
   const res = await fetch(`${origin}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -25,12 +25,8 @@ test('with the whole client package held, open payment status says outcome unkno
   const token = services.ops.handoffTokenFor(operationId);
   const expectedText = paymentOutcomeUnknownText(operationId);
 
-  // Record a signed pay grant so the lane state is 'signed' (not 'unknown') for this broadcast_reported purchase.
-  const relay = services.switchOn.relayAccess.mint({ operationId, phases: RELAY_PHASES });
-  db.prepare(`INSERT INTO signed_relay_grants
-    (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, lane_stage, first_signed_phase, signed_at, expires_at)
-    VALUES (?, ?, ?, ?, 'pay', ?, 'handoff', 'signed', 'bind', ?, ?)`)
-    .run(relay.capabilityHash, operationId, accountId, wallet, p.signed.hash, Date.now(), Date.now() + 60_000);
+  // Record the signed pay grant and its handout so the lane state is 'signed' (not 'unknown') for this broadcast_reported purchase.
+  recordSignedPayment(p.w.h.app, p);
   assert.equal(services.switchOn.signedLane({ operationId, kind: 'pay' }), 'signed');
 
   // Hold the whole client package directly against the live purchase and its open payment.

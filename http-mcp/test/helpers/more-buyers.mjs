@@ -30,6 +30,13 @@ export function furtherBuyer(s, id, { origin = () => s.w.origin } = {}) {
   const { w } = s, wallet = createEphemeralWallet(), { address } = wallet, at = iso(w.clock.now()), ends = w.clock.now() + HOUR;
   w.db.prepare("INSERT INTO wallets VALUES (?, 'acct-relay', 'ed25519', ?, ?)").run(address, at, `link-${id}`);
   const { termsHash } = saveRow(w, id, { status: 'approved', wallet, expiresAt: ends, protocol: { stage: 'payment', sessionCommandCapability: { expiresAt: ends } }, terms: { buyer: { accountId: 'acct-relay', wallet: address } } });
+  // Each buyer's purchase is checked against that buyer's own wallet link, as the server does.
+  const linkCurrent = w.gates.linkCurrent;
+  w.gates.linkCurrent = operationId => {
+    if (operationId !== id) return linkCurrent(operationId);
+    const order = w.load(id);
+    return order?.terms.buyer.wallet === address && w.accounts.walletOwner(address) === order.accountId && w.accounts.walletLinkGeneration(address) === `link-${id}`;
+  };
   w.db.prepare("INSERT INTO challenges VALUES (?, ?, 'approve', null, '{}', 'approval', ?, ?, null, null)").run(`ch-${id}`, `n-${id}`, at, iso(ends));
   w.db.prepare("INSERT INTO approvals VALUES (?, ?, ?, ?, ?, 'fixture', ?)").run(`ap-${id}`, id, `ch-${id}`, address, termsHash, at);
   const payload = JSON.stringify({ content: paymentContent(address, { nonce: 1, unsigned: true }), signature: null, hash: '', status: '', blockNumber: null });

@@ -119,7 +119,7 @@ test('a server process killed between the close of a payment and the free: the w
   await assertFreed(w, order, { ...before, relayed: before.relayed + 1 });
 });
 
-test('a payment that failed on the chain stays held after a restart, whether its hash was reported before or not', LIMIT, async (t) => {
+test('a failed payment without a recorded block result stays held after a restart with or without a reported hash', LIMIT, async (t) => {
   for (const reported of [true, false]) await t.test(reported ? 'reported and read back as failed' : 'not reported', async (t) => {
     const w = await declinedPaymentWorld(t), order = await w.handedOut('failed'), { hash } = await w.pay(order);
     w.node.failed.add(hash);

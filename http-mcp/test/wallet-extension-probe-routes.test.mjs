@@ -67,7 +67,16 @@ const legacy = {
   // The page's load error and each text of the showcase ledger are drawn as one plain line.
   // Paused expiries show wallet status and available actions. Pending checks keep the resume click.
   // Agreement actions follow the latest view and saved retirement.
-  'portal.js': '47938d564fad454583c2a28313de0d358a96a9f7fdf44603597b4788ef8c25c2',
+  // Payment time follows server time, holds, stops, and updated guidance text.
+  // Agreement deadline follows server time on the steady clock; hold and suspended notices stay visible.
+  // The waiting state appears only while the purchase waits for the seller's answer, with distinct text for issued order requests, unsaved copies, paused purchases, and automatic polling.
+  // Signed Agreement pages hide inactive action buttons, use signed-status headings, reflect paused and already-asked states without promising automatic polling, and keep the continuation button on pages that can proceed.
+  // The page asks the server right before each wallet request, reads the saved purchase after a failed signature request, and keeps the button of a paused, ready order.
+  // Each check before a payment has a time limit, a held purchase has its own text, and a kept payment stays beside the Re-check button.
+  // The notice of a wallet permission names the possible next step, handles cancellation and unknown states, shares the lost-permission sentence with the recovery dialog, and preserves a newer wallet's notice on a late error answer.
+  // The payment review shows the named notice and terms without payment controls or a report reminder.
+  // The page carries the lost-permission sentence itself.
+  'portal.js': 'e7a7dbe61ffa6381eff2518bdde1b53391e56a19fb82e1b7bac4f2facb4b5384',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

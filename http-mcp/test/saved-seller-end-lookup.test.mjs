@@ -9,10 +9,21 @@ const { openDatabase } = await import('../src/store/database.mjs');
 const { purchaseOperation, purchaseService, startPortal } = await import('./helpers/portal-world.mjs');
 const { BUYER } = await import('./helpers/relay-world.mjs');
 
-const endedWith = (code, more = {}) => ({ state: { protocol: { bootstrapEnd: { kind: 'failed-bootstrap', code, status: 429, ...more } } } });
+const reasonOf = code => `${code}: TEST ended`;
+/** The purchase after the client saved the end of its seller session. The client throws the reason saved with it. */
+const endedWith = (code, more = {}) => ({ ...purchaseOperation('op-relay', 'agreement_rejected'), state: { protocol: { stage: 'bootstrap-failed',
+  attempts: [{ at: '2026-01-01T00:00:00.000Z', step: 'agreement-context', outcome: 'rejected', reason: reasonOf(code) }],
+  bootstrapEnd: { kind: 'failed-bootstrap', code, status: 429, ...more } } } });
+
+/** A purchase in its seller session whose link is live, as the operation store returns it. */
+function livePurchase() {
+  const now = Date.now();
+  return { ...purchaseOperation('op-relay', 'agreement_pending'), kind: 'purchase', state: { protocol: { stage: 'identity', attempts: [] } },
+    createdAt: new Date(now).toISOString(), handoffExpiresAt: new Date(now + 3_600_000).toISOString() };
+}
 
 /** Posts agreement/identity to a page router whose client throws `error`, and counts the look-ups after it. */
-async function refusedStep(t, { error, end, operation = purchaseOperation(), find }) {
+async function refusedStep(t, { error, end, operation = livePurchase(), find }) {
   const db = openDatabase(':memory:'), lookups = [];
   const { service, calls } = purchaseService({ operation, answers: { agreementIdentity: () => Promise.reject(error) } });
   if (find) service.portalOperation = find;
@@ -24,7 +35,7 @@ async function refusedStep(t, { error, end, operation = purchaseOperation(), fin
 
 test('a saved end of the seller session is still told as the seller\'s, also with a code that this server uses itself', async (t) => {
   for (const code of ['seller_rate_limited', 'not_found', 'purchase_path_held']) await t.test(code, async (t) => {
-    const { status, body, lookups, asked } = await refusedStep(t, { error: new OperationError(code, 'TEST ended'), end: endedWith(code) });
+    const { status, body, lookups, asked } = await refusedStep(t, { error: new OperationError(code, reasonOf(code)), end: endedWith(code) });
     assert.deepEqual([status, body.error, body.message, lookups, asked], [409, 'seller_refused', 'the seller refused this request', [['op-relay', 'handoff-token']], 1]);
   });
 });

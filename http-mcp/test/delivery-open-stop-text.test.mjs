@@ -76,8 +76,8 @@ test('deliveryOpenText reflects stop file and saved pause on portal view and cha
   // Ordinary case: no stop file, no saved pause.
   const plainView = await readView();
   const plainChat = await readChat();
-  assert.equal(plainView.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. Check again on this page to go on with the delivery.`);
-  assert.equal(plainChat.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. Check again on the purchase page to go on with the delivery.`);
+  assert.equal(plainView.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. Check again on this page to read the delivery status. A check may resume delivery only while this server can still report your payment to the seller. If that access has ended, the seller must finish the delivery.`);
+  assert.equal(plainChat.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. Check again on the purchase page to read the delivery status. A check may resume delivery only while this server can still report your payment to the seller. If that access has ended, the seller must finish the delivery.`);
   assert.ok(plainView.reads <= 1 && plainChat.reads <= 1);
 
   // Stop file present (saves no pause here).
@@ -94,8 +94,8 @@ test('deliveryOpenText reflects stop file and saved pause on portal view and cha
   stopPresent = false;
   const pausedView = await readView();
   const pausedChat = await readChat();
-  assert.equal(pausedView.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. Deliveries are paused for this purchase. Use “Re-check DACS steps” on this page to go on with the delivery.`);
-  assert.equal(pausedChat.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. Deliveries are paused for this purchase. Use “Re-check DACS steps” on the purchase page to go on with the delivery.`);
+  assert.equal(pausedView.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. Deliveries are paused for this purchase. Use “Re-check DACS steps” on this page to read the delivery status. A check may resume delivery only while this server can still report your payment to the seller. If that access has ended, the seller must finish the delivery.`);
+  assert.equal(pausedChat.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${operation.id}. Deliveries are paused for this purchase. Use “Re-check DACS steps” on the purchase page to read the delivery status. A check may resume delivery only while this server can still report your payment to the seller. If that access has ended, the seller must finish the delivery.`);
   assert.equal(pausedView.reads, 1);
   assert.equal(pausedChat.reads, 1);
 

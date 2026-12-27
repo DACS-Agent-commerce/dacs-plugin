@@ -11,7 +11,9 @@ import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durabl
 import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
+import { relayRecord } from '../src/wallet/relay-record.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
+import { recordCreateSigning } from './fixtures/purchase-record.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { rethrowUnsignedSubmission } from './helpers/unsigned-submission.mjs';
 import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, serviceParts, recordWalletCalls, hashOf, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, HOUR } from './helpers/create-delivery-world.mjs';
@@ -19,6 +21,7 @@ import { bridgeReads, openHeldTransport, seedPurchase } from './helpers/relay-wo
 import { mountEvidence, seedNeverSigned, seedPlannedAgreement } from './helpers/create-evidence-world.mjs';
 import { READABLE_FEE_LIMITS, TEST_FEE_LIMIT, UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
 import { spentProof } from './helpers/spent-proof.mjs';
+import { testCreateAdmission } from './helpers/create-grant.mjs';
 
 let held, journalDir;
 before(async () => {
@@ -27,7 +30,14 @@ before(async () => {
   held.journal = openDurableWalletJournal({ path: join(journalDir, 'journal.db'), mode: 'create' });
 });
 after(async () => { held?.journal.close(); await held?.close(); if (journalDir) rmSync(journalDir, { recursive: true, force: true }); });
-function worldFor(t, options) { const world = deliveryWorld(options); t.after(() => world.close()); return world; }
+function worldFor(t, options) {
+  const world = deliveryWorld(options);
+  const created = testCreateAdmission({ ...world, now: world.clock.now });
+  world.signedAdmission = created.admission;
+  world.mintRelay = created.mintRelay;
+  t.after(() => world.close());
+  return world;
+}
 function fileFor(t) {
   const dir = mkdtempSync(join(tmpdir(), 'create-delivery-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -38,7 +48,8 @@ const agreement = w => ({ artifact: { artifactType: 'Agreement', jobId: w.reques
   logicalAddress: w.request.logicalAddress, writer: w.request.owner });
 const row = w => w.db.prepare('SELECT * FROM agreement_create_deliveries').get();
 const count = w => w.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n;
-const relayMint = w => () => w.relayAccess.mint({ operationId: 'purchase', phases: ['rpc'], expiresAt: w.starts.current('purchase').expiresAt });
+const passMint = w => () => w.relayAccess.mint({ operationId: 'purchase', phases: ['rpc'], expiresAt: w.starts.current('purchase').expiresAt });
+const relayMint = w => () => (w.mintRelay ?? testCreateAdmission({ ...w, now: w.clock.now }).mintRelay)('purchase', w.starts.current('purchase').expiresAt);
 const claimDirect = (w, start = w.start(), consume = () => {}, mintRelay = relayMint(w)) => {
   w.delivery.bindStart({ operationId: 'purchase', start });
   return transaction(w.db, () => w.delivery.claim({ operationId: 'purchase', start, consume, mintRelay }));
@@ -355,24 +366,33 @@ test("with the real app store and the installed public journal, a failure inject
   }
 });
 
-test("after a server restart, a claimed delivery whose history proves no possible earlier broadcast gets one pass binding from a new live Start with its journal capability, effect authority holds again, a fresh relay capability is returned, and no request bytes, claim or change to the claim binding follow, a delivery whose retained browser-stage broadcast-started has no retained withheld record is refused broadcast_unproven whatever history it presents and gets that pass once its own withheld record is retained, and each pass event binds the retained hash and the canonical presented-history digest also when no dispatch intent exists", async t => {
-  for (const history of [signedHistory, [...signedHistory, { seq: 2, kind: 'broadcast-started', stage: 'broadcast', passId: 'pass' }, { seq: 3, kind: 'broadcast-withheld', stage: 'broadcast', passId: 'pass' }]]) {
+test("after a server restart, a claimed delivery whose history proves no possible earlier broadcast gets one pass binding from a new live Start with its journal capability, effect authority holds again, a fresh relay capability is returned, and no request bytes, claim or change to the claim binding follow, a delivery with a retained browser-stage broadcast-started on its leased lane is refused signed_relay_recovery_unavailable whatever history it presents, also once its own withheld record is retained, and each pass event binds the retained hash and the canonical presented-history digest also when no dispatch intent exists", async t => {
+  for (const leased of [false, true]) for (const history of [signedHistory, [...signedHistory, { seq: 2, kind: 'broadcast-started', stage: 'broadcast', passId: 'pass' }, { seq: 3, kind: 'broadcast-withheld', stage: 'broadcast', passId: 'pass' }]]) {
     const path = fileFor(t);
     const first = await claimedWorld(t, { path }); const answer = first.answer, wallet = first.w.wallet;
     const binding = row(first.w).start_record_id; first.w.close();
     const w = worldFor(t, { path, wallet, seed: false }), post = await serveDelivery(t, w);
     assert.equal(w.delivery.effectAuthority('purchase').reason, 'expired');
+    if (!leased) {
+      const passed = await post('pass', passBody(w, history), { journal: answer.journalCapability });
+      assert.equal(passed.status, 200, JSON.stringify(passed.body)); assert.equal(passed.body.request, undefined); assert.equal(row(w).start_record_id, binding);
+      const event = w.delivery.events(answer.delivery.id).at(-1);
+      assert.equal(event.body.hash, SIGNED_HASH); assert.equal(event.body.withheldDigest, hashOf(canonicalize(history))); assert.deepEqual(w.delivery.effectAuthority('purchase'), { ok: true });
+      assert.equal(w.relayAccess.admit({ presented: passed.body.relayAccess.capability, wallet: w.wallet.address, phase: 'rpc' }).live, true);
+      continue;
+    }
+    // A browser stage exists only on a leased CREATE lane, which refuses recovery passes as readback-only.
+    recordCreateSigning(w.db, 'purchase');
     w.delivery.appendEvent({ deliveryId: answer.delivery.id, kind: 'browser-stage', body: { stage: 'broadcast-started', hash: SIGNED_HASH } });
     const body = passBody(w, history), retained = w.delivery.events(answer.delivery.id).length;
     const refused = await post('pass', body, { journal: answer.journalCapability });
-    assert.equal(refused.status, 409); assert.equal(refused.body.error, 'broadcast_unproven');
+    assert.equal(refused.status, 409); assert.equal(refused.body.error, 'signed_relay_recovery_unavailable');
     assert.equal(w.delivery.events(answer.delivery.id).length, retained); assert.equal(w.delivery.effectAuthority('purchase').reason, 'expired');
     w.delivery.appendEvent({ deliveryId: answer.delivery.id, kind: 'browser-stage', body: { stage: 'broadcast-withheld', hash: SIGNED_HASH } });
-    const passed = await post('pass', body, { journal: answer.journalCapability });
-    assert.equal(passed.status, 200, JSON.stringify(passed.body)); assert.equal(passed.body.request, undefined); assert.equal(row(w).start_record_id, binding);
-    const event = w.delivery.events(answer.delivery.id).at(-1);
-    assert.equal(event.body.hash, SIGNED_HASH); assert.equal(event.body.withheldDigest, hashOf(canonicalize(history))); assert.deepEqual(w.delivery.effectAuthority('purchase'), { ok: true });
-    assert.equal(w.relayAccess.admit({ presented: passed.body.relayAccess.capability, wallet: w.wallet.address, phase: 'rpc' }).live, true);
+    const withheld = await post('pass', body, { journal: answer.journalCapability });
+    assert.equal(withheld.status, 409); assert.equal(withheld.body.error, 'signed_relay_recovery_unavailable');
+    assert.equal(withheld.body.relayAccess, undefined);
+    assert.equal(row(w).start_record_id, binding);
   }
 });
 
@@ -380,38 +400,44 @@ const stageRecord = (stage, passId = 'p1', hash = SIGNED_HASH) => ({ stage, hash
 const passState = (w, deliveryId) => ({ row: row(w), events: w.delivery.events(deliveryId), authority: w.delivery.effectAuthority('purchase'),
   relay: w.db.prepare('SELECT * FROM relay_capabilities ORDER BY rowid').all() });
 
-test('a signed-only or wholly withheld presented history after a retained browser-stage broadcast-started or dispatch-started with no retained withheld record is refused broadcast_unproven, mints or revokes no relay capability and changes no delivery, event or authority state', async t => {
+test('a signed-only or wholly withheld presented history after a retained browser-stage broadcast-started or dispatch-started with no retained withheld record is refused signed_relay_recovery_unavailable, mints or revokes no relay capability and changes no delivery, event or authority state', async t => {
   const withheldHistory = [...signedHistory, { seq: 2, kind: 'broadcast-started', stage: 'broadcast', passId: 'pass' }, { seq: 3, kind: 'broadcast-withheld', stage: 'broadcast', passId: 'pass' }];
   for (const [stage, history] of [['broadcast-started', signedHistory], ['broadcast-started', withheldHistory], ['dispatch-started', signedHistory]]) {
     const { w, post, answer } = await claimedWorld(t);
+    // A browser stage exists only on a leased CREATE lane, which refuses recovery passes as readback-only.
+    recordCreateSigning(w.db, 'purchase');
     w.delivery.appendEvent({ deliveryId: answer.delivery.id, kind: 'browser-stage', body: stageRecord(stage) });
     const body = passBody(w, history), before = passState(w, answer.delivery.id);
     const refused = await post('pass', body, { journal: answer.journalCapability });
-    assert.equal(refused.status, 409, stage); assert.equal(refused.body.error, 'broadcast_unproven'); assert.equal(refused.body.relayAccess, undefined);
+    assert.equal(refused.status, 409, stage); assert.equal(refused.body.error, 'signed_relay_recovery_unavailable'); assert.equal(refused.body.relayAccess, undefined);
     let minted = 0;
     assert.throws(() => w.delivery.appendPass({ operationId: 'purchase', start: w.starts.current('purchase'), hash: SIGNED_HASH, history, mintRelay: () => { minted += 1; } }),
-      { code: 'broadcast_unproven' });
+      { code: 'signed_relay_recovery_unavailable' });
     assert.equal(minted, 0); assert.deepEqual(passState(w, answer.delivery.id), before);
   }
 });
 
-test('a retained browser-stage broadcast-started gets the pass once the server retains its own broadcast-withheld or dispatch-withheld record for that hash and attempt, and a withheld record of another attempt, retained before the intent, naming no hash or following an unknown outcome, or a second intent, still refuses broadcast_unproven', async t => {
+test('a retained browser-stage broadcast-started refuses the pass with signed_relay_recovery_unavailable, also once the server retains its own broadcast-withheld or dispatch-withheld record for that hash and attempt, and with a withheld record of another attempt, retained before the intent, naming no hash or following an unknown outcome, or a second intent', async t => {
   for (const stage of ['broadcast-withheld', 'dispatch-withheld']) {
     const { w, post, answer } = await claimedWorld(t), deliveryId = answer.delivery.id, body = passBody(w), options = { journal: answer.journalCapability };
+    // A browser stage exists only on a leased CREATE lane, which refuses recovery passes as readback-only.
+    recordCreateSigning(w.db, 'purchase');
     w.delivery.appendEvent({ deliveryId, kind: 'browser-stage', body: stageRecord('broadcast-started') });
-    assert.equal((await post('pass', body, options)).body.error, 'broadcast_unproven');
+    assert.equal((await post('pass', body, options)).body.error, 'signed_relay_recovery_unavailable');
     w.delivery.appendEvent({ deliveryId, kind: 'browser-stage', body: stageRecord(stage) });
-    const passed = await post('pass', body, options);
-    assert.equal(passed.status, 200, JSON.stringify(passed.body)); assert.equal(w.delivery.events(deliveryId).at(-1).body.hash, SIGNED_HASH);
-    assert.equal(w.relayAccess.admit({ presented: passed.body.relayAccess.capability, wallet: w.wallet.address, phase: 'rpc' }).live, true);
+    const refused = await post('pass', body, options);
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.equal(refused.body.error, 'signed_relay_recovery_unavailable');
+    assert.equal(refused.body.relayAccess, undefined);
   }
   const started = stageRecord('broadcast-started'), withheld = stageRecord('broadcast-withheld');
   for (const records of [[started, stageRecord('broadcast-withheld', 'p2')], [withheld, started], [started, { stage: 'broadcast-withheld', passId: 'p1' }],
     [started, stageRecord('broadcast-unknown'), withheld], [started, started, withheld]]) {
     const { w, post, answer } = await claimedWorld(t);
+    recordCreateSigning(w.db, 'purchase');
     for (const record of records) w.delivery.appendEvent({ deliveryId: answer.delivery.id, kind: 'browser-stage', body: record });
     const retained = w.delivery.events(answer.delivery.id).length;
-    assert.equal((await post('pass', passBody(w), { journal: answer.journalCapability })).body.error, 'broadcast_unproven', JSON.stringify(records));
+    assert.equal((await post('pass', passBody(w), { journal: answer.journalCapability })).body.error, 'signed_relay_recovery_unavailable', JSON.stringify(records));
     assert.equal(w.delivery.events(answer.delivery.id).length, retained);
   }
 });
@@ -423,22 +449,24 @@ test("a delivery whose events hold a browser-stage broadcast-accepted or whose p
   assert.equal((await post('pass', { ...body, start: 'dead' }, options)).body.error, 'start_not_live');
   const recovery = w.starts.current('purchase');
   for (const patch of [{ accountId: 'another-account' }, { operationId: 'another-operation' }, { termsHash: 'another-terms' }, { wallet: createEphemeralWallet().address }, { expiresAt: w.clock.now() }]) {
-    assert.throws(() => w.delivery.appendPass({ operationId: 'purchase', start: { ...recovery, ...patch }, hash: SIGNED_HASH, history: signedHistory, mintRelay: relayMint(w) }), { code: 'start_not_live' });
+    assert.throws(() => w.delivery.appendPass({ operationId: 'purchase', start: { ...recovery, ...patch }, hash: SIGNED_HASH, history: signedHistory }), { code: 'start_not_live' });
   }
-  assert.throws(() => w.delivery.appendPass({ operationId: 'purchase', start: { ...recovery, recovery: false }, hash: SIGNED_HASH, history: signedHistory, mintRelay: relayMint(w) }), { code: 'start_not_recovery' });
+  assert.throws(() => w.delivery.appendPass({ operationId: 'purchase', start: { ...recovery, recovery: false }, hash: SIGNED_HASH, history: signedHistory }), { code: 'start_not_recovery' });
   w.db.prepare("UPDATE operations SET status = 'cancelled'").run();
   assert.equal((await post('pass', body, options)).body.error, 'closed');
   w.db.prepare("UPDATE operations SET status = 'agreement_pending'").run();
   const unclaimed = worldFor(t); await unclaimed.send();
-  assert.throws(() => unclaimed.delivery.appendPass({ operationId: 'purchase', start: unclaimed.start(), hash: SIGNED_HASH, history: signedHistory, mintRelay: relayMint(unclaimed) }), { code: 'not_claimed' });
+  assert.throws(() => unclaimed.delivery.appendPass({ operationId: 'purchase', start: unclaimed.start(), hash: SIGNED_HASH, history: signedHistory }), { code: 'not_claimed' });
   const histories = [[...signedHistory, { seq: 2, kind: 'broadcast-started', stage: 'broadcast', passId: 'old' }, { seq: 3, kind: 'broadcast-withheld', stage: 'broadcast', passId: 'other' }],
     [...signedHistory, { seq: 2, kind: 'confirm-started', stage: 'confirm', passId: 'old' }], [...signedHistory, { seq: 2, kind: 'confirm-acknowledged', stage: 'confirm', passId: 'old' }], [], Array(65).fill(signedHistory[0]), [{ ...signedHistory[0], hash: 'another' }]];
   for (const history of histories) assert.ok((await post('pass', { ...body, history }, { journal: answer.journalCapability })).status >= 400);
   for (let i = 0; i < 8; i++) assert.equal((await post('pass', body, { journal: answer.journalCapability })).status, 200);
   assert.equal((await post('pass', body, { journal: answer.journalCapability })).body.error, 'pass_limit');
   const eventCount = w.delivery.events(answer.delivery.id).length;
+  // A browser-stage event exists only on a leased CREATE grant, which refuses passes with signed_relay_recovery_unavailable.
+  recordCreateSigning(w.db, 'purchase');
   w.delivery.appendEvent({ deliveryId: answer.delivery.id, kind: 'browser-stage', body: { stage: 'broadcast-accepted' } });
-  assert.equal((await post('pass', body, { journal: answer.journalCapability })).body.error, 'readback_only');
+  assert.equal((await post('pass', body, { journal: answer.journalCapability })).body.error, 'signed_relay_recovery_unavailable');
   assert.equal(w.delivery.events(answer.delivery.id).length, eventCount + 1);
 });
 
@@ -597,7 +625,7 @@ test('the server pass verdict equals deriveDispatchHistory for every presented h
     const verdict = deriveDispatchHistory(history), allowed = verdict.signed && verdict.neverDispatched && verdict.confirmation !== 'unknown';
     w.db.prepare('DELETE FROM agreement_create_events').run(); w.db.prepare('DELETE FROM agreement_create_deliveries').run();
     await w.send(); claimDirect(w); const body = passBody(w, history);
-    const append = () => transaction(w.db, () => w.delivery.appendPass({ operationId: 'purchase', start: w.starts.current('purchase'), hash: body.hash, history, mintRelay: relayMint(w) }));
+    const append = () => transaction(w.db, () => w.delivery.appendPass({ operationId: 'purchase', start: w.starts.current('purchase'), hash: body.hash, history, mintRelay: passMint(w) }));
     if (allowed) { assert.ok(append(), JSON.stringify(history)); accepted += 1; } else assert.throws(append, { code: 'readback_only' }, JSON.stringify(history));
   }
   // Each opening alone, with one of three held sends, or with one attempt that sent nothing or a confirmation that was answered.
@@ -729,12 +757,18 @@ test('a number that JSON allows but canonical JSON cannot hold is refused invali
 
 test('a server error is logged by the router without any capability or request bytes', async t => {
   const { w, answer } = await claimedWorld(t), body = passBody(w);
-  w.relayAccess = { ...w.relayAccess, mint: () => { throw new Error('capability store failure'); } };
+  const message = 'capability store failure';
+  w.relayAccess = { ...w.relayAccess, mint: () => { throw new Error(message); } };
   const post = await serveDelivery(t, w);
   assert.equal((await post('pass', body, { journal: answer.journalCapability })).status, 500);
   const lines = w.logger.lines.filter(line => line.includes('agreement_create_error'));
-  assert.equal(lines.length, 1); assert.match(lines[0], /capability store failure/);
-  for (const secret of [answer.journalCapability, answer.request]) assert.equal(w.logger.lines.some(line => line.includes(secret)), false);
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [{ level: 'error', event: 'agreement_create_error',
+    fields: { code: 'server_error', path: '/portal/api/purchase/:id/agreement-create/pass' } }]);
+  // The fixture uses the literal route segment "purchase" as both its id and token.
+  for (const line of w.logger.lines) {
+    const text = line.replace('/portal/api/purchase/:id/', '');
+    for (const secret of [message, w.load().id, body.token, answer.journalCapability, answer.relayAccess.capability, answer.request]) assert.equal(text.includes(secret), false);
+  }
 });
 
 test('the old offline-agreement broker purpose and statement stay beside the claim purpose', async t => {
@@ -754,16 +788,33 @@ test('the delivery doc says a version 3 file from an earlier build needs a fresh
 test('a saved unknown or unmatched confirmation refuses recovery without changing relay access', async t => {
   for (const stages of [[], ['started', 'acknowledged'], ['unknown'], ['started'], ['acknowledged'], ['started', 'unknown'], ['started', 'other']]) {
     const { w, post, answer } = await claimedWorld(t), deliveryId = answer.delivery.id;
+    // A browser stage exists only on a leased CREATE lane, which refuses recovery passes as readback-only.
+    if (stages.length) recordCreateSigning(w.db, 'purchase');
     for (const phase of stages) w.delivery.appendEvent({ deliveryId, kind: 'browser-stage',
       body: { hash: SIGNED_HASH, stage: phase === 'other' ? 'confirm-acknowledged' : `confirm-${phase}`, passId: phase === 'other' ? 'other' : 'approval' } });
     const body = passBody(w), before = passState(w, deliveryId);
     const response = await post('pass', body, { journal: answer.journalCapability });
-    if (!stages.length || stages.includes('acknowledged') && stages.includes('started')) {
+    if (!stages.length) {
       assert.equal(response.status, 200); assert.ok(response.body.relayAccess);
     } else {
-      assert.equal(response.status, 409); assert.equal(response.body.error, 'readback_only');
+      assert.equal(response.status, 409); assert.equal(response.body.error, 'signed_relay_recovery_unavailable');
       assert.equal(response.body.relayAccess, undefined); assert.deepEqual(passState(w, deliveryId), before);
     }
+  }
+});
+
+test('a pass or retirement event without a hash leaves an unleased CREATE grant unsigned, a hashed pass marks it signed, and other hashed events or browser stages make it unknown', async t => {
+  for (const [kind, body, expected] of [
+    ['pass', { startRecordId: 's', expiresAt: 1, hash: null }, 'unsigned'],
+    ['pass', { startRecordId: 's', expiresAt: 1, hash: SIGNED_HASH }, 'signed'],
+    ['retirement', { state: 'pending', hash: null }, 'unsigned'],
+    ['retirement', { state: 'pending', hash: SIGNED_HASH }, 'unknown'],
+    ['browser-stage', { stage: 'broadcast-started', hash: SIGNED_HASH }, 'unknown'],
+  ]) {
+    const { w, answer } = await claimedWorld(t);
+    w.db.prepare('INSERT INTO agreement_create_events (delivery_id, seq, kind, body, created_at) VALUES (?, 1, ?, ?, ?)')
+      .run(answer.delivery.id, kind, canonicalize(body), new Date(w.clock.now()).toISOString());
+    assert.equal(relayRecord(w.db, 'purchase', 'create').lane, expected, `${kind} ${canonicalize(body)}`);
   }
 });
 

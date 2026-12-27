@@ -6,6 +6,7 @@ import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wa
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS,
   createCoordinateStore, createListingVerifier, createProtocolPurchases, createSourceDemoSellerTransport, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
+import { createAccountService } from '../../src/accounts.mjs';
 import { createOperationStore } from '../../src/operations.mjs';
 import { openDatabase } from '../../src/store/database.mjs';
 import { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
@@ -55,7 +56,7 @@ export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'tes
 /** The purchase `id` as the operation store returns it, or undefined. */
 export function loadPurchase(db, id) {
   const row = db.prepare('SELECT * FROM operations WHERE id = ?').get(id);
-  return row && { id: row.id, accountId: row.account_id, status: row.status, terms: JSON.parse(row.terms), termsHash: row.terms_hash,
+  return row && { id: row.id, kind: row.kind, accountId: row.account_id, status: row.status, createdAt: row.created_at, handoffExpiresAt: row.handoff_expires_at, terms: JSON.parse(row.terms), termsHash: row.terms_hash,
     state: JSON.parse(row.state), expiresAt: row.expires_at };
 }
 
@@ -75,7 +76,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
     portalEvidence: () => ({ protocol: { stage: 'agreement-signing' } }),
     status: (_accountId, id) => ({ operation: load(id), history: [] }),
   };
-  const accounts = { walletOwner: (address) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(address)?.account_id };
+  const accounts = createAccountService({ db, builtinIssuer: PUBLIC_ORIGIN, now: clock.now });
   const starts = createStartIntents({ purchases, accounts, now: clock.now });
   const gateState = { on: true, cause: null, stopped: false, held: false };
   const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held,
@@ -96,7 +97,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
 export async function serveDelivery(t, world) {
   const app = express();
   app.use(createAgreementCreateRouter({ ...world, config: { publicOrigin: PUBLIC_ORIGIN }, now: world.clock.now }));
-  app.use(createPortalRouter({ ...world, createDelivery: world.delivery, config: { publicOrigin: PUBLIC_ORIGIN }, now: world.clock.now, timeline: { record() {} } }));
+  app.use(createPortalRouter({ ...world, ...(world.signedTransport ? {} : { signedAdmission: null }), createDelivery: world.delivery, config: { publicOrigin: PUBLIC_ORIGIN }, now: world.clock.now, timeline: { record() {} } }));
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));

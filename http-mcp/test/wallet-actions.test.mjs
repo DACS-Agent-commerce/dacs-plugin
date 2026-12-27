@@ -206,7 +206,8 @@ test('approve and handoff answers that carry a recognized refusal code and no pa
       assert.doesNotMatch(JSON.stringify(answer.body), /SELLER SAYS|elsewhere/);
       assert.equal(answer.body.payload, null);
       assert.equal(Object.hasOwn(answer.body, 'relayAccess'), false);
-      assert.deepEqual(calls.map(({ name }) => name), ['portalOperation', method], 'nothing else is asked of the client');
+      // An approval carries a signature, so a saved pause is read before it.
+      assert.deepEqual(calls.map(({ name }) => name), ['portalOperation', ...(method === 'approve' ? ['portalOperation'] : []), method], 'nothing else is asked of the client');
     }
   }
   assert.equal(count(db, 'relay_capabilities'), 0);

@@ -347,8 +347,8 @@ wrote to stderr or any line it wrote to stdout all stay failures. When the file
 loads again its entry fails the run as a known failure that now passes, and is
 removed.
 
-`test/known-failures.json` holds 216 entries: 173 carry-over entries, the
-seller-disposition payment-path case and 42 other `main-defect` entries.
+`test/known-failures.json` holds 216 entries. Of these, 173 are carry-over entries.
+The 43 `main-defect` entries include the seller-disposition payment-path case.
 
 - The seller-disposition case was recorded in the source repository as
   observing 7 CREATEs instead of 5. That entry does not describe this
@@ -362,6 +362,8 @@ seller-disposition payment-path case and 42 other `main-defect` entries.
   chain reader does not make, a module or deploy file that is not carried, or
   served bytes pinned while the file could not load. P282 records the response
   when the store refuses to cancel a handed-out payment.
+- The wallet release case compares the guidance flag with the installed client. The
+  flag stays off until the client asks for the full proof.
 
 The baseline is not a list of the failures in this tree, which are far more
 numerous.

@@ -5,8 +5,10 @@
 const REFUSALS = Object.freeze({
   listing_recheck_unavailable: { approvalValid: true, retryRead: true,
     message: 'The listing could not be checked again just now. Nothing was signed or sent, and your approval stays valid. Try again shortly.' },
+  payment_time_too_short: { approvalValid: false, retryRead: false,
+    message: 'Too little time is left for this payment. Nothing was paid. Cancel this purchase in ChatGPT and prepare a new one if you still want to buy.' },
   payment_terms_cancelled: { approvalValid: false, retryRead: false,
-    message: 'This payment would repeat a cancelled purchase\'s payment terms, so it was not offered for signing and nothing was sent. Cancel this purchase and prepare it again.' },
+    message: 'This payment would repeat a cancelled purchase\'s payment terms, so it was not offered for signing and nothing was sent. Cancel this purchase in ChatGPT and prepare it again.' },
   native_payment_already_issued: { approvalValid: false, retryRead: false,
     message: 'This payment was already given to a wallet. Do not pay again. Check the status.' },
   node_build_unreviewed: { approvalValid: null, retryRead: false,
