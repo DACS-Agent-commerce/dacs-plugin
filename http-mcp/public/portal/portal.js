@@ -20,7 +20,6 @@ import { sellerIdentityPanel } from './seller-identity.mjs';
 import { checkSellerSessionDelegation, describeSellerSessionDelegation } from './seller-session-delegation.mjs';
 import { renderPurchasedReport } from './purchased-report.mjs';
 import { sellerTextLine } from './seller-text.mjs';
-import { LOST_PERMISSION_MESSAGE } from './embedded-wallet/lease-records.mjs';
 
 const showcaseReportView = document.body.dataset.showcaseReportView === '1';
 
@@ -1495,7 +1494,7 @@ async function purchaseFlow(id) {
         : cancelled(view) && ['held', 'unsaved', 'unknown'].includes(state) ? `This purchase was cancelled. The wallet cannot confirm the permission return here. The wallet may still be held. Do not send this request again. Once the wallet is free, you can start again in ChatGPT.${lost ? ' Another open tab of this purchase may still know. Look there first.' : ''}`
         : state === 'held' ? 'The wallet stays held. The server has not confirmed that the permission was given back.'
         : state === 'unsaved' ? 'The wallet could not save the permission for signing. Nothing was signed or sent. The return is unconfirmed. The wallet stays held.'
-        : lost ? LOST_PERMISSION_MESSAGE
+        : lost ? 'This page cannot find out whether permission was granted. Another open tab of this purchase may still know; look there first. The wallet stays held. Do not send this request again.'
         : 'The wallet cannot tell yet whether permission was granted. The wallet stays held. Do not send again.';
       nodes.push(el('p', { class: 'warn', role: 'alert' }, message));
       if (!cancelled(view) && !lost && ['held', 'unsaved', 'unknown'].includes(state)) nodes.push(action('Ask again', () => checkLease(nonce, state === 'unknown', true)));
