@@ -26,8 +26,8 @@
 // is refused with or without that hold. With the path open, an action on a purchase
 // held after a restart is refused by the recovery gate before a session opens. An
 // authenticated lane read may open a session, also for a held purchase, and only
-// reads through it. The page's automatic recheck opens one only while the path is
-// open and the purchase is not held, after the recovery gate has reserved it. Both
+// reads through it. With the path open, an eligible purchase action or automatic
+// page recheck opens its session first, then passes the recovery gate. Both
 // session factories take the same synchronous KILL stop, the installed client's
 // paid-write fee ceiling and the fee-capable chain reader. The server holds no buyer
 // key. A session also has its own seller transport, whose seller holds the session
@@ -48,7 +48,7 @@
 // inside the approval window (./seller-transport-inputs.mjs). A purchase whose
 // seller commitment is saved needs neither, so its payment can still be read back
 // and completed after the sale or the window has ended. The page's automatic recheck
-// passes this gate too, as a recheck, after the path hold and the recovery gate. An
+// passes the seller gate as a recheck when the session has a seller transport. An
 // approval and a payment handoff also refuse a purchase whose approval the buyer
 // withdrew (./approval-withdrawal.mjs).
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -1245,7 +1245,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (!beforeAdmittedEffect) return false;
     const row = rows.get(operationId);
     if (!row) return false;
-    if (!held.has(operationId) && row.binding_generation === accounts.walletLinkGeneration(wallet)) return true;
+    if (!held.has(operationId) && row.binding_generation === accounts.walletLinkGeneration(wallet)) {
+      if (row.account_id !== accountId || row.wallet !== wallet || row.startup_binding_digest !== digest) return false;
+      if (row.state === 'active') return true;
+    }
     const buyer = { operationId, accountId, wallet };
     if (effect === 'cancel') return mayCancelRelinked(buyer);
     if (effect === 'protocolRecheck') return (marks?.plain === true && mayRecheckRelinked(buyer))
