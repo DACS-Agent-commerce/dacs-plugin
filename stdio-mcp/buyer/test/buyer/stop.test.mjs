@@ -235,7 +235,7 @@ const MOMENTS = {
   'during the first signature for the seller': { when: stop => ({ onSigned: seen('message', 1, stop) }), left: { code: 'wallet_signature_refused', links: 1, effects: { messages: 1 }, order: [] } },
   'after yes on the order page': { when: stop => ({ onAnswer: (_given, number, world) => { if (number === 2) stop(world); } }), left: { code: 'writes_stopped', links: 2, effects: { messages: 4, requests: 9 }, order: [] } },
   // The client also signs the header of its request to the node, and then the stop keeps that request back.
-  'during the signature of the order': { when: stop => ({ onSigned: seen('transaction', 1, stop) }), left: { code: 'agreement_rejected', links: 2, effects: { messages: 7, transactions: 1, requests: 11 }, order: [] } },
+  'during the signature of the order': { when: stop => ({ onSigned: seen('transaction', 1, stop) }), left: { code: 'buyer_operation_refused', pending: true, links: 2, effects: { messages: 7, transactions: 1, requests: 11 }, order: [] } },
   'between the check of the order by the node and its send': { when: stop => ({ onNode: (event, world) => { if (event === 'confirmTx') stop(world); } }),
     left: { code: 'purchase_in_progress', links: 2, effects: { messages: 8, transactions: 1, confirms: 1, requests: 11 }, order: ['confirm-started', 'confirm-acknowledged', 'signed', 'dispatch-started', 'dispatch-withheld'] } },
   'right after the send of the order': { when: stop => ({ onNode: (event, world) => { if (event === 'broadcastTx') stop(world); } }),
@@ -252,6 +252,10 @@ async function runIntoStop(t, moment, marker) {
   await Promise.allSettled(w.visits);
   const effects = { ...NOTHING, ...left.effects };
   assert.deepEqual([answer.code ?? view.outcome.code, w.links.length, w.effects()], [left.code, left.links, effects], moment);
+  if (left.pending) {
+    const saved = readers.operation(view.purchaseId);
+    assert.deepEqual([view.status, view.outcome.class, saved.status, saved.state.protocol.walletAnchorClaimed], ['agreement_pending', 'unknown', 'agreement_pending', true]);
+  }
   const purchaseId = view?.purchaseId ?? null, kept = w.reserved().filter(({ released }) => !released).map(({ stage }) => stage).sort();
   assert.deepEqual(kept, purchaseId ? ['anchor', 'payment'] : [], 'what is reserved stays reserved, and nothing is reserved before the wallet opens');
   return { w, adapter, readers, purchaseId, effects, left };
@@ -268,11 +272,16 @@ test('a stop before approval, signing, broadcast or recovery blocks the next eff
     // Each of the three stop files gets its turn.
     const { w, adapter, purchaseId, effects, left } = await runIntoStop(t, moment, [KILL, STOP, KEYS][turn++ % 3]);
     // The stop is still there: another call reads at most, and asks nobody.
+    const reserved = w.reserved();
     const repeat = await settle(adapter.buy(w.request));
     assert.ok(repeat.code === 'writes_stopped' || (purchaseId && repeat.value?.purchaseId === purchaseId), JSON.stringify(repeat));
     if (purchaseId) assert.equal((await settle(adapter.resume({ purchaseId }))).code, 'writes_stopped');
     assert.deepEqual([w.links.length, w.effects()], [left.links, effects]);
     await w.factory.close();
+    if (left.pending) {
+      assert.deepEqual(w.reserved(), reserved);
+      assert.deepEqual((await w.records()).filter(row => row.kind === 'create'), []);
+    }
     if (left.order) assert.deepEqual(orderStates(await w.records()), left.order, 'what was signed and sent stays on record');
   });
 });

@@ -138,6 +138,7 @@ test('the package scan checks event names and fields on direct and property logg
   // Source for the parser only.
   writeFileSync(join(src, 'calls.mjs'), `
     logger.warn('buyer_funds_read_failed', { kind, errorCode, message });
+    logger?.warn('payment_close_unresolved', { operationId, errorCode });
     opts.logger?.warn('delivery_deadline_purchase_check_failed', { operationId, extra });
     this.logger.warn('delivery_deadline_sweep_failed');
     opts.otherLogger.warn('unrelated');
@@ -152,6 +153,7 @@ test('client warnings log the fields of each funds and deadline check', () => {
   const fields = { operationId: 'operation', kind: 'read', errorCode: null, message: 'line\nbreak', extra: 'other' };
   for (const [event, expected] of [
     ['buyer_funds_read_failed', { kind: 'read', errorCode: null, message: 'line\\u{A}break' }],
+    ['payment_close_unresolved', { operationId: 'operation', errorCode: null }],
     ['delivery_deadline_purchase_check_failed', { operationId: 'operation' }],
     ['delivery_deadline_sweep_failed', {}],
   ]) {
@@ -184,7 +186,10 @@ test('every kind of outside text in every declared log field is escaped, cut and
     const printed = keys.filter(key => key !== 'event').map(key =>
       key === 'code' ? 'cause' : event === 'tp1_startup_binding_refused' && key === 'cause' ? 'startupCause' : key);
     assert.deepEqual(Object.keys(members), printed, event);
-    for (const value of Object.values(members)) checkText(value, kind);
+    for (const [key, value] of Object.entries(members)) {
+      if (key === 'errorCode') assert.equal(value, LOG_NOT_LOGGED);
+      else checkText(value, kind);
+    }
   }
   logger.error(HOSTILE.control, { message: HOSTILE.instruction });
   assert.deepEqual(Object.keys(JSON.parse(lines.at(-1))), ['at', 'level', 'event', 'fields']);
@@ -193,6 +198,8 @@ test('every kind of outside text in every declared log field is escaped, cut and
   const step = { step: HOSTILE.control, phase: { [canary]: canary }, [canary]: canary, get action() { return assert.fail('accessor called'); } };
   assert.deepEqual(scrubFields({ purchaseId: 'x', jobId: () => 1, steps: [step, canary, HOSTILE.nested] }, 'purchase_timeline'),
     { purchaseId: 'x', jobId: LOG_NOT_LOGGED, steps: [{ step: '\\u{A}\\u{202E}' + canary, phase: LOG_NOT_LOGGED, action: LOG_NOT_LOGGED }, canary, {}] });
+  for (const code of [null, -32000, 'ECONNREFUSED', 'agreement_handoff_issued']) assert.deepEqual(scrubFields({ errorCode: code }, 'payment_close_unresolved'), { errorCode: code });
+  for (const code of ['0x' + 'a'.repeat(64), 'a'.repeat(64), 'two words', ['listed'], true]) assert.deepEqual(scrubFields({ errorCode: code }, 'payment_close_unresolved'), { errorCode: LOG_NOT_LOGGED });
   assert.deepEqual(scrubFields({ message: HOSTILE.nested }, 'tool_error'), { message: LOG_NOT_LOGGED });
   assert.deepEqual(scrubFields({ scopes: [[[[[canary]]]]] }, 'mcp_tool'), { scopes: [[[[LOG_NOT_LOGGED]]]] });
   for (const none of [undefined, null, canary, [canary]]) assert.deepEqual(scrubFields(none, 'tool_error'), {});

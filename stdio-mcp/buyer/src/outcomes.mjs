@@ -88,13 +88,14 @@ const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never p
   + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.';
 /** What a person reads when a payment ended before its signature, with proof, and none of the ending texts fits. */
 export const CLOCK_HELD_TEXT = 'This purchase is held because the payment clock is unavailable. This call paid nothing to the seller. You can call dacs_buy again with this purchaseId alone on the same server.';
+export const SHORT_WINDOW = 'payment_time_too_short';
 export const UNCONFIRMED = Object.freeze(['commitment_unverified', 'agreement_unverified']);
 const RECHECK_STAGE = new Map([['awaiting_approval', 'pre-approval'], ['approved', 'handoff'], ['payment_handoff', 'wallet-native-lane-read']]);
 export const isRecheckStage = status => RECHECK_STAGE.has(status);
-/** Only the last client recheck for the current stage can hold this order. */
+/** A time refusal says nothing about the order. Use the last order check only if its stage still applies. */
 export function recheckReason({ status }, history) {
   const stage = RECHECK_STAGE.get(status);
-  const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
+  const check = history.findLast(row => row.type === 'commitment_recheck_refused' && row.data?.reason !== SHORT_WINDOW)?.data;
   return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
 }
 
@@ -120,6 +121,9 @@ export const PAYMENT_EXPIRED_TEXT = 'The time to sign the payment ran out.';
 /** The network fee kept changing: the purchase ended, or it could not be ended yet. */
 export const FEE_CHANGED_TEXT = `The network fee changed three times before the payment was sent. ${UNSIGNED_PAYMENT_TEXT}`;
 export const FEE_CHANGED_OPEN_TEXT = `${FEE_CHANGED_TEXT} This purchase is still open. A new purchase (new_purchase: true) ends it first if it can.`;
+/** The block height was too old three times: the purchase ended, or it could not be ended yet. */
+export const HEIGHT_REFUSED_TEXT = `The block height was too old three times before the payment was sent. ${UNSIGNED_PAYMENT_TEXT}`;
+export const HEIGHT_REFUSED_OPEN_TEXT = `${HEIGHT_REFUSED_TEXT} This purchase is still open. A new purchase (new_purchase: true) ends it first if it can.`;
 /** Follows an ending text when the payment page was not approved, until the day of the reservation is over. */
 export const KEPT_AMOUNT_TEXT = 'The amount reserved for this payment counts toward your daily limit until midnight UTC.';
 /** The five fixed ending texts for one purchase ID. */
@@ -131,7 +135,7 @@ export const endingTexts = id => Object.freeze([
   `Purchase ${id} ran out of time and has ended. Nothing was paid.`,
 ]);
 /** Every other text that a payment which was not made can show for one purchase ID. */
-export const unpaidTexts = (id, view) => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`),
+export const unpaidTexts = (id, view) => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`),
   ...(view?.cause === 'approval_expired' ? (view.ending === 'order_recorded_never_paid' ? endingTexts(id).slice(0, 2) : [UNSIGNED_PAYMENT_TEXT])
     .flatMap(text => [`${PAYMENT_EXPIRED_TEXT} ${text}`, `${PAYMENT_EXPIRED_TEXT} ${text} ${KEPT}`]) : [])];
 /**
@@ -151,7 +155,7 @@ export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the
   keystore_unlock_failed: 'The keystore password did not open the wallet, so this purchase has ended. Its order record was not sent to the network. Nothing was paid.' });
 export const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** Every fixed text about an amount that stays reserved, for one purchase ID and outcome code. The sentences of a Start are in `startOwnTexts`. */
-export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT,
+export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT,
   code === 'unavailable' && CLOCK_HELD_TEXT, isPaymentRetry(source?.outcome) && PAYMENT_RETRY_TEXT, fixedRefusalText(code, source)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
 /** Whether a message names the reserved amount itself: the fixed text of a held purchase, and an ending text of a payment page that was not approved. */
 const namesAmount = message => message === plainRefusal(HELD_UNMATCHED) || message.endsWith(` ${KEPT_AMOUNT_TEXT}`);
@@ -217,18 +221,28 @@ function unfinishedStart({ id, status, expiresAt, state }, history, { entries = 
 const isFreedUnsent = ({ id, state }, { settlementIntents = [] }) => state.protocol.walletAnchorClaimed !== true && ['anchor', 'payment'].every(stage =>
   settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true && row.settlementId.startsWith(`${UNSENT}${stage}:`)));
 /**
+ * Whether the journal has the claimed order record as never sent. That is saved only on the proof of it, and no request can follow it. A closed
+ * record that holds its purchase again is no such proof, because the wallet's own history then shows a request of it.
+ */
+const isClaimUnsent = ({ id, state: { protocol } }, { useIntents = {} }, heldStep) => useIntents[id]?.[RECORD_SLOT]?.writeState === 'unsent' && !(useIntents[id][RECORD_SLOT].closed && heldStep)
+  && !protocol.agreement && !protocol.walletAnchorReceipt;
+/**
  * The last word on a view: a Start that has not finished says what its saved records prove, and an ended purchase whose order record was
- * provably not sent says that. Every other view stays as it is, also one that says a stop, and one whose records cannot be read. The text
- * belongs to the object that this resolves. `read()` gives `{operation, history, snapshot}` and is called only for such a view.
+ * provably not sent says that, also one that ended as agreement_rejected. Every other view stays as it is, also one that says a stop, and one
+ * whose records cannot be read. The text belongs to the object that this resolves. `read()` gives `{operation, history, snapshot, heldStep,
+ * isUnchecked}` and is called only for such a view. `heldStep` is the step that holds the purchase or null. `isUnchecked` is true while nothing
+ * has compared the purchase with the wallet's own history yet: then an ended purchase says of a closed record that this is not known yet.
  */
 export async function sayStart(view, read) {
   const { purchaseId, message, status, outcome } = view, isPageEnded = message === `${PAGE_ENDED} ${KEPT}`;
-  const isEndedUnknown = outcome.code === 'ended_record_unknown' && message === endingTexts(purchaseId)[2];
+  const unknown = endingTexts(purchaseId)[2], isEndedKept = message === `${unknown} ${KEPT}`;
+  const isEndedUnknown = outcome.code === 'ended_record_unknown' && (message === unknown || isEndedKept);
   const isUnfinished = status === 'agreement_pending' && outcome.code !== STOPPED && (message === KEPT || isPageEnded);
   const checkOrder = isRecheckStage(status) && outcome.class === 'unknown' && view.labels?.status !== ORDER_HOLD_LABEL;
-  if (!isEndedUnknown && !isUnfinished && !checkOrder) return view;
+  const isRejected = status === 'agreement_rejected' && outcome.code !== STOPPED && (message === null || message === KEPT);
+  if (!isEndedUnknown && !isUnfinished && !isRejected && !checkOrder) return view;
   try {
-    const { operation, history, snapshot } = await read(), say = text => telling(Object.freeze({ ...view, message: text }), text);
+    const { operation, history, snapshot, heldStep, isUnchecked } = await read(), say = text => telling(Object.freeze({ ...view, message: text }), text);
     if (checkOrder) {
       const slot = snapshot.useIntents?.[purchaseId]?.['2:payment'];
       if (operation.id !== purchaseId || operation.status !== status || !recheckReason(operation, history)
@@ -237,7 +251,12 @@ export async function sayStart(view, read) {
         || (status === 'payment_handoff' && !history.some(row => row.type === 'payment_handoff'))) return view;
       return nameKept(sayOrderHold(view, operation.expiresAt), message === KEPT);
     }
-    if (isEndedUnknown) return isFreedUnsent(operation, snapshot) ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.`) : view;
+    // The saved records of a rejected purchase have to show no payment, as those of a cancelled one do.
+    if (isRejected && endingOf({ ...operation, status: 'cancelled' }, history)?.code !== 'ended_record_unknown') return view;
+    if (isEndedUnknown || isRejected) return isFreedUnsent(operation, snapshot) || isClaimUnsent(operation, snapshot, heldStep ?? isUnchecked)
+      ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.${isEndedKept || message === KEPT ? ` ${KEPT}` : ''}`)
+      : isUnchecked && isClaimUnsent(operation, snapshot, null)
+        ? say(`Purchase ${purchaseId} has ended. The seller was not paid. It is not known yet whether its order record was sent to the network.${isEndedKept || message === KEPT ? ` ${KEPT}` : ''}`) : view;
     const start = unfinishedStart(operation, history, snapshot);
     if (!start || (isPageEnded && !start.endsAt)) return view;
     if (isPageEnded) return say(`${PAGE_ENDED} ${freeFrom(start.endsAt)} ${KEPT}`);

@@ -76,8 +76,8 @@ export const FAULTS = Object.freeze({
     let checks = 0;
     world.on('guard.finalCheck', (run, { phase }) => {
       const answer = run();
-      // The wallet view asks once and the key once more, directly before it signs.
-      if (phase === 'sign' && ++checks === 2) world.advance(10_001);
+      // The wallet view asks once and the key twice: before the client saves the call of the key, and directly before it signs.
+      if (phase === 'sign' && ++checks === 3) world.advance(10_001);
       return answer;
     });
   },

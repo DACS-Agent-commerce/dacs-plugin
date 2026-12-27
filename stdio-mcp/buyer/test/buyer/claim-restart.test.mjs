@@ -42,8 +42,8 @@ for (const withheld of [false, true]) {
       const result = await next.saved(id);
       assert.equal(next.durableJournal.journalId, identity);
       assert.equal(result.writeState, withheld ? 'issued' : 'unsent');
-      assert.equal(result.approval1.closed, true);
-      assert.equal(result.slots['1:anchor-create'].closed, true);
+      assert.equal(result.approval1.closed, true, `Order approval is closed after restart ${n}`);
+      assert.equal(result.slots['1:anchor-create'].closed, true, `Order creation slot is closed after restart ${n}`);
       assert.equal(next.reconciliation.heldStep(id), null);
       assert.deepEqual(result.debits, saved.debits);
       assert.deepEqual(sentOf(next.effects()), NOTHING);
@@ -65,10 +65,16 @@ test('an unknown confirmation keeps the wallet held after restart', async t => {
     });
   } });
   assert.equal(saved.writeState, 'issued');
+  assert.equal(world.readers.operation(id).status, 'agreement_pending');
+  assert.deepEqual(sentOf(world.effects()), { ...NOTHING, signatures: 1 });
+  assert.deepEqual(saved.held, BOTH);
   assert.ok((await orderRecords(world)).some(row => row.state === 'confirm-unknown'));
   await world.close();
   const next = await createStartWorld(t, { home, ...REAL, startAt: START + HOUR });
   assert.equal(next.reconciliation.heldStep(id), 'anchor-readback-unavailable');
-  assert.deepEqual((await next.saved(id)).held, BOTH);
+  const reopened = await next.saved(id);
+  assert.deepEqual(reopened.held, BOTH);
+  assert.deepEqual(reopened.debits, saved.debits);
+  assert.equal(reopened.writeState, 'issued');
   assert.deepEqual(sentOf(next.effects()), NOTHING);
 });

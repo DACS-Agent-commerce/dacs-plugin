@@ -2,6 +2,7 @@
 import {once} from 'node:events';
 import {existsSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
+import {NODE_VERSION} from '../helpers/node-version.mjs';
 
 /** The endpoint the wallet and the admission are bound to. Requests to it are answered by the fixture. */
 export const FIXTURE_ENDPOINT = 'https://rpc.example.invalid/';
@@ -73,9 +74,9 @@ export async function createFixtureNode({identityRecord, countsPath, port = 0}) 
   const reads = {
     getBlockByNumber: ({blockNumber}) => blockAt(blockNumber, identityRecord.chainIdentity),
     getLastBlockNumber: () => accepted(settings().height ?? 1),
-    getAddressNonce: () => accepted(0),
+    getAddressNonce: () => accepted(settings().nonce ?? 0),
     getNetworkParameters: () => accepted({networkFee: settings().networkFee ?? 1, rpcFee: 0, additionalFee: 0}),
-    getNetworkInfo: () => accepted({chainId: 1, nodeVersion: {version: '0.9.8'}, forks: {osDenomination: {activated: true}, signatureDomain: {activated: false}}}),
+    getNetworkInfo: () => accepted({chainId: 1, nodeVersion: NODE_VERSION, forks: {osDenomination: {activated: true}, signatureDomain: {activated: false}}}),
     searchStoragePrograms: () => accepted([]),
   };
   function answer({method, params}, headers) {
@@ -86,7 +87,9 @@ export async function createFixtureNode({identityRecord, countsPath, port = 0}) 
     if (!headers.signature || stamps.has(stamp)) return {result: 401, response: 'wallet_auth_replayed'};
     stamps.add(stamp);
     if (call.extra === 'broadcastTx') { network.dispatches++; save(); }
-    return accepted({data: {valid: true, message: 'fixture', gas_operation: null, transaction: call.data}});
+    const answered = accepted({data: {valid: true, message: 'fixture', gas_operation: null, transaction: call.data}});
+    // A node names the write that it took into its pool. The broadcast carries the answer to the confirmation, with the signed transaction in it.
+    return call.extra === 'broadcastTx' ? {...answered, extra: {hash: (call.data?.response?.data?.transaction ?? call.data).hash, disposition: 'mempool'}} : answered;
   }
   const server = createServer(async (request, response) => {
     const chunks = [];

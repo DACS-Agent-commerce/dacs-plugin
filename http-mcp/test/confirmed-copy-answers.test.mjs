@@ -29,6 +29,7 @@ const { AGREEMENT_MODE } = await import('../src/sdk/purchase-hold.mjs');
 const { createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
 const { WritesStopped } = await import('../src/stop-guard.mjs');
 const { createCoordinateStore, createPurchaseService, PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
+const { createKeylessPurchaseSource } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
 const { purchaseStore, transaction } = await import('../src/store/database.mjs');
 const { createChallengeService, PURPOSES } = await import('../src/wallet/challenges.mjs');
@@ -635,8 +636,11 @@ test('the passive database copy of a restart leaves nothing on disk and keeps th
   const at = new Date(s.clock.now()).toISOString();
   s.w.db.prepare(`INSERT INTO purchase_session_recovery (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
     VALUES ('purchase', ?, ?, 'link-1', ?, 'del-1', 'start-1', 'recovered', 1, ?, ?)`).run(s.state.account, s.wallet.address, 'a'.repeat(64), at, at);
+  const { sourceCapability } = await createKeylessPurchaseSource({ admission: { binding: s.w.binding, currentLocal: s.w.owner.currentLocal },
+    owner: s.w.owner, journal: s.w.journal, stopped: () => s.state.stopped, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS });
+  t.after(() => sourceCapability.close());
   await s.w.journal.put(nativeWalletLaneKey({ network: NETWORK, chainIdentity: CHAIN }, s.wallet.address), {
-    hash: p.tx.hash, nonce: p.tx.content.nonce, stage: 'broadcast-accepted', signedTransaction: structuredClone(p.tx), networkBinding: s.w.transportBinding,
+    hash: p.tx.hash, nonce: p.tx.content.nonce, stage: 'broadcast-accepted', signedTransaction: structuredClone(p.tx), networkBinding: await sourceCapability.observeBinding(),
   });
 
   const { reader, close } = await buildChainReader(s, { useRealSource: true });

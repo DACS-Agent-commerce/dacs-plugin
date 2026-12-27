@@ -12,6 +12,8 @@ export const LOG_VALUES_MAX = 4096;
 export const LOG_NOT_LOGGED = '[not logged]';
 // A key that names a secret is dropped at every depth, even when it is listed.
 const SENSITIVE = /token|secret|password|authorization|cookie|signature|code_verifier|^code$|private|seed|mnemonic/i;
+/** The form of an `errorCode`. Any other text in that field is not logged. */
+const ERROR_CODE = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
 
 export const LOG_EVENT_FIELDS = Object.freeze({
   external_issuer_unavailable: ['issuer', 'message'],
@@ -42,6 +44,7 @@ export const LOG_EVENT_FIELDS = Object.freeze({
   payment_handout_close_failed: ['operationId', 'cause'],
   payment_close_unavailable: ['cause'],
   payment_close_refused: ['step', 'cause'],
+  payment_close_unresolved: ['operationId', 'errorCode'],
   signed_relay_unavailable: ['cause'],
   signed_relay_admission_unavailable: ['code'],
   switch_on_close_failed: ['step', 'cause'],
@@ -123,7 +126,9 @@ function pick(owner, keys, nested, depth, room) {
       break;
     }
     const value = member(owner, key, nested(key), depth, room);
-    if (value !== undefined) out[name] = value;
+    if (value === undefined) continue;
+    const plain = value === null || typeof value === 'number' || (typeof value === 'string' && ERROR_CODE.test(value));
+    out[name] = name === 'errorCode' && !plain ? LOG_NOT_LOGGED : value;
   }
   return out;
 }

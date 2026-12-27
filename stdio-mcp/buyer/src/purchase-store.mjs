@@ -45,7 +45,9 @@ export function stoppedDelivery(operation, readHistory) {
 export const PURCHASE_SERVICE_MEMBERS = Object.freeze(['prepare', 'status', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
   'nativePaymentLaneRead', 'reportWalletResult', 'verifyDeal', 'verifyDealPassive', 'cancel', 'retireUnsentAgreementPlan', 'portalOperation', 'portalEvidence',
   'agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept',
-  'agreementPlan', 'planRunning', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'actionsAdmitted']);
+  'agreementPlan', 'planRunning', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'actionsAdmitted',
+  // Both find the purchase by its account and ID and take no handoff value.
+  'settleRetainedAgreement', 'settleRetainedPayment']);
 
 const MAX_PURCHASES = 10_000, MISSING = 'purchase_store_missing_reconciliation_required';
 const HOST_TABLES = `
@@ -320,14 +322,15 @@ function isOwnJob({terms, state}, jobId, ownClaim) {
       && pin !== null && state.protocol.listing.seller.identity.presentedBy === pin.seller;
   } catch { return false; }
 }
-/** Read one wallet's saved purchases by their job, on the `db` of an open store. `findByJobId` answers `{accountId, terms, state}` as saved, or
- * null for a job that is unknown, another buyer's or not saved in full. It writes nothing and asks no handoff value. Throws
+/** Read one wallet's saved purchases by their job, on the `db` of an open store. `findByJobId` answers `{accountId, status, expiresAt, terms, state}`
+ * as saved, or null for a job that is unknown, another buyer's or not saved in full. The client's wallet signs only while the purchase has the
+ * status and the time for that signature. It writes nothing and asks no handoff value. Throws
  * purchase_store_option_invalid with the `option`, the refusal of a store that cannot be read, or purchase_record_refused. */
 export function createAuthorityJobLookup({db, accountId, ownClaim} = {}) {
   requireOptions({db: openHandles.has(db), accountId: isText(accountId), ownClaim: claimIdentity(ownClaim) !== null});
   const find = readable(() => {
     if (!db.prepare(UNIQUE_JOB).get()) throw refusal(MISSING);
-    return db.prepare("SELECT account_id AS accountId, terms, state FROM operations WHERE job_id = ? AND account_id = ? AND kind = 'purchase' LIMIT 2");
+    return db.prepare("SELECT account_id AS accountId, status, expires_at AS expiresAt, terms, state FROM operations WHERE job_id = ? AND account_id = ? AND kind = 'purchase' LIMIT 2");
   });
   // The parser's error quotes the text it read, so it is not kept.
   const parse = text => { try { return JSON.parse(text); } catch { throw refusal('purchase_record_refused'); } };
@@ -335,7 +338,7 @@ export function createAuthorityJobLookup({db, accountId, ownClaim} = {}) {
     if (!isCanonicalJobId(jobId)) return null;
     const rows = readable(() => find.all(jobId, accountId));
     if (rows.length !== 1) return null;
-    const saved = {accountId: rows[0].accountId, terms: parse(rows[0].terms), state: parse(rows[0].state)};
+    const saved = {...rows[0], terms: parse(rows[0].terms), state: parse(rows[0].state)};
     return isOwnJob(saved, jobId, ownClaim) ? saved : null;
   }});
 }

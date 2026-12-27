@@ -35,7 +35,7 @@ function purchaseEnvelope(value) {
 
 let ownTextsPromise;
 const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs'), import('./engine-pay.mjs')])
-  .then(([{ endingTexts, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, KEPT, keptTexts, ORDER_HOLD_LABEL, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
+  .then(([{ endingTexts, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, KEPT, keptTexts, ORDER_HOLD_LABEL, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
     formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
     ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source, statusLabel } = {}) {
       if (statusLabel) return [...endingTexts(purchaseId), ORDER_HOLD_LABEL];
@@ -53,11 +53,13 @@ const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.m
         if (view && p) out.push(`${text} ${KEPT}`);
       }
       if (code === 'buy_input_invalid' && fields) { const t = gateRefusalText({ code, details: { fields } }); if (t) out.push(t); }
-      // A live fee-change message names its cause and whether the purchase ended.
+      // A live fee-change or height-refusal message names its cause and whether the purchase ended.
       const ended = view?.ending || view?.status === 'cancelled' || view?.status === 'expired';
       if (view && source.outcome) return out.filter(text => {
         if (text === FEE_CHANGED_TEXT || text === `${FEE_CHANGED_TEXT} ${KEPT}`) return view.cause === 'paid_approval_stale' && Boolean(ended);
         if (text === FEE_CHANGED_OPEN_TEXT || text === `${FEE_CHANGED_OPEN_TEXT} ${KEPT}`) return view.cause === 'paid_approval_stale' && !ended;
+        if (text === HEIGHT_REFUSED_TEXT || text === `${HEIGHT_REFUSED_TEXT} ${KEPT}`) return view.cause === 'paid_approval_height' && Boolean(ended);
+        if (text === HEIGHT_REFUSED_OPEN_TEXT || text === `${HEIGHT_REFUSED_OPEN_TEXT} ${KEPT}`) return view.cause === 'paid_approval_height' && !ended;
         return true;
       });
       return out;
@@ -199,7 +201,8 @@ export async function createBuyerServerFromEnv(env, options = {}) {
   const checkClosed = () => { if (disconnect.signal.aborted) throw new OperationError('purchase_composition_closed', 'purchase_composition_closed'); };
   /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
   const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = Number(process.exitCode) || 1; }); };
-  const heldStep = id => factory?.heldStep(id) ?? null;
+  /** The step that holds a purchase or null, and undefined while no open purchase part has read the purchases back. */
+  const heldStep = id => factory?.built() ? factory.heldStep(id) : undefined;
   /** The code of `refusal` alone, as an error of its own, because calls that build the factory together share one refusal. */
   const codeOnly = refusal => Object.assign(Error(refusal.code), { code: refusal.code });
   /** The saved view of the purchase that `asked` names or repeats. Without one the limit's refusal stands. For a purchase number that this wallet

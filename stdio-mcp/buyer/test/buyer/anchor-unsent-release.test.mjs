@@ -21,9 +21,13 @@ test('an order record that was claimed and never sent ends its purchase and free
   await assertReleased(await runWith(t, FAULTS.connection));
 });
 
-test('one new block after the claim ends the purchase and frees the wallet', async t => {
-  const run = await runWith(t, FAULTS.block);
-  assert.equal(run.world.node.height > 1, true);
+test('a new block at both tries after the claim ends the purchase and frees the wallet', async t => {
+  // Each try reads the height for the bytes to sign and once more before the key. The block comes between the two reads.
+  let reads = 0;
+  const run = await runWith(t, world => {
+    world.node.onCall = ({ message }) => { if (message === 'getLastBlockNumber' && world.count('guard.claimPreparedWrite') > 0 && [2, 4].includes(++reads)) world.node.height++; };
+  });
+  assert.equal(reads >= 4, true);
   await assertReleased(run, { status: 'agreement_rejected' });
 });
 
@@ -32,11 +36,11 @@ test('a failed read of the node after the claim ends the purchase and frees the 
     let isDone = false;
     const claimed = () => world.count('guard.claimPreparedWrite') > 0;
     world.node.onCall = ({ message }) => { if (claimed() && !isDone && message === 'getLastBlockNumber') { isDone = true; throw new TypeError('fetch failed'); } };
-  }), { status: 'agreement_rejected' });
+  }));
 });
 
 test('a wallet pass that ends between the claim and the signature ends the purchase and frees the wallet', async t => {
-  await assertReleased(await runWith(t, FAULTS.deadline), { status: 'agreement_rejected' });
+  await assertReleased(await runWith(t, FAULTS.deadline));
 });
 
 test('an order record that was signed and never sent is never sent, and its wallet is free', async t => {
@@ -59,6 +63,6 @@ test('an order record that was sent and whose answer was lost keeps the wallet h
 test('an order record whose first request started and failed keeps the wallet held', async t => {
   const { world, id, effects } = await runWith(t, given => { given.node.onCall = ({ extra }) => { if (extra === 'confirmTx') throw new TypeError('fetch failed'); }; });
   assert.deepEqual(sentOf(effects), SIGNED_ONLY);
-  assert.deepEqual(await standing(world, id), stillHeld({ status: 'agreement_rejected' }));
+  assert.deepEqual(await standing(world, id), stillHeld());
   await assertBlocksNext(world, id);
 });

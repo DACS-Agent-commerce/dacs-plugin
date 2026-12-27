@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import { forget, observed, settle } from '../helpers/factory-world.mjs';
 import {
   barrierWorld, buy, codeOf, CONFIRMED, connection, deferred, directBoundary,
-  effectsOf, later, nextPass, read, REFUSED, statesOf, stop, UNKNOWN,
+  effectsOf, later, nextPass, read, statesOf, stop, UNKNOWN,
 } from '../helpers/barrier-world.mjs';
 
 const nodeWalletUrl = import.meta.resolve('@kynesyslabs/dacs-client/node-wallet');
@@ -106,13 +106,13 @@ describe('order and Start barrier checks', () => {
       name: 'F11, stop check passes its deadline after signing',
       from: 'signed', question: 1, at: 'question',
       act: (_w, ctx) => { ctx.advanceClock(PASS_WINDOW_MS + 1); },
-      code: REFUSED, effects: [7, 1, 0, 0], kind: 'create', records: ['signed', 'signed-held unavailable'],
+      code: 'ended_record_unknown', effects: [7, 1, 0, 0], kind: 'create', records: ['signed', 'signed-held stop_check_timeout'],
     },
     {
       name: 'F11, authority read passes its deadline after signing',
       from: 'signed', question: 1, at: 'local',
       act: (_w, ctx) => { ctx.advanceClock(PASS_WINDOW_MS + 1); },
-      code: REFUSED, effects: [7, 1, 0, 0], kind: 'create', records: ['signed', 'signed-held unavailable'],
+      code: 'ended_record_unknown', effects: [7, 1, 0, 0], kind: 'create', records: ['signed', 'signed-held tp1_authority_timeout'],
     },
     {
       name: 'F11, stop check passes its deadline after intent',
@@ -129,7 +129,7 @@ describe('order and Start barrier checks', () => {
   ];
   for (const row of TIMEOUT_ROWS) test(row.name, async t => {
     const { world, isReached } = await barrierWorld(t, row);
-    const { left } = await buy(world);
+    const { left, purchaseId } = await buy(world);
     assert.deepEqual([isReached(), left[0], left[1]], [true, row.code, row.effects]);
     assert.equal(await nextPass(), true);
     await world.closeServer();
@@ -139,6 +139,17 @@ describe('order and Start barrier checks', () => {
       assert.equal(statesOf(await world.records(), 'create')[0], row.records[0]);
       assert.equal(statesOf(await world.records(), 'create').length, row.records.length);
       assert.ok(statesOf(await world.records(), 'create').at(-1).startsWith(row.records.at(-1).split(' ')[0]));
+      if (row.code === 'ended_record_unknown') {
+        const before = await world.records(), reserved = world.reserved(), links = world.links.length;
+        assert.deepEqual(statesOf(before, 'create'), row.records);
+        assert.deepEqual(reserved.map(({ stage, released }) => [stage, released]).sort(), [['anchor', false], ['payment', false]]);
+        const again = await buy(world);
+        assert.deepEqual([again.purchaseId, ...again.left], [purchaseId, row.code, row.effects, 2]);
+        const resumed = read(await again.call('dacs_buy', { purchaseId }));
+        assert.deepEqual([resumed.purchaseId, codeOf(resumed), resumed.status], [purchaseId, row.code, 'cancelled']);
+        await world.closeServer();
+        assert.deepEqual([world.links.length, effectsOf(world), await world.records(), world.reserved()], [links, row.effects, before, reserved]);
+      }
     }
   });
 

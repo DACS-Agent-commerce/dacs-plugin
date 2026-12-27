@@ -28,11 +28,13 @@ const marked = (t, more) => runStart(t, { ...REAL, before(world) {
 
 test('a repeated request of the client after the closing mark sends nothing', async t => {
   const { world, id, effects } = await marked(t);
-  assert.deepEqual(await standing(world, id), stillHeld({ status: 'agreement_rejected', writeState: 'unsent' }));
+  const held = { ...stillHeld({ status: 'cancelled', writeState: 'unsent' }), ends: 1 };
+  assert.deepEqual(await standing(world, id), held);
   const again = await settle(world.service.agreementSubmit({ operationId: id, token: world.readers.token(id) }));
   assert.notEqual(again.code, null);
   assert.deepEqual([sentOf(effects), sentOf(world.effects())], [SIGNED_ONLY, SIGNED_ONLY]);
   await assertBlocksNext(world, id);
+  assert.deepEqual(await standing(world, id), held);
 });
 
 test('a resumed step after the closing mark sends nothing', async t => {

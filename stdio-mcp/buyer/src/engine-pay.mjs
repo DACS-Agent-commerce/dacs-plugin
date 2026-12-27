@@ -4,8 +4,8 @@
 import { canonicalize, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs, purchaseApprovalChallengeText } from '@kynesyslabs/dacs-client';
 import { osToDem } from '../dist/amount.js';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
-import { approvalBinding, closeOpenApprovals, operationIsOver, repeatsPreview } from './approval-records.mjs';
-import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, isRecheckStage, KEPT_AMOUNT_TEXT, orderOnHold, PAYMENT_EXPIRED_TEXT, recheckReason, sayOrderHold, sayPaymentRetry, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { approvalBinding, closeOpenApprovals, operationIsOver, paidContentMatches, previewBehind, repeatsPreview } from './approval-records.mjs';
+import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, isRecheckStage, KEPT_AMOUNT_TEXT, orderOnHold, PAYMENT_EXPIRED_TEXT, recheckReason, sayOrderHold, sayPaymentRetry, SHORT_WINDOW, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs, stoppedDelivery } from './purchase-store.mjs';
@@ -17,12 +17,14 @@ const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2
 const PASSED_ON = ['journal_locked', 'purchase_wallet_blocked', 'purchase_journal_active_holder_invalid'];
 /** With this refusal the client says that the approved payment can never be handed out, although it leaves the purchase approved. */
 const NEVER_AGAIN = ['payment_terms_cancelled'];
+const shortWindow = answer => answer?.code === SHORT_WINDOW || answer?.refused === SHORT_WINDOW;
+const unknownWindow = { code: 'buyer_operation_refused' };
 /** The client's own refusals when it reads the recorded order or the seller's commitment again and cannot confirm it. */
 const isUnconfirmed = error => !isSellerAnswer(error) && UNCONFIRMED.includes(error?.code);
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 const MAY_BE_OUT = [...STILL_CAN_LAND, 'payment_uncertain', 'broadcast_reported'], FIVE_MINUTES = 300_000, SIGN_MARGIN_MS = 60_000;
-/** Matches the client's SELLER_DELEGATION_SAFETY_MARGIN_MS (not exported by @kynesyslabs/dacs-client). */
-const DELEGATION_MARGIN_MS = 300_000;
+/** PAYMENT_START_MIN_LEFT_MS in @kynesyslabs/dacs-client 0.1.0-alpha.3, protocol-purchases.mjs:190, is internal. */
+const PAYMENT_START_MIN_LEFT_MS = 7 * 60_000;
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
 const demand = (condition, code, message, details) => { if (!condition) refuse(code, message, details); };
@@ -33,7 +35,7 @@ export const PAY_REASON_CODES = Object.freeze([
   'approval_binding_invalid', 'approval_binding_missing', 'approval_card_invalid', 'approval_declined', 'approval_expired',
   'approval_intent_invalid', 'approval_material_invalid', 'approval_prompt_mismatch', 'approval_step_active',
   'approval_write_issued', 'approval_write_spent', 'approval_write_unclaimed', 'bad_signature', 'funded_purchase_unavailable',
-  'paid_approval_mismatch', 'paid_approval_stale', 'payment_terms_cancelled', 'purchase_authority_refused',
+  'paid_approval_height', 'paid_approval_mismatch', 'paid_approval_stale', 'payment_terms_cancelled', 'purchase_authority_refused',
   'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'purchase_composition_invalid', 'purchase_journal_commit_uncertain',
   'purchase_journal_conflict', 'purchase_journal_write_refused', 'purchase_lane_owner_required', 'purchase_payee_not_allowed',
   'purchase_reconciliation_incomplete', 'purchase_reservation_day_changed', 'purchase_reservation_invalid',
@@ -53,12 +55,6 @@ const deepFreeze = value => {
 };
 const withCause = (view, cause, message) => Object.freeze({ ...view, outcome: Object.freeze({ ...view.outcome, cause }), ...(message !== undefined ? { message } : {}) });
 class ShortCircuit { constructor(view) { this.view = view; } }
-
-/** Whether a fresh preview is the approved one at the same or a later block height. Every other value must be equal, also each fee and the total. */
-function onlyHeightMoved(approved, fresh) {
-  const [before, after] = [approved, fresh].map(preview => { const { referenceBlock: height, ...content } = preview.content; return { height, rest: canonicalize({ ...preview, content }) }; });
-  return Number.isSafeInteger(before.height) && Number.isSafeInteger(after.height) && after.height >= before.height && after.rest === before.rest;
-}
 
 function agreementDeadlineMs(operation) {
   const p = operation?.state?.protocol;
@@ -215,14 +211,16 @@ export function createPayDriver({
     if (!PROVEN_ENDINGS.includes(before.status)) {
       try { cancelRes = await service.cancel({ accountId: before.accountId, operationId }); } catch (error) { cancelErr = error; }
     }
+    if (shortWindow(cancelErr) || shortWindow(cancelRes)) cancelErr = unknownWindow;
     return { after: readers.operation(purchaseId), mark, cancelRes, cancelErr };
   }
 
-  async function endBeforeHandoff(owner, purchaseId, operationId, reason, markHistory) {
+  async function endBeforeHandoff(owner, purchaseId, operationId, reason, markHistory, { closeOnProof = false } = {}) {
     requireOwner(owner);
-    if (journal.approvalView(owner).approvals[purchaseId]?.[2]) await guard.closeBinding(owner, { purchaseId, approval: 2, reason });
+    if (!closeOnProof && journal.approvalView(owner).approvals[purchaseId]?.[2]) await guard.closeBinding(owner, { purchaseId, approval: 2, reason });
     requireOwner(owner);
     const { after, mark, cancelRes, cancelErr } = await cancelAndReread(purchaseId, operationId, markHistory);
+    if (closeOnProof && isStopped()) return mapPurchaseView(after, { isHeldBack: true });
     if (STILL_CAN_LAND.includes(after.status)) return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr });
     if (PROVEN_ENDINGS.includes(after.status)) {
       await markPaymentFailed(owner, purchaseId);
@@ -234,10 +232,12 @@ export function createPayDriver({
     return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ?? new OperationError(reason, reason) });
   }
 
-  async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory) {
+  async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory, { threeHeights = false } = {}) {
     requireOwner(owner);
     if (paySlot(owner, purchaseId)?.writeState === 'issued') return { view: mapPurchaseView(readers.operation(purchaseId)) };
-    const [staleMsg, openMsg] = reason === 'paid_approval_stale' ? [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT] : [], capMsg = reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : undefined;
+    const [staleMsg, openMsg] = reason === 'paid_approval_stale' ? [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT]
+      : reason === 'paid_approval_height' ? (threeHeights ? [HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT] : [UNSIGNED_PAYMENT_TEXT, UNSIGNED_PAYMENT_TEXT]) : [];
+    const capMsg = reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : undefined;
     // No claim stands here, so nothing was signed, also when the purchase itself could not be ended.
     const ended = (view, text) => withCause(view, reason, (reason === 'approval_expired' ? PAYMENT_EXPIRED_TEXT + ' ' : '') + (text ?? view.message ?? UNSIGNED_PAYMENT_TEXT));
     try { await guard.closeBinding(owner, { purchaseId, approval: 2, reason }); } catch (closeErr) {
@@ -283,7 +283,7 @@ export function createPayDriver({
       let res, err;
       try { res = await call(); } catch (error) { err = error; }
       const after = readers.operation(purchaseId);
-      return verifiedView(after) ?? mapPurchaseView(after, { historyMark: mark, clientResult: err ?? res });
+      return verifiedView(after) ?? mapPurchaseView(after, { historyMark: mark, clientResult: shortWindow(err ?? res) ? unknownWindow : err ?? res });
     };
     let lastView = mapPurchaseView(readers.operation(purchaseId));
     if (!canCallActive()) return lastView;
@@ -299,6 +299,29 @@ export function createPayDriver({
 
   async function pay({ purchaseId, operationId, priceOs, deadlineAt }) {
     demand(typeof protocol?.assertSellerReceiptReservation === 'function', 'buyer_operation_refused');
+    const holdWindow = () => mapPurchaseView(readers.operation(purchaseId), { isHeldBack: isStopped(), clientResult: unknownWindow });
+    // The receipt check is local. For a challenge or handoff, also require the refusal saved by this call.
+    async function checkWindow(owner, refusal, mark, event) {
+      if (!shortWindow(refusal)) throw refusal;
+      const saved = savedState(owner, purchaseId), { operation, history, slots } = saved;
+      if (!wholeHistory(history)) throw new ShortCircuit(holdWindow());
+      const code = unconfirmedOrder(saved);
+      if (code) throw new ShortCircuit(await holdRecheckedOrder(owner, saved, code));
+      const handoff = event === 'handoff_refused';
+      const local = handoff ? refusal.refused === SHORT_WINDOW && refusal.payload === null && refusal.operation?.id === purchaseId && operation.status === 'approved'
+        : refusal instanceof OperationError && refusal.code === SHORT_WINDOW;
+      const recorded = !event || (Number.isSafeInteger(mark) && history?.slice(mark).some(row => row.type === event && row.data?.reason === SHORT_WINDOW
+        && (handoff || row.data.stage === 'pre-approval')));
+      if (!local || !recorded || isSellerAnswer(refusal) || !saved.isAnchored || saved.isOut || slots[PAY_SLOT]
+        || !['awaiting_approval', 'approved'].includes(operation.status) || history.some(row => row.type === 'payment_handoff') || isStopped()) {
+        throw new ShortCircuit(holdWindow());
+      }
+      let view;
+      try {
+        view = await endBeforeHandoff(owner, purchaseId, operationId, 'approval_expired', () => historyLength(readers, purchaseId), { closeOnProof: true });
+      } catch { view = holdWindow(); }
+      throw new ShortCircuit(view);
+    }
     let state = null;
     try {
       return await runStepFrame({
@@ -310,7 +333,7 @@ export function createPayDriver({
           if (code) throw new ShortCircuit(heldOrderView(operation, code));
           const networkFeeOs = await readPaymentNetworkFeeOs(service);
           let op = requireLive(owner, purchaseId, capped, isStopped);
-          protocol.assertSellerReceiptReservation(op, networkFeeOs);
+          try { protocol.assertSellerReceiptReservation(op, networkFeeOs); } catch (error) { await checkWindow(owner, error); }
           const limitOs = readPaymentLimit(op);
           await checkPayBudget(owner, purchaseId, op);
           op = requireLive(owner, purchaseId, capped, isStopped);
@@ -325,9 +348,10 @@ export function createPayDriver({
           const isKept = asked.has(purchaseId);
           if (isKept) demand(isApprovalKept(savedState(owner, purchaseId), clock.now(), guard), 'approval_write_spent');
           else {
-            // The challenge starts only after this answer. Use the signing window the client accepts now.
-            const sessionEnd = op.state.protocol.sessionDelegation?.payload?.expiresAt;
-            const signBy = signingDeadline(op, Math.min(capped, sessionEnd - DELEGATION_MARGIN_MS, clock.now() + FIVE_MINUTES));
+            // The client needs seven minutes left for the challenge and handoff. The signing margin applies separately.
+            const approvalEnd = Math.min(Date.parse(op.terms.approvalExpiresAt), Date.parse(op.expiresAt),
+              op.state.protocol.sessionBegin?.scope?.expiresAt, op.state.protocol.sessionDelegation?.payload?.expiresAt);
+            const signBy = Math.min(approvalEnd - PAYMENT_START_MIN_LEFT_MS, signingDeadline(op, Math.min(capped, clock.now() + FIVE_MINUTES)));
             if (!(clock.now() < signBy)) throw new ShortCircuit(await endBeforeHandoff(owner, purchaseId, operationId, 'approval_expired', markLocal));
             const card = payQuestionCard(op, limitOs, signBy);
             try { guard.startPaymentClock(owner, purchaseId); } catch (error) {
@@ -339,6 +363,7 @@ export function createPayDriver({
             let answer, pageError;
             try { answer = await (whileAsking ? whileAsking(operationId, runPage) : runPage()); } catch (error) { pageError = error; }
             if (pageError || answer !== 'approved') {
+              if (shortWindow(pageError)) throw pageError;
               if (isStopped?.() || pageError?.code === 'writes_stopped') refuse('writes_stopped');
               const reason = pageError ? codeOf(pageError) : (answer === 'declined' ? 'approval_declined' : answer === 'expired' ? 'approval_expired' : 'buyer_operation_refused');
               throw new ShortCircuit(await endBeforeHandoff(owner, purchaseId, operationId, reason, markLocal));
@@ -352,7 +377,12 @@ export function createPayDriver({
           requireLive(owner, purchaseId, capped, isStopped);
           state = { limitOs, capped, isStopped };
           if (isKept) return { operation: readers.operation(purchaseId) };
-          const { challenge } = parseChallenge(await service.issueApprovalChallenge({ operationId, token: readers.token(purchaseId), address: op.terms.buyer.wallet }));
+          const mark = markLocal();
+          let issued;
+          try { issued = await service.issueApprovalChallenge({ operationId, token: readers.token(purchaseId), address: op.terms.buyer.wallet }); }
+          catch (error) { await checkWindow(owner, error, mark, 'commitment_recheck_refused'); }
+          if (shortWindow(issued)) throw issued;
+          const { challenge } = parseChallenge(issued);
           op = requireLive(owner, purchaseId, capped, isStopped);
           const firstRaw = journal.approvalView(owner).approvals[purchaseId]?.[1]?.binding;
           demand(typeof firstRaw === 'string', 'approval_binding_missing');
@@ -384,7 +414,8 @@ export function createPayDriver({
           // A payment that an earlier step of this process saved and never claimed. The client hands it out only once, so it is read back here.
           const saved = paySlot(owner, purchaseId) ? await guard.retained({ purchaseId, ...PAY_WRITE }) : null;
           const pass1 = saved ? { payload: saved.originalRequest.params[0] } : await wallet.runStep(async () => {
-            const handoff = await handOver();
+            const mark = markHistory(), handoff = await handOver();
+            if (shortWindow(handoff)) await checkWindow(owner, handoff, mark, 'handoff_refused');
             if (!handoff?.payload) refuse(handoff?.refused ?? 'buyer_operation_refused');
             await bindPaymentStage(owner, purchaseId, operationId);
             if (handoff.paymentFeeCeilingOs !== limitOs) return { refuseBound: 'purchase_composition_invalid' };
@@ -398,6 +429,7 @@ export function createPayDriver({
           // `yes` is what the buyer last approved, `kept` the text of the saved preview.
           const prior = renewed.get(purchaseId);
           let permit, laneRes, yes = null, kept = null, tries = 0, changes = prior?.changes ?? 0, lastCard = prior?.lastCard ?? null, voidedYes = prior?.voided === true, isTaken = false;
+          let heightChanges = 0, withdrawn = false, heightRefused = false;
           const cardOf = content => paymentWriteCard({ purchaseId, operationId, content, feeCeilingOs: limitOs, chargedOs });
           if (saved) {
             yes = { card: cardOf(saved.content), content: saved.content, termsHash: readers.operation(purchaseId).termsHash };
@@ -413,23 +445,31 @@ export function createPayDriver({
               const preview = await wallet.preparePaidWrite(request, { feeCeilingOs: limitOs }), current = readers.operation(purchaseId), details = preview?.content?.content;
               demand(details?.amountOs === current.terms.price.amountOs && details?.to === current.terms.seller.payee, 'approval_material_invalid');
               // A node that is behind made this one. It costs a try, and nothing of it is shown or saved.
-              if (kept !== null && details.referenceBlock < JSON.parse(kept).content.referenceBlock) { demand(tries++ < MAX_PERMIT_TRIES, 'approval_intent_invalid'); continue; }
-              const isApproved = yes !== null && !voidedYes && current.termsHash === yes.termsHash && onlyHeightMoved(yes.content, preview.content);
-              if (!isApproved || tries >= MAX_PERMIT_TRIES) {
+              const numbered = Object.hasOwn(details, 'referenceBlock');
+              if (kept !== null && previewBehind(JSON.parse(kept).content, details)) { demand(tries++ < MAX_PERMIT_TRIES, 'approval_intent_invalid'); continue; }
+              const isApproved = yes !== null && !voidedYes && current.termsHash === yes.termsHash && paidContentMatches(yes.content, preview.content);
+              // A fresh permit for the approved fee shares the same try limit, including after a withdrawal.
+              if (isApproved && (!numbered || withdrawn) && !heightRefused && tries >= MAX_PERMIT_TRIES) refuse('buyer_operation_refused');
+              if (!isApproved || heightRefused || tries >= MAX_PERMIT_TRIES) {
                 demand(!saved?.claimTried, 'approval_write_spent');
-                if (yes && !isApproved) {
+                if (yes && (!isApproved || heightRefused)) {
                   let sameWrite = false;
                   try { sameWrite = repeatsPreview('payment', yes.content, preview.content); } catch { sameWrite = false; }
                   demand(sameWrite, 'approval_write_spent');
-                  demand(++changes < MAX_PAYMENT_PAGES, 'paid_approval_stale');
+                  if (heightRefused && isApproved) heightChanges++;
+                  if (++changes >= MAX_PAYMENT_PAGES) {
+                    if (isStopped?.()) refuse('writes_stopped');
+                    return boundDecisionRefused(owner, purchaseId, operationId, heightRefused ? 'paid_approval_height' : 'paid_approval_stale', markHistory, { threeHeights: heightRefused && heightChanges >= MAX_PAYMENT_PAGES });
+                  }
                 }
                 // A preview that needs no page differs from this one only in its height.
                 const { buyer, network, domain } = current.terms;
                 if (details.from !== buyer.wallet || details.network !== network || details.networkBinding?.chainIdentity !== domain.chainIdentity)
                   return boundDecisionRefused(owner, purchaseId, operationId, 'wallet_lane_mismatch', markHistory);
                 const freshCard = cardOf(preview.content);
-                const previousCard = lastCard && lastCard.digest !== freshCard.digest ? lastCard : yes?.card;
-                const card = yes ? renewedApprovalCard(previousCard, freshCard) : freshCard;
+                // The height refusal is about the payment that this step claimed, so its page compares with that one.
+                const previousCard = !heightRefused && lastCard && lastCard.digest !== freshCard.digest ? lastCard : yes?.card;
+                const card = yes ? renewedApprovalCard(previousCard, freshCard, heightRefused ? { heightRefused: true } : undefined) : freshCard;
                 if (yes) renewed.set(purchaseId, { changes, lastCard: card, savedDigestBefore: yes.card.digest, voided: true });
                 const answer = await page.showDecisionPage({ card, expiresAt: Math.min(capped, signBy) });
                 demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : answer === 'expired' ? 'approval_expired' : 'buyer_operation_refused');
@@ -437,16 +477,18 @@ export function createPayDriver({
                 yes = { card, content: preview.content, termsHash: current.termsHash };
                 voidedYes = false;
                 tries = 0;
+                heightRefused = false;
               }
               requireLive(owner, purchaseId, signBy, isStopped);
               const text = canonicalize(preview.content);
               // This step claims only what it has saved itself, so it saves a payment that it took over also when nothing changed.
-              if (text !== kept || (saved && !isTaken)) {
+              if (text !== kept || (saved && !isTaken) || withdrawn) {
                 const material = { transactionSummary: { from: details.from, to: details.to, amountOs: details.amountOs, network: details.network, networkBinding: details.networkBinding }, feeCeilingOs: limitOs };
                 const writeInput = { purchaseId, ...PAY_WRITE, operationId, content: preview.content, material, originalRequest: request };
                 await (kept === null ? guard.recordPreparedWrite(owner, writeInput) : guard.refreshPreparedWrite(owner, writeInput));
                 kept = text;
                 isTaken = true;
+                withdrawn = false;
                 if (renewed.has(purchaseId)) renewed.set(purchaseId, { changes, lastCard: yes.card, voided: false });
               }
               requireLive(owner, purchaseId, signBy, isStopped);
@@ -455,6 +497,7 @@ export function createPayDriver({
                 if (authErr?.code !== 'paid_approval_stale') throw authErr;
               }
             } catch (error) {
+              if (shortWindow(error)) throw error;
               if (isStopped?.() || (!isSellerAnswer(error) && error?.code === 'writes_stopped')) refuse('writes_stopped');
               // Let the next step recheck a saved preview after a temporary refusal before the first claim.
               if (!claimDone && !saved?.claimTried && !isSellerAnswer(error) && ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code) && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
@@ -464,8 +507,10 @@ export function createPayDriver({
 
           let sendAnswer, sendError, claimDone, preSendView, failure, claimFailed = false, unclaimed = null;
           const claimAndSend = () => wallet.runStep(async () => {
-            requireLive(owner, purchaseId, signBy, isStopped);
+            const live = requireLive(owner, purchaseId, signBy, isStopped);
+            if (live.status !== 'payment_handoff') { preSendView = mapPurchaseView(live); return; }
             try { await guard.claimPreparedWrite(owner, { purchaseId, ...PAY_WRITE, operationId }); claimDone = true; } catch (error) {
+              if (shortWindow(error)) throw error;
               if (error?.code === 'purchase_journal_active_holder_invalid') { await gates.freeFor(purchaseId, { paying: true }); throw error; }
               if (['approval_write_issued', 'purchase_journal_commit_uncertain'].includes(error?.code) || paySlot(owner, purchaseId)?.writeState === 'issued') {
                 claimDone = true; failure = error; claimFailed = true; preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: error }); return;
@@ -481,6 +526,7 @@ export function createPayDriver({
               requireLive(owner, purchaseId, signBy, isStopped);
               // The client answers this once per purchase, so a further claim under the same lock uses the first answer.
               laneRes ??= await service.nativePaymentLane({ operationId, token, key: JSON.stringify([t.network, t.domain.chainIdentity, t.buyer.wallet]) });
+              if (shortWindow(laneRes)) throw laneRes;
             } catch (error) { failure = error; preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: laneMark, clientResult: error }); return; }
             const anchor = op.state?.protocol?.agreement?.anchorReceipt, rec = laneRes?.record;
             if (!(rec?.stage === 'broadcast-accepted' && rec.hash === anchor?.transactionRef?.value && Number.isSafeInteger(rec.nonce) && rec.nonce > 0 && String(rec.nonce) === String(anchor?.nonce))) {
@@ -511,14 +557,19 @@ export function createPayDriver({
             if (unclaimed) return boundDecisionRefused(owner, purchaseId, operationId, unclaimed, markHistory);
             // The wallet pass is over here, so nothing of this request can reach the key any more.
             const refused = failure ?? sendError ?? (sendAnswer?.success === true ? null : sendAnswer?.error ?? {}), refusal = codeOf(refused);
+            if (shortWindow(refused) || shortWindow(sendAnswer)) return { view: holdWindow() };
             isOpen = claimDone && refused !== null && await claimWithdrawn(owner, { purchaseId, ...PAY_WRITE, operationId, refusal });
             if (isOpen && isUnconfirmed(failure)) throw failure;
-            if (isOpen && refusal !== 'paid_approval_mismatch') {
+            if (isOpen && (failure || !['paid_approval_mismatch', 'paid_approval_height'].includes(refusal))) {
               // Each noted refusal has its own identity, even when two observations have the same timestamp.
               const current = guard.lastRefusal(purchaseId);
               const fromGuard = (!failure || claimFailed) && current !== priorRefusal && current?.code === 'unavailable';
               const reason = refusal === 'unavailable' && !fromGuard ? 'buyer_operation_refused' : refusal;
               return boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory);
+            }
+            if (isOpen) {
+              withdrawn = true;
+              heightRefused = refusal === 'paid_approval_height';
             }
           }
           if (preSendView) return { paymentClaimed: claimDone, view: preSendView };
@@ -529,6 +580,7 @@ export function createPayDriver({
       });
     } catch (error) {
       if (error instanceof ShortCircuit) return error.view;
+      if (shortWindow(error)) return holdWindow();
       if (!asked.has(purchaseId) || (!isSellerAnswer(error) && PASSED_ON.includes(error?.code))) throw error;
       return refusedAfterYes(purchaseId, error);
     }
@@ -543,12 +595,7 @@ export function createPayDriver({
     try {
       return await journal.withLock(async owner => {
         const saved = savedState(owner, purchaseId), code = unconfirmedOrder(saved);
-        if (code) {
-          if (!isStopped() && saved.records[2]?.closed === false) {
-            try { await guard.closeBinding(owner, { purchaseId, approval: 2 }); } catch { /* The saved recheck itself holds the payment. */ }
-          }
-          return heldOrderView(saved.operation, code);
-        }
+        if (code) return holdRecheckedOrder(owner, saved, code);
         if (isStopped() || (!isSellerAnswer(error) && error?.code === 'writes_stopped') || isUnconfirmed(error) || saved.isOut || saved.isFinished || reconciliation.heldStep(purchaseId) === 'unmatched-reservation') {
           const view = show(), { outcome } = view;
           return outcome.class === 'held' && outcome.code === 'writes_stopped' && !outcome.cause ? withCause(view, outcome.code) : view;
@@ -572,6 +619,13 @@ export function createPayDriver({
   }
   function unconfirmedOrder({ operation, history, isAnchored, isOut, isFinished }) {
     return isAnchored && !isOut && !isFinished ? recheckReason(operation, history) : null;
+  }
+
+  async function holdRecheckedOrder(owner, { operation, records }, code) {
+    if (!isStopped() && records[2]?.closed === false) {
+      try { await guard.closeBinding(owner, { purchaseId: operation.id, approval: 2 }); } catch { /* The saved recheck itself holds the payment. */ }
+    }
+    return heldOrderView(operation, code);
   }
 
   const wholeHistory = history => history?.length && history.every((row, i) => row.seq === i + 1);

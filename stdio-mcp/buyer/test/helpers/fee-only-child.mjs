@@ -42,7 +42,7 @@ try {
   const service = createPurchaseService({
     admission: {binding, currentLocal: () => local}, db, coordinates: createCoordinateStore({db}),
     ops: {getByHandoff: (id, value) => id === operationId && value === token ? operation : null},
-    config: {}, accounts: {}, challenges: {}, protocol, store: createSqlitePurchaseStore(),
+    config: {demAmountEncoding: 'os-string'}, accounts: {}, challenges: {}, protocol, store: createSqlitePurchaseStore(),
     purposes: {APPROVE_PURCHASE: 'purchase-approval'}, feeCeilingOs: '18000000000',
     chain: {network: 'testnet', getTransactionFees: async () => BigInt(process.argv[2]),
       getAddressBalance: async () => 100_000_000_000n},

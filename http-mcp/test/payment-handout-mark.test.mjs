@@ -79,13 +79,26 @@ test('a cancel that closed the mark and then failed still lets no grant follow, 
   const w = await declinedPaymentWorld(t), order = await approved(w, 'cancel-fails'), { db } = w.h.app, failed = [];
   const portal = await ownPortal(t, w, order, { handedOut: async () => {
     db.exec("CREATE TEMP TRIGGER kept BEFORE UPDATE OF status ON main.operations WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
-    failed.push((await toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: order.id })).isError);
+    failed.push(await toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: order.id }));
     db.exec('DROP TRIGGER kept');
   } });
   assert.deepEqual(without(await portal.post('handoff')), REFUSED);
-  assert.deepEqual([failed, w.status(order), relayRows(w, order)], [[true], 'payment_handoff', NONE]);
+  assert.deepEqual(failed, [{
+    content: [{ type: 'text', text: 'This payment is still unresolved. The wallet remains held.' }],
+    structuredContent: { operationId: order.id, status: 'payment_handoff', cancelled: false },
+  }]);
+  assert.deepEqual([w.status(order), relayRows(w, order), laneOf(w, order)], ['payment_handoff', NONE, 'unsigned']);
+  assert.deepEqual(typesOf(w, order), ['payment_handout_marked', 'payment_handoff', 'payment_handout_closed']);
+  assert.deepEqual(w.events(order, 'cancelled'), []);
   await assert.rejects(w.prepare('still-held'), unresolved(order));
   assert.deepEqual(await w.cancel(order), FREED);
+  assert.equal(w.events(order, 'cancelled').length, 1);
+  assert.deepEqual(await w.cancel(order), FREED);
+  assert.equal(w.events(order, 'cancelled').length, 1);
+  assert.equal(w.events(order, 'payment_handout_closed').length, 1);
+  assert.deepEqual(relayRows(w, order), NONE);
+  assert.equal((await w.prepare('next')).created, true);
+  assert.deepEqual(w.seen(), { dialogs: 0, signatures: 0, relayed: 0, confirms: [], broadcasts: [] });
 });
 
 test('a cancel of a payment that has its grant closes no mark and frees the wallet', async (t) => {

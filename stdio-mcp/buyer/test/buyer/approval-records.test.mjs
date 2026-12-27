@@ -432,8 +432,17 @@ test('a fresh paid preview matches the approved one only when nothing but the bl
     }
     assert.deepEqual([kept, fresh], before);
     delete kept.content.referenceBlock;
-    assert.equal(paidContentMatches(kept, fresh), true);
+    assert.equal(paidContentMatches(kept, fresh), false);
     assert.equal(paidContentMatches(fresh, kept), false);
+    delete fresh.content.referenceBlock;
+    assert.equal(paidContentMatches(kept, fresh), true);
+    for (const target of [fresh, fresh.content, fresh.content.debit, fresh.content.networkBinding]) {
+      for (const [key, value] of Object.entries(target)) {
+        delete target[key];
+        assert.equal(paidContentMatches(kept, fresh), false, key);
+        target[key] = value;
+      }
+    }
   }
 });
 
@@ -1352,10 +1361,15 @@ test('a stale unsigned approval gets a fresh preview and exactly one later write
           assert.equal(paidContentMatches(example.request.content, bad.request.content), false);
           await h.refuses(() => h.update(world.replace(bad)), spent);
         }
-        for (const referenceBlock of [undefined, -1, 1.5, '1']) {
+        const present = reload(fresh);
+        present.request.content.content.referenceBlock = undefined;
+        assert.throws(() => keptRequest(inputOf(present)), badMaterial);
+        const negativeZero = reload(fresh);
+        negativeZero.request.content.content.referenceBlock = -0;
+        assert.throws(() => keptRequest(inputOf(negativeZero)), badMaterial);
+        for (const referenceBlock of [null, -1, 1.5, '1']) {
           const bad = reload(fresh);
-          if (referenceBlock === undefined) delete bad.request.content.content.referenceBlock;
-          else bad.request.content.content.referenceBlock = referenceBlock;
+          bad.request.content.content.referenceBlock = referenceBlock;
           await h.refuses(() => h.update(world.replace(bad)), spent);
         }
         for (const key of ['originalRequest', 'material'])
@@ -1675,5 +1689,25 @@ test('a stop during that save leaves both marks out, and an unclear end of it sh
       assert.deepEqual(saved.entries, {[purchaseId]: purchaseEntry({[write]: state})}, point);
       assert.equal(saved.active, unclear ? purchaseId : null, point);
     }
+  }
+});
+
+test('renewal between paid preview formats archives the earlier approval before one claim', async t => {
+  const issued = refusal('approval_write_issued');
+  for (const kind of paidKinds) for (const startWithHeight of [false, true]) {
+    const h = await journalCase(t), world = paidWorld(kind);
+    const first = world.approve(), next = reload(first), {approval, slot} = first;
+    delete (startWithHeight ? next : first).request.content.content.referenceBlock;
+    await h.update(bind(approval));
+    await h.update(insert(first));
+    const previous = slotOf(await h.reopen(), slot);
+    assert.equal(paidContentMatches(first.request.content, next.request.content), false);
+    await h.update(world.replace(next));
+    const saved = await h.reopen();
+    assert.deepEqual(slotOf(saved, replacedSlot(slot, 1)), closedSlot(previous));
+    assert.deepEqual(slotOf(saved, slot), slotOf(sectionOf(next), slot));
+    await h.update(world.claim);
+    await h.refuses(() => h.update(world.replace(first)), issued);
+    await h.refuses(() => h.update(world.claim), issued);
   }
 });

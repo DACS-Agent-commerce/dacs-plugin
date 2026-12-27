@@ -199,14 +199,15 @@ export async function seedDelegatedPurchase({ db, ops, clock }, held, seller, { 
   db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(wallet.address, accountId, at, 'linked-' + wallet.address);
   const draft = deriveFixedPriceAgreement(seller.inputFor(buyerBundle, jobId, now)), plan = createFixedPriceAgreementSigningPlan(draft);
   const agreementMessage = Buffer.from(fixedPriceAgreementSignedBytes(plan)).toString(), { amount, currency } = draft.terms.price, { network, chainIdentity } = transport.pins;
-  const terms = { buyer: { accountId, wallet: wallet.address }, seller: { claim: seller.wallet.claim, payee: seller.wallet.address }, listing: listingPin, rail: RAIL.railId,
+  const approvalExpiresAt = new Date(now + 2 * HOUR).toISOString();
+  const terms = { approvalExpiresAt, buyer: { accountId, wallet: wallet.address }, seller: { claim: seller.wallet.claim, payee: seller.wallet.address }, listing: listingPin, rail: RAIL.railId,
     price: { amount, currency, amountOs: String(osOf(amount)) }, network, domain: { network, rail: RAIL.railId, mode: 'public-chain-read', chainIdentity },
     protocol: { jobId, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgent: new URL(endpoint).origin, sellerTransport: sellerTransport.declaration,
       transportBinding: transport.transportBinding, ...protocolTerms } };
   const protocol = { stage: 'agreement-signing', listing, buyerBundle, ...await seller.openSession({ buyer: wallet, jobId }),
     planned: { draft, plan, agreementMessage, anchorAddress: fixedPriceAgreementLogicalAddress(jobId), anchorMessage: null } };
   const { operation: { id }, handoffToken: token } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId, request: { jobId }, status: 'agreement_pending', terms, termsHash: 'terms',
-    expiresAt: new Date(now + 2 * HOUR).toISOString(), state: { protocol } });
+    expiresAt: approvalExpiresAt, state: { protocol } });
   // The client saves this approval when the session begins and the wallet signs the delegation, and checks it before each seller request.
   const { sessionBegin, sessionDelegation } = protocol, deadline = now + 2 * HOUR;
   sessionBegin.approvalSnapshot = { purchaseId: id, buyer: wallet.claim, bindingDigest: digest(held.admission.binding), signedRev: digest(sessionDelegation),

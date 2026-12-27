@@ -90,7 +90,8 @@ test('resume after a post-commit save check failure on page 2 continues with the
   const p2Digest = paymentPages(world)[1].card.digest;
   const p1Digest = paymentPages(world)[0].card.digest;
   assert.notEqual(p2Digest, p1Digest);
-  assert.equal(savedDetails.referenceBlock, p2Height);
+  assert.equal(savedDetails.debit.networkFeeDem, String(p2Fee));
+  assert.equal(Object.hasOwn(savedDetails, 'referenceBlock'), false);
 
   // Keep node returning the exact same page 2 preview.
   world.node.height = p2Height;
@@ -107,7 +108,8 @@ test('resume after a post-commit save check failure on page 2 continues with the
 for (const nextAction of ['approve', 'deny']) {
   test(`resume after a post-commit save check failure on page 2 opens page 3 on a changed preview (${nextAction})`, async t => {
     const { world, anchored, start, p2Height, p2Fee, savedDetails } = await failOnPage2Save(t, { mode: 'post-commit', page3Action: nextAction });
-    assert.equal(savedDetails.referenceBlock, p2Height);
+    assert.equal(savedDetails.debit.networkFeeDem, String(p2Fee));
+    assert.equal(Object.hasOwn(savedDetails, 'referenceBlock'), false);
 
     // Move to a third preview with a different fee and height.
     world.node.height = p2Height + 1;
@@ -130,7 +132,8 @@ for (const nextAction of ['approve', 'deny']) {
 
 test('resume after a pre-commit save failure on page 2 still opens page 3 when the preview returns to page 1', async t => {
   const { world, anchored, start, p1Height, p1Fee, savedDetails } = await failOnPage2Save(t, { mode: 'pre-commit', page3Action: 'deny' });
-  assert.equal(savedDetails.referenceBlock, p1Height);
+  assert.equal(savedDetails.debit.networkFeeDem, String(p1Fee));
+  assert.equal(Object.hasOwn(savedDetails, 'referenceBlock'), false);
 
   // Return to exact page 1 values; the voided page 1 approval must not count again.
   world.node.height = p1Height;
@@ -145,8 +148,9 @@ test('resume after a pre-commit save failure on page 2 still opens page 3 when t
 });
 
 test('resume after a stop on page 2 before saving opens page 3 when the node returns page 2', async t => {
-  const { world, anchored, start, p1Height, p2Height, p2Fee, savedDetails } = await failOnPage2Save(t, { mode: 'page-stop', page2Action: 'stop', page3Action: 'deny' });
-  assert.equal(savedDetails.referenceBlock, p1Height);
+  const { world, anchored, start, p1Fee, p2Height, p2Fee, savedDetails } = await failOnPage2Save(t, { mode: 'page-stop', page2Action: 'stop', page3Action: 'deny' });
+  assert.equal(savedDetails.debit.networkFeeDem, String(p1Fee));
+  assert.equal(Object.hasOwn(savedDetails, 'referenceBlock'), false);
 
   world.node.height = p2Height;
   world.node.networkFee = p2Fee;

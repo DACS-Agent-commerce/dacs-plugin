@@ -34,7 +34,8 @@ export function dayChangeTests(what, write) {
     const coverage = t.mock.method(SpendLedger.prototype, 'egressSnapshot');
     const { w, cuts, count } = await cutWorld(t, write, moment, { at: MIDNIGHT - 1_000, ms: 1_001 }), { adapter } = await w.factory.get(), { value: view, error } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
-    assert.deepEqual([cuts, view?.status, view?.outcome.class === 'settled'], [[moment], status, false], error?.stack ?? JSON.stringify(view));
+    // The random ID gets a label in the diagnostic only.
+    assert.deepEqual([cuts, view?.status, view?.outcome.class === 'settled'], [[moment], status, false], error?.stack ?? JSON.stringify(view).replaceAll(view.purchaseId, '<saved purchase>'));
     const refusals = coverage.mock.calls.filter(call => call.error).map(call => [call.arguments[1], call.error.code]);
     // Reconciliation checks both reservations after the write's own check.
     const stages = [write.stage];

@@ -685,10 +685,12 @@ function buyerSuiteProblems(read, list) {
 test('the buyer suite inventory checks the full commands, both failure lists and all parked cases', () => {
   const problems = buyerSuiteProblems((file) => readFileSync(path.join(REPO_ROOT, file), 'utf8'), (dir) => readdirSync(path.join(REPO_ROOT, dir)));
   const row = MATRIX.find(({ suite }) => suite === BUYER);
-  const expected = path.join(REPO_ROOT, BUYER_LISTS[0]);
-  const outstanding = existsSync(expected) ? JSON.parse(readFileSync(expected, 'utf8')) : [];
-  assert.ok(Array.isArray(outstanding));
-  assert.deepEqual(problems, row.pending && outstanding.length ? [BUYER_LISTS[0]] : []);
+  const outstanding = BUYER_LISTS.filter((file) => {
+    const list = path.join(REPO_ROOT, file), entries = existsSync(list) ? JSON.parse(readFileSync(list, 'utf8')) : [];
+    assert.ok(Array.isArray(entries));
+    return entries.length > 0;
+  });
+  assert.deepEqual(problems, row.pending ? outstanding : []);
 });
 
 test('the buyer suite inventory identifies each changed command, unreadable input and remaining case by name', () => {
@@ -1208,7 +1210,7 @@ test('the buyer runner calls the real verifier once and starts nothing after any
   const running = [];
   const REFUSED = 'fail (buyer-verify-refused)';
   const UNAVAILABLE = 'unverifiable (buyer-verify-unavailable)';
-  const OWNER_LINES = 'approval record: the owner lines are not the two approved ones';
+  const OWNER_LINES = 'approval record: the owner lines are not the approved ones';
   /** Runs the row with the committed verifier, whose two expected hashes are the fixture's, and asserts the outcome, the verifier's one line and that no later child started. */
   const refuses = (title, described, line, { edit = (record) => record, change = () => {}, ...project } = {}) => running.push(t.test(title, async () => {
     const fixture = makeBuyerProject(project);
