@@ -77,8 +77,10 @@ test('scripted purchase /view answers match the real server keys for each status
   };
 
   const realByStatus = new Map();
+  const sessionCommandCapability = { expiresAt: Date.parse(baseTerms.approvalExpiresAt) };
   for (const status of ['awaiting_approval', 'approved', 'cancelled']) {
-    realByStatus.set(status, await realView(`view-${status}`, { status, protocol: null }));
+    realByStatus.set(status, await realView(`view-${status}`, { status, protocol: null,
+      ...(status === 'approved' ? { state: { protocol: { sessionCommandCapability } } } : {}) }));
   }
 
   for (const status of ['awaiting_approval', 'approved']) {
@@ -102,7 +104,7 @@ test('scripted purchase /view answers match the real server keys for each status
 
   // An Agreement purchase with a transport source. The server repeats its saved protocol terms and builds `evidence.protocol` from its saved progress.
   const agreement = await realView('view-protocol', { status: 'approved', protocol: { profile: AGREEMENT_PROFILE, jobId: null, transportBinding: { source: SOURCE } },
-    state: { protocol: { stage: 'identity', attempts: [] } } });
+    state: { protocol: { stage: 'identity', attempts: [], sessionCommandCapability } } });
   assert.equal(agreement.evidence.protocol.stage, 'identity');
   assertSameKeys(await opened(t, wallet, { source: SOURCE }, PURCHASE + 'view'), agreement, 'openPortal with a transport source');
 });
