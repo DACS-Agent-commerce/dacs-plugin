@@ -1,9 +1,10 @@
 // Payment permits, previews and approval pages.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createAnchoredTemplate, openFromTemplate } from '../helpers/pay-world.mjs';
+import { createAnchoredTemplate, createPayWorld, openFromTemplate } from '../helpers/pay-world.mjs';
 import { resumeWithEarlierApproval } from '../helpers/pay-retained-input.mjs';
 
+const { createPurchaseGates } = await import('../../src/purchase-gates.mjs');
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const coded = code => new OperationError(code, code);
 const payPages = world => world.pages.filter(p => p.kind === 'payment');
@@ -155,15 +156,23 @@ test('33w-5: a new block alone keeps the approved payment and its permit', async
 
 test('33w-5: the signing height is checked against the node before the key is used', async t => {
   // The client reads once for the signed bytes and once more to check them on each of its two attempts.
-  function lag(world, heights) {
+  function lag(world, heights, changeFee = false) {
+    const answers = [];
     world.on('wallet.request', async (run, request) => {
-      if (request.method !== 'sendTransaction') return run();
+      if (request.method !== 'sendTransaction' || world.count('guard.claimPreparedWrite') !== 1) return run();
       let reads = 0;
       world.node.onCall = ({ message }) => {
-        if (message === 'getLastBlockNumber' && heights.includes(++reads)) world.node.height++;
+        if (message !== 'getLastBlockNumber') return;
+        if (heights.includes(++reads)) world.node.height++;
+        if (changeFee && reads === 2) world.node.networkFee++;
       };
-      try { return await run(); } finally { world.node.onCall = null; }
+      try {
+        const answer = await run();
+        answers.push(answer.error?.code);
+        return answer;
+      } finally { world.node.onCall = null; }
     });
+    return answers;
   }
   const steps = world => [world.count('wallet.preparePaidWrite'), world.count('wallet.authorizePaidWrite'), world.count('guard.refreshPreparedWrite'),
     payPages(world).length, world.count('guard.claimPreparedWrite'), world.count('guard.withdrawPreparedWrite'), world.effects().signatures, world.node.broadcasts];
@@ -179,23 +188,80 @@ test('33w-5: the signing height is checked against the node before the key is us
     assert.equal(world.node.included.at(-1).signed.content.reference_block, expectedHeight);
   });
 
-  await t.test('the node stays behind on both checks and the claim stays held for readback', async t => {
+  const signs = world => world.argsOf('guard.finalCheck').filter(([check]) => check.phase === 'sign' && !check.ahead).length;
+  await t.test('two new blocks before signing return the claim for review and one payment', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));
-    lag(world, [2, 4]);
-    const refusals = [];
+    const answers = lag(world, [2, 4]);
+    const seen = [];
     world.on('guard.withdrawPreparedWrite', async (run, owner, input) => {
-      refusals.push(input.refusal);
-      try { return await run(); } catch (error) { refusals.push(error.code); throw error; }
+      seen.push(input.refusal, signs(world), world.effects().signatures, world.node.confirms, world.node.broadcasts);
+      const out = await run();
+      const { entries, active } = await world.journal.read();
+      seen.push(entries[anchored.id].payment, world.journal.approvalView(owner).useIntents[anchored.id]['2:payment'].writeState, active);
+      return out;
     });
     const res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
-    assert.deepEqual(refusals, ['paid_approval_height', 'approval_write_unproven']);
-    assert.equal(res.value.outcome.class, 'unknown');
-    assert.deepEqual(steps(world), [1, 1, 0, 1, 1, 1, 0, 0]);
-    const { entry, slots, active, held } = await world.saved(anchored.id);
-    assert.deepEqual([entry.payment, slots['2:payment'].writeState, active, held], ['issued', 'issued', anchored.id, ['anchor', 'payment']]);
-    assert.deepEqual([world.count('service.cancel'), world.node.confirms], [0, 0]);
+    assert.deepEqual(answers, ['paid_approval_height']);
+    assert.deepEqual(seen, ['paid_approval_height', 2, 0, 0, 0, 'approved', 'approved', null]);
+    assert.equal(res.value.status, 'settled_verified');
+    assert.deepEqual(steps(world), [2, 2, 1, 2, 2, 1, 1, 1]);
+    assert.match(payPages(world)[1].card.rows[0][1], /^The block height was too old/);
+    assert.deepEqual([world.count('service.cancel'), world.node.confirms], [0, 1]);
+    await world.close();
+    const again = await createPayWorld(t, { home: world.home, startAt: world.clock.now() + 2000, allowAnchorHold: true });
+    assert.equal(again.readers.operation(anchored.id).status, 'settled_verified');
+    await createPurchaseGates(again.options).beforeNew();
+    assert.deepEqual([again.effects().signatures, again.node.broadcasts], [0, 0]);
   });
+
+  await t.test('a paid approval mismatch after two sign checks permits a fresh preview', async t => {
+    const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+    lag(world, [2, 4]);
+    const seen = [];
+    world.on('guard.withdrawPreparedWrite', async (run, owner, input) => {
+      seen.push(input.refusal, signs(world), world.effects().signatures);
+      // Exercise the other pre-key refusal at withdrawal with the same two real checks.
+      return run(owner, { ...input, refusal: 'paid_approval_mismatch' });
+    });
+    const res = await world.pay(anchored);
+    assert.deepEqual(seen, ['paid_approval_height', 2, 0]);
+    assert.equal(res.value.status, 'settled_verified');
+    assert.deepEqual(steps(world), [2, 2, 1, 2, 2, 1, 1, 1]);
+  });
+
+  for (const [label, change, changeFee = false] of [
+    ['a new block and a changed signing fee', () => {}, true],
+    ['a third sign check', world => world.rawGuard.finalCheck({ phase: 'sign' })],
+    ['another refusal code', (_world, input) => { input.refusal = 'paid_approval_stale'; }],
+    ['a changed wallet record', world => world.durableJournal.put('test/other-record', { stage: 'unknown' })],
+  ]) {
+    await t.test(`two signing attempts with ${label} keep the payment held for readback`, async t => {
+      const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+      if (changeFee) {
+        // Read the node's fee on both tries within one approval window.
+        const { Demos } = await import('@kynesyslabs/demosdk/websdk');
+        const read = Demos.prototype._getNetworkParametersCached;
+        t.mock.method(Demos.prototype, '_getNetworkParametersCached', function () { return read.call(this, 0); });
+      }
+      const answers = lag(world, changeFee ? [2] : [2, 4], changeFee);
+      const refusals = [];
+      world.on('guard.withdrawPreparedWrite', async (run, owner, input) => {
+        refusals.push(input.refusal, signs(world));
+        await change(world, input);
+        try { return await run(); } catch (error) { refusals.push(error.code); throw error; }
+      });
+      const res = await world.pay(anchored);
+      assert.equal(res.code, null, res.message);
+      assert.deepEqual(answers, [changeFee ? 'payload_mismatch' : 'paid_approval_height']);
+      assert.deepEqual(refusals, [changeFee ? 'buyer_operation_refused' : 'paid_approval_height', 2, 'approval_write_unproven']);
+      assert.equal(res.value.outcome.class, 'unknown');
+      assert.deepEqual(steps(world), [1, 1, 0, 1, 1, 1, 0, 0]);
+      const { entry, slots, active, held } = await world.saved(anchored.id);
+      assert.deepEqual([entry.payment, slots['2:payment'].writeState, active, held], ['issued', 'issued', anchored.id, ['anchor', 'payment']]);
+      assert.deepEqual([world.count('service.cancel'), world.node.confirms], [0, 0]);
+    });
+  }
 
   await t.test('the deadline ends the repeats after a new block and a fee change', async t => {
     const { world, anchored } = await openFromTemplate(t, await getTpl(t));

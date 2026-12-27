@@ -78,7 +78,7 @@ function plainTransaction({content}, names, address) {
  * - startSending({phase}) resolves once a claimed order record reads back as `issued`. It does nothing for a payment or a signature.
  * - withdraw(owner, {...input, refusal}) resolves {revision} once this step's claim of a payment reads back as `approved` again. It needs two
  *   proofs that nothing was signed. The wallet's gate asks finalCheck right before the key, and no such check passed since the claim, or only
- *   the one for the signature did and the wallet then refused before the key (`refusal` is paid_approval_mismatch or paid_approval_height).
+ *   one or two sign checks did and the wallet then refused before the key (`refusal` is paid_approval_mismatch or paid_approval_height).
  *   And the wallet's whole journal, read with its lane held, is the one from before the claim, with no transfer claimed. Otherwise it refuses
  *   approval_write_unclaimed or approval_write_unproven and the claim stays. The next claim needs a refresh first.
  * - checkClaimed(step, open, phase) throws unless the step claimed its write, its state fits the phase and nothing was saved since.
@@ -331,7 +331,8 @@ export function createPaidWrites({
       paid?.slot === `${approval}:${kind}` && expectedRevision !== null, 'approval_write_unclaimed');
     // From here on no check of this claim passes, so a request that still runs cannot reach the key.
     paid.claimRevision = paid.savedRevision = null;
-    const isUnsigned = () => paid.passed.length === 0 || (paid.passed.join() === 'sign' && ['paid_approval_mismatch', 'paid_approval_height'].includes(refusal));
+    const isUnsigned = () => paid.passed.length === 0 ||
+      (paid.passed.length <= 2 && paid.passed.every(phase => phase === 'sign') && ['paid_approval_mismatch', 'paid_approval_height'].includes(refusal));
     if (!walletRows || !paid.recorded || !isUnsigned()) refuse('approval_write_unproven');
     return walletRows(async rows => {
       demand(rows && same(rows, paid.recorded), 'approval_write_unproven');
