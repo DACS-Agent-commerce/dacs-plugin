@@ -93,7 +93,13 @@ async function listingDashboard(t) {
   const node = tp1Node();
   const rpcUrl = 'https://127.0.0.1:9';
   const storage = '/storage-program/' + h.listing.locator;
-  let storageRead = false;
+  // Seed the scripted node with the offline seller's signed listing and owner.
+  // The loopback identity read keeps the dashboard's evidence labelled simulated.
+  const stored = await fetch(chain + storage);
+  assert.equal(stored.status, 200);
+  const { success, data, owner } = await stored.json();
+  assert.equal(success, true);
+  node.programs.set(h.listing.locator, { data, owner });
   const read = await startHarness({
     chain: { url: chain }, directory: { url: directory },
     configure: (config) => switchedOn({ chain: { ...config.chain, rpcUrl } })(config),
@@ -101,11 +107,7 @@ async function listingDashboard(t) {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.origin === directory) return fetch(input, init);
       assert.equal(url.origin, rpcUrl);
-      if (url.pathname === storage) {
-        assert.equal(init?.method ?? 'GET', 'GET');
-        storageRead = true;
-        return fetch(chain + storage, init);
-      }
+      if (url.pathname === storage) assert.equal(init?.method ?? 'GET', 'GET');
       if (init?.body && JSON.parse(init.body).method === 'gcr_routine') return fetch(chain, init);
       return node.fetch(input, init);
     },
@@ -119,7 +121,7 @@ async function listingDashboard(t) {
   t.after(() => read.close({ keepFixtures: true }));
   assert.equal(purchasePathHeld(), true);
   await read.app.services.chain.getIdentities(h.listing.sellerAddress);
-  return { action: act.bind(null, read), storageRead: () => storageRead };
+  return { action: act.bind(null, read), storageRead: () => node.reads.includes('storage-program ' + h.listing.locator) };
 }
 
 test('dashboard API: public state only, same-origin JSON required, real MCP discovery then verification', async (t) => {
