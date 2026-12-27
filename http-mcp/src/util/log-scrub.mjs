@@ -42,6 +42,7 @@ export const LOG_EVENT_FIELDS = Object.freeze({
   payment_handout_close_failed: ['operationId', 'cause'],
   payment_close_unavailable: ['cause'],
   payment_close_refused: ['step', 'cause'],
+  payment_close_unresolved: ['operationId', 'errorCode'],
   signed_relay_unavailable: ['cause'],
   signed_relay_admission_unavailable: ['code'],
   switch_on_close_failed: ['step', 'cause'],

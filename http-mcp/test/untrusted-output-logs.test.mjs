@@ -138,6 +138,7 @@ test('the package scan checks event names and fields on direct and property logg
   // Source for the parser only.
   writeFileSync(join(src, 'calls.mjs'), `
     logger.warn('buyer_funds_read_failed', { kind, errorCode, message });
+    logger?.warn('payment_close_unresolved', { operationId, errorCode });
     opts.logger?.warn('delivery_deadline_purchase_check_failed', { operationId, extra });
     this.logger.warn('delivery_deadline_sweep_failed');
     opts.otherLogger.warn('unrelated');
@@ -152,6 +153,7 @@ test('client warnings log the fields of each funds and deadline check', () => {
   const fields = { operationId: 'operation', kind: 'read', errorCode: null, message: 'line\nbreak', extra: 'other' };
   for (const [event, expected] of [
     ['buyer_funds_read_failed', { kind: 'read', errorCode: null, message: 'line\\u{A}break' }],
+    ['payment_close_unresolved', { operationId: 'operation', errorCode: null }],
     ['delivery_deadline_purchase_check_failed', { operationId: 'operation' }],
     ['delivery_deadline_sweep_failed', {}],
   ]) {
