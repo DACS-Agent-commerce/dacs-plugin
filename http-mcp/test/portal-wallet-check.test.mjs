@@ -365,3 +365,23 @@ for (const source of ['prior attempt', 'concurrent same nonce', 'concurrent othe
     } finally { h.destroy(); }
   });
 }
+
+test('a wallet check needs explicit HTTP success and releases its abort listener', async () => {
+  const server = payment(true), h = open(server);
+  const fetch = h.context.fetch, listeners = new Set();
+  h.context.AbortSignal = { timeout: () => ({
+    addEventListener(_type, listener) { listeners.add(listener); },
+    removeEventListener(_type, listener) { listeners.delete(listener); },
+  }) };
+  h.context.fetch = async (...args) => {
+    const reply = await fetch(...args);
+    if (args[0].endsWith('/wallet-check')) delete reply.status;
+    return reply;
+  };
+  await h.start();
+  await h.click(h.named(SEND));
+  assert.deepEqual([h.wallet, h.shared.notes(), server.reports, listeners.size], [[], [], [], 0]);
+  h.context.fetch = fetch;
+  await h.click(h.named(SEND));
+  assert.deepEqual([h.asked('sendTransaction'), listeners.size], [1, 0]);
+});

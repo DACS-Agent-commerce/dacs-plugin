@@ -472,9 +472,9 @@ async function signatureRead(path, body) {
   const clock = typeof globalThis.performance?.now === 'function' ? steadyNow : Date.now;
   const started = clock();
   const signal = globalThis.AbortSignal?.timeout?.(10_000);
-  let timer;
+  let timer, stop;
   const late = new Promise((_, reject) => {
-    const stop = () => reject(new Error('Purchase status is unknown. Check the purchase before trying again.'));
+    stop = () => reject(new Error('Purchase status is unknown. Check the purchase before trying again.'));
     if (signal) signal.addEventListener('abort', stop, { once: true });
     else timer = setTimeout(stop, 10_000);
   });
@@ -483,7 +483,10 @@ async function signatureRead(path, body) {
     const elapsed = clock() - started;
     if (signal?.aborted || !(elapsed >= 0 && elapsed < 10_000)) throw new Error('Purchase status is unknown. Check the saved purchase.');
     return answer;
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+  }
 }
 async function api(path, body, signal) {
   const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
@@ -492,7 +495,7 @@ async function api(path, body, signal) {
     const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), ...(signal && { signal }), credentials: 'same-origin' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error([data.message || `request failed (${response.status})`, data.buyerFunding?.message].filter(Boolean).join(' ')), { code: data.error });
-    if (path.endsWith('/wallet-check') && response.status !== undefined && response.status !== 200) throw new Error('The signature check is incomplete.');
+    if (path.endsWith('/wallet-check') && response.status !== 200) throw new Error('The signature check is incomplete.');
     // The ledger is drawn as it is, so each of its texts becomes one plain line here.
     if (data.showcaseProgress) data.showcaseProgress = JSON.parse(JSON.stringify(data.showcaseProgress), (_key, value) => (typeof value === 'string' ? sellerTextLine(value) : value));
     // Every purchase status read carries evidence; an unreadable body (read as {} above) is a failed read.
@@ -1256,6 +1259,7 @@ async function purchaseFlow(id) {
     const held = code === 'recovery_held' && (!saved || saved.recoveryHeld || saved.linkChanged || saved.linkReadbackOnly);
     const error = !failure || code === 'wallet_changed' ? walletChanged(checkedAddress) : Object.assign(new Error(paused
       ? `This purchase is paused, so your wallet was not asked for the payment; keep this page open: the payment stays ready here, and you can send it ${byRecheck ? 'after “Re-check DACS steps”' : 'after the pause'}.`
+      : code === 'approval_consumed' ? failure.message
       : held ? 'This purchase is on hold, so your wallet was not asked for the payment. Do not pay again. Check the purchase status in ChatGPT.'
       : 'The server did not confirm that this purchase still waits for its payment, so your wallet was not asked for it; you can try again.'), { code, notAsked: true, viewRead: true });
     keptPayment = { view, reason: error.message, held, byRecheck: byRecheck && !saved, again: !held && !native && failure !== null };
