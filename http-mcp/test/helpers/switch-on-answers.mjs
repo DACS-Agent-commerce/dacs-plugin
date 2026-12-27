@@ -9,6 +9,7 @@ import { createWalletRpcRouter } from '../../src/portal/wallet-rpc.mjs';
 import { HOSTILE, freshFetch } from './hostile-text.mjs';
 import { START_ROUTES, startBody } from './start-routes.mjs';
 import { FIXTURE_CHAIN, accountOf, postJson, seedHandoffPurchase, switchOnHarness, tp1Node } from './switch-on-world.mjs';
+import { testCreateAdmission } from './create-grant.mjs';
 import { SIGNED_HASH, deliveryWorld, serveDelivery, signedHistory } from './create-delivery-world.mjs';
 import { claimEvidence, mountEvidence } from './create-evidence-world.mjs';
 import { linkedUser } from './flows.mjs';
@@ -100,6 +101,7 @@ async function driveHeld(t, see) {
 /** The challenge, claim and recovery pass of one CREATE delivery, and one refusal of them. */
 export async function driveDelivery(t, see) {
   const world = deliveryWorld(), token = 'purchase';
+  world.signedAdmission = testCreateAdmission({ ...world, now: world.clock.now }).admission;
   t.after(() => world.close());
   assert.equal((await world.send()).error.code, 'outcome_unknown');
   const post = await serveDelivery(t, world), { feeCeilingOs } = world.delivery.forOperation('purchase');
@@ -127,6 +129,8 @@ export async function driveDelivery(t, see) {
   const recovery = { ...world.starts.issue(world.load(), world.wallet.address), recovery: true };
   Object.assign(world.starts, { get: () => recovery, current: () => recovery });
   const { journalCapability: journal } = claimed.body;
-  see(create + 'pass', await post('pass', { token, start: recovery.id, hash: SIGNED_HASH, history: signedHistory }, { journal }));
+  const pass = await post('pass', { token, start: recovery.id, hash: SIGNED_HASH, history: signedHistory }, { journal });
+  assert.equal(pass.status, 200, pass.body.error);
+  see(create + 'pass', pass);
   see(create + 'resume', await post('resume', { token, start: recovery.id }, { journal }));
 }
