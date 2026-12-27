@@ -92,7 +92,7 @@ function revocationFixture(overrides = {}, {now = NOW} = {}) {
   const marker={listingId:listing.listingId,listingVersion:listing.listingVersion,listingContentHash:contentHash(listing),revokedAt:now-1000,reason:'withdrawn'};
   marker.signature={algorithm:'ed25519',signer:CLAIM,value:sign('dacs-revocation:v1:',contentHash(marker))};
   const binding={sellerPrimaryClaim:CLAIM,listingId:listing.listingId,listingVersion:listing.listingVersion,listingContentHash:contentHash(listing),
-    logicalAddress:`dacs1-revoked:${encodeAddressSegment(CLAIM)}:${listing.listingId}:v1`,
+    logicalAddress:`dacs1-revoked:${encodeAddressSegment(CLAIM)}:${listing.listingId}:v${listing.listingVersion}`,
     markerAnchor:{kind:'storage-program',locator:MARKER},markerContentHash:contentHash(marker)};
   return {listing,marker,binding};
 }

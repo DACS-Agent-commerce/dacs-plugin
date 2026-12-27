@@ -265,7 +265,8 @@ async function serveResponse(t, path, body, { declared = false, hold = false, in
     res.writeHead(200, {
       'content-type': path === '/health' ? 'application/json' : 'text/javascript; charset=utf-8',
       'x-content-type-options': 'nosniff',
-      connection: 'close',
+      // Node's fetch can fail an assertion when the connection ends while it is still decoding, so an encoded answer keeps it open.
+      connection: gzip ? 'keep-alive' : 'close',
       ...(declared ? { 'content-length': body.length } : { 'transfer-encoding': 'chunked' }),
       ...(gzip ? { 'content-encoding': 'gzip' } : {}),
     });
@@ -345,6 +346,16 @@ for (const path of [runtimeUrl, '/health']) {
     assert.ok(compressed.length < limit);
     const { origin } = await serveResponse(t, path, compressed, { declared: true, gzip: true });
     await checkOverflow(origin);
+  });
+
+  test(`${label} accepts exactly the limit when its declared gzip length is over it`, async t => {
+    // Level 0 stores the bytes, so gzip only adds to their length.
+    const [stored, storedOver] = [bytes, over].map(body => gzipSync(body, { level: 0 }));
+    assert.ok(stored.length > limit);
+    const { origin } = await serveResponse(t, path, stored, { declared: true, gzip: true });
+    if (health) await checkFixtureHealth(origin, true);
+    else assert.deepEqual((await fetchAsset(origin, { servedUrl: path })).body, bytes);
+    await checkOverflow((await serveResponse(t, path, storedOver, { declared: true, gzip: true })).origin);
   });
 
   test(`${label} requires a complete response even with a valid prefix`, async t => {

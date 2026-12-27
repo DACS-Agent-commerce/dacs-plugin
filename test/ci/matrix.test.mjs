@@ -66,6 +66,8 @@ function matrixRows(text) {
 /** A command that its workflow runs in parts: each shard runs the first part and adds only the shard option, and the last job runs the second one over the joined results. */
 const WEB_AUDIT = 'node scripts/audit-deferred-passes.mjs test-events.jsonl';
 const IN_PARTS = { 'npm run test:ci': ['npm run test:shard -- --shard ${{ matrix.shard }}/4', WEB_AUDIT] };
+/** An npm command that checks or tests, up to the end of its line. */
+const TEST_COMMAND = /\bnpm (?:test\b|run (?:typecheck|test:)).*$/;
 /** The highest time limit that a job, or any job or step of a workflow, sets in minutes; undefined when there is none. */
 const limitMinutes = (text) => [...text.matchAll(/^\s+timeout-minutes:\s*(\d+)\s*$/gm)].map(([, minutes]) => Number(minutes)).sort((first, second) => second - first)[0];
 
@@ -87,6 +89,7 @@ function jobFacts(text) {
     installDirectories: installs.map(({ directory }) => directory),
     runsCommand: (command, directory) => (IN_PARTS[command] ?? [command]).every((part) => steps.some((step) => directoryOf(text, step) === directory
       && commandLines(step).some((line) => line === part || line.endsWith(` ${part}`)))),
+    testCommands: steps.flatMap((step) => commandLines(step).flatMap((line) => TEST_COMMAND.exec(line)?.[0] ?? [])),
   };
 }
 
@@ -100,9 +103,12 @@ function deliveredRowProblems(row, texts, roots) {
   const problems = [];
   const facts = jobFacts(text);
   const directory = commandDirectory(row.command);
-  for (const command of spans(row.command).filter((span) => span !== directory)) {
+  const commands = spans(row.command).filter((span) => span !== directory);
+  for (const command of commands) {
     if (!facts.runsCommand(command, directory)) problems.push(`${row.suite}: the job does not run \`${command}\` in ${directory}`);
   }
+  const named = commands.flatMap((command) => IN_PARTS[command] ?? [command]);
+  for (const command of facts.testCommands.filter((run) => !named.includes(run))) problems.push(`${row.suite}: the row does not name \`${command}\`, which the job runs`);
   if (JSON.stringify([...(row.runtime.match(VERSION) ?? [])].sort()) !== JSON.stringify([...facts.runtimes].sort())) problems.push(`${row.suite}: runtime ${row.runtime} is not the job's ${facts.runtimes}`);
   if (!facts.validatedBeforeInstalls) problems.push(`${row.suite}: the job does not validate before it installs`);
   if (!row.prepared.includes(`sdk-input --prepare ${facts.target}`)) problems.push(`${row.suite}: preparation is not sdk-input --prepare ${facts.target}`);
@@ -324,6 +330,16 @@ test('intermediate stage: the README\'s delivered rows equal the commands, prepa
       assert.notDeepEqual(matrixProblems(mutated, texts, roots), []);
     });
   }
+
+  await t.test('a test command that a delivered job runs and its row does not name fails', () => {
+    for (const [file, suite, nextStep] of [['public-gate.yml', DIRECT_SUITES[0], '      - uses: actions/upload-artifact@'],
+      ['http-mcp-tests.yml', DIRECT_SUITES[1], '      - name: Install the pinned terminal driver\n'], ['stdio-mcp.yml', DIRECT_SUITES[2], '      - run: npm run build\n']]) {
+      const workflow = changed(texts[file], nextStep, `      - run: npm run test:other\n${nextStep}`);
+      assert.deepEqual(matrixProblems(text, { ...texts, [file]: workflow }, roots), [`${suite}: the row does not name \`npm run test:other\`, which the job runs`], file);
+    }
+    const shorter = editLine(text, '`stdio-mcp.yml`', ', `npm run test:thin-plugin`', '');
+    assert.deepEqual(matrixProblems(shorter, texts, roots), [`${DIRECT_SUITES[2]}: the row does not name \`npm run test:thin-plugin\`, which the job runs`]);
+  });
 
   await t.test('deleting a delivered job fails', () => {
     for (const file of ['public-gate.yml', 'http-mcp-tests.yml', 'stdio-mcp.yml']) {

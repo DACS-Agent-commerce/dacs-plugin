@@ -481,19 +481,25 @@ test('a marker that appears during the file work leaves no keystore and shows no
   const pass = 'correct horse battery staple';
   await h.call('demos_onboard_create_wallet');
   const url = h.channel.last().approveUrl!;
-  // the marker appears while the file work runs: the passphrase file path is read after the address check
+  // Place the marker after the passphrase is written and before the keystore is published.
   let armed = true;
   const passFile = h.config.keystorePassphraseFile;
-  Object.defineProperty(h.config, 'keystorePassphraseFile', {
-    get() {
-      if (armed && lookedUp) {
-        armed = false;
-        writeFileSync(marker, '');
-      }
-      return passFile;
-    },
+  const write = fs.writeFileSync;
+  const hook = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+    write(...args);
+    if (armed && lookedUp && args[1] === pass + '\n') {
+      armed = false;
+      write(marker, '');
+    }
   });
-  const shown = await post(url + '/approve', { passphrase: pass, confirm: pass, remember: 'on' });
+  syncBuiltinESMExports();
+  let shown: string;
+  try {
+    shown = await post(url + '/approve', { passphrase: pass, confirm: pass, remember: 'on' });
+  } finally {
+    hook.mock.restore();
+    syncBuiltinESMExports();
+  }
   assert.equal(armed, false, 'control: the hook ran during the file work');
   assert.match(shown, /fenced for purchase-only use/);
   for (const w of wf.made[0]!.split(' ')) assert.ok(!shown.includes(`<li>${w}</li>`));
