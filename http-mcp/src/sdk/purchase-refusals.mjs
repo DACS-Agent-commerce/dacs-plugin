@@ -27,6 +27,7 @@ const RELEASES = Object.freeze({
   'record-unreadable': id => unreadableRecord(id),
   'cannot-be-proven': id => `It cannot be proven that purchase ${id} was never handed out. This wallet stays locked. The owner can still move the DEM with a wallet app.`,
   'held-by-another': id => `Purchase ${id} cannot be freed, because another open purchase also holds this wallet.`,
+  'binding-changed': id => `This wallet stays locked for purchase ${id}. The saved plan needs its original verified connection. Repeating this check with the current settings cannot clear the plan. Nothing was paid for this purchase. Do not start a payment for it.`,
   'try-again': id => `Freeing the wallet from purchase ${id} was not started. Ask again shortly.`,
   uncertain: id => `It is not known whether the wallet was freed from purchase ${id}. Ask again; repeating is safe.`,
 });
@@ -106,12 +107,12 @@ export const outcomeUnknownText = (id, elapsed = true, { request = 'unreadable',
 /** Returns the text of a purchase whose payment lane is unknown. */
 export const paymentOutcomeUnknownText = (id) => `It is not known whether your wallet signed or sent this payment. The purchase stays held. Do not start or pay it a second time. Keep your order number: ${id}.`;
 
-/** Returns the text of a paid purchase without a verified delivery. Only the purchase page's check goes on with it; `place` names where. */
+/** Describes a paid purchase with open delivery. Only a check on the purchase page can resume delivery. */
 export const deliveryOpenText = (id, { place = 'on this page', held = false, stopped = false, paused = false, readOnly = false } = {}) => {
+  const check = paused ? 'Deliveries are paused for this purchase. Use “Re-check DACS steps”' : 'Check again';
   const next = readOnly && paused ? 'Delivery is paused. This link can only read the saved status.'
     : held || stopped ? 'This server has paused deliveries.'
-    : paused ? `Deliveries are paused for this purchase. Use “Re-check DACS steps” ${place} to go on with the delivery.`
-    : `Check again ${place} to go on with the delivery.`;
+    : `${check} ${place} to read the delivery status. A check may resume delivery only while this server can still report your payment to the seller. If that access has ended, the seller must finish the delivery.`;
   return `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${next}`;
 };
 
