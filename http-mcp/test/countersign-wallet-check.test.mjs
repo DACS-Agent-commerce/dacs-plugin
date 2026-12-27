@@ -64,7 +64,7 @@ async function world(t) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise(resolve => server.close(resolve)));
-  return { db, wallet, token, bundle, origin: 'http://127.0.0.1:' + server.address().port };
+  return { db, wallet, token, bundle, clock: s.clock, origin: 'http://127.0.0.1:' + server.address().port };
 }
 
 // Load the page as a module, including its boot, connect and click handlers.
@@ -126,3 +126,42 @@ test('the buyer signs the checked bundle and anchor in order and the portal reco
   assert.equal(saved.bundle.buyerSignature, signature(w.bundle.message));
   assert.equal(saved.bundle.anchorSignature, signature(w.bundle.anchorMessage));
 });
+
+async function post(w, route, fields = {}) {
+  const response = await fetch(w.origin + '/portal/api/purchase/' + id + '/' + route, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: w.token, ...fields }),
+  });
+  return { status: response.status, answer: await response.json() };
+}
+
+for (const deadline of ['offer', 'link']) for (const delta of [-1, 1]) {
+  test(`settled purchase one millisecond ${delta < 0 ? 'before' : 'after'} the ${deadline} deadline`, async t => {
+    const w = await world(t);
+    const offer = w.clock.now() + 60_000, link = offer + 60_000;
+    w.db.prepare('UPDATE operations SET expires_at=?, handoff_expires_at=? WHERE id=?')
+      .run(new Date(offer).toISOString(), new Date(link).toISOString(), id);
+    const { terms_hash: termsHash } = w.db.prepare('SELECT terms_hash FROM operations WHERE id=?').get(id);
+    const bound = { id, termsHash, contentHash: 'a'.repeat(64), wallet: w.wallet.address };
+    const { bundleMessage, anchorMessage } = (await post(w, 'completion/request')).answer.signRequest;
+    w.clock.at = (deadline === 'offer' ? offer : link) + delta;
+    const before = databaseRows(w.db);
+    const request = await post(w, 'completion/request');
+    const checks = [];
+    for (const [step, message] of [['bundle', bundleMessage], ['bundleAnchor', anchorMessage]]) {
+      checks.push(await post(w, 'wallet-check', { signature: { ...bound, step, message } }));
+      assert.equal(databaseRows(w.db), before);
+    }
+    const result = await post(w, 'completion/countersign', {
+      bundleSignature: signature(bundleMessage), anchorSignature: signature(anchorMessage),
+    });
+    if (w.clock.now() >= link) {
+      assert.deepEqual([request, ...checks, result].map(r => r.status), [404, 404, 404, 404]);
+      assert.equal(databaseRows(w.db), before);
+    } else {
+      assert.equal(request.status, 200);
+      assert.equal(result.status, 200);
+      assert.equal(result.answer.evidence.protocol.stage, 'completed');
+      assert.deepEqual(checks, [bundleMessage, anchorMessage].map(() => ({ status: 200, answer: { id, ready: true } })));
+    }
+  });
+}
