@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { transactionWallet } from './helpers/tp1-transaction-wallet.mjs';
 import { messages } from './helpers/tp1-messages.mjs';
 import { purchaseWallet } from './helpers/purchase-wallet.mjs';
+import { createEffect } from './helpers/wallet-check.mjs';
 
 for (const profile of ['testnet-tp1', 'devnet-agreement']) {
   for (const kind of ['pay', 'create']) {
@@ -77,4 +78,21 @@ test('the purchase helper checks the reviewed step and the exact payment on each
   reply = { id: 'order', ready: true };
   assert.equal(await effect.approvalRefresh(), false);
   assert.equal(calls.length, 9);
+});
+
+test('a direct CREATE reads its saved claim again after the prompt', async t => {
+  const w = await transactionWallet(t, 'create');
+  try {
+    const claim = { state: 'claimed', retirement: null }, checked = [];
+    const effect = createEffect('purchase', {
+      checkChallenge(id) { checked.push(id); },
+      forOperation(id) { return id === 'purchase' ? claim : null; },
+      effectAuthority(id) { return { ok: id === 'purchase' && claim.state === 'claimed' }; },
+    });
+    assert.equal(await effect.approvalRefresh(), true);
+    w.onConsent = () => { claim.retirement = 'pending-retirement'; };
+    assert.equal((await w.send(effect)).error?.code, 'approval_consumed');
+    assert.deepEqual(checked, ['purchase', 'purchase']);
+    assert.deepEqual([w.inputs, w.confirms, w.posts], [[], [], []]);
+  } finally { w.restore(); }
 });

@@ -76,7 +76,7 @@ test('a confirmation or broadcast whose receiver resets the connection or answer
     const received = await receiver(t, w, { [extra]: ({ res, reply }) => (failure === 'reset' ? res.destroy() : reply(failure, { 'retry-after': '1' }, '<html>')) });
     const count = () => received.filter((request) => request.extra === extra).length;
     let answer;
-    const sending = w.send().then((value) => { answer = value; return value; });
+    const sending = w.send().then((value) => { answer = value; });
     // The wallet's timers run on while it waits, so a retry with a backoff would reach the receiver.
     while (!answer) { await settle(); if (count()) w.clock.advance(100); }
     await sending;
