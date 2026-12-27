@@ -533,10 +533,12 @@ function parseCreateOrderFacts({ operationId, accountId, wallet, row, terms, sta
   if (!plainObject(request) || agreementRequestHash(request) !== deliveryRow.request_hash) return null;
   const reqContent = request.transaction?.content, reqOp = Array.isArray(reqContent?.data) ? reqContent.data[1] : null;
   if (request.artifactKind !== 'Agreement' || request.network !== network || request.jobId !== jobId || request.owner !== writer
-    || request.logicalAddress !== logicalAddress || !HEX_64.test(request.contentHash ?? '') || !HEX_64.test(request.envelopeHash ?? '')
+    || request.logicalAddress !== logicalAddress || receipt.contentHash !== request.contentHash
+    || !HEX_64.test(request.contentHash ?? '') || !HEX_64.test(request.envelopeHash ?? '')
     || !plainObject(reqContent) || reqContent.type !== 'storageProgram' || reqContent.from !== wallet || reqContent.chainIdentity !== chainIdentity
     || reqContent.nonce !== createNonce || !plainObject(reqOp) || reqOp.operation !== 'CREATE_STORAGE_PROGRAM'
-    || reqOp.programName !== logicalToStorageProgramName(logicalAddress) || !text(reqOp.storageAddress)) return null;
+    || reqOp.programName !== logicalToStorageProgramName(logicalAddress) || !text(reqOp.storageAddress)
+    || receipt.nativeAddress !== reqOp.storageAddress || receipt.nativeAddress !== reqContent.to) return null;
   const reqDataCanon = canonicalSafe(reqOp.data);
   if (reqDataCanon === null) return null;
   return {

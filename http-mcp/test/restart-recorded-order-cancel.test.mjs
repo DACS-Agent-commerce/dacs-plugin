@@ -379,6 +379,13 @@ test('missing, damaged or unreadable records refuse cancel and hide No on the pa
       state.protocol.agreement.anchorReceipt.logicalAddress = 'agreement';
       db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), order.id);
     }],
+    ...[['contentHash', HASH_B], ['nativeAddress', 'other-storage']].map(([field, value]) => [
+      `different anchorReceipt ${field}`, ({ db, order }) => {
+        const { state } = order.op;
+        state.protocol.agreement.anchorReceipt[field] = value;
+        db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), order.id);
+      },
+    ]),
     ['unfinalized anchorReceipt', ({ w, db, order }) => {
       const { state } = w.h.app.services.ops.get(w.buyer.accountId, order.id);
       state.protocol.agreement.anchorReceipt.state = 'pending';
