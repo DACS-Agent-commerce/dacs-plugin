@@ -533,6 +533,16 @@ function readCreate(signed, url, call, missing) {
     validation_data: { chainIdentity: c.chainIdentity } } };
 }
 
+// The bridge verifies the CREATE on chain. The transport reports only its own issuance.
+async function visibleWithoutIssuance(held, input, signed, result) {
+  assert.deepEqual([result.status, result.code], ['native-read-visible', undefined]);
+  assert.deepEqual([result.plan.stage, result.plan.transactionHash, result.receipt.transactionRef.value], ['verified', signed.hash, signed.hash]);
+  assert.deepEqual(result.artifact, input.artifact);
+  assert.equal(result.finality, 'not-established');
+  assert.equal(held.nodeRequests.some(({ body }) => JSON.parse(body)?.method === 'execute'), false);
+  await assert.rejects(held.transport.binding({ phase: 'readback', address: signed.content.from, hash: signed.hash }), { code: 'not_issued' });
+}
+
 async function clientTransition(t, { report = false, lost = false, large = false, interrupt = false, issued = false, missing } = {}) {
   let signed, bridge, input;
   const app = await evidenceApp(t), { h, ports } = app;
@@ -604,16 +614,18 @@ async function clientTransition(t, { report = false, lost = false, large = false
     assert.deepEqual(await w.current(), w.pending);
     const jobId = '2'.padStart(26, '0');
     await assert.rejects(bridge.resume({ ...input, logicalAddress: 'dacs3:agreement:' + jobId, artifact: { ...input.artifact, jobId } }), { code: 'wallet-fenced' });
-  } else {
-    assert.deepEqual([readback.status, readback.code], ['indeterminate', 'not_issued']);
-  }
-  assert.equal(held.nodeRequests.some(({ body }) => JSON.parse(body)?.method === 'execute'), false);
+    assert.equal(held.nodeRequests.some(({ body }) => JSON.parse(body)?.method === 'execute'), false);
+  } else await visibleWithoutIssuance(held, input, signed, readback);
   if (issued) {
     assert.equal((await issueCreate(held.transport, buyer, signed, app.clock)).writeProof.receipt.hash, signed.hash);
-    for (const again of [await bridge.resume(input), await bridge.resume(input)]) {
+    for (let read = 0; read < 2; read++) {
+      const again = await bridge.resume(input);
       assert.deepEqual([again.status, again.plan.stage, again.plan.transactionHash], ['native-read-visible', 'verified', signed.hash]);
       assert.deepEqual(again.artifact, input.artifact);
+      const intent = await held.transport.journal.get('devnet/native-transfer/' + signed.hash);
+      assert.deepEqual([intent.stage, intent.receipt.hash], ['observed', signed.hash]);
     }
+    assert.equal(held.nodeRequests.filter(({ body }) => body?.includes('"confirmTx"')).length, 1);
     assert.equal(held.nodeRequests.filter(({ body }) => body?.includes('"broadcastTx"')).length, 1);
   }
   if (report) {
@@ -624,7 +636,7 @@ async function clientTransition(t, { report = false, lost = false, large = false
   const current = await w.current();
   if (missing) assert.deepEqual(current, w.pending);
   else {
-    assert.ok(current.anchorReceipt && current.observation);
+    assert.equal(current.observation, 'native-read-visible');
     assert.equal(current.anchorReceipt.transactionRef.value, signed.hash);
     assert.equal(current.stage, 'broadcast-accepted');
   }
@@ -637,7 +649,7 @@ async function clientTransition(t, { report = false, lost = false, large = false
   assert.deepEqual((await w.get()).record, current);
 }
 
-test("after both browser stages the installed bridge verifies and persists a native receipt, and readback still answers not_issued because the transport issued nothing",
+test("after both browser stages the bridge verifies and persists a native receipt and the transport reports not_issued",
   t => clientTransition(t, {}));
 
 test("when the handoff expires after both browser stages, readback still works and no further wallet request is made",
@@ -649,10 +661,10 @@ test('loss of the committed first put and report across expiry permits journal r
 test("a submitted wallet result and a verified receipt cannot stand in for transport issuance",
   t => clientTransition(t, { report: true }));
 
-test("a repeated wallet result after a lost answer keeps one report, and readback still answers not_issued",
+test("a repeated wallet result after a lost answer keeps one report and the transport reports not_issued",
   t => clientTransition(t, { report: true, lost: true }));
 
-test("the installed bridge reads a CREATE back as visible only after the held transport issued it, with one wallet request, one delivery and one broadcast",
+test("the installed bridge verifies the CREATE before and after transport issuance, with one wallet request, one delivery and one broadcast",
   t => clientTransition(t, { issued: true }));
 
 test("after a lost and repeated wallet result and an expired handoff, the installed bridge still reads the issued CREATE back with no second effect",
@@ -1262,7 +1274,7 @@ test('two signed Agreements on one app lane retain separate histories and the la
     assert.equal((await w.current()).stage, 'sr2-readback-pending');
     observedNonce = nonce;
     const result = await bridge.resume(input);
-    assert.deepEqual([result.status, result.code], ['indeterminate', 'not_issued']);
+    await visibleWithoutIssuance(held, input, signed, result);
     const current = await w.current();
     assert.equal(JSON.stringify(current.signedTransaction.content), original);
     assert.deepEqual(current.signedTransaction, signed);
