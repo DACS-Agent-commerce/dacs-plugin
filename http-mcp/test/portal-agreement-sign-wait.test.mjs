@@ -813,6 +813,7 @@ test('claimed delivery and unknown outcome keep their own views even when agreem
 
 test('server view reports boolean agreementSignatureSaved for every status and never exposes saved signatures', async () => {
   let operation = null;
+  const planned = { draft: { jobId: 'TEST-job' } };
   const purchases = {
     portalOperation(id, token) {
       if (id !== 'TEST' || token !== 'TEST-token') throw new OperationError('not_found', 'invalid purchase token');
@@ -883,7 +884,7 @@ test('server view reports boolean agreementSignatureSaved for every status and n
             state: {
               protocol: {
                 stage: status === 'agreement_pending' ? 'agreement-signing' : 'agreement-anchored',
-                ...(hasSignature ? { signatures: { agreement: 'TEST-secret-agreement-sig', anchor: 'TEST-secret-anchor-sig' } } : {}),
+                ...(hasSignature ? { planned, signatures: { agreement: 'TEST-secret-agreement-sig', anchor: 'TEST-secret-anchor-sig' } } : {}),
               },
             },
           };
@@ -916,7 +917,7 @@ test('server view reports boolean agreementSignatureSaved for every status and n
           state: {
             protocol: {
               stage: 'agreement-signing',
-              signatures: { agreement: 'TEST-secret-agreement-sig' },
+              planned, signatures: { agreement: 'TEST-secret-agreement-sig' },
               ...extraProtocol,
             },
           },
@@ -926,6 +927,27 @@ test('server view reports boolean agreementSignatureSaved for every status and n
         assert.strictEqual(body.agreementSignatureSaved, true, label);
         assert.strictEqual(body.agreementWaitingForSeller, false, label);
         assert.doesNotMatch(raw, /TEST-secret-agreement-sig/, label);
+      }
+
+      for (const saved of [{ planned, signatures: {} }, { planned, signatures: { agreement: '' } },
+        { planned, signatures: { agreement: 1 } }, { signatures: { agreement: 'TEST-secret-agreement-sig' } }]) {
+        operation.state.protocol = { stage: 'agreement-signing', ...saved };
+        const { body, raw } = await post('view');
+        assert.equal(body.agreementSignatureSaved, false);
+        assert.equal(body.agreementWaitingForSeller, false);
+        assert.equal(body.evidence.outcomeUnknown, true);
+        assert.doesNotMatch(raw, /TEST-secret-agreement-sig|Sign the Agreement/i);
+        for (const page of ['plain', 'auto-advance']) {
+          const h = portalHarness(body, async () => assert.fail('unexpected purchase step'), { page });
+          try {
+            await h.start();
+            assert.match(flowOf(h).text, /Agreement signature status is unknown/);
+            assert.doesNotMatch(flowOf(h).text, /signature is saved|seller has not answered/i);
+            assert.equal(buttonById(h, 'dacs-sign-agreement'), null);
+            assert.equal(buttonById(h, 'dacs-decline'), null);
+            assert.deepEqual(h.wallet, []);
+          } finally { h.destroy(); }
+        }
       }
 
       // notSaved projection does not flip agreementSignatureSaved from true to false.
@@ -942,7 +964,7 @@ test('server view reports boolean agreementSignatureSaved for every status and n
           protocol: {
             stage: 'agreement-signing',
             notSaved: NOT_SAVED,
-            signatures: { agreement: 'TEST-secret-agreement-sig' },
+            planned, signatures: { agreement: 'TEST-secret-agreement-sig' },
           },
         },
       };

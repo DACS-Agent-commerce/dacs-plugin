@@ -56,3 +56,16 @@ test('preparation replay and purchase reads describe the same saved proposal bey
     assert.doesNotMatch(text, /nothing signed|sign the (original )?Agreement|seller has not answered yet/i);
   }
 });
+
+test('tools describe incomplete Agreement signature records as unknown', async t => {
+  const { services, operation } = setup({ current: true });
+  const server = createMcpServerFactory({ config, services, logger })();
+  t.after(() => server.close());
+  operation.status = 'agreement_pending';
+  for (const signatures of [{}, { agreement: '' }, { agreement: 123 }, { agreement: 'TEST-unsigned-plan' }]) {
+    operation.state.protocol = { stage: 'agreement-signing', signatures };
+    const answer = await server._registeredTools.prepare_purchase.handler({ idempotencyKey: 'TEST' }, ctx);
+    assert.match(answer.content[0].text, /Agreement signature status is unknown/);
+    assert.doesNotMatch(answer.structuredContent.protocol.next, /signature is saved|seller has not answered|sign the Agreement/i);
+  }
+});

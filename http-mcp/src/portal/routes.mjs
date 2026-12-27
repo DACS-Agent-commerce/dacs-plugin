@@ -43,7 +43,7 @@ import { createRecoveryRows } from '../sdk/purchase-recovery.mjs';
 import { CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, WITHDRAWN_UNKNOWN_TEXT, canReleaseRetired, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
-import { agreementProgress, isSellerRefusal, sessionError } from './start-disposition.mjs';
+import { AGREEMENT_SIGNATURE_UNKNOWN, agreementProgress, isSellerRefusal, sessionError } from './start-disposition.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -570,7 +570,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       : shown.recordedOrderEnded ? recordedOrderEndedText(operation.id) : null,
     // The sentence about a changed node stands after the text of the state and never in its place. A paid purchase also names a network
     // that is not proven; an open payment names it with its payment status.
-    evidence = purchases.portalEvidence(operation), said = text => [text, nodeChanged ? NODE_CHANGED_TEXT : null, shown.chainUnproven && status === 'settled_verified' ? CHAIN_UNPROVEN_TEXT : null].filter(Boolean).join(' ')) => ({
+    evidence = purchases.portalEvidence(operation),
+    progress = agreementProgress(operation.state?.protocol, { status, outcomeUnknown, stage: evidence.protocol?.stage, delivery: answer.delivery }),
+    said = text => [text, nodeChanged ? NODE_CHANGED_TEXT : null, shown.chainUnproven && status === 'settled_verified' ? CHAIN_UNPROVEN_TEXT : null].filter(Boolean).join(' ')) => ({
     ...answer,
     ...(recoveryHeld || linkChanged ? { terms: withoutPaymentTime(answer.terms) } : {}),
     serverNow: now(),
@@ -581,13 +583,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(shown.linkReadbackOnly ? { linkReadbackOnly: true } : {}),
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
     writesSuspended: paused,
-    ...agreementProgress(operation.state?.protocol, { status, outcomeUnknown, stage: evidence.protocol?.stage, delivery: answer.delivery }),
+    agreementSignatureSaved: progress.agreementSignatureSaved,
+    agreementWaitingForSeller: progress.agreementWaitingForSeller,
     // For a purchase that still waits for its Agreement: a stop that its next step would meet, and a Start that this server does not take since its restart.
     ...(status === 'agreement_pending' && !outcomeUnknown && stopGuard?.stoppedNow() ? { writesStopped: true } : {}),
     ...(status === 'agreement_pending' && !outcomeUnknown && answer.delivery?.state !== 'claimed' && startIntents?.restarted(operation) ? { startPossible: false } : {}),
     ...(nodeChanged ? { nodeChanged: true } : {}),
     // Only the report view shows the delivered report, so only then is it sent whole.
-    evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told || nodeChanged ? withNext(evidence, said(told ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
+    evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(progress.agreementSignatureUnknown ? withNext(evidence, said(AGREEMENT_SIGNATURE_UNKNOWN)) : told || nodeChanged ? withNext(evidence, said(told ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
+      ...(progress.agreementSignatureUnknown ? { outcomeUnknown: true, next: said(AGREEMENT_SIGNATURE_UNKNOWN) } : {}),
       ...(nodeChanged && !outcomeUnknown && !evidence.protocol ? { next: said(told ?? evidence.next) } : {}),
       ...(!outcomeUnknown && (canCancelRecorded || shown.recordedOrderEnded) ? { next: said(told) } : {}),
       ...((earlierVersion && status === 'expired') || (cancelledPause && holdsWallet) ? { next: said(told) } : {}),
@@ -601,7 +605,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       purchaseHeld: held,
       walletHeld: Boolean(holdsWallet),
     } : {}),
-    ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:!shown.linkReadbackOnly&&!outcomeUnknown&&requiresSignature(operation)}}:{}),
+    ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:!shown.linkReadbackOnly&&!outcomeUnknown&&!progress.agreementSignatureUnknown&&requiresSignature(operation)}}:{}),
     ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: evidence.protocol, evidence })) } : {}),
     ...extra,
   });

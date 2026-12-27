@@ -18,7 +18,7 @@ import { linkProofCode, linkToken, paymentTimeView } from '../portal/routes.mjs'
 import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { CHAIN_UNPROVEN_READ_TEXT, CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
-import { agreementProgress } from '../portal/start-disposition.mjs';
+import { AGREEMENT_SIGNATURE_UNKNOWN, agreementProgress } from '../portal/start-disposition.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, CURRENT_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
@@ -445,6 +445,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
             readOnly: shown.linkReadbackOnly, paused: deliveryPaused || (!held && Boolean(services.stopGuard?.isSuspended(id))) }) }
         : !CLOSED_PURCHASE_STATUSES.has(shown?.status ?? status) && services.stopGuard?.isSuspended(id)
           ? { next: suspendedPurchaseText({ ...shown?.suspendedProof, held: held || Boolean(shown?.held), stopped: stopNow() }) }
+          : progress.agreementSignatureUnknown ? { next: AGREEMENT_SIGNATURE_UNKNOWN }
           : progress.agreementWaitingForSeller ? { next: 'Your Agreement signature is saved. The seller has not answered yet. Nothing was paid. Check the saved purchase again. Do not sign again.' }
             : (shown?.status ?? status) === 'agreement_pending' && progress.agreementSignatureSaved && state.protocol.stage === 'agreement-signing'
               ? { next: 'Your Agreement signature is saved. Check the saved order status on the purchase page. Do not sign again.' } : null;
