@@ -61,3 +61,16 @@ test('the check of a payment refuses another purchase state, another token and a
   await w.restartApp();
   assert.deepEqual(await check(), [409, 'recovery_held']);
 });
+
+test('the passive payment refresh matches the exact saved handoff and original link', async t => {
+  const { w, order, check, yes } = await world(t);
+  const { terms, termsHash } = w.h.app.services.ops.get(w.buyer.accountId, order.id);
+  const signature = { id: order.id, wallet: terms.buyer.wallet, termsHash, contentHash: terms.listing.contentHash,
+    step: 'payment', payload: order.payload };
+  assert.deepEqual(await check({ signature }), yes);
+  const payload = structuredClone(order.payload);
+  payload.content.nonce++;
+  assert.deepEqual(await check({ signature: { ...signature, payload } }), [409, 'invalid_state']);
+  await w.relinkBuyer();
+  assert.deepEqual(await check({ signature }), [409, 'recovery_held']);
+});
