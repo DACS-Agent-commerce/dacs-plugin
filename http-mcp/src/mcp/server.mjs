@@ -631,6 +631,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         }
       } else if (linkChanged && paymentStage && !shown.told && !shown.outcomeUnknown) {
         out.next = 'This purchase is on hold because the wallet link has changed. Do not pay again.';
+        if (out.protocol) out.protocol = { ...out.protocol, next: out.next };
       } else if (shown.recordedOrderEnded && out.status === 'cancelled') {
         out.next = recordedOrderEndedText(out.operationId);
         if (out.protocol) out.protocol = { ...out.protocol, next: out.next };
