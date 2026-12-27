@@ -1,6 +1,5 @@
 // The page side of one Agreement CREATE over the app's real routes: a scripted TP-1 node, a signed-in page with its gate and
 // wallet session, and purchases whose Start is approved and whose request waits for the page.
-import { createEffect } from './wallet-check.mjs';
 import './lift-purchase-hold.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
@@ -234,9 +233,7 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
     }
   }
 
-  let reviewed;
   const gate = createIntentGate({
-    checkSignature: async step => step === 'agreementCreate' && reviewed?.approvalRefresh(),
     approve: async () => true,
     checkDelegation: checkSellerSessionDelegation,
     sameWireProfile,
@@ -349,14 +346,23 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
   async function seedApproved(options) {
     const { id, token, liveStart, draft, plan, input, feeCeilingOs, bundle, generatedAt, vetRefs } = await seedPurchase(options);
     const intent = await buildIntent({ ...input, paidWriteFeeCeilingOs: feeCeilingOs });
-    const startHandle = gate.beginStart(address);
+    const binding = { id, wallet: address, termsHash: input.view.termsHash, contentHash: input.view.terms.listing.contentHash };
+    const startHandle = gate.beginStart(address, async (step, message, details) => {
+      const signature = { ...binding, step, message, ...details }, sentAt = clock.now();
+      const { status, json } = await boundedJson(`${publicOrigin}/portal/api/purchase/${encodeURIComponent(id)}/wallet-check`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, credentials: 'same-origin',
+        body: JSON.stringify({ token, intent: liveStart.id, signature }), maxBytes: 65_536, deadlineMs: 10_000,
+        accept: value => value?.id === id && value.ready === true && Object.keys(value).length === 2,
+      });
+      const at = clock.now();
+      return status === 200 && json.ready === true && at < liveStart.expiresAt && at >= sentAt && at - sentAt < 10_000;
+    });
     await gate.open(intent, { start: startHandle });
     gate.noteDelegation();
     gate.noteChallengeGeneratedAt(generatedAt);
     await gate.noteIdentity(bundle, { challengeNonce: bundle.sessionNonce });
     await gate.checkVetRefs(vetRefs, draft);
     await gate.noteAgreement(draft);
-    reviewed = createEffect(id, ports.delivery);
 
     return { id, token, liveStart, draft, plan };
   }
