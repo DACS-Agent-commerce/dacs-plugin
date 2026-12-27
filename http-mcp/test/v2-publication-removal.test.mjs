@@ -100,12 +100,11 @@ test('showcase and fixed-price guides scope the historical label to the launcher
   assert.doesNotMatch(guide('DEVNET-FIXED-PRICE-DEMO'), /devnet-demo-compose\.mjs` now consumes/);
 });
 
-test('retired launchers leave no CLI-only stop exports or stop-request module', async () => {
-  const stop = await import('../src/devnet-demo/stop.mjs');
-  const approval = await import('../src/devnet-demo/operator-approval.mjs');
-  for (const name of ['ownsShutdown', 'OWNED_SHUTDOWN_REFUSAL', 'installDevnetDemoStopSignals']) assert.equal(name in stop, false, name);
-  assert.equal('ttyApprovalPending' in approval, false);
-  assert.equal(existsSync(new URL('../src/devnet-demo/stop-request.mjs', import.meta.url)), false);
+test('retired launchers leave no CLI-only stop exports or stop-request module', () => {
+  // The public package omits the entire demo, including the modules that exported the CLI hooks.
+  for (const file of ['stop.mjs', 'operator-approval.mjs', 'stop-request.mjs']) {
+    assert.equal(existsSync(new URL('../src/devnet-demo/' + file, import.meta.url)), false, file);
+  }
 });
 test('operator guides label retired launcher procedures and name programmatic readback recovery', () => {
   for (const name of ['DEVNET-OPERATOR-CLI','DEVNET-OPERATOR-RECOVERY','DEVNET-FIXED-PRICE-DEMO','DEVNET-CHATGPT-OPERATOR','SHOWCASE-QUICKSTART','DEVNET-OPERATOR-CLI-ISSUED-RECOVERY']) {
