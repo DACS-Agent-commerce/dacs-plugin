@@ -1484,10 +1484,10 @@ Files: 1713 (verbatim 335, edited 240, changed here 158, added 980).
 | `scripts/lib/choice.mjs` | `956d09e077317733b45898e1836f44dff3a48e0b` | added: public-content gate source; then changed here: rejection of a flag used as a value |
 | `scripts/public-gate/check-report.mjs` | `9d0b5797e4b26eb31ed5c6a9f32776050bea237a` | added: public-content gate source; then changed here: scanner executable digest in the report |
 | `scripts/public-gate/classify.mjs` | `32f20313f8cfa2274fce6b4263ef9f13a4ac8493` | added: public-content gate source; then changed here: the doc comment states that the text rule follows `textExtensions` |
-| `scripts/public-gate/gate.mjs` | `5dc0a3d2a9aee96c5facc6edc59f4d9c44e5e72b` | added: public-content gate source; then changed here: validation of checker results and evidence |
+| `scripts/public-gate/gate.mjs` | `3c2a7551261337eb0fcc179007690e95fd72a67f` | added: public-content gate source; then changed here: validation of checker results and evidence |
 | `scripts/public-gate/history.mjs` | `d6aef61b1eb348ad3c0bb3bfebc1b5c66270d7a5` | added: public-content gate source; then changed here: history message line numbers |
 | `scripts/public-gate/objects.mjs` | `11307f54b9b8b783332e2ce0fbf9a2e9bafcae65` | added: public-content gate source; then changed here: reporting unreadable commit objects |
-| `scripts/public-gate/redact.mjs` | `4c35c737b5a15300055b284cc7b78616bc7f99ca` | added: public-content gate source; then changed here: import check reports; then changed here: the output route of the SDK archive check |
+| `scripts/public-gate/redact.mjs` | `f239e5724de0d844e0b9fc80f1ef194b8b9c1d78` | added: public-content gate source; then changed here: import check reports; then changed here: the output route of the SDK archive check |
 | `scripts/public-gate/rules-private.mjs` | `06eada487c1363816f0c96b8bf19f677df62c905` | added: public-content gate source; then changed here: import check reports; then changed here: two comments name the documented exception |
 | `stdio-mcp/.claude-plugin/marketplace.json` | `d84732871f473d7f9e0bc6a1144bae8b0646af0f` | verbatim |
 | `stdio-mcp/.claude-plugin/plugin.json` | `94f7d1a5984ac2203bb8ce34b3a0fbd03082d234` | edited: RPC and opt-in descriptions name no host and do not direct testnet writes to the mainnet opt-in; then changed here: the DACS Directory URL option; then changed here: declare the two mode settings, buyer Directory, chain origin and enrollment key defaults |
