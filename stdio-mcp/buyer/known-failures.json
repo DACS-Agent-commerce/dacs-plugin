@@ -32,7 +32,7 @@
     "test": "a restart closes the withheld order and keeps both original debits",
     "class": "main-defect",
     "reason": "P291 covers approval closure after a withheld confirmation.",
-    "expect": "Expected values to be strictly equal:\n\nfalse !== true\n"
+    "expect": "Order approval is closed after restart 1\n\nfalse !== true\n"
   },
   {
     "file": "buyer/test/buyer/unsent-kept.test.mjs",
