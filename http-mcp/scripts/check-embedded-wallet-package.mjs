@@ -359,6 +359,38 @@ export function readSourceFiles(root, paths = declaredPaths()) {
   return files;
 }
 
+// Round the largest shipped asset (433,455 bytes) up to the next power of two.
+// The same ceiling applies to string paths and URLs without a packed descriptor.
+const MAX_ASSET_BYTES = 512 * 1024;
+// Health contains only JSON metadata about the server, SDK and dependencies.
+const MAX_HEALTH_BYTES = 16 * 1024;
+
+async function readResponseBytes(response, limit) {
+  const checkSize = (size) => {
+    if (size > limit) throw new Error(`response exceeds ${limit} bytes`);
+  };
+  const reader = response.body?.getReader();
+  try {
+    checkSize(Number(response.headers.get('content-length')));
+    if (!reader) return Buffer.alloc(0);
+    const chunks = [];
+    let size = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return Buffer.concat(chunks, size);
+      // Fetch delivers decoded bytes even when Content-Length counts compressed bytes.
+      size += value.byteLength;
+      checkSize(size);
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader?.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader?.releaseLock();
+  }
+}
+
 export async function fetchAsset(origin, path, { timeoutMs = HTTP_TIMEOUT_MS, signal, headers } = {}) {
   const url = typeof path === 'string' ? `${origin}/portal/assets/${path.replace(/^public\/portal\//, '')}` : origin + path.servedUrl;
   const res = await fetch(url, { headers, redirect: 'manual', signal: boundedSignal(timeoutMs, signal) });
@@ -366,14 +398,17 @@ export async function fetchAsset(origin, path, { timeoutMs = HTTP_TIMEOUT_MS, si
     status: res.status,
     contentType: res.headers.get('content-type'),
     nosniff: res.headers.get('x-content-type-options'),
-    body: Buffer.from(await res.arrayBuffer()),
+    body: await readResponseBytes(res, MAX_ASSET_BYTES),
   };
 }
 
 // Server-side checks shared by the installed-package and container checkers.
 // `signal` is the run's overall deadline; every request is also bounded alone.
 export async function checkRunningServer({ origin, frozenRoot, configuration, add, label, signal, headers }) {
-  const health = await fetch(`${origin}/health`, { signal: boundedSignal(10_000, signal) }).then((r) => r.json()).catch(() => null);
+  const health = await fetch(`${origin}/health`, { signal: boundedSignal(10_000, signal) })
+    .then((r) => readResponseBytes(r, MAX_HEALTH_BYTES))
+    .then((bytes) => JSON.parse(new TextDecoder().decode(bytes)))
+    .catch(() => null);
   const healthProblems = checkHealthUnconfigured(health);
   add(`${label}: /health ok with directory/chain/external issuer unconfigured`, healthProblems.length === 0, healthProblems.join('; '));
 

@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { startupFailure } from '../src/sdk/enabled-bin-startup.mjs';
 import { checkStoreDirectories, openDatabase } from '../src/store/database.mjs';
 
+const fileFixtures = process.argv[2] === 'file-fixtures';
 const mode = path => fs.statSync(path).mode & 0o777;
 const files = path => [path, path + '-wal', path + '-shm'];
 const bin = fileURLToPath(new URL('../bin/dacs-chatgpt-plugin.mjs', import.meta.url));
@@ -20,7 +21,7 @@ const writableDatabase = `The database directory is writable by group or others.
 const warning = 'DACS_DATA_DIR allows group or other access. Recommended mode is 0700.';
 
 function folder(t) {
-  const root = fs.mkdtempSync(join(tmpdir(), 'store-rights-'));
+  const root = fs.mkdtempSync(join(fileFixtures ? process.argv[3] : tmpdir(), 'store-rights-'));
   t.after(() => fs.rmSync(root, { force: true, recursive: true }));
   return root;
 }
@@ -45,6 +46,13 @@ function fixture(t, path, version) {
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     INSERT INTO meta VALUES ('schema_version', '${version}')`);
   for (const file of files(path)) fs.chmodSync(file, 0o644);
+  assert.deepEqual(files(path).map(mode), [0o644, 0o644, 0o644]);
+}
+
+function sharedFile(path, data) {
+  fs.writeFileSync(path, data, { mode: 0o644 });
+  fs.chmodSync(path, 0o644);
+  assert.equal(mode(path), 0o644);
 }
 
 function mockFs(t, method, implementation) {
@@ -80,12 +88,26 @@ if (process.argv[2] === 'create-store') {
   process.exit(0);
 }
 
-function createStore(path, mask) {
+function createStore(path, mask, action = 'create-store') {
+  // Give the child its own test output so assertion messages reach the parent.
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
   const child = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(import.meta.url),
-    'create-store', path, String(mask)], { encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
+    action, path, String(mask)], { env, encoding: 'utf8', timeout: 60_000, killSignal: 'SIGKILL' });
   assert.ifError(child.error);
-  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.status, 0, child.stderr + child.stdout);
+  if (action === 'file-fixtures') assert.ok(child.stdout.length > 0);
 }
+
+if (fileFixtures) {
+  process.umask(Number(process.argv[4]));
+  assert.equal(process.umask(), 0o077);
+} else {
+  test('database and side file fixtures run under umask 077 and clean up their directories', t => {
+    const dir = folder(t);
+    createStore(dir, 0o077, 'file-fixtures');
+    assert.deepEqual(fs.readdirSync(dir), []);
+  });
 
 test('two first starts share the database created by the winner of exclusive creation', t => {
   const path = join(folder(t), 'state.sqlite');
@@ -289,16 +311,20 @@ test('a shared directory for DACS_DATABASE_PATH gets one warning after startup',
   assert.equal(mode(other), 0o755);
 });
 
+}
+
+// These cases run here and in the isolated process with the restrictive mask.
 for (const suffix of ['-wal', '-shm', '-journal']) {
   test(`startup continues when SQLite removes ${suffix} before the mode change`, t => {
-    const path = join(folder(t), 'state.sqlite'), side = path + suffix;
+    const dir = folder(t), path = join(dir, 'state.sqlite'), side = path + suffix;
     const db = openDatabase(path);
     try {
       db.exec("INSERT INTO meta VALUES ('start', 'first')");
     } finally {
       db.close();
     }
-    fs.writeFileSync(side, '', { mode: 0o644 });
+    assert.equal(mode(path), 0o600);
+    sharedFile(side, '');
     let removed = false;
     mockFs(t, 'chmodSync', (chmod, file, rights) => {
       if (file === side) {
@@ -315,20 +341,23 @@ for (const suffix of ['-wal', '-shm', '-journal']) {
     } finally {
       reopened.close();
     }
+    assert.deepEqual(fs.readdirSync(dir), ['state.sqlite']);
   });
 }
 
-for (const [suffix, code] of [['', 'ENOENT'], ['-wal', 'EPERM']]) {
+for (const [suffix, code] of [['', 'ENOENT'], ['-wal', 'EPERM'], ['-shm', 'EPERM'], ['-journal', 'EPERM']]) {
   test(`a mode change on state.sqlite${suffix} reports ${code}`, t => {
     const dir = folder(t), path = join(dir, 'state.sqlite');
     if (suffix) fs.writeFileSync(path, 'retained', { mode: 0o600 });
-    fs.writeFileSync(path + suffix, 'retained', { mode: 0o644 });
+    sharedFile(path + suffix, 'retained');
+    if (suffix) assert.equal(mode(path), 0o600);
     mockFs(t, 'chmodSync', (chmod, file, rights) => {
       if (file === path + suffix) throw Object.assign(new Error(file), { code });
       return chmod(file, rights);
     });
     refuse(dir, path, `Cannot set the state database to 0600 (${code}).`);
     assert.equal(mode(path + suffix), 0o644);
+    if (suffix) assert.equal(mode(path), 0o600);
   });
 }
 
@@ -341,7 +370,7 @@ test('a new directory receives mode 0700 under an owner-restricting umask', t =>
 for (const suffix of ['', '-wal', '-shm', '-journal']) {
   test(`state.sqlite${suffix} must be a regular file`, t => {
     const dir = folder(t), path = join(dir, 'state.sqlite');
-    if (suffix) fs.writeFileSync(path, 'retained', { mode: 0o644 });
+    if (suffix) sharedFile(path, 'retained');
     fs.mkdirSync(path + suffix, { mode: 0o700 });
     assert.throws(() => openDatabase(path), {
       code: 'state_database_permissions',
