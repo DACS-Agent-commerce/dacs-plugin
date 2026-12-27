@@ -64,7 +64,7 @@ export function plantSuites({ dir, editJson }) {
   }
   editJson('http-mcp', 'package.json', (manifest) => { manifest.scripts = { 'test:ci': 'node stub-suite.mjs http-mcp' }; });
   editJson('stdio-mcp', 'package.json', (manifest) => {
-    manifest.scripts = { ...manifest.scripts, typecheck: 'node stub-suite.mjs stdio-typecheck', test: 'node stub-suite.mjs stdio-test' };
+    manifest.scripts = { ...manifest.scripts, typecheck: 'node stub-suite.mjs stdio-typecheck', test: 'node stub-suite.mjs stdio-test', 'test:thin-plugin': 'node stub-suite.mjs stdio-thin-plugin' };
   });
 }
 
