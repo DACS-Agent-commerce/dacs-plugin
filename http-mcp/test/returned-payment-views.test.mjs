@@ -3,6 +3,7 @@ import test from 'node:test';
 import { SCOPES } from '../src/auth/scopes.mjs';
 import { sellerData } from '../src/mcp/seller-content.mjs';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
+import { OperationError } from '../src/operations.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { Node, fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
@@ -47,7 +48,7 @@ async function post(t, services, action, expectedStatus = 200) {
   const db = openDatabase(':memory:');
   t.after(() => db.close());
   const router = createPortalRouter({ config, db, ...services, logger: recordingLogger() });
-  const req = { method: 'POST', url: `/portal/api/purchase/${id}/${action}`, headers: {}, body: { token: 'test' } };
+  const req = { method: 'POST', url: `/portal/api/purchase/${id}/${action}`, headers: { origin: PUBLIC_ORIGIN }, get(name) { return this.headers[name]; }, body: { token: 'test' } };
   let status = 200;
   const body = await new Promise((resolve, reject) => {
     router.handle(req, { set() {}, json: resolve, status(code) { status = code; return this; } }, reject);
@@ -92,6 +93,24 @@ test('the wallet check holds a payment under review even without a restart hold'
   assert.equal(body.error, 'recovery_held');
   assert.equal(body.message, review);
   assert.equal(Object.hasOwn(body, 'ready'), false);
+});
+
+const refuseTie = async () => { throw new OperationError('buyer_journal_tie_refused', 'outside-sample'); };
+
+test('a journal refusal identifies an unrecorded wallet report', async t => {
+  const services = purchase('payment_handoff', false);
+  services.purchases.reportWalletResult = refuseTie;
+  const report = await post(t, services, 'report', 503);
+  assert.deepEqual(report, { error: 'not_configured', message: 'the wallet report is not recorded on this server',
+    details: { reason: 'buyer_journal_tie_refused' } });
+});
+
+test('the page gives fixed journal guidance on a lane read', async t => {
+  const services = purchase('payment_handoff', false);
+  services.purchases.nativePaymentLaneRead = refuseTie;
+  const read = await post(t, services, 'native-payment/readback', 409);
+  assert.deepEqual(read, { error: 'buyer_journal_tie_refused',
+    message: 'Nothing was sent by this step. Do not pay again. Try again later.' });
 });
 
 test('a payment recheck names the same purchase in both notices', async t => {
