@@ -1261,7 +1261,7 @@ async function purchaseFlow(id) {
     if (view.paymentReview) return flow(...compact(
       el('h2', {}, 'Payment review'),
       el('p', { class: 'warn', role: 'alert' }, view.paymentReview),
-      linkReminder, simulatedBanner(ev.simulated), details(termsRows(view)),
+      simulatedBanner(ev.simulated), details(termsRows(view)),
     ));
     const report = showcaseReportView ? el('section', { id: 'purchased-report', class: 'purchased-report' }) : null;
     if (report) renderPurchasedReport(report, ev.protocol);
