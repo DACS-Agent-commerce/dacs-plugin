@@ -804,5 +804,6 @@ export function createPayDriver({
     if (code) return heldOrderView(saved.operation, code);
     return PROVEN_ENDINGS.includes(status) ? finishEnding(purchaseId) : goOnUnpaid(purchaseId);
   }
-  return Object.freeze({ pay, endHeldOrder, endUnclaimed, resume });
+  const holdsApproval = (operation, history) => !wholeHistory(history) || recheckReason(operation, history) !== null;
+  return Object.freeze({ pay, holdsApproval, endHeldOrder, endUnclaimed, resume });
 }

@@ -940,8 +940,9 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
    * and one that was never approved or whose recorded order was never paid with a cancel, which frees none. Every other one stays as it is,
    * and so does one whose reservations do not match, unless the cleanup proves that only its own release was cut off.
    */
-  async function endOverdue({ id, status, state: { protocol } }) {
+  async function endOverdue({ id, status, expiresAt, state: { protocol } }) {
     resuming.requireRunning();
+    if (!(approvalDeadlineMs({ expiresAt }) <= clock.now())) return;
     if (ENDED.includes(status) && !protocol.agreement?.anchorReceipt && !protocol.nativePaymentLaneIssued && !isUnmatched(id)) {
       // Only a closed first approval and its closed, unsent order can keep both amounts without cleanup.
       let saved, kept = { records: {}, slots: {} };
@@ -978,8 +979,9 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   }
 
   const isUnmatched = purchaseId => reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
-  /** Whether the saved time of a purchase is over while it is open, or while an ended one still has an amount reserved or a release to finish. */
-  const isOverdue = kept => approvalDeadlineMs(kept) <= clock.now() && (UNPAID.includes(kept.status) || (ENDED.includes(kept.status) && (isKept(kept.id) || isUnmatched(kept.id))));
+  /** A held approval uses the same saved view even before its deadline. Only the locked check can end it. */
+  const isOverdue = kept => (approvalDeadlineMs(kept) <= clock.now() && (UNPAID.includes(kept.status) || (ENDED.includes(kept.status) && (isKept(kept.id) || isUnmatched(kept.id)))))
+    || (kept.status === 'awaiting_approval' && payDriver.holdsApproval(kept, historyOf(readers, kept.id)));
 
   /** What is saved of a purchase, and after that the wallet's purchase journal, which has each claim before anything can leave. */
   const savedOf = async purchaseId => ({ operation: readers.operation(purchaseId), history: historyOf(readers, purchaseId), snapshot: await journal.read() });

@@ -121,3 +121,20 @@ for (const missing of ['locked recheck', 'journal read', 'payment evidence']) {
     await counts(world, id, 0);
   });
 }
+
+test('a repeated Listing keeps the approval hold on the saved view up to the deadline', async t => {
+  const { world, id, end } = await hold(t, 'service.issueApprovalChallenge');
+  world.on('service.prepare', run => {
+    world.advance(end - world.clock.now() + 1);
+    return run();
+  });
+  const result = await world.buy();
+  assert.equal(result.value?.status, 'awaiting_approval');
+  assert.equal(result.value.labels.status, 'The recorded order is on hold.');
+  assert.equal(world.count('service.prepare'), 0);
+  await counts(world, id, 0);
+  world.advance(end - world.clock.now() + 1);
+  world.on('service.prepare');
+  assert.equal((await world.buy()).value?.status, 'order_recorded_never_paid');
+  await counts(world, id, 1);
+});
