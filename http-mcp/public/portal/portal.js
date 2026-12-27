@@ -1205,7 +1205,7 @@ async function purchaseFlow(id) {
       : 'The server did not confirm that this purchase still waits for its payment, so your wallet was not asked for it; you can try again.'), { code, notAsked: true, viewRead: true });
     const saved = failure ? await answerSoon('view').catch(() => null) : null;
     const held = code === 'recovery_held';
-    keptPayment = { view, reason: error.message, held, byRecheck, again: !held && !native && failure !== null };
+    keptPayment = { view, reason: error.message, held, byRecheck: byRecheck && !saved, again: !held && !native && failure !== null };
     render(saved ?? view);
     throw error;
   };
@@ -1633,7 +1633,7 @@ async function purchaseFlow(id) {
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
     if (resumable) nodes.push(...compact(
-      view.writesSuspended === true && UNKNOWN_STATUSES.has(view.status) && !keptPayment && (!(proven || notSent) || view.poll?.pending || view.checkFailed) ? el('p', {}, view.poll?.pending && (!view.poll.deadlineReached || view.resumePending)
+      view.writesSuspended === true && UNKNOWN_STATUSES.has(view.status) && (!(proven || notSent) || view.poll?.pending || view.checkFailed) ? el('p', {}, view.poll?.pending && (!view.poll.deadlineReached || view.resumePending)
         ? 'Checking this payment is in progress. No payment is sent again.'
         : `Checking this payment was paused${view.checkFailed ? '' : ' while writes were stopped'}. Use “Re-check DACS steps” to continue. No payment is sent again.`) : null,
       recheckAction(),
