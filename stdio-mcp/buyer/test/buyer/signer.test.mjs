@@ -11,7 +11,7 @@ import {after, before, describe, test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
 import {PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs} from '@kynesyslabs/dacs-client';
-import {addBinding, addIntent, keptRequest, replaceReapprovalRound} from '../../src/approval-records.mjs';
+import {addBinding, addIntent, keptRequest, previewBehind, replaceReapprovalRound} from '../../src/approval-records.mjs';
 import {createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES} from '../../src/journal.mjs';
 import {anchorCreateCard, consumeApprovedSelection, createPageApproval, paymentWriteCard, renewedApprovalCard} from '../../src/page.mjs';
 import {disableUsedStorages} from '../helpers/async-storages.mjs';
@@ -723,7 +723,7 @@ row('a payment is compared again with what the CREATE left, before its record, i
     await refusesOthers(() => w.record(owner, shown), BAD_MATERIAL);
     assert.equal(savedMarks(w, input).slot, null);
     await w.record(owner, shown);
-    w.node({height: 2});
+    w.node({height: 2, networkFee: 2});
     const freshView = await w.preview(input), fresh = w.decide(freshView);
     await refusesOthers(() => w.refresh(owner, fresh), BAD_MATERIAL);
     await w.refresh(owner, fresh);
@@ -1436,7 +1436,7 @@ async function readySave(w, owner, input, save) {
     return () => w.claim(owner, shown);
   }
   await w.runPaid(owner, input, 'record');
-  w.node({height: 2});
+  w.node({height: 2, networkFee: 2});
   const shown = w.decide(await w.preview(input));
   return () => w.refresh(owner, shown);
 }
@@ -2043,7 +2043,7 @@ row('The guard records the original transfer before granting a permit', async t 
     assert.deepEqual(kept, {version: 1, closed: false, writeState: 'approved', bindingHash: w.section(owner).approvals[purchaseId][approval].bindingHash,
       request, requestHash: sha256Hex(request), originalRequest: original, originalRequestHash: sha256Hex(original),
       material: texts, materialHashes: Object.fromEntries(Object.entries(texts).map(([name, text]) => [name, sha256Hex(text)]))});
-    assert.equal(JSON.parse(kept.request).content.content.referenceBlock, 1);
+    assert.equal(Object.hasOwn(JSON.parse(kept.request).content.content, 'referenceBlock'), false);
     await w.claim(owner, shown);
     await sendsOnce(w, {shown, permit});
   });
@@ -2051,7 +2051,8 @@ row('The guard records the original transfer before granting a permit', async t 
   for (const kind of PAID_KINDS) {
     const w = await createWorld(t);
     await paidStep(w, kind, async ({owner, purchase, input}) => {
-      const slot = slotOf(input), shown = altered(w.decide(await w.preview(input)), (copy, details) => { delete details.referenceBlock; });
+      const slot = slotOf(input), shown = w.decide(await w.preview(input));
+      assert.equal(Object.hasOwn(shown.content.content, 'referenceBlock'), false);
       const refusedCopies = async (code, changes) => {
         for (const change of changes) await refuses(w, code, () => w.record(owner, altered(shown, change)));
       };
@@ -2239,7 +2240,7 @@ row('a failed file sync or an uncertain commit of a paid write, of its fresh pre
 });
 
 row('each paid write counts one real transaction signature and one send, and its node logins are counted apart', async t => {
-  await everyPaid(t, async ({w, owner, input}) => {
+  await everyPaid(t, async ({w, owner, kind, input}) => {
     const run = await w.runPaid(owner, input), {artifactSignatures, transactionSignatures, rpcSignatures, dispatches} = w.effects();
     const {trace} = w, begun = trace.length;
     await sendsOnce(w, run);
@@ -2247,7 +2248,7 @@ row('each paid write counts one real transaction signature and one send, and its
     assert.deepEqual([after.artifactSignatures, after.transactionSignatures, after.dispatches], [artifactSignatures, transactionSignatures + 1, dispatches + 1]);
     assert.ok(after.rpcSignatures - rpcSignatures >= w.logins.length);
     assert.deepEqual(w.logins.map(({body}) => JSON.parse(body).params[0].extra), ['confirmTx', 'broadcastTx']);
-    assert.deepEqual(trace.slice(begun), PHASES);
+    assert.deepEqual(trace.slice(begun), kind === 'anchor-create' ? ['sign', ...PHASES] : PHASES);
     const answer = await w.send(run.shown.originalRequest, run.permit, run.shown.material.feeCeilingOs);
     assert.equal(answer.error.code, 'paid_approval_used');
     assert.deepEqual(w.effects(), after);
@@ -2312,7 +2313,7 @@ row('a payment whose fee limit is one unit below or above the one of Approval 2 
     await refusesOthers(BAD_MATERIAL, w.record);
     assert.equal(savedMarks(w, input).slot, null);
     await w.runPaid(owner, input, 'record');
-    w.node({height: 2});
+    w.node({height: 2, networkFee: 2});
     await refusesOthers(SPENT, w.refresh);
     const view = await w.preview(input), shown = w.decide(view);
     await w.refresh(owner, shown);
@@ -2497,12 +2498,12 @@ row("finalCheck in a fresh Start step checks the step's approval at every phase 
   }, () => ({deadlineAt: LATE}));
 });
 
-row('A new block before the write asks the buyer again and sends once', async t => {
-  for (const rounds of [1, 2]) await everyPaid(t, async ({w, owner, input}) => {
+row('Fee changes across new blocks ask the buyer again and send once', async t => {
+  for (const rounds of [1, 2]) await everyPaid(t, async ({w, owner, kind, input}) => {
     w.trace.length = 0;
     let {view, shown} = await w.runPaid(owner, input, 'record');
     for (let round = 1; round <= rounds; round++) {
-      w.node({height: 1 + round});
+      w.node({height: 1 + round, networkFee: 1 + round});
       await refuses(w, 'paid_approval_stale', () => w.permit(view));
       const hashes = withoutBodies(savedSlots(w, input)[slotOf(input)]), kept = await w.guard.retained(input);
       view = await w.preview({...input, originalRequest: kept.originalRequest});
@@ -2516,11 +2517,12 @@ row('A new block before the write asks the buyer again and sends once', async t 
     await sendsOnce(w, {shown, permit});
     assert.deepEqual([w.decisions, w.permits], [rounds + 1, 1]);
     const again = ['preview', 'decision', 'bind', 'fence', 'refresh'];
-    assert.deepEqual(w.trace, ['preview', 'decision', 'bind', 'fence', 'record', ...Array(rounds).fill(again).flat(), 'permit', 'bind', 'fence', 'claim', ...PHASES]);
+    const phases = kind === 'anchor-create' ? ['sign', ...PHASES] : PHASES;
+    assert.deepEqual(w.trace, ['preview', 'decision', 'bind', 'fence', 'record', ...Array(rounds).fill(again).flat(), 'permit', 'bind', 'fence', 'claim', ...phases]);
   });
   await everyPaid(t, async ({w, owner, input}) => {
     const {shown} = await w.runPaid(owner, input, 'record');
-    w.node({height: 2});
+    w.node({height: 2, networkFee: 3});
     const view = await w.preview(input), fresh = w.decide(view);
     for (const change of [...Object.values(paidCopy), (copy, {debit}) => { debit.networkFeeDem = '2'; }, priced({rpcFeeDem: '1'}), priced({sdkGasDem: '2'}),
       copy => { copy.content.purpose += ' '; }, (copy, details) => { details.evidence = 'other'; }, copy => { transactionOf(copy).timestamp++; }])
@@ -2531,7 +2533,7 @@ row('A new block before the write asks the buyer again and sends once', async t 
     await stopsAt(w, {shown: fresh, permit: await w.permit(view)}, 'sign', UNCLAIMED, () => {});
     w.onPhase = null;
     await w.claim(owner, fresh);
-    w.node({height: 3});
+    w.node({height: 3, networkFee: 4});
     const late = w.decide(await w.preview(input));
     await refuses(w, ISSUED, () => w.refresh(owner, late));
   });
@@ -2574,29 +2576,34 @@ row('A changed network fee asks the buyer again and sends once', async t => {
   });
 });
 
-row('refreshPreparedWrite refuses a lower referenceBlock before saving while equal and higher heights pass', async t => {
+row('a refresh needs new content at a lower, equal or higher block', async t => {
+  for (const referenceBlock of [4, 5, 6]) assert.equal(previewBehind({referenceBlock: 5}, {referenceBlock}), referenceBlock < 5);
   await everyPaid(t, async ({w, owner, input}) => {
-    w.node({height: 5, networkFee: 1});
-    await w.runPaid(owner, input, 'record');
+    w.node({height: 5});
+    const {shown} = await w.runPaid(owner, input, 'record');
     const before = w.journal.liveView().revision;
     const beforeSlot = structuredClone(w.section(owner).useIntents[input.purchaseId][slotOf(input)]);
-    w.node({height: 4, networkFee: 2});
-    const lower = w.decide(await w.preview(input));
-    await refuses(w, BAD_RECORD, () => w.refresh(owner, lower));
-    assert.equal(w.journal.liveView().revision, before, 'nothing saved on lower height');
-    assert.deepEqual(w.section(owner).useIntents[input.purchaseId][slotOf(input)], beforeSlot);
-
-    // Equal height with changed network fee passes.
-    w.node({height: 5, networkFee: 2});
-    const equal = w.decide(await w.preview(input));
-    await w.refresh(owner, equal);
-    assert.equal(JSON.parse(w.section(owner).useIntents[input.purchaseId][slotOf(input)].request).content.content.referenceBlock, 5);
-
-    // Higher height passes.
-    w.node({height: 6, networkFee: 2});
-    const higherView = await w.preview(input), higher = w.decide(higherView);
-    await w.refresh(owner, higher);
-    assert.equal(JSON.parse(w.section(owner).useIntents[input.purchaseId][slotOf(input)].request).content.content.referenceBlock, 6);
+    for (const height of [4, 5, 6]) {
+      w.node({height});
+      const repeat = w.decide(await w.preview(input));
+      assert.deepEqual(repeat, shown);
+      await refuses(w, SPENT, () => w.refresh(owner, repeat));
+      assert.equal(w.journal.liveView().revision, before);
+      assert.deepEqual(w.section(owner).useIntents[input.purchaseId][slotOf(input)], beforeSlot);
+    }
+    const refreshAt = async (height, networkFee) => {
+      w.node({height, networkFee});
+      const view = await w.preview(input), fresh = w.decide(view);
+      await w.refresh(owner, fresh);
+      const saved = JSON.parse(w.section(owner).useIntents[input.purchaseId][slotOf(input)].request).content;
+      assert.deepEqual(saved, fresh.content);
+      assert.equal(Object.hasOwn(saved.content, 'referenceBlock'), false);
+      assert.equal(saved.content.debit.networkFeeDem, String(networkFee));
+      return view;
+    };
+    await refreshAt(4, 2);
+    await refreshAt(5, 3);
+    const higherView = await refreshAt(6, 4), higher = higherView.shown;
     const permit = await w.permit(higherView);
     await w.claim(owner, higher);
     await sendsOnce(w, {shown: higher, permit});
@@ -2604,11 +2611,10 @@ row('refreshPreparedWrite refuses a lower referenceBlock before saving while equ
 });
 
 /** Read one paid write back in a new step and require every way to write it again to refuse with unchanged files, keys and sends. */
-async function onlyReadsBack(w, purchase, shown, writeState) {
+async function onlyReadsBack(w, purchase, shown, writeState, fresh) {
   const {content, originalRequest, operationId} = shown;
   assert.deepEqual(await w.guard.retained(shown), {operationId, content, originalRequest, writeState});
   w.node({height: 7});
-  const fresh = altered(shown, (copy, details) => { details.referenceBlock = 7; });
   await w.journal.withLock(owner => w.step(owner, purchase, shown.approval, async () => {
     for (const call of [() => w.claim(owner, shown), () => w.refresh(owner, fresh), () => w.record(owner, shown), () => w.record(owner, fresh)])
       await refuses(w, SPENT, call);
@@ -2618,8 +2624,8 @@ async function onlyReadsBack(w, purchase, shown, writeState) {
 }
 /** Take a payment that was never claimed over in a new step of the same process: only its refresh passes, and nothing is signed or sent. */
 async function takesOver(w, purchase, shown) {
-  w.node({height: 7});
-  const fresh = altered(shown, (copy, details) => { details.referenceBlock = 7; }), acts = () => ({...w.effects(), journal: null}), before = acts();
+  w.node({height: 7, networkFee: 2});
+  const {shown: fresh} = await w.preview(shown), acts = () => ({...w.effects(), journal: null}), before = acts();
   await w.journal.withLock(owner => w.step(owner, purchase, shown.approval, async () => {
     for (const call of [() => w.claim(owner, shown), () => w.record(owner, shown), () => w.record(owner, fresh)]) await refuses(w, SPENT, call);
     await refusesPhases(w, UNCLAIMED);
@@ -2640,7 +2646,7 @@ const failedSend = async (w, {shown, permit}, code, used) => {
 const INTERRUPTIONS = {
   'before its claim': {last: 'permit', writeState: () => 'approved', stop() {}},
   'after its claim': {writeState: claimedAs, stop() {}},
-  'by a new block': {writeState: claimedAs, async stop(w, run) { w.node({height: 2}); await failedSend(w, run, 'paid_approval_mismatch', [0, 0]); }},
+  'by a fee change at a new block': {writeState: claimedAs, async stop(w, run) { w.node({height: 2, networkFee: 2}); await failedSend(w, run, 'paid_approval_mismatch', [0, 0]); }},
   'after its signature': {async stop(w, run) { w.node({unavailable: 'confirmTx'}); await failedSend(w, run, 'upstream_unavailable', [1, 0]); }},
   'after its send': {async stop(w, run) { w.node({unavailable: 'broadcastTx'}); await failedSend(w, run, 'outcome_unknown', [1, 1]); }},
   'by an uncertain claim': {last: 'permit', writeState: claimedAs, async stop(w, {shown}, owner, state) {
@@ -2652,22 +2658,24 @@ const INTERRUPTIONS = {
 row('A write that may have been signed is only read back', async t => {
   for (const {last, writeState = () => 'issued', uncertain, stop} of Object.values(INTERRUPTIONS)) for (const kind of PAID_KINDS) {
     const {state, fsImpl} = failingFs(), w = await createWorld(t, {fsImpl}), purchase = makePurchase();
-    let shown;
+    let shown, fresh;
     await paidStep(w, kind, async ({owner, input}) => {
+      w.node({height: 7, networkFee: 2});
+      ({shown: fresh} = await w.preview(input));
+      w.node(null);
       const run = await w.runPaid(owner, input, last);
       ({shown} = run);
       await stop(w, run, owner, state);
       if (uncertain || last) return;
-      const fresh = altered(shown, (copy, details) => { details.referenceBlock = 7; });
       for (const call of [() => w.claim(owner, shown), () => w.refresh(owner, fresh)]) await refuses(w, ISSUED, call);
       await refuses(w, SPENT, () => w.record(owner, shown));
     }, {purchase});
     w.reset();
     const isKept = kind === 'payment' && writeState(kind) === 'approved';
     if (isKept) shown = await takesOver(w, purchase, shown);
-    else await onlyReadsBack(w, purchase, shown, writeState(kind));
+    else await onlyReadsBack(w, purchase, shown, writeState(kind), fresh);
     await w.reopen();
-    await (isKept ? takesOver(w, purchase, shown) : onlyReadsBack(w, purchase, shown, writeState(kind)));
+    await (isKept ? takesOver(w, purchase, shown) : onlyReadsBack(w, purchase, shown, writeState(kind), fresh));
   }
 });
 
@@ -2793,6 +2801,46 @@ row('a signed approval proof does not let an unbound payment through', async t =
   };
   await savesRefuse(t, [[UNBOUND, loseBinding]]);
   await stopsSends(t, UNBOUND, loseBinding, [['anchor-create', 'sign'], ...EVERY_PAYMENT_PHASE]);
+});
+
+row('a new block keeps a payment approval bound to its amount and payee', async t => {
+  const w = await createWorld(t);
+  await paidStep(w, 'payment', async ({owner, input}) => {
+    const {view, shown} = await w.runPaid(owner, input, 'record');
+    w.node({height: 2});
+    for (const change of [paidCopy.amount, paidCopy.receiver]) {
+      const other = altered(shown, change);
+      const next = await w.preview(other);
+      assert.notDeepEqual(next.shown.content, shown.content);
+      await refuses(w, 'paid_approval_mismatch', () => w.permit({...next, prepared: view.prepared}));
+      await refuses(w, SPENT, () => w.refresh(owner, next.shown));
+    }
+  });
+});
+
+row('a new block keeps the account nonce, fee and expiry checks before a permit', async t => {
+  for (const change of [{nonce: 1}, {networkFee: 2}, null]) await everyPaid(t, async ({w, owner, input}) => {
+    const {view} = await w.runPaid(owner, input, 'record');
+    w.node({height: 2, ...change});
+    if (!change) w.now += 16 * MINUTE;
+    await refuses(w, change ? 'paid_approval_stale' : 'paid_approval_expired', () => w.permit(view));
+  });
+});
+
+row('a stop at the second CREATE check takes effect before the signature', async t => {
+  const w = await createWorld(t);
+  await paidStep(w, 'anchor-create', async ({owner, input}) => {
+    const run = await w.runPaid(owner, input), before = w.effects(), {finalCheck} = w.guard;
+    let checks = 0;
+    w.guard = {...w.guard, finalCheck(scope) {
+      if (scope.phase === 'sign' && ++checks === 2) w.stop();
+      return finalCheck(scope);
+    }};
+    await failedSend(w, run, 'writes_stopped', [0, 0]);
+    assert.deepEqual([checks, w.refusal?.code, w.effects().spent], [2, 'writes_stopped', before.spent]);
+    assert.equal((await w.guard.retained(input)).writeState, 'claimed');
+    await failedSend(w, run, 'paid_approval_used', [0, 0]);
+  });
 });
 
 /** In a separate process: open each copy of the files and print what it says about its paid write. */

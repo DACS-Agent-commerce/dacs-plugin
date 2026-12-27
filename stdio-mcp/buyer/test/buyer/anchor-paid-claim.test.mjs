@@ -37,7 +37,11 @@ test('the anchor write is claimed after the permit and before the wallet request
     async 'a failure between the claim and the request'(t) {
       released(await runStart(t, { before(world) { atDispatch(world, () => { throw coded('wallet_gone'); }); } }), { requests: 0 }, { code: 'buyer_operation_refused' });
     },
-    async 'a block arrives after the claim'(t) { released(await runStart(t, { before(world) { atDispatch(world, () => { world.node.height++; }); } }), {}, { status: 'agreement_rejected' }); },
+    async 'a block arrives after the claim'(t) {
+      const run = await runStart(t, { before(world) { atDispatch(world, () => { world.node.height++; }); } });
+      assert.deepEqual([run.answer.code, run.view?.status, sentOf(run.effects), run.world.node.included.length, run.world.node.included[0]?.signed.content.reference_block], [null, 'awaiting_approval', ONE_CREATE, 1, 2]);
+      assert.deepEqual(stepsOf(run.world), ONCE);
+    },
     async 'the answer of the send is lost and the node does not show it'(t) {
       const run = await runStart(t, { before: lost(false) });
       held(run, {}, ONE_CREATE);

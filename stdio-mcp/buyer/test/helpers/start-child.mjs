@@ -29,7 +29,9 @@ export function startChild(t, job) {
   const ended = once(child, 'exit').then(([code, signal]) => {
     clearTimeout(timer);
     held.reject(new Error(`the child left before it was held\n${log}`));
-    return { code, signal, result, log };
+    // Report a successful child's diagnostics separately from its result.
+    if (code === 0 && log) t.diagnostic(log);
+    return { code, signal, result, log: code === 0 ? undefined : log };
   });
   held.promise.catch(() => {});
   t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await ended; });
