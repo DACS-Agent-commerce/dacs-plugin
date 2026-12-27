@@ -5,6 +5,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness } from './helpers/harness.mjs';
+import { verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
 import { linkedUser, tool, toolRaw, portal, seedSellerListing, approvePurchase, reportPurchase, tokenFrom } from './helpers/flows.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { linkProofCode, linkToken } from '../src/portal/routes.mjs';
@@ -90,10 +91,11 @@ test('F4: replays of non-actionable purchases never re-invite approval or paymen
   assert.equal((await tool(h, u, 'verify_deal', { operationId: q.operationId })).status, 'settled_verified');
 });
 
-test('F5: application eligibility is explicit and separate from the SDK reader disposition', async () => {
+test('F5: application eligibility is explicit and separate from the SDK reader disposition', async (t) => {
+  const { h, node, listing: control } = await verifiedListingWorld(t);
   const other = createEphemeralWallet();
   const { listing, locator } = seedSellerListing(h, other, { listingId: 'fx-foreign-owner' });
-  h.chain.seedStorage(locator, { data: listing, owner: createEphemeralWallet().address });
+  node.programs.set(locator, { data: listing, owner: createEphemeralWallet().address });
   const v = await toolRaw(h, null, 'get_listing', { listingId: 'fx-foreign-owner', version: 1, seller: other.claim });
   const out = v.structuredContent;
   assert.equal(out.transactable, false);
@@ -101,7 +103,7 @@ test('F5: application eligibility is explicit and separate from the SDK reader d
   assert.equal(out.standardReaderInput, 'chain-readback');
   assert.ok(out.checks.find((c) => c.name === 'chain-anchor-owner-is-seller' && !c.ok));
   assert.match(v.content[0].text, /^Not transactable: .*is not purchase eligibility/);
-  const ok = (await toolRaw(h, null, 'get_listing', coords())).structuredContent;
+  const ok = (await toolRaw(h, null, 'get_listing', control)).structuredContent;
   assert.equal(ok.eligibility, 'transactable');
   assert.equal(ok.disposition, 'verified');
 });

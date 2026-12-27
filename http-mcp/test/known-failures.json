@@ -176,13 +176,6 @@
   },
   {
     "file": "test/portal-auto-assets.test.mjs",
-    "test": "switch off serves every existing portal HTML, JS and CSS byte unchanged and exposes no auto endpoint",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "Invalid URL"
-  },
-  {
-    "file": "test/portal-auto-assets.test.mjs",
     "test": "automatic readback refreshes a pending payment observation on the existing fixture purchase path",
     "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
     "class": "main-defect",
@@ -222,13 +215,6 @@
     "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
     "class": "main-defect",
     "expect": "Expected values to be strictly equal:\n+ actual - expected\n\n+ undefined\n- 'cancelled'\n"
-  },
-  {
-    "file": "test/portal-states.test.mjs",
-    "test": "F5: application eligibility is explicit and separate from the SDK reader disposition",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "Cannot read properties of undefined (reading 'transactable')"
   },
   {
     "file": "test/portal-states.test.mjs",
