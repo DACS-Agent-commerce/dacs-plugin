@@ -118,7 +118,7 @@ for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]
   if (pending) {
     assert.equal(w.attempt(), 'agreement-anchor: authorization-required');
     assert.deepEqual([answer.http, answer.error ?? answer.status], step === sign ? [409, 'intent_refused'] : [200, 'agreement_pending']);
-    if (step === sign) assert.equal(answer.message, 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase”. Do not sign again.');
+    if (step === sign) assert.equal(answer.message, 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase” if available. Do not sign again.');
     assert.equal((await w.fetchRequest()).error, 'claim_conflict');
     assert.equal(await nextPurchase(w), 'create');
 
@@ -261,7 +261,11 @@ test('a seller-side suspension saved while the client is asked gets its own answ
   const before = [w.agreements.length, w.saved().length, w.requests, w.sent()], answer = await sign(w);
   assert.deepEqual([asked(w), [w.agreements.length, w.saved().length, w.requests, w.sent()]], [[2, 0], before], 'the client was asked once more');
   assert.deepEqual([answer.http, answer.error, w.purchase.status()], [409, 'seller_suspended', 'agreement_pending']);
-  assert.equal(answer.message, 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there, or “No, end this purchase” if no wallet fetched the request. Do not sign again.');
+  w.delivery.releaseRecord = () => ({ complete: false });
+  const page = await w.post('view');
+  assert.equal(page.evidence.outcomeUnknown, true);
+  assert.equal(page.canDecline, undefined);
+  assert.equal(answer.message, 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there, or “No, end this purchase” if no wallet fetched the request and the button is available. Do not sign again.');
 });
 
 test('a seller-side suspension saved before signing is refused before the wallet is asked', async t => {
