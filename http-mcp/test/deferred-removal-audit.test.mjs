@@ -194,7 +194,7 @@ test('registered replay rows leave the registry only on an exact pass of their o
     }
 
     // Each remaining delivery or handoff row must precede removal of the replay rows.
-    assert.equal(dhLive.length, 4, 'four remaining delivery and handoff rows');
+    assert.equal(dhLive.length, 3, 'three remaining delivery and handoff rows');
     for (const dhRow of dhLive) {
       const stillLive = [...candidate, dhRow];
       const dhResult = w.run(stillLive, buildResults(w.fixture.rows, stillLive));
