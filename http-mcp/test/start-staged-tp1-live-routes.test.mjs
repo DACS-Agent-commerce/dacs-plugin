@@ -33,6 +33,7 @@ const { createIntentGate } = await import('../public/portal-intent/gate.mjs');
 const { runStart } = await import('../public/portal-intent/start-flow.mjs');
 const portal = await import('../public/portal-intent/intent.mjs');
 const { createOperationStore, OperationError } = await import('../src/operations.mjs');
+const { createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
@@ -67,6 +68,15 @@ async function makeLiveWorld(t, { stored = false, jobId = null, sessionKeySeed =
     db.prepare(`UPDATE operations SET ${Object.keys(values).map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(values), w.id);
   };
   w.write = write;
+  w.saveClaim = (served, start) => {
+    w.delivery = served.delivery;
+    const binding = { address: wallet, account: accountId, operation: w.id, 'terms-hash': row().termsHash,
+      'agreement-hash': fx.plan.agreementHash, start: start.id, delivery: w.delivery.id,
+      'request-hash': w.delivery.requestHash, 'delivery-expires': String(Date.parse(start.expiresAt)) };
+    db.prepare(`INSERT INTO challenges (id, nonce, purpose, account_id, binding, message, issued_at, expires_at)
+      VALUES (?, ?, 'agreement-create-claim', ?, ?, ?, ?, ?)`).run(served.challengeId, 'n'.repeat(22), accountId,
+      JSON.stringify(binding), served.message, new Date(clock.at).toISOString(), served.expiresAt);
+  };
   w.row = row;
   w.proto = proto;
 
@@ -161,14 +171,20 @@ async function makeLiveWorld(t, { stored = false, jobId = null, sessionKeySeed =
     return res;
   };
 
+  let accounts;
   async function open() {
     db = openDatabase(dir ? join(dir, 'app.sqlite') : ':memory:');
     ops = createOperationStore({ db, handoffSecret: 'live-routes-secret'.repeat(3), now: () => clock.at });
-    const accounts = { walletOwner: (addr) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(addr)?.account_id };
+    accounts = { walletLinkGeneration: addr => addr === wallet ? 'TEST-link' : null, walletOwner: (addr) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(addr)?.account_id };
     const beginMap = { agreementBeginRequest: wrap('agreementBeginRequest'), agreementBeginAccept: wrap('agreementBeginAccept') };
     const stagedMap = Object.fromEntries(Object.keys(steps).filter((k) => !beginMap[k]).map((k) => [k, wrap(k)]));
     const purchases = Object.freeze({
       ...Object.fromEntries(PURCHASE_SERVICE_PASSIVE.map((k) => [k, () => { throw new OperationError('not_configured', 'passive off'); }])),
+      portalOperation(id, token) {
+        const op = ops.getByHandoff(id, token);
+        if (!op || op.kind !== 'purchase') throw new OperationError('not_found', 'operation not found');
+        return op;
+      },
       ...stagedMap,
     });
     begins.set(purchases, ({ action, args }) => beginMap[action](args));
@@ -207,6 +223,7 @@ async function makeLiveWorld(t, { stored = false, jobId = null, sessionKeySeed =
   });
   w.id = created.operation.id;
   w.token = created.handoffToken;
+  createRecoveryRows({ db, now: () => clock.at }).create({ operationId: w.id, accountId, wallet, accounts, currentBindingDigest: () => '1'.repeat(64) });
   w.restart = async () => { assert.ok(stored); await shut(); await open(); };
 
   w.makeBrowser = ({ dialog = () => true, stage5 } = {}) => {
@@ -295,6 +312,7 @@ test('real server routes + runStart: every saved stage resumes without repeating
             ...w.fx,
             intent: { ...w.fx.intent, purchase: w.id, record: args.start.intent.id, expiresAt: Date.parse(args.start.intent.expiresAt) },
           }, { time: w.clock.at, origin: args.origin });
+          w.saveClaim(served, args.start.intent);
           const r = await args.gate.signCreateClaim(served, { origin: args.origin, start: args.start.intent.id, submit: async () => ({ claimed: true }) });
           claimDone = r.submitted.claimed === true;
         }
