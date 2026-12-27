@@ -1080,13 +1080,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return purchaseView(r.operation, { signRequest: { kind: 'identity-presentation', message: r.message, ...(r.delegation ? { delegation: r.delegation } : {}) } });
   }));
   router.post('/portal/api/purchase/:id/agreement/plan', json, api(async (req, _res, callClient) => {
-    checkSignature(req, 'agreement/plan');
+    const signed = Object.hasOwn(req.body ?? {}, 'signature') || Object.hasOwn(req.body ?? {}, 'delegationSignature');
+    const resume = signed ? checkSignature(req, 'agreement/plan') : resumeExplicit(req, 'agreement/plan');
     let r;
     try {
       r = await callClient(id(req), token(req), () => purchases.agreementPlan({ operationId: id(req), token: token(req), signature: sig(req.body?.signature), delegationSignature: req.body?.delegationSignature === undefined ? undefined : sig(req.body.delegationSignature) }));
     } catch (error) {
       throw planContextHeldError(error);
     }
+    resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'agreement', ...r.request } });
   }));
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req, _res, callClient) => {
