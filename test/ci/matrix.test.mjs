@@ -881,11 +881,17 @@ const callsOf = (file) => textOf(file).split('\n').filter(Boolean).map((line) =>
 const LEFT_BEHIND = ['buyer-approval.json', 'candidate', 'npm-cache', 'buyer-tmp', 'npm-userconfig', 'npm-globalconfig'];
 const leftBehind = (fixture) => LEFT_BEHIND.filter((name) => existsSync(beside(fixture, name)));
 
-/** The environment of a buyer run: the fixture's npm first on PATH, its folder pinned, and its record last. */
-const buyerEnvironment = (fixture, env = {}) => projectEnvironment(fixture.projectRoot, {
-  ORDER_LOG: beside(fixture, 'suites.log'), CI_LOG: beside(fixture, 'ci.log'), PATH: `${beside(fixture, 'bin')}:${process.env.PATH}`,
-  NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${beside(fixture, 'pin.mjs')}`.trim(), ...fixture.env, ...env,
-});
+/**
+ * The environment of a buyer run: the fixture's npm first on PATH, its folder pinned, and its record last. Node's own warnings are off in every
+ * child, because the tests compare stderr exactly. The option is in NODE_OPTIONS, which the runner passes on.
+ */
+const buyerEnvironment = (fixture, env = {}) => {
+  const options = env.NODE_OPTIONS ?? fixture.env.NODE_OPTIONS ?? `${process.env.NODE_OPTIONS ?? ''} --import=${beside(fixture, 'pin.mjs')}`;
+  return projectEnvironment(fixture.projectRoot, {
+    ORDER_LOG: beside(fixture, 'suites.log'), CI_LOG: beside(fixture, 'ci.log'), PATH: `${beside(fixture, 'bin')}:${process.env.PATH}`,
+    ...fixture.env, ...env, NODE_OPTIONS: `--no-warnings ${options}`.trim(),
+  });
+};
 
 /** Calls one function of a copy of the project's runner in its own process and resolves { found, described, stderr }: the outcome, and the text the runner prints for it. */
 async function callRunner(fixture, { call = 'runBuyerRow', args = [BUYER_ROW], env } = {}) {
