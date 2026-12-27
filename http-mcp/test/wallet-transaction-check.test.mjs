@@ -18,17 +18,35 @@ for (const kind of ['pay', 'create']) {
     } finally { w.restore(); }
   });
 
-  test(`the pinned ${kind} request reads its chain authority after the purchase answer`, async t => {
+  test(`the pinned ${kind} request checks its chain authority before the purchase answer`, async t => {
+    const w = await transactionWallet(t, kind);
+    try {
+      w.session.setRelayAccess('a'.repeat(43));
+      w.phase = phase => phase === 'give-back' ? { givenBack: true, ended: true } : { binding: w.observe(), leaseId: 'c0ffee00'.repeat(4) };
+      let before, checks = 0;
+      w.onRead = () => {
+        if (w.events.includes('signature')) { before = w.reads; w.changed = true; }
+      };
+      const answer = await w.send({ ...w.effect, approvalRefresh() { checks++; return true; } });
+      assert.ok(Number.isInteger(before));
+      assert.equal(checks, 0);
+      assert.equal(answer.success, false);
+      assert.equal(w.events.includes('sign'), false);
+      assert.deepEqual([w.inputs, w.posts], [[], []]);
+    } finally { w.restore(); }
+  });
+
+  test(`the pinned ${kind} signer verifies the fixed identity at key use`, async t => {
     const w = await transactionWallet(t, kind);
     try {
       w.session.setRelayAccess('a'.repeat(43));
       w.phase = phase => phase === 'give-back' ? { givenBack: true, ended: true } : { binding: w.observe(), leaseId: 'c0ffee00'.repeat(4) };
       let before;
-      const answer = await w.send({ ...w.effect, purpose: kind === 'pay' ? 'payment' : 'agreementCreate',
-        approvalRefresh() { before = w.reads; w.changed = true; return true; } });
-      assert.ok(Number.isInteger(before) && w.reads > before, JSON.stringify({ before, after: w.reads, events: w.events, code: answer.error?.code, reason: answer.error?.message }));
+      const answer = await w.send({ ...w.effect,
+        approvalRefresh() { before = w.reads; w.genesis = 'f'.repeat(64); return true; } });
+      assert.ok(Number.isInteger(before) && w.reads > before);
       assert.equal(answer.success, false);
-      assert.equal(w.events.includes('sign'), false);
+      assert.equal(w.events.includes('sign'), true);
       assert.deepEqual([w.inputs, w.posts], [[], []]);
     } finally { w.restore(); }
   });
