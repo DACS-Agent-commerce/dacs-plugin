@@ -24,6 +24,7 @@ import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-
 import { canonicalWithPreserved } from '../../src/portal/agreement-create-lane.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createRecoveryRows } from '../../src/sdk/purchase-recovery.mjs';
+import { purchaseReadAccess } from '../../src/sdk/switch-on.mjs';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { anchorStands, endAgreement, endRetired, lastAnchorEvent, releaseUnsentAgreement, shownPurchase } from '../../src/sdk/unsent-agreement.mjs';
@@ -63,7 +64,7 @@ function completeRow({ opened: { db }, purchase, seller }) {
  * `beforeSign` runs once, with the Agreement signature, before the page sends its sign step. `askWaitMs` is the delivery store's
  * limit of a wait, or its own when it is left out.
  */
-export async function installedStart(t, { askWaitMs, reserve, ungranted = false } = {}) {
+export async function installedStart(t, { askWaitMs, reserve, ungranted = false, passiveLink = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'installed-start-')), killPath = join(dir, 'KILL');
   const w = { submits: [], rechecks: [], ended: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, beforeSign: null, loseSignAnswer: false, logs: [] };
   let world, delivery, anchorJournal;
@@ -94,6 +95,14 @@ export async function installedStart(t, { askWaitMs, reserve, ungranted = false 
   Object.defineProperty(world.stop, 'on', { get: () => existsSync(killPath), set() { throw new Error('the stop file decides'); } });
   // The routes ask with the purchase and the client with its token, as in the server's own facade.
   const purchases = Object.freeze({ ...service, portalEvidence: operation => service.portalEvidence(operation.id, purchase.token),
+    // The server reads a live handoff without saving expiry. The next client action owns that transition.
+    ...(passiveLink && { portalOperation(id, token) {
+      const operation = ops.getByHandoff(id, token);
+      assert.equal(purchaseReadAccess(operation, clock.now), 'live');
+      assert.equal(operation.id, id);
+      assert.equal(accounts.walletOwner(operation.terms.buyer.wallet), operation.accountId);
+      return operation;
+    } }),
     agreementSubmit(args) { w.submits.push(args); return service.agreementSubmit(args); },
     protocolRecheck(args) { w.rechecks.push(args); return service.protocolRecheck(args); } });
   // As in the server: ends a purchase whose request no wallet fetched, and then the client frees its wallet.

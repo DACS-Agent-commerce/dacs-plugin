@@ -99,7 +99,7 @@ test('a withdrawal during the wait ends the purchase before the client is asked'
 });
 
 test('the end of the time to approve during the wait refuses the call, and a later re-check lets the client save it', async t => {
-  const w = await installedStart(t);
+  const w = await installedStart(t, { passiveLink: true });
   await undecided(w);
   const over = Date.parse(w.purchase.read().expiresAt), { at } = w.clock;
   // The purchase link stays open longer than the time to approve.
@@ -109,7 +109,7 @@ test('the end of the time to approve during the wait refuses the call, and a lat
     const { error, message } = await waited(w, way, async w => { await withdraw(w); w.clock.at = over; });
     assert.deepEqual([error, message], name === 'sign step' ? ['intent_refused', 'this purchase start expired. Start again to go on from the saved steps.']
       : ['invalid_state', 'The time to approve this purchase is over. Check it again to see where it stands.'], name);
-    // The reader of this world is the client's own, which may save that the time is over.
+    assert.equal(w.purchase.status(), before.status, name);
     assert.deepEqual([{ ...await facts(w), status: before.status }, asked(w), w.ended], [before, calls, []], name);
     w.clock.at = at;
     again(w);
