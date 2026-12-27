@@ -283,3 +283,10 @@ test('signed plans and counter-signatures keep saved pauses until an explicit re
     assert.deepEqual(w.calls.splice(0), [route]);
   }
 });
+
+test('the Start record check follows the purchase wallet link', async t => {
+  const w = await portal(t);
+  assert.equal((await w.post({ intent: 'TEST-start' })).ready, true);
+  w.generation = 'next';
+  assert.equal((await w.post({ intent: 'TEST-start' })).error, 'recovery_held');
+});

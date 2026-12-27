@@ -786,8 +786,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     };
     if (intent !== undefined) {
       if (!startIntents) throw new OperationError('not_configured', 'this server runs no purchase start');
-      if (step === undefined) startIntents.check(id, given, intent, pathOpen);
-      else {
+      if (step === undefined) {
+        startIntents.check(id, given, intent, pathOpen);
+        if (agreement === undefined && isLinkChanged(purchases.portalOperation(id, given), true)) {
+          throw new OperationError('recovery_held', 'This purchase is on hold because the wallet link has changed.');
+        }
+      } else {
         startIntents.admit(id, given, intent);
         pathOpen();
       }
