@@ -215,10 +215,6 @@ export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
       if ((marks?.plain === true || marks?.resume === true) && descriptor.mayRecheckBindingChanged?.(args) === true) return undefined;
     }
     if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) {
-      // A release names a changed wallet link before the hold. This only reads, and the hold below refuses every other release.
-      if (args.effect === 'retireUnsentAgreementPlan') {
-        try { descriptor.reserveEffectIds(args); } catch (error) { if (error?.code === 'recovery_generation_changed') throw error; }
-      }
       const nodeChanged = cause === 'recovery_binding_changed' && descriptor.isNodeChangedReadback?.(args) === true;
       let proof;
       const checkCancel = !purchasePathHeld() && (nodeChanged || cause === 'recovery_readback_only');
