@@ -100,3 +100,16 @@ test('a purchase signature needs an affirmative callback on either profile', asy
     }
   }
 });
+
+test('a late final answer keeps the claim and directs the buyer to the saved purchase', async () => {
+  const page = tab(await makeStagedFixture({ resumeKind: 'accepted' }), 'claim', w => { w.time += 10_000; });
+  const held = await page.run().catch(error => error);
+  assert.deepEqual(page.counts(), [0, 0, 0]);
+  assert.match(held.message, /unknown/i);
+  assert.match(held.message, /claim stays held/i);
+  assert.match(held.message, /check the saved purchase/i);
+  page.w.onCheck = () => undefined;
+  await assert.rejects(page.run(), { outcomeUnknown: true });
+  assert.equal(page.claims.size, 1);
+  assert.deepEqual(page.counts(), [0, 0, 0]);
+});

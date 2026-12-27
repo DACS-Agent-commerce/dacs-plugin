@@ -321,10 +321,16 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   function signatureCheck(step, message, details) {
     const check = holder ? holder.check : checkSignature;
     return async () => {
-      if (typeof check !== 'function' || await check(step, message, details) !== true) {
-        throw Object.assign(new Error('The purchase check did not confirm this step. Status is unknown. Check the saved purchase.'), { notAsked: true });
+      try {
+        if (typeof check === 'function' && await check(step, message, details) === true) return true;
+      } catch (error) {
+        if (error?.notAsked) {
+          if (claimSignature) error.message += ' The signature claim stays held. Do not repeat this request.';
+          throw error;
+        }
       }
-      return true;
+      const hold = claimSignature ? ' The signature claim stays held.' : '';
+      throw Object.assign(new Error(`The purchase check did not confirm this step. Status is unknown.${hold} Check the saved purchase.`), { notAsked: true });
     };
   }
 
