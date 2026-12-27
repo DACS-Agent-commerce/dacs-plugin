@@ -106,7 +106,8 @@ test('createClaim requires the saved Agreement signature before the wallet is as
   const checks = d.purchaseRequests.filter(({ path }) => path.endsWith('/wallet-check'));
   assert.deepEqual(checks.map(({ body, answer }) => [JSON.parse(body).signature.step, JSON.parse(answer).error]), [['createClaim', 'invalid_state']]);
   assert.deepEqual(requests, []);
-  assert.deepEqual([d.innerSignCalls.length, d.signEvents.length, d.claimRequests.length, d.relayRequests.length, d.node.broadcasts.length], [0, 0, 0, 0, 0]);
+  assert.deepEqual(d.relayRequests.map(({ path }) => path), ['/portal/api/devnet-native-wallet-profile']);
+  assert.deepEqual([d.innerSignCalls.length, d.signEvents.length, d.claimRequests.length, d.journalRequests.length, d.node.broadcasts.length], [0, 0, 0, 0, 0]);
   assert.equal(d.ports.delivery.forOperation(p.id).state, 'issued');
 });
 
