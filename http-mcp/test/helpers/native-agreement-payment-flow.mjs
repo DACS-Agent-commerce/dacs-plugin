@@ -23,7 +23,7 @@ export async function nativePaymentFlow(t, options = {}) {
     approve: async (r) => { approvals.push(structuredClone(r)); return r.content?.action === 'native DEM transfer' ? allowPayment : allowAgreement; } });
   await wallet.create(); t.after(() => wallet.lock());
   const buyer = await linkPackagedWallet(h, wallet), address = wallet.getPublicAccount().address;
-  const sign = async (message) => { const r = await wallet.request({ method: 'sign', params: [message] }); assert.equal(r.success, true); return r.data.signature; };
+  const sign = async (message) => { const r = await wallet.request({ method: 'sign', effect: { approval: () => true, approvalRefresh: async () => true }, params: [message] }); assert.equal(r.success, true); return r.data.signature; };
   const seller = await startSr2Seller(h, { listingId: `native-payment-${++counter}`, durable: options.durableSeller ?? true, ...options.sellerOptions });
   const prepare = () => tool(h, buyer, 'prepare_purchase', { listingId: seller.listing.listingId, version: 1, seller: seller.wallet.claim, idempotencyKey: `native-payment-${counter}-${Date.now()}`, protocol: 'dacs-sr2-wallet-agreement' });
   const prepared = await prepare(); assert.equal(prepared.status, 'agreement_pending', JSON.stringify(prepared)); const id = prepared.operationId, token = tokenFrom(prepared.approvalUrl);

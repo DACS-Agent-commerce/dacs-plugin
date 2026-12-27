@@ -94,7 +94,7 @@ test('a message signature that completes after a peer Start is discarded', async
   const intent = await buildIntent({ view, start: view.start, wallet: w.address, now });
   let began; let release;
   const signing = new Promise((resolve) => { began = resolve; });
-  const gate = createIntentGate({ checkSignature: async () => true, approve: async () => true, now: () => now });
+  const gate = createIntentGate({ approve: async () => true, now: () => now });
   gate.attach({ isLocked: () => false, getPublicAccount: () => ({ address: w.address }), request: async ({ params }) => {
     const ok = await gate.approve({ method: 'sign', address: w.address, message: params[0] });
     began(); await new Promise((resolve) => { release = resolve; });

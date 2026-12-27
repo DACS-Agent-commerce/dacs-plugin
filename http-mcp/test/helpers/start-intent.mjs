@@ -39,7 +39,7 @@ export class CountingDemos extends runtime.Demos {
 export async function gatedWallet({ transactionTransport, anchorJournal, now = () => Date.now(), dialog = () => true, mnemonic, DemosCtor = CountingDemos, around = (Fenced) => Fenced } = {}) {
   const dialogs = [];
   const uiApprove = async (request) => { dialogs.push(structuredClone(request)); return dialog(request); };
-  const gate = createIntentGate({ checkSignature: async () => true, approve: uiApprove, checkDelegation: checkSellerSessionDelegation, now });
+  const gate = createIntentGate({ approve: uiApprove, checkDelegation: checkSellerSessionDelegation, now });
   const session = createSdkWalletSession({ DemosCtor: around(gate.fenceSdk(DemosCtor, EmbeddedWalletError)), IdentitiesCtor: runtime.Identities, validateMnemonic: runtime.validateMnemonic, approve: gate.approve,
     ...(transactionTransport ? { transactionTransport } : {}), ...(anchorJournal ? { anchorJournal: gate.fenceJournal(anchorJournal, EmbeddedWalletError) } : {}) });
   if (mnemonic) await session.importMnemonic(mnemonic);
