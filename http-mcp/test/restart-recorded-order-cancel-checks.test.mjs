@@ -8,7 +8,8 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { contentHash } from '@kynesyslabs/dacs';
+import { canonicalize, contentHash } from '@kynesyslabs/dacs';
+import { agreementRequestHash } from '@kynesyslabs/dacs-client';
 import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
@@ -64,7 +65,7 @@ async function recordedOrder(w, key, status = 'awaiting_approval') {
   return { ...order, req, receipt, op, nativeLane };
 }
 
-function makeCancel(w, order, entriesFn) {
+function makeCancel(w, order, entriesFn, savedDelivery) {
   const { db, services: { ops, accounts, coordinates, switchOn: { currentBindingDigest, delivery, signedLane } } } = w.h.app;
   const held = new Map([[order.id, 'recovery_readback_only']]);
   return {
@@ -72,7 +73,7 @@ function makeCancel(w, order, entriesFn) {
     cancel: createRestartCancel({
       db, ops, accounts, held, starts: null, currentBindingDigest, stopped: () => false, now: Date.now,
       journalOf: () => ({ entries: async () => entriesFn(), withWalletLock: (_k, fn) => fn() }),
-      coordinates, deliveryOf: () => delivery, signedLaneOf: () => signedLane,
+      coordinates, deliveryOf: () => savedDelivery ?? delivery, signedLaneOf: () => signedLane,
     }),
   };
 }
@@ -288,6 +289,83 @@ test('a signed eb row of a kind other than create and native refuses', async (t)
   }
 });
 
+async function checkSavedCreate(t, change) {
+  const w = await startToDeliveryWorld(t, { settings: MANY });
+  const order = await recordedOrder(w, 'create-proof');
+  await w.restartApp();
+  const { db, services: { switchOn: { delivery }, clientJournal } } = w.h.app;
+  const args = { accountId: w.buyer.accountId, operationId: order.id, wallet: w.buyer.wallet };
+  // Keep the delivery reader's answer fixed to exercise the restart reader's own database checks.
+  const saved = delivery.releaseRecord(args);
+  db.prepare('DELETE FROM relay_capabilities WHERE operation_id = ?').run(order.id);
+  const entries = await clientJournal.entries();
+  let reads = 0;
+  const { cancel, held } = makeCancel(w, order, () => { reads++; return entries; }, { releaseRecord: () => saved });
+  assert.equal(await cancel.canCancelRecorded(args), true);
+  assert.equal(reads, 1);
+  change(db, order);
+  const before = databaseRows(db);
+  assert.equal(await cancel.canCancelRecorded(args), false);
+  assert.equal(reads, 1);
+  await assert.rejects(cancel(args), { code: 'recovery_held' });
+  assert.equal(held.get(order.id), 'recovery_readback_only');
+  assert.equal(w.status(order), 'awaiting_approval');
+  assert.equal(databaseRows(db), before);
+}
+
+for (const [name, change] of [
+  ['no grant', "DELETE FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create'"],
+  ['a second grant', `INSERT INTO signed_relay_grants
+    (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at)
+    SELECT '${HASH_B}', operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at
+    FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create'`],
+  ['another account', "UPDATE signed_relay_grants SET account_id = 'other' WHERE operation_id = ? AND kind = 'create'"],
+  ['another wallet', "UPDATE signed_relay_grants SET wallet = '0x' || lower(hex(zeroblob(32))) WHERE operation_id = ? AND kind = 'create'"],
+  ['an unsigned grant', `UPDATE signed_relay_grants SET lane_stage = 'unsigned', first_signed_phase = NULL, signed_at = NULL
+    WHERE operation_id = ? AND kind = 'create'`],
+]) {
+  test(`recorded order stays held with ${name} for the CREATE request`, t => checkSavedCreate(t, (db, order) => {
+    if (name === 'no grant') db.prepare(`DELETE FROM signed_relay_auth WHERE capability_hash IN
+      (SELECT capability_hash FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create')`).run(order.id);
+    assert.equal(db.prepare(change).run(order.id).changes, 1);
+  }));
+}
+
+for (const hash of [null, 'g'.repeat(64)]) {
+  test(`recorded order checks a ${hash === null ? 'missing' : 'non-hex'} canonical hash before reading the journal`, t => checkSavedCreate(t, (db, order) => {
+    assert.equal(db.prepare("UPDATE signed_relay_grants SET confirmed_canonical_hash = ? WHERE operation_id = ? AND kind = 'create'")
+      .run(hash, order.id).changes, 1);
+  }));
+}
+
+test('recorded order matches the CREATE destination to the receipt independently of the storage address', t => checkSavedCreate(t, (db, order) => {
+  const { req, receipt } = order;
+  assert.equal(req.transaction.content.data[1].storageAddress, receipt.nativeAddress);
+  req.transaction.content.to = '0x' + HASH_B;
+  const hash = agreementRequestHash(req);
+  assert.equal(db.prepare('UPDATE agreement_create_deliveries SET request_bytes = ?, request_hash = ? WHERE operation_id = ?')
+    .run(Buffer.from(canonicalize(req)), hash, order.id).changes, 1);
+  assert.equal(db.prepare("UPDATE signed_relay_grants SET approved_hash = ? WHERE operation_id = ? AND kind = 'create'")
+    .run(hash, order.id).changes, 1);
+}));
+
+for (const column of ['confirmed_hash', 'confirmed_canonical_hash']) {
+  test(`recorded cancellation checks the CREATE grant's ${column} against the signed transaction`, async (t) => {
+    const w = await startToDeliveryWorld(t, { settings: MANY });
+    const order = await recordedOrder(w, 'confirmation');
+    await w.restartApp();
+    assert.equal((await w.route(order, 'view')).body.canDecline, true);
+    const { db } = w.h.app;
+    assert.equal(db.prepare(`UPDATE signed_relay_grants SET ${column} = ? WHERE operation_id = ? AND kind = 'create' AND ${column} <> ?`)
+      .run(HASH_B, order.id, HASH_B).changes, 1);
+    const before = databaseRows(db);
+    const answer = await w.buyer.user.call('cancel_wallet_handoff', { operationId: order.id });
+    assert.equal(answer.value.error, 'recovery_held');
+    assert.equal(databaseRows(db), before);
+    assert.equal((await w.route(order, 'view')).body.canDecline, undefined);
+  });
+}
+
 test('real finished sr2/wallet and sr2/adapter rows from CREATE recheck pass recorded-order cancel', async (t) => {
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000);
   const node = createNode(clock);
@@ -331,18 +409,18 @@ test('real finished sr2/wallet and sr2/adapter rows from CREATE recheck pass rec
 
   // The fetch and the send leave the claimed row with its relay grant and admissions.
   const capabilityHash = sha256Hex('create-capability'), sentAt = Date.now();
+  const buyerSigner = asSigner('buyer', buyer.user.wallet);
+  const baseRecord = await signedCreateRecord(buyerSigner, capturedRequest, '1000000000');
+  const signedCreate = baseRecord.signedTransaction, lane = baseRecord.lane;
   const { start_id: startId } = db.prepare('SELECT start_id FROM purchase_session_recovery WHERE operation_id = ?').get(operationId);
   db.prepare("UPDATE agreement_create_deliveries SET state = 'claimed', claimed_at = ?, start_record_id = ?, claim_expires_at = ?, journal_capability_hash = ? WHERE operation_id = ?")
     .run(new Date(clock.now()).toISOString(), startId, String(sentAt + 600_000), sha256Hex('journal-capability'), operationId);
   db.prepare(`INSERT INTO signed_relay_grants SELECT ?, operation_id, account_id, wallet, 'create', request_hash, 'claim', ?, 'signed', 'bind', ?, ?, ?, ?, NULL, NULL
-    FROM agreement_create_deliveries WHERE operation_id = ?`).run(capabilityHash, sentAt + 600_000, sentAt, sha256Hex('lease'), HASH_B, HASH_B, operationId);
+    FROM agreement_create_deliveries WHERE operation_id = ?`).run(capabilityHash, sentAt + 600_000, sentAt, sha256Hex('lease'), signedCreate.hash, sha256Hex(canonicalize(signedCreate)), operationId);
   for (const phase of ['bind', 'signature', 'confirmTx', 'broadcast', 'broadcastTx']) {
     db.prepare('INSERT INTO signed_relay_auth VALUES (?, ?, ?, ?, ?)').run(sha256Hex(phase), capabilityHash, HASH_B, phase, sentAt);
   }
 
-  const buyerSigner = asSigner('buyer', buyer.user.wallet);
-  const baseRecord = await signedCreateRecord(buyerSigner, capturedRequest, '1000000000');
-  const signedCreate = baseRecord.signedTransaction, lane = baseRecord.lane;
   const networkBinding = await sourceCapability.observeBinding();
   const nativeLane = nativeWalletLaneKey({ network: NETWORK, chainIdentity: CHAIN }, wallet);
   const nativeRow = { hash: signedCreate.hash, nonce: signedCreate.content.nonce, stage: 'broadcast-accepted', signedTransaction: signedCreate, networkBinding };

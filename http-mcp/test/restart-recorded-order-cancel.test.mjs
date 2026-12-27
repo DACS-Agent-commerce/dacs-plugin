@@ -44,9 +44,10 @@ function recordApproval(w, order) {
   const { db, services: { challenges, ops } } = w.h.app;
   const { accountId, user: { wallet } } = w.buyer;
   const op = ops.get(accountId, order.id);
-  const issued = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: wallet.address, accountId, binding: { operation: order.id } });
+  const binding = { operation: order.id, 'terms-hash': op.termsHash };
+  const issued = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: wallet.address, accountId, binding });
   const signature = wallet.signHex(issued.message);
-  challenges.verifyAndConsume({ challengeId: issued.challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: { operation: order.id }, signature, consumedBy: order.id });
+  challenges.verifyAndConsume({ challengeId: issued.challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: binding, signature, consumedBy: order.id });
   db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${order.id}`, order.id, issued.challengeId, wallet.address, op.termsHash, signature, new Date().toISOString());
 }
 
@@ -205,6 +206,54 @@ test('two concurrent cancels end the purchase once and return cancelled to both 
   assert.equal(w.recovery(order).state, 'terminal');
 });
 
+test('recorded cancellation requires an approval matching the purchase status, terms and wallet', async (t) => {
+  const changeChallenge = (assignment, value) => (db, id) => {
+    assert.equal(db.prepare(`UPDATE challenges SET ${assignment}
+      WHERE id = (SELECT challenge_id FROM approvals WHERE operation_id = ?)`).run(value, id).changes, 1);
+  };
+  for (const [status, name, change] of [
+    ['approved', 'missing approval', (db, id) => db.prepare('DELETE FROM approvals WHERE operation_id = ?').run(id)],
+    ['approved', 'different terms', (db, id) => db.prepare('UPDATE approvals SET terms_hash = ? WHERE operation_id = ?').run(HASH_B, id)],
+    ['approved', 'different wallet', (db, id) => db.prepare('UPDATE approvals SET signer_address = ? WHERE operation_id = ?').run('0x' + HASH_B, id)],
+    ['approved', 'different signature', (db, id) => db.prepare('UPDATE approvals SET signature = ? WHERE operation_id = ?').run(HASH_B.repeat(2), id)],
+    ['approved', 'invalid approval date', (db, id) => {
+      assert.equal(db.prepare("UPDATE approvals SET approved_at = 'invalid' WHERE operation_id = ?").run(id).changes, 1);
+    }],
+    ['approved', 'different challenge purpose', changeChallenge('purpose = ?', PURPOSES.LOGIN)],
+    ['approved', 'different challenge account', changeChallenge('account_id = ?', 'other')],
+    ['approved', 'invalid challenge consumption date', changeChallenge('consumed_at = ?', 'invalid')],
+    ['approved', 'missing challenge consumption date', changeChallenge('consumed_at = ?', null)],
+    ['approved', 'challenge consumed by a different purchase', changeChallenge('consumed_by = ?', 'other')],
+    ['approved', 'challenge bound to a different wallet', changeChallenge("binding = json_set(binding, '$.address', ?)", '0x' + HASH_B)],
+    ['approved', 'challenge bound to a different account', changeChallenge("binding = json_set(binding, '$.account', ?)", 'other')],
+    ['approved', 'challenge bound to a different purchase', (db, id) => {
+      assert.equal(db.prepare(`UPDATE challenges SET binding = json_set(binding, '$.operation', 'other')
+        WHERE id = (SELECT challenge_id FROM approvals WHERE operation_id = ?)`).run(id).changes, 1);
+    }],
+    ['approved', 'challenge without a terms hash', (db, id) => {
+      assert.equal(db.prepare(`UPDATE challenges SET binding = json_remove(binding, '$."terms-hash"')
+        WHERE id = (SELECT challenge_id FROM approvals WHERE operation_id = ?)`).run(id).changes, 1);
+    }],
+    ['approved', 'challenge bound to different terms', (db, id) => {
+      assert.equal(db.prepare(`UPDATE challenges SET binding = json_set(binding, '$."terms-hash"', ?)
+        WHERE id = (SELECT challenge_id FROM approvals WHERE operation_id = ?)`).run(HASH_B, id).changes, 1);
+    }],
+    ['awaiting_approval', 'early approval', (_db, _id, w, order) => recordApproval(w, order)],
+  ]) await t.test(name, async (sub) => {
+    const w = await startToDeliveryWorld(sub, { settings: ONE });
+    const order = await recordedOrder(w, 'approval-proof', status);
+    await w.restartApp();
+    assert.equal((await w.route(order, 'view')).body.canDecline, true);
+    const { db } = w.h.app;
+    change(db, order.id, w, order);
+    assert.equal((await w.route(order, 'view')).body.canDecline, undefined);
+    const before = databaseRows(db);
+    assert.equal((await cancelToolRaw(w, order)).value.error, 'recovery_held');
+    assert.equal(w.status(order), status);
+    assert.equal(databaseRows(db), before);
+  });
+});
+
 test('portal.js shows No, end this purchase for a cancelable recorded order and hides it otherwise', async (t) => {
   const w = await startToDeliveryWorld(t);
   const order = await recordedOrder(w, 'portal-ui', 'awaiting_approval');
@@ -357,6 +406,13 @@ test('missing, damaged or unreadable records refuse cancel and hide No on the pa
       state.protocol.agreement.anchorReceipt.logicalAddress = 'agreement';
       db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), order.id);
     }],
+    ...[['contentHash', HASH_B], ['nativeAddress', 'other-storage']].map(([field, value]) => [
+      `different anchorReceipt ${field}`, ({ db, order }) => {
+        const { state } = order.op;
+        state.protocol.agreement.anchorReceipt[field] = value;
+        db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), order.id);
+      },
+    ]),
     ['unfinalized anchorReceipt', ({ w, db, order }) => {
       const { state } = w.h.app.services.ops.get(w.buyer.accountId, order.id);
       state.protocol.agreement.anchorReceipt.state = 'pending';

@@ -79,7 +79,7 @@ function signedPayment(buyer, { content: draft }) {
  * `calls` lists, in order, what the service asked of the chain reader and the Listing verifier. `sellerRequests` lists the seller's.
  * A payment that `approve()` hands over also gets the page's payment access, `relay`, as the server's route issues it.
  */
-export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {}, accountId = ACCOUNT, signedVet = false, savedApproval = false, sellerAnswered = null } = {}) {
+export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {}, accountId = ACCOUNT, signedVet = false, savedApproval = false, sellerAnswered = null, sharedJournal = false } = {}) {
   // The client checks an approval link against the real time too, so the test clock starts there, on a whole second as block times are.
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000), storage = createStorageNode(clock), buyer = createEphemeralWallet();
   const node = { ...storage, fail: null, reads: [], hide: false, hidden: [], show() { node.hide = false; for (const signed of node.hidden.splice(0)) storage.include(signed); } }, stop = { on: false, atSigned: false, atSend: false }, stopped = () => stop.on;
@@ -113,7 +113,8 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
   const opened = {};
 
   function open(mode) {
-    const world = deliveryWorld({ path: join(dir, 'purchases.db'), seed: false, clock, network }), journal = openDurableWalletJournal({ path: join(dir, 'wallet.db'), mode });
+    const world = deliveryWorld({ path: join(dir, 'purchases.db'), seed: false, clock, network }), journal = openDurableWalletJournal(
+      sharedJournal ? { path: held.journalPath, mode: 'open' } : { path: join(dir, 'wallet.db'), mode });
     const { db, ops } = world, coordinates = client.createCoordinateStore({ db }), store = client.createSqlitePurchaseStore();
     const approvalFor = savedApproval ? ({ accountId: owner, id }) => client.createDelegatedPurchaseApprovalReader({ db, accountId: owner, purchaseId: id, binding: held.admission.binding }) : null;
     const { listingVerifier, service: kind, sellerTransport } = serviceParts(world, held, SELLER_ENDPOINT, approvalFor);
@@ -129,7 +130,7 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
     const service = client.createPurchaseService({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, verifier, protocol,
       accounts: { walletOwner: world.accounts.walletOwner, listWallets: () => [{ address: buyer.address }] }, purposes: PURPOSES, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS,
       challenges: createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now }), config: { publicOrigin: PUBLIC_ORIGIN, demAmountEncoding: 'os-string' } });
-    const signedLane = createSignedLaneReader({ db }), { relayAccess, accounts, delivery } = world;
+    const signedLane = createSignedLaneReader({ db, now: sharedJournal ? clock.now : Date.now }), { relayAccess, accounts, delivery } = world;
     const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: held.transport, journalOf: () => journal,
       currentBinding: () => ({ current: true, binding: held.admission.binding }), stopped, clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now: clock.now });
     Object.assign(opened, { world, db, ops, journal, coordinates, protocol, service, signedLane, admission });

@@ -10,6 +10,8 @@ import { createOperationStore, OperationError } from '../operations.mjs';
 import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { hasSignedRelayGrant, openDatabase, transaction } from '../store/database.mjs';
 import { sha256Hex } from '../util/ids.mjs';
+import { PURPOSES } from '../wallet/challenges.mjs';
+import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { createConfirmedCopyReader, createConfirmedHashReader } from '../wallet/signed-relay-admission.mjs';
 import { createDemosChainReader, readNode } from './chain-reader.mjs';
@@ -514,6 +516,22 @@ const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
 const safeJson = (value) => { try { return JSON.stringify(value); } catch { return null; } };
 const canonicalSafe = (value) => { try { return canonicalize(value); } catch { return null; } };
 
+// The client consumes the challenge, saves approval and moves to approved in one transaction.
+function approvalAgrees(db, operationId, accountId, wallet, row) {
+  const approval = db.prepare('SELECT * FROM approvals WHERE operation_id = ?').get(operationId);
+  if (row.status !== 'approved') return !approval;
+  if (!approval?.id || approval.terms_hash !== row.terms_hash || approval.signer_address !== wallet
+    || !Number.isFinite(Date.parse(approval.approved_at))) return false;
+  const challenge = db.prepare('SELECT * FROM challenges WHERE id = ?').get(approval.challenge_id);
+  if (challenge?.purpose !== PURPOSES.APPROVE_PURCHASE || challenge.account_id !== accountId
+    || !Number.isFinite(Date.parse(challenge.consumed_at)) || challenge.consumed_by !== operationId) return false;
+  let binding;
+  try { binding = JSON.parse(challenge.binding); } catch { return false; }
+  return plainObject(binding) && binding.operation === operationId && binding.address === wallet && binding.account === accountId
+    && Object.hasOwn(binding, 'terms-hash') && binding['terms-hash'] === row.terms_hash
+    && verifyDemosSignature({ address: wallet, message: challenge.message, signature: approval.signature });
+}
+
 function parseCreateOrderFacts({ operationId, accountId, wallet, row, terms, state, events, deliveryRow }) {
   if (!RECORDED_ORDER_STATUSES.has(row.status) || !WALLET_ADDRESS.test(wallet)) return null;
   const { jobId } = terms.protocol, { network } = terms, chainIdentity = terms.domain?.chainIdentity, payee = terms.seller?.payee, amountOs = terms.price?.amountOs;
@@ -527,21 +545,25 @@ function parseCreateOrderFacts({ operationId, accountId, wallet, row, terms, sta
   if (receipt.state !== 'finalized' || receipt.observationDisposition !== 'established' || receipt.writer !== writer
     || !text(logicalAddress) || !HEX_64.test(createHash ?? '') || !Number.isSafeInteger(createNonce) || createNonce < 1) return null;
   if (!deliveryRow || deliveryRow.state !== 'claimed' || deliveryRow.account_id !== accountId || deliveryRow.wallet !== wallet
-    || deliveryRow.terms_hash !== row.terms_hash) return null;
+    || deliveryRow.terms_hash !== row.terms_hash || deliveryRow.confirmed_hash !== createHash
+    || !HEX_64.test(deliveryRow.confirmed_canonical_hash ?? '')) return null;
   let request;
   try { request = JSON.parse(Buffer.from(deliveryRow.request_bytes).toString('utf8')); } catch { return null; }
   if (!plainObject(request) || agreementRequestHash(request) !== deliveryRow.request_hash) return null;
   const reqContent = request.transaction?.content, reqOp = Array.isArray(reqContent?.data) ? reqContent.data[1] : null;
   if (request.artifactKind !== 'Agreement' || request.network !== network || request.jobId !== jobId || request.owner !== writer
-    || request.logicalAddress !== logicalAddress || !HEX_64.test(request.contentHash ?? '') || !HEX_64.test(request.envelopeHash ?? '')
+    || request.logicalAddress !== logicalAddress || receipt.contentHash !== request.contentHash
+    || !HEX_64.test(request.contentHash ?? '') || !HEX_64.test(request.envelopeHash ?? '')
     || !plainObject(reqContent) || reqContent.type !== 'storageProgram' || reqContent.from !== wallet || reqContent.chainIdentity !== chainIdentity
     || reqContent.nonce !== createNonce || !plainObject(reqOp) || reqOp.operation !== 'CREATE_STORAGE_PROGRAM'
-    || reqOp.programName !== logicalToStorageProgramName(logicalAddress) || !text(reqOp.storageAddress)) return null;
+    || reqOp.programName !== logicalToStorageProgramName(logicalAddress) || !text(reqOp.storageAddress)
+    || receipt.nativeAddress !== reqOp.storageAddress || receipt.nativeAddress !== reqContent.to) return null;
   const reqDataCanon = canonicalSafe(reqOp.data);
   if (reqDataCanon === null) return null;
   return {
     operationId, jobId, wallet, network, chainIdentity, payee: payee.toLowerCase(), amountOs: String(amountOs),
     writer, logicalAddress, createHash, createNonce, contentHash: request.contentHash, envelopeHash: request.envelopeHash,
+    confirmedCanonicalHash: deliveryRow.confirmed_canonical_hash,
     programName: reqOp.programName, storageAddress: reqOp.storageAddress, reqDataCanon,
     nativeLane: nativeWalletLaneKey({ network, chainIdentity }, wallet),
     createWalletKey: `sr2/wallet/${walletLane({ network, chainIdentity, address: wallet })}`,
@@ -560,8 +582,9 @@ function isOwnCreateTx(tx, order) {
   if (op.metadata?.logicalAddress !== order.logicalAddress || op.metadata?.contentHash !== order.contentHash
     || op.metadata?.envelopeHash !== order.envelopeHash || op.metadata?.artifactKind !== 'Agreement') return false;
   if (canonicalSafe(op.data) !== order.reqDataCanon) return false;
-  const contentJson = safeJson(c);
-  return contentJson !== null && sha256Hex(contentJson) === order.createHash;
+  const contentJson = safeJson(c), signed = canonicalSafe(tx);
+  return contentJson !== null && sha256Hex(contentJson) === order.createHash
+    && signed !== null && sha256Hex(signed) === order.confirmedCanonicalHash;
 }
 
 function isOwnObservedCreate(key, value, order) {
@@ -758,7 +781,7 @@ function recordedOrderJournalProblem(entries, order) {
  * as any purchase later than prepared. `readRestartProof(id)` (purchase-recovery.mjs) gives the refusal of a paused purchase its words;
  * without it that text says that nothing is known.
  */
-export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce, readRestartProof = () => ({}), coordinates = null, deliveryOf = () => null, signedLaneOf = () => null }) {
+export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce, readRestartProof = () => ({}), coordinates = null, deliveryOf = null, signedLaneOf = null }) {
   const cancelPayment = closePayment && payerNonce ? createRestartPaymentCancel({ db, ops, closePayment, payerNonce,
     openSource: (journal, entries, terms) => failureSources.get(held)?.(db, journal, entries, terms) }) : null;
   const pausedRow = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
@@ -769,7 +792,11 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
   const confirmedHashOf = createConfirmedHashReader({ db });
   const handoutMarks = createHandoutMarks({ db, now });
   const recoveryRow = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
-  const deliveryByOp = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
+  const deliveryByOp = db.prepare(`SELECT d.*, g.confirmed_hash, g.confirmed_canonical_hash FROM agreement_create_deliveries d
+    JOIN signed_relay_grants g ON g.operation_id = d.operation_id AND g.kind = 'create' AND g.approved_hash = d.request_hash
+      AND g.lane_stage = 'signed' AND g.account_id = d.account_id AND lower(g.wallet) = lower(d.wallet)
+      AND (SELECT count(*) FROM signed_relay_grants WHERE operation_id = d.operation_id AND kind = 'create') = 1
+    WHERE d.operation_id = ?`);
   const blockingRows = BLOCKING_ROWS.map(([sql, detail]) => [db.prepare(`${sql} LIMIT 1`), detail]);
   const opEvents = db.prepare('SELECT type, data FROM operation_events WHERE operation_id = ? ORDER BY seq');
   const failedPayment = db.prepare("SELECT reported_tx_hash, observation, verified_at FROM write_coordinates WHERE operation_id = ?");
@@ -779,7 +806,7 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
 
   function readRecordedOrder({ accountId, operationId, wallet, row, events, terms, state }) {
     const delivery = deliveryOf?.(), signedLane = signedLaneOf?.();
-    if (!coordinates || !delivery || !signedLane) return null;
+    if (!coordinates || !delivery || !signedLane || !approvalAgrees(db, operationId, accountId, wallet, row)) return null;
     if (!unissuedPurchase({ db, coordinates, delivery, signedLane, accountId, operationId })) return null;
     return parseCreateOrderFacts({ accountId, operationId, wallet, row, terms, state, events, deliveryRow: deliveryByOp.get(operationId) });
   }
@@ -899,7 +926,7 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       }
       const { jobId } = terms.protocol, p = state.protocol;
       if (typeof jobId !== 'string' || !jobId) refuse('the job id of this purchase is unknown');
-      if (RECORDED_ORDER_STATUSES.has(row.status) && p.stage === 'seller-committed') {
+      if (coordinates && deliveryOf && signedLaneOf && RECORDED_ORDER_STATUSES.has(row.status) && p.stage === 'seller-committed') {
         const order = readRecordedOrder({ accountId, operationId, wallet, row, events, terms, state });
         if (!order) refuse('the saved records do not prove that nothing was paid or handed out for this recorded order');
         if (lockedLane !== order.nativeLane) refuse('the purchase changed while cancelling');
