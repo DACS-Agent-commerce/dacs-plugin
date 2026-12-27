@@ -37,14 +37,14 @@ async function portal(t) {
   const store = { prepare: sql => sql.startsWith('SELECT * FROM purchase_session_recovery')
     ? { get: () => ({ wallet, account_id: accountId, binding_generation: 'first' }) } : db.prepare(sql) };
   const accounts = { walletOwner: () => accountId, walletLinkGeneration: () => state.generation };
-  const startIntents = { mount() {}, check(op, token, intent, open) {
+  const startIntents = { mount() {}, admit: () => state.operation, get: () => state.record, check(op, token, intent, open) {
     assert.deepEqual([op, token, intent], [id, 'TEST-token', 'TEST-start']);
     open();
   } };
   const dataDir = mkdtempSync(join(tmpdir(), 'portal-check-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const stopGuard = createStopGuard({ db, dataDir, stopped: () => false });
-  const router = createPortalRouter({ config: {}, purchases, accounts, startIntents, db: store, stopGuard,
+  const router = createPortalRouter({ config: {}, purchases, accounts, startIntents, db: store, stopGuard, createDelivery: { forOperation: () => state.delivery },
     timeline: { record() {} }, logger: { error() {}, info() {}, debug() {} } });
   const server = http.createServer(express().use(router));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -154,4 +154,47 @@ test('approval reads the latest matching unused challenge and leaves it and the 
   issue('TEST-replacement', signed);
   assert.equal((await check()).error, 'invalid_state');
   assert.deepEqual(await w.post({ approval: { ...approval, challengeId: 'TEST-replacement' } }), ready);
+});
+
+test('the passive Start read binds the seller message, active step and current wallet', async t => {
+  const w = await portal(t), intent = 'TEST-start', message = 'TEST-seller';
+  for (const [step, stage, fields] of [
+    ['begin', 'begin', { sessionBegin: { buyerProofMessage: message, scope: { expiresAt: Date.parse(future) } } }],
+    ['delegation', 'delegation', { delegationMessage: message, sessionDelegation: { payload: { expiresAt: Date.parse(future) } } }],
+    ['identity', 'presentation', { identity: { message, bundle: { sessionNonce: 'TEST' } }, challenge: { sessionNonce: 'TEST', expiresAt: Date.parse(future) } }],
+  ]) {
+    w.operation.state.protocol = { stage: 'identity', ...fields };
+    w.record = { stage, id: intent, wallet };
+    const check = changes => w.post({ intent, signature: { ...binding, step, message, ...changes } });
+    assert.deepEqual(await check(), { status: 200, id, ready: true });
+    for (const change of [{ message: 'other' }, { termsHash: 'other' }, { step: 'other' }]) assert.equal((await check(change)).error, 'invalid_state');
+    w.generation = 'second';
+    assert.equal((await check()).error, 'recovery_held');
+    w.generation = 'first';
+    w.record.stage = 'sign';
+    assert.equal((await check()).error, 'invalid_state');
+  }
+  assert.deepEqual(w.calls, []);
+});
+
+test('the order signature read follows the current delivery and latest challenge', async t => {
+  const w = await portal(t), intent = 'TEST-start', message = 'TEST-claim', challengeId = 'TEST-challenge';
+  w.operation.state.protocol.signatures = { agreement: 'TEST' };
+  w.record = { stage: 'sign', id: intent, wallet, expiresAt: Date.parse(future) };
+  w.delivery = { id: 'TEST-order', state: 'issued', requestHash: 'TEST-request' };
+  const signed = { address: wallet, operation: id, account: accountId, start: intent, 'terms-hash': binding.termsHash,
+    'agreement-hash': agreement.agreementHash, delivery: w.delivery.id, 'request-hash': w.delivery.requestHash, 'delivery-expires': String(Date.parse(future)) };
+  const issue = key => w.db.prepare(`INSERT INTO challenges (id, nonce, purpose, account_id, binding, message, issued_at, expires_at)
+    VALUES (?, ?, 'agreement-create-claim', ?, ?, ?, ?, ?)`).run(key, key, accountId, JSON.stringify(signed), message, past, future);
+  issue(challengeId);
+  const check = changes => w.post({ intent, signature: { ...binding, step: 'createClaim', message, challengeId, expiresAt: future,
+    agreementHash: agreement.agreementHash, ...changes } });
+  assert.deepEqual(await check(), { status: 200, id, ready: true });
+  for (const change of [{ message: 'other' }, { agreementHash: 'other' }, { challengeId: 'other' }]) assert.equal((await check(change)).error, 'invalid_state');
+  w.delivery.requestHash = 'other';
+  assert.equal((await check()).error, 'invalid_state');
+  w.delivery.requestHash = signed['request-hash'];
+  issue('TEST-newer');
+  assert.equal((await check()).error, 'invalid_state');
+  assert.deepEqual(w.calls, []);
 });
