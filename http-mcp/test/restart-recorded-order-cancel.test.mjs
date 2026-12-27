@@ -212,6 +212,10 @@ test('recorded cancellation requires an approval matching the purchase status, t
     ['approved', 'different terms', (db, id) => db.prepare('UPDATE approvals SET terms_hash = ? WHERE operation_id = ?').run(HASH_B, id)],
     ['approved', 'different wallet', (db, id) => db.prepare('UPDATE approvals SET signer_address = ? WHERE operation_id = ?').run('0x' + HASH_B, id)],
     ['approved', 'different signature', (db, id) => db.prepare('UPDATE approvals SET signature = ? WHERE operation_id = ?').run(HASH_B.repeat(2), id)],
+    ['approved', 'invalid challenge consumption date', (db, id) => {
+      assert.equal(db.prepare(`UPDATE challenges SET consumed_at = 'invalid'
+        WHERE id = (SELECT challenge_id FROM approvals WHERE operation_id = ?)`).run(id).changes, 1);
+    }],
     ['approved', 'challenge bound to a different purchase', (db, id) => {
       assert.equal(db.prepare(`UPDATE challenges SET binding = json_set(binding, '$.operation', 'other')
         WHERE id = (SELECT challenge_id FROM approvals WHERE operation_id = ?)`).run(id).changes, 1);

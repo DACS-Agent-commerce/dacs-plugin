@@ -524,7 +524,7 @@ function approvalAgrees(db, operationId, accountId, wallet, row) {
     || !Number.isFinite(Date.parse(approval.approved_at))) return false;
   const challenge = db.prepare('SELECT * FROM challenges WHERE id = ?').get(approval.challenge_id);
   if (challenge?.purpose !== PURPOSES.APPROVE_PURCHASE || challenge.account_id !== accountId
-    || !challenge.consumed_at || challenge.consumed_by !== operationId) return false;
+    || !Number.isFinite(Date.parse(challenge.consumed_at)) || challenge.consumed_by !== operationId) return false;
   let binding;
   try { binding = JSON.parse(challenge.binding); } catch { return false; }
   return plainObject(binding) && binding.operation === operationId && binding.address === wallet && binding.account === accountId
