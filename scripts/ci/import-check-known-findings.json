@@ -837,7 +837,7 @@
       "plugin": "http-mcp",
       "file": "src/sdk/switch-on.mjs",
       "kind": "computed-export",
-      "detail": "facade[name] = async (args) => { if (SESSION_RENEWALS.includes(name)) { admitAction(name, args); throw new OperationError('session_gone_reapprove', 'a seller se… sha256:2bc49182abec29afc36b58d05c50d60ce2908c0c9576b00207c08f99c341e18f",
+      "detail": "facade[name] = async (args) => { if (SESSION_RENEWALS.includes(name)) { return admitAction(name, args, () => { throw new OperationError('session_gone_reapprove'… sha256:9229a05383e214c99baf7c4837d8997aebbcd745e1f2f389ab063547db0f0e97",
       "count": 1,
       "reason": "guarded member of the purchase service, for each name in the list of its active members; each passes the admission checks first"
     },
@@ -1568,30 +1568,6 @@
       "detail": "useIntents[id][PAY_SLOT]",
       "count": 1,
       "reason": "saved use of the payment approval, under the fixed name '2:payment'; the value is data read from the journal"
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/engine-pay.mjs",
-      "kind": "computed-member-read",
-      "detail": "slots[PROOF_SLOT]",
-      "count": 1,
-      "reason": "Read the saved proof of approval under the fixed approval proof key."
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/engine-pay.mjs",
-      "kind": "computed-member-read",
-      "detail": "useIntents[id]?.[PROOF_SLOT]",
-      "count": 1,
-      "reason": "Check the saved approval proof for this purchase after closing the approval."
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/engine-pay.mjs",
-      "kind": "computed-member-read",
-      "detail": "useIntents[id][PAY_SLOT]",
-      "count": 1,
-      "reason": "Check the payment slot for this purchase when confirming the saved closure."
     },
     {
       "plugin": "stdio-mcp",

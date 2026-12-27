@@ -122,8 +122,8 @@ const asksToResume = body => body?.resume !== undefined || body?.resumeSuspensio
 const GUARDED_START_ROUTES = ['intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
 const REPORTABLE_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
 const SDK_STOP_CODES = new Set(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
-// Refusals under which nothing records a wallet report: purchases off, the client's purchase hold, or a TP-1 binding failure.
-const REPORT_NOT_RECORDED = /^(?:sdk_purchases_off|profile_not_admitted|tp1_[a-z0-9_]{1,59})$/;
+// Refusals before a wallet report is recorded include session and journal binding checks.
+const REPORT_NOT_RECORDED = /^(?:sdk_purchases_off|profile_not_admitted|buyer_journal_tie_refused|tp1_[a-z0-9_]{1,59})$/;
 
 function errorStatus(error) {
   if (error instanceof OutboundError || error instanceof SellerUnavailableError) return 503;
@@ -621,9 +621,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // A closed purchase has no next check, so its answer names no time of one.
     const rest = { ...verification };
     delete rest.retryAfterMs;
+    const shown = shownAs(operation, operation.status);
     return answerView(operation, { linkClosed: true, verification: verification ? rest : null,
+      ...(shown.paymentReview ? { paymentReview: shown.paymentReview } : {}),
       evidence: project(closingEvidence(operation, paymentCoordinates(), operations), [...EVIDENCE_MEMBERS, 'blockNumber', 'includedAt']),
-      ...(config.portalAutoAdvance === 'on' ? { autoAdvance: { requiresSignature: false } } : {}), ...extra });
+      ...(config.portalAutoAdvance === 'on' ? { autoAdvance: { requiresSignature: false } } : {}), ...extra }, undefined, shown);
   };
   const pollKey = (id, readOnly) => readOnly ? id + ':read' : id;
   const checkContext = initial => ({ context: { initial } });
@@ -800,11 +802,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (intent === undefined || agreement !== undefined || step !== undefined) {
       const operation = purchases.portalOperation(id, given);
       if (intent === undefined) pathOpen();
+      const shown = shownAs(operation, operation.status);
+      if (shown.paymentReview) throw new OperationError('recovery_held', shown.paymentReview);
       if (isRecoveryHeld(operation)) throw new OperationError('recovery_held', 'This purchase is on hold after a restart.');
       const signature = agreement !== undefined || approval !== undefined || step !== undefined;
       if (isLinkChanged(operation, signature)) throw new OperationError('recovery_held', 'This purchase is on hold because the wallet link has changed.');
       if (operation.state?.protocol?.sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Use “Re-check DACS steps” to go on.');
-      const shown = shownAs(operation, operation.status);
       if (signature) {
         const request = agreement ?? approval ?? step, at = now();
         if (request?.id !== id || operation.id !== id || !request.termsHash || operation.termsHash !== request.termsHash
@@ -956,7 +959,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return { record };
   }));
   // walletErrorCode: the wallet's structured error code (portal.js pay()), recorded, never trusted alone.
-  // With SDK purchases off, the client's own hold (profile_not_admitted), or after a failed TP-1 binding nothing records
+  // With SDK purchases off, the client's hold, or a refused TP-1 or journal binding nothing records
   // the report: 503 not_configured, details.reason the refusal's own code. The server's purchase hold answers 409
   // purchase_path_held.
   const reportNotTaken = (error) => {
@@ -986,7 +989,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return rest;
   };
   const paymentStatus = ({ operation, verification }) => {
-    const text = verification?.outcome == null ? null : paymentStatusText({ status: operation.status, outcome: verification.outcome, held: readbackOnly(operation) || isRecoveryHeld(operation) });
+    const text = verification?.outcome == null ? null : paymentStatusText({ operationId: operation.id, status: operation.status, outcome: verification.outcome, held: readbackOnly(operation) || isRecoveryHeld(operation) });
     return text ? { paymentStatus: text } : {};
   };
   const recordPassiveReport = (operation, req) => {

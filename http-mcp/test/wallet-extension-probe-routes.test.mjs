@@ -74,7 +74,8 @@ const legacy = {
   // The page asks the server right before each wallet request, reads the saved purchase after a failed signature request, and keeps the button of a paused, ready order.
   // Each check before a payment has a time limit, a held purchase has its own text, and a kept payment stays beside the Re-check button.
   // The notice of a wallet permission names the possible next step, handles cancellation and unknown states, shares the lost-permission sentence with the recovery dialog, and preserves a newer wallet's notice on a late error answer.
-  'portal.js': '6be63537b385e7b2d342f150bd18f81338ed729ea9edfb1b8a090ebf0fb84fda',
+  // The payment review shows the named notice and terms without payment controls or a report reminder.
+  'portal.js': 'daa207959ae1cde5c39094bd67b0588ac6854addd8d40c0f55898ebc34a44eb7',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

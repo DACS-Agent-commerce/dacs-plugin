@@ -681,7 +681,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const shown = isPurchase ? shownAs({ accountId: account.id, id, status: r.operation.status }) : { status: r.operation.status };
       const summary = !r.cancelled && shown.outcomeUnknown && !r.message ? `Not cancelled: ${shown.told.next}`
         : (r.message ?? (r.cancelled ? `Cancelled ${id}.` : `Not cancelled: ${id} is ${shown.status}.`));
-      return ok({ operationId: id, status: shown.status, cancelled: r.cancelled, ...releaseOf(r) }, summary + releaseText(r));
+      return ok({ operationId: id, status: shown.status, cancelled: r.cancelled, ...releaseOf(r) }, shown.paymentReview ?? (summary + releaseText(r)));
     }));
     if (config.showcaseWalkthrough === 'on') registerShowcaseStart(server, { config, livePurchase: showcaseLivePurchase, guard, noauth });
     return server;

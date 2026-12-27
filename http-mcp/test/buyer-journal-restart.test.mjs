@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -128,6 +128,50 @@ async function opening(dir, previous, firstRead) {
 if (process.argv[2] === 'open') {
   process.stdout.write(JSON.stringify(await opening(process.argv[3], JSON.parse(process.argv[4]), process.argv[5])));
 } else {
+  test('an older copy of the same journal keeps the open purchase on hold across restart', async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'journal-earlier-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const { openServer, wallet } = await import('./helpers/buyer-journal.mjs');
+    const original = await openServer(dir);
+    const journal = original.services.clientJournal, older = join(dir, 'earlier.sqlite');
+    let entries;
+    try {
+      await journal.put('first', { saved: true });
+      entries = await journal.entries();
+    } finally { await original.close(); }
+    copyFileSync(journal.path, older);
+
+    const current = await openServer(dir);
+    let accountId, id, row, events;
+    try {
+      accountId = current.link(wallet);
+      ({ id } = await current.prepare(accountId, wallet, 'open'));
+      await current.services.clientJournal.put('later', { id });
+      assert.notDeepEqual(await current.services.clientJournal.entries(), entries);
+      row = current.services.ops.get(accountId, id);
+      events = current.services.ops.history(id);
+      assert.equal(row.status, 'agreement_pending');
+    } finally { await current.close(); }
+    renameSync(older, journal.path);
+
+    const next = await openServer(dir);
+    try {
+      const { purchases, ops, clientJournal } = next.services;
+      assert.equal(next.sessions.length, 0);
+      assert.equal(purchases.status(accountId, id).recoveryHeld, true);
+      const session = await next.reopen(id);
+      assert.equal(session.journal, clientJournal);
+      assert.equal(clientJournal.journalId, journal.journalId);
+      assert.deepEqual(await clientJournal.entries(), entries);
+      await assert.rejects(purchases.protocolRecheck({ operationId: id, token: ops.handoffTokenFor(id) }), { code: 'purchase_path_held' });
+      assert.equal(purchases.status(accountId, id).recoveryHeld, true);
+      assert.deepEqual(ops.get(accountId, id), row);
+      assert.deepEqual(ops.history(id), events);
+      assert.deepEqual(await clientJournal.entries(), entries);
+      assert.equal(next.sessions.length, 1);
+    } finally { await next.close(); }
+  });
+
   test('a journal with copied entries and a distinct identity keeps the saved purchase pending', async t => {
     const dir = mkdtempSync(join(tmpdir(), 'journal-copy-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));

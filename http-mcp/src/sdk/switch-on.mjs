@@ -1164,10 +1164,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       const { buyerAccess, receiptFeeCeilings, buyerMandateCapOs, ...native } = await nativeCapabilities.forSession({ session: key.session, accountId, wallet, admission, parts });
       if (!key.current()) throw notFound();
       try {
-        if (sourceCapability.journal?.journalId !== journal.journalId) throw bindingChanged();
+        if (sourceCapability.journal !== journal || typeof journal?.journalId !== 'string' || !journal.journalId) throw bindingChanged();
         key.tieJournal({ owner, authority: token, binding, journal, buyer: claim });
       } catch (error) {
-        throw new OperationError('buyer_journal_tie_refused', 'the buyer session could not be tied to its wallet journal', undefined, { cause: error });
+        throw new OperationError('buyer_journal_tie_refused', 'Nothing was sent by this step. Do not pay again. Try again later.', undefined, { cause: error });
       }
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's own inputs. Without
       // its delivery inputs the client would prepare a purchase whose delivery nobody can check, so they are checked here.

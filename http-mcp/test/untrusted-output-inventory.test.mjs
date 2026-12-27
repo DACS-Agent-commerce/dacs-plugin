@@ -75,7 +75,7 @@ test('the inventory lists every retained surface that can carry outside text and
     [routes, 'delivery: deliveryView(operation.id)', "sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
     [routes, '{poll:{pending:polled.pending,afterMs:1000},', '{echo:req.body.echo,poll:{pending:polled.pending,afterMs:1000},', 'portal:POST ' + purchasePath + '/protocol/recheck#answer.echo'],
     [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
-    [routes, 'return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status, shownView);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status, shownView);', 'branch:POST ' + purchasePath + '/view#' + '202-echo'],
+    [routes, 'return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status, shown);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status, shown);', 'branch:POST ' + purchasePath + '/view#' + '202-echo'],
     [routes, '{ details: savedField(error.details) }', "{ details: { ...savedField(error.details), sellerInstruction: 'outside' } }", 'unclassified: portal:error-body#error.details.sellerInstruction'],
   ];
   await checkMirror([]);
@@ -93,6 +93,21 @@ test('purchase clocks and link flags have checked values in every view', () => {
   const closed = linkClosed => classify([], 'portal:POST ' + purchasePath + '/protocol/recheck', { linkClosed }, 'answer');
   closed(true);
   assert.throws(() => closed(HOSTILE.instruction), /expected true/);
+});
+
+test('purchase answers reserve the payment review for fixed text', async () => {
+  const view = 'portal:POST ' + purchasePath + '/view';
+  const review = 'A payment was found for purchase pur_example and needs to be checked. Do not pay again.';
+  await worlds(async world => {
+    world.fixture.shown = { status: world.operation.status, paymentReview: HOSTILE.instruction };
+    const body = await world.post('view');
+    assert.equal(body.paymentReview, HOSTILE.instruction);
+    assert.throws(() => classify([], view, body, 'answer'), /unclassified: .*#answer\.paymentReview$/);
+  }, ['default']);
+  for (const row of SURFACES.filter(row => row.id.startsWith('portal:POST ' + purchasePath + '/') && row.fixed.includes('answer.serverNow'))) {
+    classify([], row.id, { paymentReview: review }, 'answer');
+    assert.throws(() => classify([], row.id, { paymentReview: HOSTILE.markup }, 'answer'), /#answer\.paymentReview$/);
+  }
 });
 
 test('both closing views and paused reads list the members they return', () => {

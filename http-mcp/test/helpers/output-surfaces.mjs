@@ -53,7 +53,7 @@ const purchase = purchasePath + '/';
 const readFlags = ['recoveryHeld', 'linkChanged', 'linkReadbackOnly'];
 const readActions = ['auto/recheck', 'protocol/recheck', 'report'];
 const purchaseKeys = 'serverNow id status terms termsHash delivery expiresAt linkExpiresAt sellerSuspension writesSuspended agreementSignatureSaved agreementWaitingForSeller evidence';
-const optional = 'recoveryHeld linkChanged linkReadbackOnly linkClosed nodeChanged planRunning canDecline writesStopped startPossible purchaseHeld walletHeld autoAdvance sellerName sellerIdentity showcaseProgress';
+const optional = 'paymentReview recoveryHeld linkChanged linkReadbackOnly linkClosed nodeChanged planRunning canDecline writesStopped startPossible purchaseHeld walletHeld autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
 const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
 const sometimes = { view: [...endings, 'paymentNotSent'], decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll', 'paymentNotSent'], 'protocol/recheck': ['paymentStatus', 'verification', 'paymentNotSent'], 'auto/recheck': ['paymentNotSent'] };
@@ -130,7 +130,7 @@ extras.handoff = extras.approve;
 // The purchase as the Start routes answer it, and the members every other purchase route adds.
 const answerFields = ['id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs delivery.retirement delivery.canProveUnused delivery.canReleaseRetired terms.paymentPossibleUntil expiresAt sellerName', ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms)];
 const stagedTerms = expand('terms.', 'profile buyer.accountId protocol.wireProfile.id protocol.wireProfile.revision protocol.wireProfile.base protocol.wireProfile.chainIdentity protocol.wireProfile.pinVersion protocol.sellerTransport.profile protocol.sellerTransport.delegation');
-const purchaseFields = [...answerFields, ...ledger, 'serverNow recoveryHeld linkChanged linkReadbackOnly linkExpiresAt nodeChanged sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended agreementSignatureSaved agreementWaitingForSeller planRunning canDecline writesStopped startPossible purchaseHeld walletHeld autoAdvance.requiresSignature evidence.paymentMode evidence.outcomeUnknown evidence.next', ...expand('evidence.protocol.', protocol),
+const purchaseFields = [...answerFields, ...ledger, 'serverNow paymentReview recoveryHeld linkChanged linkReadbackOnly linkExpiresAt nodeChanged sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended agreementSignatureSaved agreementWaitingForSeller planRunning canDecline writesStopped startPossible purchaseHeld walletHeld autoAdvance.requiresSignature evidence.paymentMode evidence.outcomeUnknown evidence.next', ...expand('evidence.protocol.', protocol),
   'evidence.protocol.next evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 // Purchase routes that answer without the purchase itself: with what the client returned, or, for the withdrawal, with a member of their own.
 const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval', 'wallet-check', 'native-payment/readback', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context'];
@@ -297,7 +297,9 @@ function shapeScanner(files) {
     ['endBy', 'endBy'], ['ranOut', 'ranOut'], ['paymentStatus', 'paymentStatus'], ['notSent', 'notSent']]);
   // These guards apply to the shared projection independently of the action's extras.
   // Match their entire expressions, including the values and the replacement of terms.
+  const review = 'shown.paymentReview ? { paymentReview: shown.paymentReview } : {}';
   const projection = new Set([
+    review,
     'recoveryHeld || linkChanged ? { terms: withoutPaymentTime(answer.terms) } : {}',
     'recoveryHeld ? { recoveryHeld: true } : {}',
     'linkChanged ? { linkChanged: true } : {}',
@@ -307,6 +309,10 @@ function shapeScanner(files) {
   const view = producers.get('purchaseView').body.expression;
   const guards = view.properties.filter(item => ts.isSpreadAssignment(item) && projection.has(item.expression.expression?.getText()));
   assert.deepEqual(guards.map(item => item.expression.expression.getText()).sort(), [...projection].sort());
+  const closing = producers.get('finalView').body.statements.findLast(ts.isReturnStatement).expression.arguments[1];
+  const closingReview = closing.properties.filter(item => ts.isSpreadAssignment(item) && item.expression.expression?.getText() === review);
+  assert.equal(closingReview.length, 1);
+  guards.push(...closingReview);
   // The value of a constant that the same function declares, or undefined.
   function constant(node) {
     let found;
