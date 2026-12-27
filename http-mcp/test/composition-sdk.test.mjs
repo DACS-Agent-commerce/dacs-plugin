@@ -602,10 +602,12 @@ test("the off app's retire route refuses a request whose signed relay lane is si
   const w = await claimEvidence(app, { network: 'testnet', chainIdentity: identity, nonce: 7 }), retire = () => w.send('retire', { hash: null, history: [] });
   await app.restart(false);
   const { db } = app.h.app, at = app.clock.now();
-  db.prepare(`INSERT INTO signed_relay_grants (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at, lane_stage, first_signed_phase, signed_at)
-    VALUES ('TEST-capability', ?, 'buyer', ?, 'create', ?, 'claim', ?, 'signed', 'bind', ?)`).run(w.id, w.address, 'a'.repeat(64), at + 60_000, at);
+  // The relay admitted the wallet's first request on the grant of this claim.
+  db.prepare("UPDATE signed_relay_grants SET lane_stage='signed', first_signed_phase='bind', signed_at=?").run(at);
+  db.prepare("INSERT INTO signed_relay_auth SELECT ?, capability_hash, approved_hash, 'bind', ? FROM signed_relay_grants").run('b'.repeat(64), at);
   const { status, error } = await retire();
   assert.deepEqual([status, error, w.events()], [409, 'signed_relay_recovery_unavailable', []]);
+  db.prepare('DELETE FROM signed_relay_auth').run();
   db.prepare("UPDATE signed_relay_grants SET lane_stage='unsigned', first_signed_phase=NULL, signed_at=NULL").run();
   assert.deepEqual(await retire(), { status: 200, retirement: { state: 'pending-retirement' } });
 });

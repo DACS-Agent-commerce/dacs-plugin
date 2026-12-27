@@ -17,7 +17,7 @@ function store(t) {
   return db;
 }
 // Saves the purchase and asks; `request` is the state of its saved request, or null when there is none.
-function ask(db, { status, protocol = {}, request = null, complete = true, terms = '{}', state = JSON.stringify({ protocol }) }) {
+function ask(db, { status, protocol = {}, request = null, complete = true, terms = JSON.stringify({ buyer: { wallet: WALLET } }), state = JSON.stringify({ protocol }) }) {
   db.prepare('UPDATE operations SET status = ?, terms = ?, state = ? WHERE id = ?').run(status, terms, state, ID);
   return unissuedPurchase({ db, coordinates: { get: () => null }, delivery: { releaseRecord: () => ({ complete, delivery: request && { state: request } }) }, signedLane: () => 'unsigned', accountId: ACCOUNT, operationId: ID });
 }
