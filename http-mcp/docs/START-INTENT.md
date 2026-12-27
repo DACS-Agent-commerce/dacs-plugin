@@ -146,6 +146,11 @@ requires the session module's source-phase marker; without it the portal keeps
 per-step approvals. Existing write
 recovery remains readback-only.
 
+Right before the wallet signs the Agreement, the page asks
+`POST /portal/api/purchase/:id/wallet-check` with the Start's `intent`.
+The answer `{ id, ready: true }` changes nothing. Any other answer leaves
+the wallet unasked.
+
 Six routes under `/portal/api/purchase/:id/intent/` take a TP-1 purchase from
 its Start to the signed Agreement: `start`, `begin`, `delegation`,
 `presentation`, `context` and `sign`. Every other profile is refused with
