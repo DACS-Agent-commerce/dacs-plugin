@@ -7,6 +7,7 @@ import './helpers/lift-purchase-hold.mjs';
 
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
 const { SIGNED_HASH, deliveryWorld, serveDelivery, signedClaim, signedHistory } = await import('./helpers/create-delivery-world.mjs');
+const { saveTermsHash } = await import('./helpers/saved-terms-hash.mjs');
 const { postJson, recoveryRow, recoveryWorld, signingPurchase } = await import('./helpers/switch-on-world.mjs');
 
 const CHANGED = [409, { error: 'recovery_generation_changed', message: 'recovery_generation_changed' }];
@@ -16,6 +17,7 @@ async function issuedPurchase(t) {
   const world = await recoveryWorld(t, undefined, { intentApproval: 'on', portalAutoAdvance: 'off' }), { h, accountId, wallet, user } = world, { db, services } = h.app;
   const { args, send } = await signingPurchase(world), { operationId, token } = args;
   world.reserve(args);
+  saveTermsHash(db, operationId);
   assert.equal((await send()).error.code, 'outcome_unknown');
   const { starts } = services.switchOn, start = () => starts.issue(services.ops.getByHandoff(operationId, token), wallet);
   const post = async (action, body, headers) => {
