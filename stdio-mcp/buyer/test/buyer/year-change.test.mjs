@@ -35,8 +35,8 @@ test('the daily limits hold through the change of day and year', async t => {
 
   // The old day is full with the open purchase and 39 others.
   fill(1, 39);
-  clock.move(NEW_YEAR - 1_000 - w.clock.now());
   clock.stop();
+  clock.move(NEW_YEAR - 1_000 - w.clock.now());
   const oldDay = budgets(), before = count();
   assert.throws(() => fill(40, 40), FULL);
   assert.equal((await settle(adapter.buy({ ...w.request, newPurchase: true }))).code, 'unpaid_purchase_account_limit', 'the wallet itself has an open purchase');

@@ -8,7 +8,7 @@ import { operationIsOver, purchaseRecords } from './approval-records.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { CAN_CONTINUE, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, isClientAnswer, isOwnCheck, KEPT, limitRefusal, markDuplicateListing, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, withKept } from './outcomes.mjs';
+import { CAN_CONTINUE, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, HEIGHT_REFUSED_TEXT, isClientAnswer, isOwnCheck, KEPT, limitRefusal, markDuplicateListing, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, UNSIGNED_PAYMENT_TEXT, withKept } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { firstPurchaseKey, isPurchaseId } from './purchase-id.mjs';
@@ -293,6 +293,7 @@ export function createAnchorPermitPort({ feeCeilingOs, bridgeWalletFactory, getP
     demand(await step.readCharge() === armed.content.content.debit.totalOs, CHANGED);
     const permit = await paid.authorizePaidWrite(armed.prepared, armed.content);
     livePass(step);
+    savedFor(step, request);
     sent.claim = 'unknown';
     try { await step.guard.claimPreparedWrite(owner, { purchaseId, ...ANCHOR_WRITE, operationId }); } catch (error) {
       // After a coded refusal the saved approval says whether it was claimed.
@@ -847,9 +848,12 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
   const hasDebit = (purchaseId, isMeant, unread = true) => orElse(() => ledger.keyedAll().some(row => row.purchaseId === purchaseId && isMeant(row)), unread);
   /** Whether an amount of this purchase still counts toward a daily limit. A ledger that cannot be read frees nothing: `unread` is false only when nothing can have been reserved. */
   const isKept = (purchaseId, unread) => hasDebit(purchaseId, row => !row.released, unread);
-  /** A fee change can end the purchase with a reservation still counting today, including after a withdrawn payment. */
+  /** A fee change or height refusal can end the purchase with a reservation still counting today, including after a withdrawn payment. */
   const paidView = (purchaseId, view) => {
-    if (view.outcome.cause === 'paid_approval_stale' && view.message === FEE_CHANGED_TEXT) {
+    const isEndedHeightRefusal = view.outcome.cause === 'paid_approval_height'
+      && ENDED.includes(view.status)
+      && (view.message === HEIGHT_REFUSED_TEXT || view.message === UNSIGNED_PAYMENT_TEXT);
+    if ((view.outcome.cause === 'paid_approval_stale' && view.message === FEE_CHANGED_TEXT) || isEndedHeightRefusal) {
       return nameKept(view, hasDebit(purchaseId, row => !row.released && row.day >= new Date(clock.now()).toISOString().slice(0, 10)));
     }
     return ENDED.includes(view.status) ? view : nameKept(view, isKept(purchaseId));
@@ -984,7 +988,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     || (kept.status === 'awaiting_approval' && payDriver.holdsApproval(kept, historyOf(readers, kept.id)));
 
   /** What is saved of a purchase, and after that the wallet's purchase journal, which has each claim before anything can leave. */
-  const savedOf = async purchaseId => ({ operation: readers.operation(purchaseId), history: historyOf(readers, purchaseId), snapshot: await journal.read() });
+  const savedOf = async purchaseId => ({ operation: readers.operation(purchaseId), history: historyOf(readers, purchaseId), snapshot: await journal.read(), heldStep: reconciliation.heldStep(purchaseId) });
   /** The client starts no purchase while another one is open. When that one is a Start without a payment, its refusal says which one it is. */
   async function withOpenStart(refusal) {
     if (refusal?.code !== 'unpaid_purchase_account_limit' || isSellerAnswer(refusal)) return refusal;

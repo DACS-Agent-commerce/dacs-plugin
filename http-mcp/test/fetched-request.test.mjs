@@ -13,6 +13,7 @@ import './helpers/lift-purchase-hold.mjs';
 
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
 const { releaseWorld } = await import('./helpers/stranded-agreement.mjs');
+const { fetchWithBridgeReads } = await import('./helpers/fetched-request-reads.mjs');
 const { NETWORK_INFO, TRIES, chainOver, fetchedPurchase, marks, post, signedTransfer, wait } = await import('./helpers/spent-request.mjs');
 const { fetched } = await import('./helpers/sign-repeat-matrix.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
@@ -228,7 +229,7 @@ test('a mark that does not name its whole proof counts as held, and a whole proo
 });
 
 test('one try of a purchase runs at a time, and the next one waits longer after each', async t => {
-  const { w, chain } = await world(t), buyer = await w.linkBuyer(), purchase = await fetchedPurchase(w, buyer), { switchOn } = w.h.app.services;
+  const { w, chain } = await world(t), buyer = await w.linkBuyer(), purchase = await fetchWithBridgeReads(w, buyer, chain), { switchOn } = w.h.app.services;
   const tried = () => switchOn.endPurchase({ accountId: buyer.accountId, operationId: purchase.operationId, why: 'agreement' });
   w.clock.at = Date.now();
   let open;
@@ -239,7 +240,7 @@ test('one try of a purchase runs at a time, and the next one waits longer after 
   assert.ok(open, 'a try reads the transactions of the wallet');
   open();
   for (const { ended } of await both) assert.equal(ended.state, 'already-started');
-  assert.equal(chain.reads.length, 1);
+  assert.deepEqual(chain.reads, ['getTransactionHistory']);
   // 2, 4, 8, 16 and 32 seconds, then one minute.
   for (const seconds of [2, 4, 8, 16, 32, 60, 60]) {
     chain.reads.length = 0;
@@ -248,12 +249,12 @@ test('one try of a purchase runs at a time, and the next one waits longer after 
     assert.equal(chain.reads.length, 0, `nothing is read before ${seconds} seconds`);
     wait(w, 1);
     await tried();
-    assert.equal(chain.reads.length, 1, `one try after ${seconds} seconds`);
+    assert.deepEqual(chain.reads, ['getTransactionHistory'], `one try after ${seconds} seconds`);
   }
 });
 
 test('while the stop file is there nothing is read or saved, also when it comes during the reads', async t => {
-  const { w, chain, statusOf } = await world(t), buyer = await w.linkBuyer(), purchase = await fetchedPurchase(w, buyer), kill = join(w.h.config.dataDir, 'KILL');
+  const { w, chain, statusOf } = await world(t), buyer = await w.linkBuyer(), purchase = await fetchWithBridgeReads(w, buyer, chain), kill = join(w.h.config.dataDir, 'KILL');
   chain.include(signedTransfer(buyer.user.wallet, purchase.planned));
   writeFileSync(kill, '');
   const { switchOn } = w.h.app.services, before = await w.saved();

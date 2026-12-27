@@ -710,9 +710,9 @@ test('the real delivery step runs after a restart settlement from the saved copy
   const deliveryFailures = parsedLogs().filter(({ event }) => event === 'purchase_restart_delivery_failed');
   assert.deepEqual(deliveryFailures, []);
   assert.equal(op.state.protocol.stage, 'payment-observed');
-  assert.deepEqual(op.state.protocol.transfer, { txHash: tx.hash, blockNumber: node.block.number });
+  assert.deepEqual(op.state.protocol.transfer, { txHash: tx.hash, blockNumber: node.block.number, includedAt: node.block.content.timestamp * 1000 });
   assert.deepEqual(op.state.protocol.attempts.map(({ step, outcome, reason }) => ({ step, outcome, reason })), [
-    { step: 'native-evidence', outcome: 'held', reason: 'this purchase has no saved seller capability; nothing was sent' },
+    { step: 'native-evidence', outcome: 'held', reason: 'paid, delivery not confirmed yet; do not pay again (held: this purchase has no saved seller capability)' },
   ]);
   const { chain } = w.h.app.services.switchOn.restartParts;
   const lane = nativeWalletLaneKey({ network: chain.network, chainIdentity: chain.pinnedIdentity }, wallet);

@@ -170,8 +170,9 @@ export async function releaseUnsentAgreement({ act, end, retireFetched = async (
         const answer = tell(retired === true ? 'free' : 'uncertain');
         return answer.state === 'free' && unread ? unread : answer;
       } catch (error) {
-        // A client that does not know `retired` takes the record of a spent request for an unproven one.
-        if (error?.code !== NOTHING_HELD) return tell(fetched === 'retired' && error?.code === 'agreement_delivery_unproven' ? 'fetched-not-freed' : REFUSED.get(error?.code) ?? 'uncertain');
+        // The host can have saved retirement while the client still needs proof for the wallet.
+        if (fetched === 'retired' && ['agreement_delivery_unproven', 'agreement_handoff_issued'].includes(error?.code)) return tell('fetched-not-freed');
+        if (error?.code !== NOTHING_HELD) return tell(REFUSED.get(error?.code) ?? 'uncertain');
       }
     }
     return unread;

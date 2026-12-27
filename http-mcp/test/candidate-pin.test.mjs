@@ -81,13 +81,13 @@ test('the plugin lock and CI use the reviewed SDK source and matching archive ve
   assert.deepEqual(sourcePinProblems(lock, archiveScript), []);
   // Keep the reviewed archive bytes pinned even when no candidate directory is supplied.
   const archives = {
-    dacs: 'sha512-zGrFQ0zxrmqwu5HCRr+IVd3JVTuzoDiliOrZBS1vOM5pEjxMZVWTO3gs79U7f+a4V5XBJwU7iR+RFwn2mGzyUg==',
-    'dacs-client': 'sha512-lHcHbJfmMtCTfYtyz3yV6jX/56hFBhC3ep7h1gh8BhlhEya/CGBeFb5LzS4ANjxDyHhB4eAjo9MWXXJPG26FfQ==',
-    'dacs-node': 'sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w==',
+    dacs: 'sha512-D690zk+jGlSg7yqQnRSznTfsV7Cq0PpBRghDlZowkr7bDFUh3RnE+X249ueL9WSHCBHCHaSg0T90vlcYDJ3K2Q==',
+    'dacs-client': 'sha512-8tc2Tc9C9/R8HQJV+QdZzNjEg1Ydw6/9a8QSmdlvt9Ebi+NZD48x+v9qg0S9N+PK7mEXTLr/2BEhpYEEIZPqRg==',
+    'dacs-node': 'sha512-bxcRgE1bP0OdrnI82GCtBcXdwpB8VUSS6S9eNhFmub/mp+lOkkF5pTjhXnvJ0qq2+ms0Es1OMPw4C2omcYNKWg==',
   };
   for (const [name, expected] of Object.entries(archives)) {
     const { version, integrity } = lock.packages[`node_modules/@kynesyslabs/${name}`];
-    assert.equal(version, '0.1.0-alpha.2', name);
+    assert.equal(version, '0.1.0-alpha.3', name);
     assert.equal(integrity, expected, name);
   }
   const { dacsSdkSourceCommit, ...withoutKey } = lock;
@@ -117,19 +117,10 @@ test('every SDK name the plugin imports from the client root, its node-wallet an
     mkdirSync(project);
     for (const file of ['package.json', 'package-lock.json']) cpSync(join(PACKAGE_ROOT, file), join(project, file));
     await installOffline(seed, ['ci', '--omit=dev'], { cwd: project });
-    const probe = `
-      const client = await import('@kynesyslabs/dacs-client');
-      const nodeWallet = await import('@kynesyslabs/dacs-client/node-wallet');
-      const journal = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
-      const core = await import('@kynesyslabs/dacs');
-      const { createRequire } = await import('node:module');
-      const absent = (entry, names) => names.filter((name) => entry[name] === undefined);
-      const missing = [...absent(client, ${JSON.stringify(CLIENT_NAMES)}), ...absent(nodeWallet, ${JSON.stringify(NODE_WALLET_NAMES)}),
-        ...absent(journal, ${JSON.stringify(JOURNAL_NAMES)}), ...absent(core, ${JSON.stringify(CORE_NAMES)})];
-      let sqlite = 'absent';
-      try { createRequire(process.cwd() + '/probe.cjs').resolve('better-sqlite3'); sqlite = 'resolves'; } catch { /* not installed */ }
-      console.log(JSON.stringify({ missing, sqlite }));`;
-    const run = spawnSync(process.execPath, ['--input-type=module', '-e', probe], { cwd: project, encoding: 'utf8' });
+    const probe = join(project, 'candidate-exports.mjs');
+    cpSync(new URL('./helpers/candidate-exports.mjs', import.meta.url), probe);
+    const names = [CLIENT_NAMES, NODE_WALLET_NAMES, JOURNAL_NAMES, CORE_NAMES];
+    const run = spawnSync(process.execPath, [probe, JSON.stringify(names)], { cwd: project, encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(run.stdout), { missing: [], sqlite: 'absent' });
   } finally {

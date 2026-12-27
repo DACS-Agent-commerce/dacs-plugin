@@ -12,7 +12,7 @@ export const PROCESS = '[process failure]';
 export const INCOMPLETE = '[incomplete results]';
 // A file that cannot load because a module it imports is not carried (see carryOver).
 export const CARRY_OVER = '[carry-over]';
-const SENTINELS = [TIMEOUT, PROCESS, INCOMPLETE, CARRY_OVER];
+export const SENTINELS = [TIMEOUT, PROCESS, INCOMPLETE, CARRY_OVER];
 const CLASSES = ['main-defect', 'environment', 'browser', 'carry-over'];
 const FIELDS = ['class', 'expect', 'file', 'reason', 'test'];
 const EXPECTED_FIELDS = ['card', 'expect', 'file', 'issue', 'reason', 'test'];
@@ -52,6 +52,15 @@ export function shareOf(files, { index, count }) {
   const sorted = [...files].sort();
   const end = (shards) => Math.ceil(shards * sorted.length / count);
   return sorted.slice(end(index - 1), end(index));
+}
+
+const isBrowserFile = (file) => file.endsWith('.browser.test.mjs') || file.split('/').includes('browser');
+
+/** The files of one shard of a run with browser files. Those are neighbours by name, so they are dealt to the shards in turn, and then the others; again the list alone decides. A shard keeps the order of the whole run. */
+export function dealOf(files, { index, count }) {
+  const sorted = [...files].sort();
+  const dealt = [...sorted.filter(isBrowserFile), ...sorted.filter((file) => !isBrowserFile(file))];
+  return dealt.filter((_, position) => position % count === index - 1).sort();
 }
 
 // A plain relative path in the form posix.normalize gives, on one line, that stays inside the run directory.
@@ -275,6 +284,8 @@ function runOne(dir, file, timeoutMs, tapOut, known) {
 
 const markdown = (value) => String(value).replace(/[\\`*_{}[\]<>|]/g, '\\$&').replace(/[\r\n]/g, ' ');
 export const annotation = (value) => String(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+/** Prints one problem on stderr, on GitHub as an error annotation. */
+export const reportProblem = (prefix, message) => console.error(`${process.env.GITHUB_ACTIONS === 'true' ? '::error::' : prefix}${annotation(message)}`);
 
 async function main() {
   const args = process.argv.slice(2);
@@ -298,7 +309,7 @@ async function main() {
   const expected = readExpected(expectedArg && resolve(dir, expectedArg), known);
   const all = (only.length ? only.map((file) => posix.normalize(file)) : discoverTests(dir, browser)).sort();
   if (!all.length || new Set(all).size !== all.length || all.some((file) => file.startsWith('/') || file.startsWith('../'))) throw new Error('Expected unique relative test files');
-  const files = shard ? shareOf(all, shard) : all;
+  const files = shard ? (browser ? dealOf : shareOf)(all, shard) : all;
   if (shard) {
     if (!files.length) throw new Error(`Shard ${shardArg} holds none of the ${all.length} test files`);
     const missing = files.filter((file) => !existsSync(join(dir, file)));
@@ -322,7 +333,7 @@ async function main() {
   const tapDir = resolve(`${out}.failures`);
   mkdirSync(tapDir, { recursive: true });
   const results = [], newFailures = [], recovered = [], stale = [], expectedRecovered = [], expectedStale = [];
-  const error = (prefix, message) => console.error(`${process.env.GITHUB_ACTIONS === 'true' ? '::error::' : prefix}${annotation(message)}`);
+  const error = reportProblem;
   const reportStale = (file, test) => {
     stale.push({ file, test });
     error('Stale known failure: ', `Known failure matches no test: ${file}: ${test}`);
@@ -345,6 +356,12 @@ async function main() {
       newFailures.push({ file, test });
       error('New failure: ', `${file}: ${test}`);
     }
+    if (result.newFailures.length) {
+      // The details of the failed tests, at most 40 lines each and 1200 for a file.
+      const blocks = readFileSync(join(tapDir, `${file.replace(/[\\/]/g, '__')}.tap`), 'utf8').split(/\n(?=\s*(?:not )?ok \d+ - )/);
+      const failed = blocks.filter((block) => /^\s*not ok /.test(block) && !/failureType: 'subtestsFailed'/.test(block));
+      console.log(failed.flatMap((block) => block.split('\n').slice(0, 40)).slice(0, 1200).map((line) => `  | ${line}`).join('\n'));
+    }
     for (const test of result.knownNowPassing) {
       recovered.push({ file, test });
       error('Known failure now passes: ', `Known failure now passes; remove its entry: ${file}: ${test}`);
@@ -360,16 +377,21 @@ async function main() {
   // list is the whole one: an entry for a file outside it is stale in each shard, and an entry for a file of another shard is judged there.
   if (!only.length || shard) for (const entry of known.values()) if (!all.includes(entry.file)) reportStale(entry.file, entry.test);
   if (!only.length || shard) for (const entry of expected.values()) if (!all.includes(entry.file)) reportExpectedStale(entry.file, entry.test);
+  process.exitCode = report(results, { newFailures, recovered, stale, expectedRecovered, expectedStale });
+}
+
+/** Prints the totals of a run, adds them with the listed tests to GitHub's step summary, and returns the exit code: 1 when any of the lists holds a test. */
+export function report(results, { newFailures, recovered, stale, expectedRecovered, expectedStale }) {
   const total = (field) => results.reduce((sum, result) => sum + (result[field] ?? 0), 0);
   const knownCount = results.reduce((sum, result) => sum + result.knownFailures.length, 0);
   const expectedCount = results.reduce((sum, result) => sum + result.expectedUntilCard.length, 0);
-  const summary = `${results.length} files; ${total('tests')} tests; ${total('pass')} passed; ${total('fail')} failed; ${total('cancelled')} cancelled; ${total('skipped')} skipped; ${total('todo')} todo; ${results.filter((result) => result.timedOut).length} timeouts; ${knownCount} known failures; ${expectedCount} expected until card; ${newFailures.length} new failures; ${recovered.length} known failures now pass; ${stale.length} stale known failures; ${expectedRecovered.length} expected now passes; ${expectedStale.length} stale expected`;
+  const summary =`${results.length} files; ${total('tests')} tests; ${total('pass')} passed; ${total('fail')} failed; ${total('cancelled')} cancelled; ${total('skipped')} skipped; ${total('todo')} todo; ${results.filter((result) => result.timedOut).length} timeouts; ${knownCount} known failures; ${expectedCount} expected until card; ${newFailures.length} new failures; ${recovered.length} known failures now pass; ${stale.length} stale known failures; ${expectedRecovered.length} expected now passes; ${expectedStale.length} stale expected`;
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) {
     const section = (title, entries) => `\n### ${title}\n\n${entries.length ? entries.map(({ file, test }) => `- ${markdown(file)}: ${markdown(test)}`).join('\n') : 'None.'}\n`;
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `\n## http-mcp tests\n\n${summary}. Counts from completed files only.\n${section('New failures', newFailures)}${section('Stale known failures (match no test)', stale)}${section('Known failures now passing (remove their entries)', recovered)}${section('Expected now passes: no longer fails (passed, skipped or todo; remove their entries)', expectedRecovered)}${section('Stale expected (match no test)', expectedStale)}\n`);
   }
-  process.exitCode = newFailures.length || stale.length || recovered.length || expectedRecovered.length || expectedStale.length ? 1 : 0;
+  return newFailures.length || stale.length || recovered.length || expectedRecovered.length || expectedStale.length ? 1 : 0;
 }
 
 // Node gives argv[1] as typed and import.meta.url as the main module's real path,

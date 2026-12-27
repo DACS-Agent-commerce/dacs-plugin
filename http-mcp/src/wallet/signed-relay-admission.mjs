@@ -16,7 +16,7 @@ const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYT
 const CREATE_RPC_MAX_BYTES = createLimits.AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES ?? 204800;
 
 const SIGNED_RELAY_MAX_MS = 600000;
-/** Margin reserved for telling the seller after payment, matching SELLER_DELEGATION_SAFETY_MARGIN_MS in dacs-client 0.1.0-alpha.2. */
+/** Margin reserved for telling the seller after payment. The client keeps its own, longer limits before it starts a purchase or a payment. */
 export const PAYMENT_REPORT_MARGIN_MS = 5 * 60 * 1000;
 export const PAYMENT_WINDOW_ENDED = 'signed_relay_payment_window_ended';
 export const PAYMENT_WINDOW_ENDED_MESSAGE = 'The time for this payment or the seller session is over. Nothing was paid to the seller. Cancel this purchase and prepare a new one if you still want to buy.';

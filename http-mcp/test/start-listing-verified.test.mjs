@@ -44,7 +44,7 @@ function rethrowUnreachableSeller(error) {
   if (error instanceof OperationError && error.code === 'seller_agent_unavailable' &&
       error.message === 'no public seller agent endpoint is known for this Listing; nothing was prepared' &&
       error.cause === undefined && error.details === undefined) {
-    throw new Error('seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2', { cause: error });
+    throw new Error('seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.3', { cause: error });
   }
   throw error;
 }
@@ -101,11 +101,11 @@ test('with the switch on, the Start response for a verified Listing carries exac
   const { h, node } = await switchOnHarness(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' } });
   const user = await linkedUser(h);
   const seller = createEphemeralWallet();
-  const listing = fixtureListing(seller, { listingId: 'verified' });
+  const listing = fixtureListing(seller, { listingId: 'verified', publicEndpoint: 'https://seller.example' });
   publish(h, node, seller, listing);
   const { operation, approvalUrl } = await clientAction(() => h.app.services.purchases.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
     seller: seller.claim, idempotencyKey: 'verified-start', protocol: 'dacs-sr2-wallet-agreement' }).catch(rethrowUnreachableSeller));
-  const token = new URL(approvalUrl).hash.slice(1);
+  const token = new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t');
   const response = await fetch(`${h.origin}/portal/api/purchase/${operation.id}/intent/start`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, address: user.wallet.address }) });
   assert.equal(response.status, 200);
@@ -318,7 +318,7 @@ test("the client's refusal to prepare a purchase from a seller with no public ad
   const code = 'seller_agent_unavailable', message = 'no public seller agent endpoint is known for this Listing; nothing was prepared';
   const refusal = new OperationError(code, message);
   assert.throws(() => rethrowUnreachableSeller(refusal), error => error.cause === refusal &&
-    error.message === 'seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2');
+    error.message === 'seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.3');
   for (const other of [
     new OperationError(code, 'the seller agent endpoint needs a declared seller transport to authenticate requests; nothing was prepared'),
     new OperationError(code, 'no seller agent endpoint is known for this seller; nothing was signed or paid'),

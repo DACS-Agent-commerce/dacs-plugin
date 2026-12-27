@@ -92,7 +92,7 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
       node.reads.push(call.message ?? call.extra);
       const fails = node.fail !== null && node.fail.message === (call.message ?? call.extra) && node.fail.after-- <= 0;
       if (node.hide && call.extra === 'broadcastTx') { node.hidden.push(call.data.response.data.transaction); return { result: 200, response: {} }; }
-      return fails ? { result: 500, response: 'TEST node failure' } : storage.readNode(url, call) ?? bridgeReads(url, call);
+      return fails ? { result: 500, response: 'TEST node failure' } : node.readNode(url, call) ?? bridgeReads(url, call);
     } });
   const seller = createAnsweringSeller({ held, clock, node, price, limits, signedVet }), { requests } = await serveSeller(t, async request => {
     const answer = await seller.answer(request);
@@ -155,10 +155,6 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
   async function save(jobId) {
     const seeded = await seedDelegatedPurchase(opened.world, held, seller, { wallet: buyer, jobId, accountId,
       protocolTerms: payable.terms, ...serviceParts(opened.world, held, SELLER_ENDPOINT) });
-    if (savedApproval) {
-      const { terms, expiresAt } = seeded.read();
-      opened.db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(JSON.stringify({ ...terms, approvalExpiresAt: expiresAt }), seeded.id);
-    }
     const { id, token } = seeded, owned = { accountId, operationId: id }, handoff = { operationId: id, token }, read = () => opened.ops.get(accountId, id);
     return { id, token, jobId, read, status: () => read().status,
       history: type => opened.ops.history(id).filter(event => event.type === type).map(event => event.data),

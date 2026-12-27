@@ -589,7 +589,7 @@ const VIEW_RULES = {
   purchaseId: [[PID], ['pur_short', PID + 'x', HOSTILE]],
   'outcome.class': [OUTCOME_CLASSES, ['sold', 'Result', HOSTILE]],
   'outcome.code': [[...Object.keys(OUTWARD_REFUSALS), ...payOnly, ...localOnly, ...resultCodes('dacs_buy').filter(code => !code.startsWith('stop_check_') && code !== 'plugin_held')], ['session_gone_reapprove', 'seller_unlisted', HOSTILE]],
-  'outcome.cause': [[...payOnly, ...words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined')], ['seller_moved', 'approval_declined ', HOSTILE]],
+  'outcome.cause': [[...payOnly, ...words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale paid_approval_height approval_declined')], ['seller_moved', 'approval_declined ', HOSTILE]],
   'outcome.reason': [['kill', 'plugin_held'], ['paused', HOSTILE]],
   'outcome.retry': [['none', 'resume', 'explicit-new'], ['later', HOSTILE]],
   'outcome.transportInvoked': FLAG,
@@ -632,7 +632,7 @@ const RULES = {
 const BESIDE = { directoryStatus: { directoryCause: 'directory_http_status' } };
 /** The wallet's own codes for a keystore. They count only beside a `transportInvoked` that names no seller. */
 const WALLET_CODES = words('invalid_mnemonic keystore_unlock_failed keystore_unreadable keystore_address_mismatch');
-const PAY_LOCAL_CODES = [...new Set([...payOnly, 'paid_approval_stale', ...localOnly])];
+const PAY_LOCAL_CODES = [...new Set([...payOnly, 'paid_approval_height', 'paid_approval_stale', ...localOnly])];
 const beside = (path, value) => path === 'outcome.code' && (WALLET_CODES.includes(value) || PAY_LOCAL_CODES.includes(value)) ? { 'outcome.transportInvoked': null } : BESIDE[path];
 
 test('every exact path that a tool may show raw has its closed values, and any other value there arrives in an envelope', async t => {

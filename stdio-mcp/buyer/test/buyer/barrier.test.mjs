@@ -6,7 +6,7 @@ import { describe, test } from 'node:test';
 import { createFactoryWorld, forget, observed, settle } from '../helpers/factory-world.mjs';
 import { atOrderRecord } from '../helpers/journal-cuts.mjs';
 
-const STOP = 'STOP in the state folder', NOT_READY = 'buyer_operation_refused', REFUSED = 'agreement_rejected', UNKNOWN = 'purchase_in_progress';
+const STOP = 'STOP in the state folder', NOT_READY = 'buyer_operation_refused', UNKNOWN = 'purchase_in_progress';
 const read = result => JSON.parse(result.content[0].text), codeOf = ({ code, outcome = { code } }) => outcome.code.text ? JSON.parse(outcome.code.text.split('\n')[1]) : outcome.code, later = () => new Promise(resolve => setTimeout(resolve, 100));
 const connection = () => observed.calls.createStepSessionOpener.at(-1).args[0].owner;
 /** What happens at the moment of a row. */
@@ -50,7 +50,7 @@ async function worldWith(t, { from, question, at = 'question', act, answer, fail
 async function buy(world) {
   const call = await world.serverTools(), { value } = await settle(call('dacs_buy', world.request)), answer = value ? read(value) : null;
   await Promise.allSettled([...world.visits, world.left]);
-  return { purchaseId: answer?.purchaseId ?? null, left: [answer && codeOf(answer), effectsOf(world), world.reserved().filter(({ released }) => !released).length] };
+  return { answer, purchaseId: answer?.purchaseId ?? null, left: [answer && codeOf(answer), effectsOf(world), world.reserved().filter(({ released }) => !released).length] };
 }
 const effectsOf = world => { const { messages, transactions, confirms, broadcasts } = world.effects(); return [messages, transactions, confirms, broadcasts]; };
 /** Whether the next pass can have the connection: true, or the code of its refusal. */
@@ -98,18 +98,19 @@ describe('the final checks refuse a changed connection, a stop or a client that 
   // The order is signed once. What was signed stays with the wallet, both amounts stay reserved, and no server sends it later.
   const CONFIRMED = ['signed', 'confirm-started', 'confirm-acknowledged', 'signed', 'dispatch-started'];
   const AFTER = {
-    'F5, the connection closes during the read after the signature': { from: 'signed', question: 1, at: 'read', act: disconnect, left: [REFUSED, [7, 1, 0, 0], 2], order: ['signed', 'signed-held unavailable'] },
-    'F6, a stop during the read after the signature': { from: 'signed', question: 1, at: 'read', act: stop, left: [REFUSED, [7, 1, 0, 0], 2], order: ['signed', 'signed-held writes_stopped'] },
+    'F5, the connection closes during the read after the signature': { from: 'signed', question: 1, at: 'read', act: disconnect, left: [NOT_READY, [7, 1, 0, 0], 2], order: ['signed', 'signed-held unavailable'], reopened: 'ended_record_unknown' },
+    'F6, a stop during the read after the signature': { from: 'signed', question: 1, at: 'read', act: stop, left: [NOT_READY, [7, 1, 0, 0], 2], order: ['signed', 'signed-held writes_stopped'], reopened: 'ended_record_unknown' },
     'F7 and F8, a stop once the intent to send is on record': { from: 'dispatch-started', question: 1, at: 'answer', act: stop, left: [UNKNOWN, [8, 1, 1, 0], 2], order: [...CONFIRMED, 'dispatch-withheld writes_stopped'] },
     'F7 and F8, the connection closes once the intent to send is on record': { from: 'dispatch-started', question: 1, at: 'answer', act: disconnect, left: [UNKNOWN, [8, 1, 1, 0], 2], order: [...CONFIRMED, 'dispatch-withheld transport_closed'] },
     'F9, the refusal of the send cannot be written': { from: 'dispatch-started', question: 1, act: stop, fails: 'dispatch-withheld', left: [UNKNOWN, [8, 1, 1, 0], 2], order: CONFIRMED },
     // This question has to be answered at once, so a promise is no answer.
-    'F18, the last stop question before the check by the node gets a promise': { from: 'confirm-started', question: 4, answer: () => Promise.resolve(false), left: [REFUSED, [7, 1, 0, 0], 2], order: ['signed', 'confirm-started', 'confirm-unknown effect_failed'] },
+    'F18, the last stop question before the check by the node gets a promise': { from: 'confirm-started', question: 4, answer: () => Promise.resolve(false), left: ['ended_record_unknown', [7, 1, 0, 0], 2], order: ['signed', 'confirm-started', 'confirm-unknown effect_failed'] },
   };
   for (const [name, row] of Object.entries(AFTER)) test(name, async t => {
-    const { world, isReached } = await worldWith(t, row), { purchaseId, left } = await buy(world);
+    const { world, isReached } = await worldWith(t, row), { purchaseId, left, answer } = await buy(world);
     assert.deepEqual([isReached(), ...left, await nextPass()], [true, ...row.left, row.act === disconnect ? 'transport_closed' : true]);
     await world.closeServer();
+    if (row.reopened) assert.deepEqual([answer.status, answer.outcome.class], ['agreement_pending', 'unknown']);
     const before = await world.records(), reserved = world.reserved(), links = world.links.length;
     assert.deepEqual(statesOf(before, 'create'), row.order);
 
@@ -117,10 +118,14 @@ describe('the final checks refuse a changed connection, a stop or a client that 
     for (const isStopped of row.act === stop ? [true, false] : [false]) {
       if (!isStopped) world.clear(STOP);
       for (let round = 0; round < 2; round++) {
+        const after = row.reopened ? (isStopped ? UNKNOWN : row.reopened) : row.left[0];
         const again = read(await call('dacs_buy', world.request)), view = read(await call('dacs_purchase_status', { purchaseId }));
-        assert.deepEqual([codeOf(again), again.purchaseId ?? purchaseId, codeOf(view)], [isStopped ? 'writes_stopped' : row.left[0], purchaseId, row.left[0]]);
+        if (row.reopened || after === 'ended_record_unknown') {
+          assert.deepEqual([view.status, view.outcome.class], isStopped ? ['agreement_pending', 'unknown'] : ['cancelled', 'readback-only']);
+        }
+        assert.deepEqual([codeOf(again), again.purchaseId ?? purchaseId, codeOf(view)], [isStopped ? 'writes_stopped' : after, purchaseId, after]);
         // Continuing it by its ID holds an order whose send is unknown, and shows every other one as it is.
-        const continued = read(await call('dacs_buy', { purchaseId })), shown = row.left[0] === UNKNOWN ? 'purchase_reconciliation_incomplete' : row.left[0];
+        const continued = read(await call('dacs_buy', { purchaseId })), shown = row.left[0] === UNKNOWN ? 'purchase_reconciliation_incomplete' : after;
         assert.deepEqual([codeOf(continued), continued.purchaseId ?? purchaseId], [isStopped ? 'writes_stopped' : shown, purchaseId]);
       }
       await later();

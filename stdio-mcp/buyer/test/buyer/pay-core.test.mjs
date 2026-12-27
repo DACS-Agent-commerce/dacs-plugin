@@ -650,7 +650,7 @@ test('Agreement terms.deadline: no wallet call after deadline in Start (pre-call
 
   await t.test('crosses Agreement deadline directly before Start anchor send wallet call', async t => {
     const world = await createPayWorld(t, {
-      deadlineSecAfterCommit: 400,
+      deadlineSecAfterCommit: 660,
       capDelegationToDeadline: true,
     });
     let advanced = false;
@@ -658,7 +658,7 @@ test('Agreement terms.deadline: no wallet call after deadline in Start (pre-call
       const out = await run();
       if (input.kind === 'anchor-create' && !advanced) {
         advanced = true;
-        world.advance(405_000);
+        world.advance(665_000);
       }
       return out;
     });

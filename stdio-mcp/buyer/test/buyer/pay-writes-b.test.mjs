@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { CEILING_OS, createAnchoredTemplate, DEM, openFromTemplate, PRICE_OS, settle } from '../helpers/pay-world.mjs';
+import { resumeWithEarlierApproval } from '../helpers/pay-retained-input.mjs';
 
 const { OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs } = await import('@kynesyslabs/dacs-client');
 const { PAYMENT_FEES_ROSE_TEXT } = await import('../../src/page.mjs');
@@ -357,21 +358,9 @@ test('33w-29: changed network fee on new block refreshes and pays once; unexpect
   });
 
   await t.test('changed purpose wording on refresh refuses approval_write_spent', async t => {
-    let bumped = false, prepCount = 0;
-    const { world, anchored } = await openFromTemplate(t, await getTpl(t), {
-      answer(page, w) { if (page.kind === 'payment' && !bumped) { bumped = true; w.node.height++; } return 'approve'; },
-    });
-    world.on('wallet.preparePaidWrite', async run => {
-      prepCount++;
-      const out = await run();
-      if (prepCount === 2) {
-        const content = structuredClone(out.content);
-        content.purpose = 'Unrelated changed text';
-        return { ...out, content };
-      }
-      return out;
-    });
-    const res = await world.pay(anchored);
+    const { world, anchored } = await openFromTemplate(t, await getTpl(t));
+    const res = await resumeWithEarlierApproval(world, anchored, earlier => { earlier.purpose = 'Unrelated changed text'; });
+    assert.deepEqual([world.count('guard.claimPreparedWrite'), world.effects().signatures, world.node.confirms], [0, 0, 0]);
     assert.equal(res.value.outcome.cause, 'approval_write_spent');
     assert.equal(world.count('guard.refreshPreparedWrite'), 0);
     assert.equal(world.node.broadcasts, 0);

@@ -23,7 +23,9 @@ test('the delegated payment stops at expiry and the client keeps its margin befo
   world.events.length = 0;
   world.clock.now = () => end - 1000;
   await assert.rejects(world.service.issueApprovalChallenge({ operationId: id, token: world.readers.token(id), address: operation.terms.buyer.wallet }),
-    { code: 'seller_delegation_expiring' });
+    { code: 'payment_time_too_short' });
+  assert.equal(world.history(id).filter(type => type === 'payment_handoff').length, 0);
+  assert.deepEqual([world.count('wallet.request'), world.count('guard.claimPreparedWrite'), world.effects()], [0, 0, effects]);
   world.events.length = 0;
   const near = await resume(world, id);
   assert.deepEqual([near.code, near.value?.outcome.code, near.value?.outcome.cause, near.value?.outcome.class, near.value?.next], [null, 'order_recorded_never_paid', 'approval_expired', 'readback-only', 'none']);
@@ -32,4 +34,18 @@ test('the delegated payment stops at expiry and the client keeps its margin befo
   assert.notEqual(journal, files[0]);
   assert.deepEqual([world.count('service.cancel'), world.readers.operation(id).status, (await world.saved(id)).entry.payment], [1, 'cancelled', 'failed']);
   assert.deepEqual([ledger, world.effects()], [files[1], effects]);
+});
+
+test('the client checks the delegation margin before returning the wallet message', async t => {
+  const world = await createPayWorld(t);
+  let identity;
+  world.on('service.agreementIdentity', (run, { operationId }) => {
+    const end = world.readers.operation(operationId).state.protocol.sessionBegin.scope.expiresAt;
+    world.advance(end - 8 * 60_000 - world.clock.now());
+    identity = run();
+    return identity;
+  });
+  await world.buy();
+  await assert.rejects(identity, { code: 'seller_delegation_expiring' });
+  assert.equal(world.count('service.agreementDelegation'), 0);
 });

@@ -642,6 +642,48 @@ test('an ended purchase says that its order record was not sent only when both a
   })) assert.equal(await told(given, records, change), unknownText(id), name);
 });
 
+test('an ended purchase whose claimed order record the journal has as never sent says so, with and without an amount that stays reserved', async () => {
+  const given = { status: 'cancelled', protocol: { walletAnchor: {}, walletAnchorClaimed: true }, history: events(...START, 'cancelled') };
+  const records = { useIntents: { [id]: { [RECORD]: { writeState: 'unsent', closed: false } } } }, kept = nameKept(saved(given).view(), true);
+  const both = async change => [await told(given, records, change), await told(given, records, change, kept)];
+  assert.equal(kept.message, `${unknownText(id)} ${KEPT}`);
+  assert.deepEqual(await both(), [unsentText(id), `${unsentText(id)} ${KEPT}`]);
+  assert.deepEqual(await both((_read, { useIntents }) => { useIntents[id][RECORD].closed = true; }), [unsentText(id), `${unsentText(id)} ${KEPT}`]);
+  for (const [name, change] of Object.entries({
+    ...Object.fromEntries(['approved', 'claimed', 'issued', undefined].map(state => [`the record as ${state}`, (_read, { useIntents }) => { useIntents[id][RECORD].writeState = state; }])),
+    'no record': (_read, { useIntents }) => { delete useIntents[id]; },
+    'the record of another purchase': (_read, { useIntents }) => { useIntents['pur_' + '2'.repeat(16)] = useIntents[id]; delete useIntents[id]; },
+    'the client has an Agreement': (_read, _snapshot, protocol) => { protocol.agreement = {}; },
+    'the client has a receipt of the record': (_read, _snapshot, protocol) => { protocol.walletAnchorReceipt = {}; },
+    'the closed record is held again': (read, { useIntents }) => { useIntents[id][RECORD].closed = true; read.heldStep = 'anchor-readback-unavailable'; },
+    'unreadable records': read => { read.isLost = true; },
+  })) assert.deepEqual(await both(change), [unknownText(id), `${unknownText(id)} ${KEPT}`], name);
+});
+
+test('a purchase that ended as agreement_rejected says on the same two proofs that its order record was not sent, and otherwise keeps its answer', async () => {
+  const given = { status: 'agreement_rejected', protocol: { walletAnchor: {}, walletAnchorClaimed: true }, history: events(...START) };
+  const unsent = { useIntents: { [id]: { [RECORD]: { writeState: 'unsent', closed: true } } } }, plain = saved(given).view(), kept = nameKept(plain, true);
+  const freed = { settlementIntents: ['anchor', 'payment'].map(stage => ({ purchaseId: id, stage, state: 'done', release: true, settlementId: `unsent:${stage}:7` })) };
+  const both = async (change, records = unsent) => [await told(given, records, change), await told(given, records, change, kept)], said = [unsentText(id), `${unsentText(id)} ${KEPT}`];
+  assert.deepEqual([plain.message, kept.message], [null, KEPT]);
+  assert.deepEqual(await both(), said);
+  assert.deepEqual(await both((_read, _snapshot, protocol) => { delete protocol.walletAnchorClaimed; }, freed), said);
+  const withEvent = type => read => { read.history = [...read.history, ...events(type)]; };
+  for (const [name, change] of Object.entries({
+    ...Object.fromEntries(['approved', 'claimed', 'issued', undefined].map(state => [`the record as ${state}`, (_read, { useIntents }) => { useIntents[id][RECORD].writeState = state; }])),
+    'no record': (_read, { useIntents }) => { delete useIntents[id]; },
+    'the closed record is held again': read => { read.heldStep = 'anchor-readback-unavailable'; },
+    'the client has no order record': (_read, _snapshot, protocol) => { delete protocol.walletAnchor; },
+    'the client has an Agreement': (_read, _snapshot, protocol) => { protocol.agreement = {}; },
+    'the client has a receipt of the record': (_read, _snapshot, protocol) => { protocol.walletAnchorReceipt = {}; },
+    'the client has issued a payment': (_read, _snapshot, protocol) => { protocol.nativePaymentLaneIssued = true; },
+    ...Object.fromEntries(['protocol_native_wallet_guard_issued', 'broadcast_reported', 'payment_uncertain'].map(type => [type, withEvent(type)])),
+    'an unreadable history': read => { read.history = null; }, 'unreadable records': read => { read.isLost = true; },
+  })) assert.deepEqual(await both(change), [null, KEPT], name);
+  const other = { ...plain, message: 'another text' }, stopped = { ...kept, outcome: { ...kept.outcome, code: 'writes_stopped' } };
+  assert.deepEqual([await told(given, unsent, () => {}, other), await told(given, unsent, () => {}, stopped)], ['another text', KEPT]);
+});
+
 test('a definite seller refusal uses the general code before interpreting local states', () => {
   for (const code of ['writes_stopped', 'seller_delegation_expired', 'session_gone_reapprove', 'not_found']) {
     const context = { knownPurchase: true, handoffExpired: true };

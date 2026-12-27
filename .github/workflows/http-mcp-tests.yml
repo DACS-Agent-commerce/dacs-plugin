@@ -40,15 +40,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
+  sdk:
+    name: SDK archives
     runs-on: ubuntu-24.04
     # Pin the job's userland and browser bytes; the hosted runner only supplies Docker.
     container:
       image: mcr.microsoft.com/playwright:v1.56.1-noble@sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a
       options: --init --ipc=host
-    # Files must exit on their own (no --test-force-exit); some keep handles open for
-    # minutes after their last test. A full run took 64 minutes on GitHub.
-    timeout-minutes: 180
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: http-mcp
@@ -60,10 +59,61 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.22.2"
-      # The archive script runs on the Node release its pin names. This job restores no archive cache, so it always
+      # The archive script runs on the Node release its pin names. Nothing is restored before it, so each run
       # packs the SDK itself and checks that the pinned commit holds every required one.
       - name: Pack the pinned SDK source
         run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-sdk-work"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.23.3"
+      # The pinned SDK's own relay authorization tests. They run after packing, so they
+      # cannot change the archives and can use the build that packing leaves behind.
+      - name: Run the pinned SDK relay authorization tests
+        run: |
+          sdk_source="$RUNNER_TEMP/http-mcp-sdk-work/sdk-source"
+          test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
+          report="$RUNNER_TEMP/relay-authorization.tap"
+          (cd "$sdk_source/packages/dacs-client" && node --test --test-concurrency=1 test/relay-authorization.test.mjs) | tee "$report"
+          grep -qx '# tests 7' "$report"
+          grep -qx '# pass 7' "$report"
+          grep -qx '# fail 0' "$report"
+      - name: Complete the offline package candidate
+        timeout-minutes: 10
+        run: node ../scripts/ci/package-check-candidate.mjs "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-sdk-work/sdk-source"
+      # The runner.temp expression can name a folder of the host, which this container sees under another path. The shell's value is the container's.
+      - name: Name the folder of the SDK archives
+        id: sdk
+        run: echo "archives=$RUNNER_TEMP/http-mcp-sdk-candidate" >> "$GITHUB_OUTPUT"
+      # Hands the archives to the shards. The key belongs to this run alone, and this step comes after packing, so no run uses the archives of another one.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.sdk.outputs.archives }}
+          key: http-mcp-sdk-${{ github.run_id }}
+
+  # The test files in four shards side by side. run-test-files.mjs deals the sorted list, so every file runs in exactly one shard.
+  web-tests:
+    name: web tests, shard ${{ matrix.shard }}
+    needs: sdk
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-24.04
+    # Pin the job's userland and browser bytes; the hosted runner only supplies Docker.
+    container:
+      image: mcr.microsoft.com/playwright:v1.56.1-noble@sha256:f1e7e01021efd65dd1a2c56064be399f3e4de00fd021ac561325f2bfbb2b837a
+      options: --init --ipc=host
+    # Files must exit on their own (no --test-force-exit); some keep handles open for
+    # minutes after their last test. A full run in one job took 64 minutes on GitHub.
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: http-mcp
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22.23.3"
@@ -78,26 +128,21 @@ jobs:
             npm install --global npm@10.9.9 --no-audit --no-fund
           fi
           test "$(npm -v)" = "10.9.9"
-      # The pinned SDK's own relay authorization tests. They run after packing, so they
-      # cannot change the archives and can use the build that packing leaves behind.
-      - name: Run the pinned SDK relay authorization tests
-        run: |
-          sdk_source="$RUNNER_TEMP/http-mcp-sdk-work/sdk-source"
-          test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
-          report="$RUNNER_TEMP/relay-authorization.tap"
-          (cd "$sdk_source/packages/dacs-client" && node --test --test-concurrency=1 test/relay-authorization.test.mjs) | tee "$report"
-          grep -qx '# tests 7' "$report"
-          grep -qx '# pass 7' "$report"
-          grep -qx '# fail 0' "$report"
+      # The runner.temp expression can name a folder of the host, which this container sees under another path. The shell's value is the container's.
+      - name: Name the folder of the SDK archives
+        id: sdk
+        run: echo "archives=$RUNNER_TEMP/http-mcp-sdk-candidate" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.sdk.outputs.archives }}
+          key: http-mcp-sdk-${{ github.run_id }}
+          fail-on-cache-miss: true
       # The candidate gate hashes the source archives and the published wallet SDK
       # against their lockfile pins before any package is placed in the npm cache.
       - name: Validate the SDK input before the http-mcp install
         run: node ../scripts/ci/sdk-input.mjs --prepare http-mcp --candidate-dir "$RUNNER_TEMP/http-mcp-sdk-candidate"
       - name: Seed the SDK archives in a fresh npm cache
         run: node ../scripts/ci/seed-sdk-cache.mjs http-mcp "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-npm-cache"
-      - name: Complete the offline package candidate
-        timeout-minutes: 10
-        run: node ../scripts/ci/package-check-candidate.mjs "$RUNNER_TEMP/http-mcp-sdk-candidate" "$RUNNER_TEMP/http-mcp-sdk-work/sdk-source"
       - run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/http-mcp-npm-cache"
       - name: Validate the SDK input before the wallet-build install
         run: node ../scripts/ci/sdk-input.mjs --prepare http-mcp
@@ -159,8 +204,49 @@ jobs:
             # The clean-install test takes the unpublished SDK from these archives, checked against the lockfile.
             export DACS_SDK_ARCHIVE_DIR="$RUNNER_TEMP/http-mcp-sdk-candidate"
             export DACS_SDK_CANDIDATE_DIR="$RUNNER_TEMP/http-mcp-sdk-candidate"
-            exec npm run test:ci
+            exec npm run test:shard -- --shard ${{ matrix.shard }}/4
           '
+      - name: Upload the results of the shard
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: http-mcp-shard-${{ matrix.shard }}
+          path: |
+            http-mcp/test-results.runner.txt
+            http-mcp/test-results.jsonl
+            http-mcp/test-events.jsonl
+            http-mcp/test-results.jsonl.failures/*.tap
+          if-no-files-found: warn
+          # A re-run of the shard replaces the results it uploaded before.
+          overwrite: true
+
+  # The one result for the whole workflow, under the name that other scripts read. It always runs, joins the results of the
+  # shards into the files of one whole run, and passes only when every other job says success.
+  test:
+    needs: [sdk, web-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: http-mcp
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22.23.3"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: http-mcp-shard-*
+          path: http-mcp/shards
+      # Judges all shards together: every test file ran exactly once, no failure is new, no listed test passes and every list entry names a test that ran.
+      - name: Join the results of the shards
+        run: node scripts/join-shard-results.mjs shards 4
+      - name: Audit the deferred tests
+        run: node scripts/audit-deferred-passes.mjs test-events.jsonl
       - name: Upload per-file results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -172,3 +258,12 @@ jobs:
             http-mcp/test-events.jsonl
             http-mcp/test-results.jsonl.failures/*.tap
           if-no-files-found: warn
+          overwrite: true
+      - name: Require every other job
+        if: always()
+        env:
+          SDK: ${{ needs.sdk.result }}
+          TESTS: ${{ needs.web-tests.result }}
+        run: |
+          echo "sdk: $SDK, web-tests: $TESTS"
+          test "$SDK $TESTS" = "success success"

@@ -138,7 +138,7 @@ row('the installed wallet signs a CREATE of exactly eighteen DEM in all, and ref
 });
 
 row('An identical paid request cannot get a second permit', async t => {
-  await everyPaid(t, async ({w, owner, input}) => {
+  await everyPaid(t, async ({w, owner, kind, input}) => {
     const first = await w.preview(input), second = await w.preview(input), seen = [];
     assert.notEqual(first.prepared, second.prepared);
     assert.deepEqual(w.decide(first), second.shown);
@@ -167,7 +167,7 @@ row('An identical paid request cannot get a second permit', async t => {
     await w.claim(owner, first.shown);
     await sendsOnce(w, {shown: first.shown, permit});
     assert.equal(w.permits, 1);
-    assert.deepEqual(w.trace.filter(name => ['record', 'permit', 'claim', 'sign'].includes(name)), ['record', 'permit', 'claim', 'sign']);
+    assert.deepEqual(w.trace.filter(name => ['record', 'permit', 'claim', 'sign'].includes(name)), kind === 'anchor-create' ? ['record', 'permit', 'claim', 'sign', 'sign'] : ['record', 'permit', 'claim', 'sign']);
   });
 });
 

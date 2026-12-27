@@ -11,6 +11,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { SELLER_ADDRESS } from '../../../../http-mcp/test/helpers/seller-connection.mjs';
 import { BLOCK_ONE_HASH } from './block-one.mjs';
+import { NODE_VERSION } from './node-version.mjs';
 import { doubles } from './purchase-doubles.mjs';
 
 process.env.NODE_ENV = 'test';
@@ -156,7 +157,7 @@ export async function createPaymentWorld(t) {
   const reads = {
     getLastBlockNumber: () => node.height, getAddressNonce: () => node.nonce, getAddressInfo: () => ({ balance: String(10n ** 20n) }),
     getNetworkParameters: () => ({ networkFee: 1, rpcFee: 0, additionalFee: 0 }),
-    getNetworkInfo: () => ({ chainId: 1, nodeVersion: { version: '0.9.8' }, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
+    getNetworkInfo: () => ({ chainId: 1, nodeVersion: NODE_VERSION, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
     getStorageProgram: ({ storageAddress }) => listingAt(storageAddress) ? { storageAddress, owner: SELLER.address, data: listingAt(storageAddress) } : null,
     searchStoragePrograms: ({ query }) => creates().filter(({ programName }) => programName === query).map(({ storageAddress, programName }) => ({ storageAddress, programName })),
     getTransactionStatus({ hash }) {

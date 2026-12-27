@@ -63,6 +63,12 @@ function matrixRows(text) {
   return body.map((line) => Object.fromEntries(line.slice(1, -1).split('|').map((cell, index) => [COLUMNS[index], cell.trim()])));
 }
 
+/** A command that its workflow runs in parts: each shard runs the first part and adds only the shard option, and the last job runs the second one over the joined results. */
+const WEB_AUDIT = 'node scripts/audit-deferred-passes.mjs test-events.jsonl';
+const IN_PARTS = { 'npm run test:ci': ['npm run test:shard -- --shard ${{ matrix.shard }}/4', WEB_AUDIT] };
+/** The highest time limit that a job, or any job or step of a workflow, sets in minutes; undefined when there is none. */
+const limitMinutes = (text) => [...text.matchAll(/^\s+timeout-minutes:\s*(\d+)\s*$/gm)].map(([, minutes]) => Number(minutes)).sort((first, second) => second - first)[0];
+
 /** What one job does, read from its workflow text: its runtimes, the directories it runs `npm ci` in, its validation target and its steps. */
 function jobFacts(text) {
   const steps = stepsOf(text);
@@ -79,8 +85,8 @@ function jobFacts(text) {
     target: validationCommand.exec(steps[validation] ?? '')?.[1],
     validatedBeforeInstalls: validation >= 0 && installs.length > 0 && installs.every(({ index }) => index > validation),
     installDirectories: installs.map(({ directory }) => directory),
-    runsCommand: (command, directory) => steps.some((step) => directoryOf(text, step) === directory
-      && commandLines(step).some((line) => line === command || line.endsWith(` ${command}`))),
+    runsCommand: (command, directory) => (IN_PARTS[command] ?? [command]).every((part) => steps.some((step) => directoryOf(text, step) === directory
+      && commandLines(step).some((line) => line === part || line.endsWith(` ${part}`)))),
   };
 }
 
@@ -261,12 +267,12 @@ function deadlineProblems(text, texts, deadlines = ROW_DEADLINES_MS) {
       problems.push(`${row.suite}: no workflow job ${row.job}`);
       continue;
     }
-    const timeout = /^\s+timeout-minutes:\s*(\d+)\s*$/m.exec(jobText);
-    if (!timeout) {
+    const minutes = limitMinutes(jobText);
+    if (minutes === undefined) {
       problems.push(`${row.suite}: job ${row.job} has no timeout-minutes`);
       continue;
     }
-    const minMs = Number(timeout[1]) * 60_000;
+    const minMs = minutes * 60_000;
     const configured = deadlines[row.suite];
     if (!Number.isFinite(configured) || configured < minMs) {
       problems.push(`${row.suite}: deadline ${configured} ms is below job limit ${minMs} ms`);
@@ -354,7 +360,7 @@ test('every row deadline in test-all.mjs is at least its Actions job timeout-min
   for (const row of matrixRows(text)) {
     const [file, job] = spans(row.job);
     const jobText = job === undefined ? texts[file] : jobsOf(texts[file])[job];
-    const limitMs = Number(/^\s+timeout-minutes:\s*(\d+)\s*$/m.exec(jobText)[1]) * 60_000;
+    const limitMs = limitMinutes(jobText) * 60_000;
     const shorter = { ...ROW_DEADLINES_MS, [row.suite]: limitMs - 1 };
     assert.ok(deadlineProblems(text, texts, shorter).some((problem) => problem.startsWith(`${row.suite}: `)), `${row.suite}: shorter deadline must fail`);
     const missing = { ...ROW_DEADLINES_MS };
@@ -414,7 +420,7 @@ function changed(text, from, to) {
 
 const ARCHIVE_SCRIPT = 'scripts/ci/sdk-archives.mjs';
 /** The jobs that pack the SDK archives from a commit, by workflow and job. No other job may. */
-const ARCHIVE_JOBS = ['http-mcp-tests.yml test', 'import-check.yml import-check', 'lint.yml eslint', 'stdio-buyer.yml sdk', 'stdio-mcp.yml test'];
+const ARCHIVE_JOBS = ['http-mcp-tests.yml sdk', 'import-check.yml import-check', 'lint.yml eslint', 'stdio-buyer.yml sdk', 'stdio-mcp.yml test'];
 /** What names those archives: the script, the cache key, the shared folder and the npm cache that is filled from it. */
 const ARCHIVE_NAMES = ['sdk-archives.mjs', 'stdio-sdk-archives-', 'stdio-sdk-candidate', 'stdio-buyer-npm-cache'];
 const WORKFLOWS = '.github/workflows/';
@@ -635,6 +641,16 @@ test('the local buyer row runs the whole list of buyer tests: the shards of stdi
   for (const text of [...BUYER_ROW.commands, ...BUYER_ROW.commands.map((command) => scripts[command.slice('npm run '.length)])]) assert.ok(text && !text.includes('--shard'), `no shard in: ${text}`);
 });
 
+test('the web row runs the whole list of web tests: the parts that http-mcp-tests.yml runs are those of npm run test:ci, and a workflow without one of them is found', () => {
+  const [text, texts, roots] = [readme(), workflowTexts(), inventory()];
+  const scripts = JSON.parse(readFileSync(path.join(REPO_ROOT, 'http-mcp', 'package.json'), 'utf8')).scripts;
+  assert.equal(scripts['test:ci'], `${scripts['test:shard']} && ${WEB_AUDIT}`);
+  for (const [from, to] of [['npm run test:shard', 'npm run test'], [`run: ${WEB_AUDIT}`, 'run: true']]) {
+    const file = changed(texts['http-mcp-tests.yml'], from, to);
+    assert.ok(matrixProblems(text, { ...texts, 'http-mcp-tests.yml': file }, roots).some((problem) => problem.includes('does not run `npm run test:ci`')), from);
+  }
+});
+
 const BUYER_MANIFEST = 'stdio-mcp/package.json';
 const BUYER_LISTS = ['expected', 'known'].map((name) => `stdio-mcp/buyer/${name}-failures.json`);
 const BUYER_TESTS = 'stdio-mcp/buyer/test/buyer';
@@ -685,10 +701,12 @@ function buyerSuiteProblems(read, list) {
 test('the buyer suite inventory checks the full commands, both failure lists and all parked cases', () => {
   const problems = buyerSuiteProblems((file) => readFileSync(path.join(REPO_ROOT, file), 'utf8'), (dir) => readdirSync(path.join(REPO_ROOT, dir)));
   const row = MATRIX.find(({ suite }) => suite === BUYER);
-  const expected = path.join(REPO_ROOT, BUYER_LISTS[0]);
-  const outstanding = existsSync(expected) ? JSON.parse(readFileSync(expected, 'utf8')) : [];
-  assert.ok(Array.isArray(outstanding));
-  assert.deepEqual(problems, row.pending && outstanding.length ? [BUYER_LISTS[0]] : []);
+  const outstanding = BUYER_LISTS.filter((file) => {
+    const list = path.join(REPO_ROOT, file), entries = existsSync(list) ? JSON.parse(readFileSync(list, 'utf8')) : [];
+    assert.ok(Array.isArray(entries));
+    return entries.length > 0;
+  });
+  assert.deepEqual(problems, row.pending ? outstanding : []);
 });
 
 test('the buyer suite inventory identifies each changed command, unreadable input and remaining case by name', () => {
@@ -1208,7 +1226,7 @@ test('the buyer runner calls the real verifier once and starts nothing after any
   const running = [];
   const REFUSED = 'fail (buyer-verify-refused)';
   const UNAVAILABLE = 'unverifiable (buyer-verify-unavailable)';
-  const OWNER_LINES = 'approval record: the owner lines are not the two approved ones';
+  const OWNER_LINES = 'approval record: the owner lines are not the approved ones';
   /** Runs the row with the committed verifier, whose two expected hashes are the fixture's, and asserts the outcome, the verifier's one line and that no later child started. */
   const refuses = (title, described, line, { edit = (record) => record, change = () => {}, ...project } = {}) => running.push(t.test(title, async () => {
     const fixture = makeBuyerProject(project);

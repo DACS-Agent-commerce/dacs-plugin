@@ -84,14 +84,14 @@ export const WIRE_CHECK_CODES = Object.freeze([...words('peer_signature_invalid 
   + 'discovery_status_invalid discovery_content_type_invalid discovery_json_rejected discovery_invalid discovery_signer_wrong discovery_signature_invalid '
   + 'discovery_endpoint_mismatch discovery_listing_missing discovery_capabilities_unsupported discovery_expired')]);
 const PAY_LOCAL_CODES = new Set([...WIRE_CHECK_CODES, ...words('agreement_unverified commitment_unverified '
-  + 'approval_binding_missing approval_intent_invalid approval_step_active approval_write_issued approval_write_unclaimed bad_signature paid_approval_mismatch paid_approval_stale payment_terms_cancelled purchase_authority_refused purchase_composition_invalid purchase_journal_commit_uncertain purchase_journal_conflict purchase_journal_write_refused purchase_lane_owner_required purchase_release_unproven purchase_reservation_day_changed purchase_reservation_unbound rpc_unavailable seller_delegation_expiring_payment_unresolved seller_receipt_reservation_insufficient wallet_fenced wallet_lane_mismatch wallet_unavailable')]);
+  + 'approval_binding_missing approval_intent_invalid approval_step_active approval_write_issued approval_write_unclaimed bad_signature paid_approval_height paid_approval_mismatch paid_approval_stale payment_terms_cancelled purchase_authority_refused purchase_composition_invalid purchase_journal_commit_uncertain purchase_journal_conflict purchase_journal_write_refused purchase_lane_owner_required purchase_release_unproven purchase_reservation_day_changed purchase_reservation_unbound rpc_unavailable seller_delegation_expiring_payment_unresolved seller_receipt_reservation_insufficient wallet_fenced wallet_lane_mismatch wallet_unavailable')]);
 const isOwnCode = outcome => {
   const { code, transportInvoked } = outcome;
   if (isPaymentRetry(outcome) && ['rpc_unavailable', 'wallet_unavailable'].includes(code)) return true;
   return hasOutward(code) || OUTCOME_CODES.has(code) || ((WALLET_CODES.has(code) || PAY_LOCAL_CODES.has(code)) && [false, null].includes(transportInvoked));
 };
 const OUTCOME_CAUSES = new Set([
-  ...words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale approval_declined'),
+  ...words('writes_stopped stop_check_failed stop_check_invalid stop_check_timeout seller_stopped explicit_resume_required operation_suspended profile_not_admitted tls network response-auth status-4xx status-5xx client-sign timeout address redirect oversized other purchase_charge_cap paid_approval_stale paid_approval_height approval_declined'),
   ...words('approval_binding_invalid approval_binding_missing approval_card_invalid approval_expired approval_intent_invalid approval_material_invalid approval_prompt_mismatch approval_step_active approval_write_issued approval_write_spent approval_write_unclaimed bad_signature buyer_operation_refused funded_purchase_unavailable paid_approval_mismatch payment_terms_cancelled purchase_authority_refused purchase_budget_cap_exceeded purchase_composition_invalid purchase_journal_commit_uncertain purchase_journal_conflict purchase_journal_write_refused purchase_lane_owner_required purchase_payee_not_allowed purchase_reconciliation_incomplete purchase_reservation_day_changed purchase_reservation_invalid purchase_reservation_unbound rpc_unavailable seller_delegation_expired seller_delegation_expiring seller_receipt_reservation_insufficient terms_changed unavailable wallet_fenced wallet_lane_mismatch wallet_unavailable'),
 ]);
 const POST_CREATE_STAGES = words('agreement-anchored seller-committed payment-observed payment-evidenced native-payment-evidence-held delivery-ready delivered delivery-rejected completed');
@@ -221,7 +221,8 @@ function projectView(toolName, value, ownTexts) {
   if (!isPlain(value)) return sellerData(value);
   const allowedKeys = toolName === 'dacs_purchase_status' ? STATUS_ROOT : BUY_KEYS, purchaseId = isPid(value.purchaseId) ? value.purchaseId : null;
   const rawOut = isPlain(value.outcome) ? value.outcome : null;
-  const refusedStatus = ['refused', 'unknown'].includes(rawOut?.class) && rawOut.transportInvoked === true && (ENDINGS.has(rawOut.code) || STATUS_KEYS.has(rawOut.code));
+  const refusedStatus = (['refused', 'unknown'].includes(rawOut?.class) && rawOut.transportInvoked === true && (ENDINGS.has(rawOut.code) || STATUS_KEYS.has(rawOut.code)))
+    || (rawOut?.class === 'unknown' && rawOut.transportInvoked === null && rawOut.code === 'tp1_participant_profile_mismatch');
   const outCode = refusedStatus ? REFUSED : rawOut && isOwnCode(rawOut) ? rawOut.code : null;
   const outCause = rawOut && OUTCOME_CAUSES.has(rawOut.cause) ? rawOut.cause : null, stage = STAGES.has(value.stage) ? value.stage : null;
   const outClass = rawOut && OUTCOME_CLASSES.has(rawOut.class) ? rawOut.class : null, outRetry = rawOut && RETRIES.has(rawOut.retry) ? rawOut.retry : null;
