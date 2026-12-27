@@ -193,19 +193,24 @@ test('a waiting call reads what the call before it left', async t => {
   oneAgreement(w);
 });
 
-test('a step-by-step sign reads a saved request back, waiting or fetched, and leaves the pause', async t => {
+test('a step-by-step sign reads an issued or fetched request and respects a saved pause', async t => {
   const w = await installedStart(t), sign = () => w.post('agreement/sign', { resume: true });
   await w.clickStart();
   const waiting = await facts(w), calls = asked(w), first = await sign();
   assert.deepEqual([first.http, first.status, first.delivery.state], [200, 'agreement_pending', 'issued']);
   assert.deepEqual(await facts(w), waiting);
-  await w.fetchRequest();
+  assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
+  await assertReadOnly(w, await facts(w), await sign(), 'the fetched request');
   w.stopFile.create();
   await w.recheck();
   w.stopFile.remove();
   assert.equal(w.paused(), true);
   const before = await facts(w);
-  await assertReadOnly(w, before, await sign(), 'the fetched request');
+  assert.deepEqual(await sign(), {
+    http: 409, error: 'writes_suspended', message: 'this purchase was paused while writes were stopped; open it and continue',
+    details: { operationId: w.purchase.id, route: 'agreement/sign' },
+  });
+  await assertReadOnly(w, before, await w.post('view'), 'the paused purchase');
   assert.deepEqual([w.paused(), asked(w)], [true, calls]);
   oneAgreement(w);
 });
