@@ -10,7 +10,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { startOfflineTester, parseArgs } from '../bin/dacs-chatgpt-offline-test.mjs';
-import { buildFeedbackExport, safeMessage, toolErrorMessage, githubHandles, CHECKLIST_ITEMS } from '../bin/offline-fixtures/tester-dashboard.mjs';
+import { createTesterDashboard, buildFeedbackExport, safeMessage, toolErrorMessage, githubHandles, CHECKLIST_ITEMS } from '../bin/offline-fixtures/tester-dashboard.mjs';
+import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
+import { startHarness } from './helpers/harness.mjs';
+import { act } from './helpers/overnight-acceptance-dashboard.mjs';
+import { switchedOn, tp1Node } from './helpers/switch-on-world.mjs';
 import { sellerData } from '../src/mcp/seller-content.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -82,7 +86,43 @@ test('normal MCP still works next to the dashboard (listing workflow, OAuth refu
   }
 });
 
-test('dashboard API: public state only, same-origin JSON required, real MCP discovery then verification', async () => {
+// As in mcp-transport, the scripted node supplies the testnet binding. Keep
+// the offline tester's actual directory, storage bytes and simulation header.
+async function listingDashboard(t) {
+  const { chain, directory, proofs } = h.fixtures;
+  const node = tp1Node();
+  const rpcUrl = 'https://127.0.0.1:9';
+  const storage = '/storage-program/' + h.listing.locator;
+  let storageRead = false;
+  const read = await startHarness({
+    chain: { url: chain }, directory: { url: directory },
+    configure: (config) => switchedOn({ chain: { ...config.chain, rpcUrl } })(config),
+    fetchImpl(input, init) {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.origin === directory) return fetch(input, init);
+      assert.equal(url.origin, rpcUrl);
+      if (url.pathname === storage) {
+        assert.equal(init?.method ?? 'GET', 'GET');
+        storageRead = true;
+        return fetch(chain + storage, init);
+      }
+      if (init?.body && JSON.parse(init.body).method === 'gcr_routine') return fetch(chain, init);
+      return node.fetch(input, init);
+    },
+    wrapApp(app, origin) {
+      const dashboard = createTesterDashboard({ origin, mcpUrl: origin + '/mcp', listing: h.listing,
+        embeddedWalletUrl: origin + '/portal/assets/embedded-wallet/index.html', proofsUrl: proofs });
+      t.after(() => dashboard.close());
+      return (req, res) => dashboard.handles(req) ? dashboard.handle(req, res) : app(req, res);
+    },
+  });
+  t.after(() => read.close({ keepFixtures: true }));
+  assert.equal(purchasePathHeld(), true);
+  await read.app.services.chain.getIdentities(h.listing.sellerAddress);
+  return { action: act.bind(null, read), storageRead: () => storageRead };
+}
+
+test('dashboard API: public state only, same-origin JSON required, real MCP discovery then verification', async (t) => {
   const state = await (await fetch(`${h.origin}/tester/api/state`)).json();
   assert.equal(state.signIn.status, 'signed_out');
   assert.equal(state.evidence, 'simulated-fixture');
@@ -92,12 +132,21 @@ test('dashboard API: public state only, same-origin JSON required, real MCP disc
   assert.equal((await post('/tester/api/action', { action: 'find-listing' }, { 'content-type': 'application/json' })).status, 403);
   assert.equal((await post('/tester/api/action', { action: 'find-listing' }, { 'content-type': 'application/json', 'x-dacs-tester': '1', origin: 'http://localhost:9999' })).status, 403);
 
+  // The default launcher discovers the hint but has no SDK verifier.
+  const off = await act(h, 'find-listing');
+  assert.equal(off.ok, false);
+  assert.match(off.error, /get_listing: not_configured/);
+  assert.equal(off.state.listing.discovery.verified, false);
+  assert.equal(off.state.listing.verification, null);
+
+  const { action, storageRead } = await listingDashboard(t);
   const found = await action('find-listing');
   assert.equal(found.ok, true, found.error);
   const { discovery, verification } = found.state.listing;
   assert.equal(discovery.found, true);
   assert.equal(discovery.verified, false, 'discovery stays an unverified hint');
   assert.equal(discovery.evidenceMode, 'simulated-fixture');
+  assert.equal(storageRead(), true);
   assert.equal(verification.transactable, true);
   assert.equal(verification.amountOs, '1500000000');
   assert.equal(verification.seller, h.listing.seller);
