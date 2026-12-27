@@ -731,7 +731,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       && handoffExpiry(operation.terms.approvalExpiresAt) > at
       && (agreement == null || (Number.isSafeInteger(agreement.artifact?.terms?.deadline) && agreement.artifact.terms.deadline > at));
   }
-  function currentSignature(operation, intent, request, at) {
+  const completionStep = step => step === 'bundle' || step === 'bundleAnchor';
+  async function currentSignature(operation, intent, request, at, token) {
     const p = operation.state?.protocol, staged = intent !== undefined, record = staged && startIntents?.get(intent);
     const future = time => Number.isSafeInteger(time) && time > at;
     if (!staged && request.step === 'payment') {
@@ -740,6 +741,19 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         && saved?.kind === 'dem-transfer' && saved.operationId === operation.id && saved.from === request.wallet
         && !saved.reportedTxHash && !saved.verifiedAt && request.payload && isDeepStrictEqual(request.payload, saved.payload)
         && createHash('sha256').update(canonicalize(saved.payload)).digest('hex') === saved.payloadHash;
+    }
+    if (!staged && completionStep(request.step)) {
+      // Only the simulated protocol offers step-by-step completion. SDK actions can open a buyer session.
+      if (config.sdkPurchases === 'on' || operation.status !== 'settled_verified' || p?.stage !== 'awaiting-countersignature'
+        || p.notSaved || !p.bundle || typeof p.bundle !== 'object' || Array.isArray(p.bundle)
+        || Object.hasOwn(p.bundle, 'buyerSignature') || !request.wallet
+        || typeof request.message !== 'string' || !request.message) return false;
+      const answer = await purchases.completionRequest({ operationId: operation.id, token });
+      const { bundleMessage, anchorMessage } = answer?.request ?? {};
+      return typeof bundleMessage === 'string' && bundleMessage.length > 0
+        && typeof anchorMessage === 'string' && anchorMessage.length > 0 && bundleMessage !== anchorMessage
+        && request.message === (request.step === 'bundle' ? bundleMessage : anchorMessage)
+        && isDeepStrictEqual(answer.operation, operation);
     }
     if (!p || p.notSaved || p.bootstrapEnd || operation.status !== 'agreement_pending'
       || (staged && (!record || record.wallet !== request.wallet || record.id !== intent))) return false;
@@ -810,14 +824,25 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       if (operation.state?.protocol?.sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Use “Re-check DACS steps” to go on.');
       if (signature) {
         const request = agreement ?? approval ?? step, at = now();
+        const offerEnd = handoffExpiry(operation.expiresAt);
+        const completion = intent === undefined && completionStep(step?.step);
         if (request?.id !== id || operation.id !== id || !request.termsHash || operation.termsHash !== request.termsHash
           || !request.contentHash || operation.terms.listing?.contentHash !== request.contentHash || operation.terms.buyer.wallet !== request.wallet
           || shown.outcomeUnknown || shown.nodeChanged || shown.linkReadbackOnly || operation.status !== shown.status
-          || !(handoffExpiry(operation.expiresAt) > at && handoffExpiry(operation.handoffExpiresAt) > at)) {
+          || !(handoffExpiry(operation.handoffExpiresAt) > at)
+          || !(completion ? Number.isSafeInteger(offerEnd) : offerEnd > at)) {
           throw new OperationError('invalid_state', 'The saved purchase changed or expired.');
         }
         if (step !== undefined) {
-          if (!currentSignature(operation, intent, step, at)) throw new OperationError('invalid_state', 'The saved signature step changed or expired.');
+          if (!await currentSignature(operation, intent, step, at, given)) throw new OperationError('invalid_state', 'The saved signature step changed or expired.');
+          if (completion) {
+            // The completion read can yield. Check the link, holds and saved state again before answering.
+            pathOpen();
+            const current = purchases.portalOperation(id, given);
+            if (isRecoveryHeld(current) || isLinkChanged(current, true)) throw new OperationError('recovery_held', 'This purchase is on hold.');
+            if (!isDeepStrictEqual(current, operation) || !isDeepStrictEqual(shownAs(current, current.status), shown)
+              || purchaseReadAccess(current, now) !== 'live') throw new OperationError('invalid_state', 'The saved purchase changed or expired.');
+          }
           return { id, ready: true };
         }
         if (approval !== undefined) {
