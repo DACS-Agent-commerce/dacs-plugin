@@ -202,7 +202,7 @@ for (const hasHistory of [true, false]) test('the mounted plan and tool agree on
     const tool = classifyToolError(result);
     assert.deepEqual([tool.code, tool.message, tool.cause], [page.error, page.message, page.cause]);
     if (!reads) assert.equal(decodeSellerDataEnvelope(tool.details.sellerMessage), words);
-    assert.deepEqual(calls.splice(0).map(call => call.name), ['portalOperation', 'agreementPlan']);
+    assert.deepEqual(calls.splice(0).map(call => call.name), ['portalOperation', 'portalOperation', 'agreementPlan']);
     assert.equal(outbound.mock.callCount(), 0);
     assert.deepEqual(ops.get(accountId, id), operation);
     assert.deepEqual(ops.history(id), history);
