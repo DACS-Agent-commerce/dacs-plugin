@@ -527,3 +527,31 @@ test('the page uses the latest relay capability after the recorded order check',
   assert.equal(view.body.canCancelRecorded, undefined);
   assert.doesNotMatch(view.body.evidence.next ?? '', /the price was not paid/i);
 });
+
+test('the recorded order view follows the saved purchase and wallet link across the journal read', async t => {
+  const w = await startToDeliveryWorld(t, { settings: MANY });
+  const order = await recordedOrder(w, 'view-changes');
+  await w.restartApp();
+  const { db, services: { switchOn: { endPurchase } } } = w.h.app;
+  const check = endPurchase.canCancelRecorded;
+  let change;
+  t.mock.method(endPurchase, 'canCancelRecorded', async purchase => {
+    const allowed = await check(purchase);
+    if (allowed) await change();
+    return allowed;
+  });
+  const view = async during => {
+    change = during;
+    const before = endPurchase.canCancelRecorded.mock.callCount();
+    const response = await w.route(order, 'view');
+    assert.equal(response.status, 200);
+    assert.equal(endPurchase.canCancelRecorded.mock.callCount(), before + 1);
+    return response.body;
+  };
+  assert.equal((await view(() => {})).canDecline, true);
+  const moved = await view(() => db.prepare("UPDATE operations SET status = 'approved' WHERE id = ?").run(order.id));
+  const linked = await view(() => w.relinkBuyer());
+  assert.deepEqual([moved.status, moved.canDecline], ['approved', undefined]);
+  assert.deepEqual([linked.status, linked.linkChanged, linked.canDecline], ['approved', true, undefined]);
+  for (const body of [moved, linked]) assert.doesNotMatch(body.evidence.next ?? '', /the price was not paid/i);
+});

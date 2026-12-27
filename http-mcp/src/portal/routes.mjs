@@ -684,26 +684,30 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.post('/portal/api/purchase/:id/view', json, readApi(async (req) => {
     const operation = purchases.portalOperation(req.params.id, req.body?.token), ended = await ranOut(operation);
     const identity = config.sellerIdentities === 'on' ? await sellerIdentities.read(operation.terms.seller.claim) : undefined;
-    const current = purchases.portalOperation(req.params.id, req.body?.token);
-    // The saved row keeps its status until an action saves the expiry. The page is given the client's status read, which
-    // shows a purchase past its approval window as expired.
-    const read = purchases.status(current.accountId, current.id), unsent = notSent(current, read);
-    const shownRead = shownAs(current, read.operation.status);
-    const canCancelRecorded = Boolean(shownRead.recordedOrderCancelable && endPurchase?.canCancelRecorded
-      && !shownRead.nodeChanged && !shownRead.earlierVersion && !shownRead.paymentUnknown && !isLinkChanged(current)
+    // The client may show an expired window while the saved row still awaits approval.
+    const snapshot = () => {
+      const current = purchases.portalOperation(req.params.id, req.body?.token);
+      const read = purchases.status(current.accountId, current.id);
+      return { current, read, shown: shownAs(current, read.operation.status) };
+    };
+    const eligible = ({ current, shown }) => shown.recordedOrderCancelable && !shown.clientHeld
+      && !shown.nodeChanged && !shown.earlierVersion && !shown.paymentUnknown && !isLinkChanged(current, true)
       && !stopGuard?.stoppedNow() && !stopGuard?.isSuspended(current.id) && !purchasePathHeld()
-      && ['awaiting_approval', 'approved'].includes(shownRead.status)
-      && await endPurchase.canCancelRecorded({ accountId: current.accountId, operationId: current.id, wallet: current.terms?.buyer?.wallet }).catch(() => false));
-    const shownView = canCancelRecorded
-      ? (() => {
-        const latest = shownAs(current, read.operation.status);
-        return latest.recordedOrderCancelable && !latest.paymentUnknown && !latest.clientHeld && !latest.earlierVersion && !latest.nodeChanged
-          && !stopGuard?.stoppedNow() && !stopGuard?.isSuspended(current.id) && !purchasePathHeld()
-          ? { ...latest, outcomeUnknown: false, canCancelRecorded: true }
-          : latest;
-      })()
-      : shownRead;
-    return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status, shownView);
+      && ['awaiting_approval', 'approved'].includes(shown.status);
+    const before = snapshot();
+    let latest = before;
+    if (endPurchase?.canCancelRecorded && eligible(before)) {
+      const { accountId, id: operationId, terms } = before.current;
+      const proven = await endPurchase.canCancelRecorded({ accountId, operationId, wallet: terms?.buyer?.wallet }).catch(() => false);
+      // A journal answer belongs to the order and link that requested it.
+      latest = snapshot();
+      if (proven && isDeepStrictEqual(latest.current, before.current) && latest.read.operation.status === before.read.operation.status
+        && latest.shown.status === before.shown.status && eligible(latest)) {
+        latest.shown = { ...latest.shown, outcomeUnknown: false, canCancelRecorded: true };
+      }
+    }
+    const { current, read, shown } = latest;
+    return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status, shown);
   }));
   // What the page asks right before it asks its wallet: with the `intent` of its Start for the Agreement, without one for the payment.
   // It reads the saved purchase and answers whether that step still waits for the wallet. It hands nothing out, saves nothing and starts nothing.
