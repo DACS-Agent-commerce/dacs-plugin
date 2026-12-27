@@ -238,7 +238,19 @@ test('each saved state of an open purchase reads expired after its window only w
       }
       const { recorded = false } = SAVED_STATES[name], sentence = (recorded ? RECORDED : OVER)(over.id);
       assert.ok(late.text.includes(sentence), late.text);
-      for (const told of [late.text, ...chat.map(({ text }) => text)]) assert.equal(told.includes('It is not known whether'), !recorded, told);
+      if (recorded) {
+        const wallet = 'It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time.';
+        const page = `${sentence} Check again later. ${wallet}`, message = `${sentence} Check it again on its page.`;
+        assert.equal(body.evidence.next, page);
+        assert.equal(chat[0].recoveryHeld, restarted);
+        assert.deepEqual(chat.map(answer => answer.next), [restarted ? `${message} ${wallet}` : message, message]);
+        for (const [text, expected] of [[late.text, page], ...chat.map(answer => [answer.text, answer.next])]) {
+          assert.equal(text.split(expected).length, 2, text);
+          assert.equal(text.split('It is not known whether').length, expected.includes(wallet) ? 2 : 1, text);
+        }
+      } else {
+        for (const told of [late.text, ...chat.map(({ text }) => text)]) assert.ok(told.includes('It is not known whether'), told);
+      }
       assert.doesNotMatch(late.text, /shows the result once the server finds it on the chain/i);
       assert.deepEqual(late.buttons, ['Re-check DACS steps'], 'nothing to sign, approve, send or end');
       assert.doesNotMatch(late.text, /expired|new purchase|nothing was|not paid|review and sign|approve DEM/i);
