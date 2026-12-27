@@ -61,25 +61,30 @@ test("readEffectHistory on a never-signed lane answers the named empty shape and
 });
 
 test("portal call sites under testnet-tp1: the identity-with-delegation, Agreement-with-anchor, broker-authentication and completion pairs sign nothing and post nothing", { skip: chromeSkipReason() || false }, async (t) => {
-  const { page } = await openPortal(t, await testBrowser(t));
+  let reviewed;
+  const { page } = await openPortal(t, await testBrowser(t), { respond(step, value) {
+    if (step === 'view') reviewed = value;
+    return value;
+  } });
   let held = true;
   const posts = [];
   await page.route('**/purchase/example/**', (route) => {
     const path = route.request().url().split('/').at(-1);
     posts.push(path);
+    if (path === 'wallet-check') return route.fulfill({ json: { id: reviewed.id, ready: true } });
     if (path === 'request' && held) return route.fulfill({ status: 409, json: { error: 'native_completion_held' } });
-    return route.fulfill({ json: { status: 'agreement_pending', evidence: { protocol: { stage: 'agreement-signing' } },
+    return route.fulfill({ json: { ...reviewed, status: 'agreement_pending', evidence: { protocol: { stage: 'agreement-signing' } },
       signRequest: { message: 'presentation', agreementMessage: 'terms', summary: {}, anchorMessage: 'anchor', bundleMessage: 'completion' } } });
   });
-  const invoke = (name) => page.evaluate(async ({ name, network, chainIdentity }) => {
-    const t = { domain: { mode: 'public-chain-read', network, chainIdentity }, buyer: { wallet: (await window.wallet.request({ method: 'connect' })).data } };
+  const invoke = (name) => page.evaluate(async ({ name, network, chainIdentity, listing }) => {
+    const t = { listing, domain: { mode: 'public-chain-read', network, chainIdentity }, buyer: { wallet: (await window.wallet.request({ method: 'connect' })).data } };
     try {
       if (name === 'broker') await window.walletSign('broker authentication');
       else if (name === 'planAgreement') await window.planAgreement(t);
       else if (name === 'signAgreement') await window.signAgreement(t);
       else await window.countersign(t);
     } catch (error) { return error.code ?? error.message; }
-  }, { name, ...transport() });
+  }, { name, ...transport(), listing: reviewed.terms.listing });
   // This page read the testnet profile, whose purchases are signed over the one Start, and then a page that knows no profile:
   // each of the three stops before the wallet, and only signAgreement reads the view and saved plan first.
   const asked = () => page.evaluate(() => window.calls.splice(0).filter((method) => method !== 'connect'));
@@ -1609,6 +1614,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     await page.click();
     assert.deepEqual([page.reply().error.code, page.reply().error.cause, page.reply().data.state], ['outcome_unknown', 'user_rejected', 'unknown']);
     checkUnknownPage(page, 'same-lane concurrent tab');
+    sameLane.declined = false;
     bind.go.resolve();
     assert.equal((await other).success, true);
   } finally {
@@ -1621,7 +1627,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     await warmConnect(timedOut);
     const otherSession = await separateTab(timedOut);
     const { bind, signature } = holdPhases(timedOut, 'bind', 'signature');
-    const other = timedOut.send({ ...timedOut.effect, operationId: 'other' }, otherSession);
+    const other = timedOut.send(timedOut.effectFor('other'), otherSession);
     await bind.reached.promise;
     const page = await openPage(timedOut);
     // This purchase's own lane lock is free, so the page takes it; the wait that runs out is the one for the wallet's lock.
@@ -1677,7 +1683,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     await warmConnect(otherPurchase);
     const otherSession = await separateTab(otherPurchase);
     const { bind } = holdPhases(otherPurchase, 'bind');
-    const other = otherPurchase.send({ ...otherPurchase.effect, operationId: 'other' }, otherSession);
+    const other = otherPurchase.send(otherPurchase.effectFor('other'), otherSession);
     await bind.reached.promise;
     otherPurchase.declined = true;
     const page = await openPage(otherPurchase);
@@ -1689,6 +1695,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     assert.deepEqual(page.buttons(), []);
     assert.deepEqual(page.shared.notes(), []);
     assert.equal(page.wallet.filter((req) => req.method === 'readEffectHistory').length, 1);
+    otherPurchase.declined = false;
     bind.go.resolve();
     assert.equal((await other).success, true);
   } finally {

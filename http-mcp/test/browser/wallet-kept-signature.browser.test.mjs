@@ -52,6 +52,9 @@ test('a kept signature goes out once more after a page load and from a second ta
     if (pathname === '/') return route.fulfill({ body: '<!doctype html><title>Kept signature</title>', contentType: 'text/html' });
     if (pathname === '/portal/api/stop-state') return route.fulfill({ json: { stopped: false } });
     if (pathname === '/portal/api/tp1/authority') return route.fulfill({ json: authority() });
+    if (pathname.startsWith('/portal/assets/embedded-wallet/')) {
+      return route.fulfill({ path: new URL(pathname.replace('/portal/assets/', 'portal/'), PUBLIC).pathname, contentType: 'text/javascript' });
+    }
     return pathname.startsWith('/public/') ? route.fulfill({ path: new URL(pathname.slice('/public/'.length), PUBLIC).pathname, contentType: 'text/javascript' }) : route.abort();
   });
   const wallet = { base: `${ORIGIN}/public/`, profile: transport(ORIGIN), at: now };
