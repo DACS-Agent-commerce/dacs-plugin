@@ -13,6 +13,7 @@ import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-pro
 import { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } from '../src/portal/agreement-create-delivery.mjs';
 import { createStartIntents } from '../src/portal/start-intent.mjs';
 import { createStopFileCheckSync } from '../src/stop-file.mjs';
+import { createRecoveryRows } from '../src/sdk/purchase-recovery.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { RelayAccessError, RELAY_PHASES } from '../src/wallet/relay-access.mjs';
 import { AUTH_RETENTION_MS } from '../src/wallet/relay-record.mjs';
@@ -1007,4 +1008,52 @@ test('a payment is refused when its agreement transaction cannot be read back', 
   assert.equal(record.approved.debit.totalOs, '0');
   missing();
   p.refuse({ ...confirm(p.tx), fee: 0 }, 'create_unreadable', { ...w.header(), fee: '0' });
+});
+
+test('both relay lanes check the saved pause, seller suspension and wallet link at signature and dispatch', async t => {
+  const fixture = await accepted(t);
+  for (const kind of ['create', 'pay']) {
+    const p = await creation(t, fixture), { w } = p;
+    let laneToCheck = p, tx = p.tx;
+    if (kind === 'pay') {
+      p.ready();
+      p.send(confirm(tx));
+      p.append();
+      const proof = w.api.preparePaymentGrant({ operationId });
+      approve(w);
+      laneToCheck = lane(w, issue(w, 'pay', undefined, proof));
+      tx = payment(w).tx;
+    }
+    const current = () => w.one('SELECT link_challenge_id AS link FROM wallets WHERE address=?', w.wallet.address).link;
+    w.accounts.walletLinkGeneration = current;
+    const rows = createRecoveryRows({ db: w.db, now: w.clock.now });
+    w.run(`INSERT INTO purchase_session_recovery
+      SELECT operation_id, account_id, wallet, ?, ?, delivery_id, start_record_id, 'active', 1, ?, ?
+      FROM agreement_create_deliveries WHERE operation_id=?`, current(), '1'.repeat(64), iso(START), iso(START), operationId);
+    w.gates.linkCurrent = id => rows.linkCurrent(id, w.accounts);
+    const held = check => {
+      for (const change of [
+        () => w.run('INSERT INTO stop_suspensions VALUES (?, ?, ?, ?)', operationId, iso(START), 'stopped', 'TEST'),
+        () => w.run("UPDATE operations SET state=json_set(state, '$.protocol.sellerSuspension', json('{}')) WHERE id=?", operationId),
+        () => w.run("UPDATE wallets SET link_challenge_id='next' WHERE address=?", w.wallet.address),
+        () => w.run('DELETE FROM purchase_session_recovery WHERE operation_id=?', operationId),
+      ]) rollback(w, () => { change(); check(); });
+    };
+    const l = laneToCheck;
+    l.send(l.bind);
+    held(() => l.refuse(l.signature));
+    l.send(l.signature);
+    w.api.recordLease({ access: l.access, leaseId: l.leaseId });
+    held(() => l.refuse(confirm(tx)));
+    const confirming = l.callback(l.send(confirm(tx)));
+    held(() => denies(confirming));
+    assert.equal(confirming(), true);
+    held(() => l.refuse(l.claim(tx.hash)));
+    l.send(l.claim(tx.hash));
+    held(() => l.refuse(broadcast(tx)));
+    const broadcasting = l.callback(l.send(broadcast(tx)));
+    held(() => denies(broadcasting));
+    assert.equal(broadcasting(), true);
+    l.refuse(broadcast(tx), 'already_forwarded');
+  }
 });
