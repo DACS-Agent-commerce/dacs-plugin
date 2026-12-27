@@ -60,6 +60,7 @@ let embedded = null; // UI handle {ready, lock, getPublicState, destroy}
 let embeddedWritesConfigured = false; // server profile is simulated-loopback
 let embeddedTestnetHeld = false; // server profile is the held testnet profile
 let offlineAgreementBroker = null; // explicit loopback public-envelope client
+const canApproveCreate = undefined; // The automatic purchase flow supplies its own predicate.
 const WRITE_METHODS = ['sendTransaction', 'addGithubIdentity', 'addTwitterIdentity', 'removeWeb2Identity'];
 const paymentNotes = createPaymentNotes(() => localStorage, () => navigator.locks);
 const approvedPayments = createApprovedPayments(() => localStorage);
