@@ -7,11 +7,16 @@ import {
   compareKnownFindings, DEFAULT_KNOWN_FILE, isReleaseReadyKnownFindings, knownFindingsCount, readKnownFindings, UPDATE_KNOWN_COMMAND,
 } from '../../scripts/ci/import-check-known.mjs';
 import { makeTempDir, REPO_ROOT } from '../lib/gate-fixtures.mjs';
-import { makeFlowCheckout, PRODUCT_VIOLATION, runFlow } from '../lib/import-check-flow-fixtures.mjs';
+import { makeFlowCheckout, PRODUCT_VIOLATION, runFlow as runImportCheckFlow } from '../lib/import-check-flow-fixtures.mjs';
 
 const CLI = path.join(REPO_ROOT, 'scripts', 'ci', 'import-check-known.mjs');
 const RUN_ID = 'a'.repeat(32);
 const REASON = 'fixture reason';
+/** Keeps Node's own warnings, such as the one for proxy variables in the caller's environment, out of the stderr these tests compare. */
+const QUIET_NODE = { NODE_OPTIONS: '', NODE_NO_WARNINGS: '1' };
+
+const runCli = (...args) => spawnSync(process.execPath, [CLI, ...args], { encoding: 'utf8', env: { ...process.env, ...QUIET_NODE } });
+const runFlow = (checkout, options = {}) => runImportCheckFlow(checkout, { ...options, env: { ...QUIET_NODE, ...options.env } });
 
 function makeCheckerReport({ violations = [], unverifiable = [] } = {}) {
   const exitCode = violations.length ? 1 : unverifiable.length ? 2 : 0;
@@ -183,7 +188,7 @@ test('vanished violation, vanished unverifiable and lower count exit 0 with noti
 
   // CLI default mode vs --exact mode
   const { dir, knownPath } = stageCliRun({ httpReport: reports['http-mcp'], stdioReport: reports['stdio-mcp'], known });
-  const cliDefault = spawnSync(process.execPath, [CLI, '--run-root', dir, '--known', knownPath], { encoding: 'utf8' });
+  const cliDefault = runCli('--run-root', dir, '--known', knownPath);
   assert.equal(cliDefault.status, 0, cliDefault.stderr);
   const outLines = cliDefault.stdout.trimEnd().split('\n');
   assert.equal(outLines.length, 5);
@@ -193,7 +198,7 @@ test('vanished violation, vanished unverifiable and lower count exit 0 with noti
   assert.ok(outLines[3].includes(UPDATE_KNOWN_COMMAND));
   assert.equal(outLines[4], 'known findings: 2, not release-ready');
 
-  const cliExact = spawnSync(process.execPath, [CLI, '--run-root', dir, '--known', knownPath, '--exact'], { encoding: 'utf8' });
+  const cliExact = runCli('--run-root', dir, '--known', knownPath, '--exact');
   assert.equal(cliExact.status, 1);
   assert.equal(cliExact.stdout, '');
   assert.match(cliExact.stderr, /vanished violation: http-mcp local-dacs-module src\/dacs\/local\.mjs \(module\)/);
@@ -267,7 +272,7 @@ test('--update removes vanished entries and lowers counts while preserving remai
     }),
     known: initial,
   });
-  const ok = spawnSync(process.execPath, [CLI, '--run-root', shrink.dir, '--known', shrink.knownPath, '--update'], { encoding: 'utf8' });
+  const ok = runCli('--run-root', shrink.dir, '--known', shrink.knownPath, '--update');
   assert.equal(ok.status, 0, ok.stderr);
   assert.equal(ok.stdout.trim(), 'known findings: 4, not release-ready');
   const expectedText = `${JSON.stringify({
@@ -286,7 +291,7 @@ test('--update removes vanished entries and lowers counts while preserving remai
     stdioReport: makeFinalReport('stdio-mcp', { violations: [violationItem('local-dacs-module', 'src/dacs/keep.ts')] }),
     known: initial,
   });
-  const refuseNew = spawnSync(process.execPath, [CLI, '--run-root', newViol.dir, '--known', newViol.knownPath, '--update'], { encoding: 'utf8' });
+  const refuseNew = runCli('--run-root', newViol.dir, '--known', newViol.knownPath, '--update');
   assert.equal(refuseNew.status, 1);
   assert.match(refuseNew.stderr, /new violation: http-mcp local-dacs-module src\/dacs\/added\.mjs \(module\)/);
   assert.equal(readFileSync(newViol.knownPath, 'utf8'), newViol.rawKnown, 'file unchanged on refused new violation');
@@ -297,7 +302,7 @@ test('--update removes vanished entries and lowers counts while preserving remai
     stdioReport: makeFinalReport('stdio-mcp', { violations: [violationItem('local-dacs-module', 'src/dacs/keep.ts')] }),
     known: initial,
   });
-  const refuseHigher = spawnSync(process.execPath, [CLI, '--run-root', higherCount.dir, '--known', higherCount.knownPath, '--update'], { encoding: 'utf8' });
+  const refuseHigher = runCli('--run-root', higherCount.dir, '--known', higherCount.knownPath, '--update');
   assert.equal(refuseHigher.status, 1);
   assert.match(refuseHigher.stderr, /unverifiable count mismatch: http-mcp src\/app\.mjs computed-member-read obj\[key\] \(actual 5, known 4\)/);
   assert.equal(readFileSync(higherCount.knownPath, 'utf8'), higherCount.rawKnown, 'file unchanged on refused higher count');
@@ -308,7 +313,7 @@ test('--update removes vanished entries and lowers counts while preserving remai
     stdioReport: makeFinalReport('stdio-mcp', { violations: [violationItem('local-dacs-module', 'src/dacs/keep.ts')] }),
     known: initial,
   });
-  const refuseNewUnv = spawnSync(process.execPath, [CLI, '--run-root', newUnv.dir, '--known', newUnv.knownPath, '--update'], { encoding: 'utf8' });
+  const refuseNewUnv = runCli('--run-root', newUnv.dir, '--known', newUnv.knownPath, '--update');
   assert.equal(refuseNewUnv.status, 1);
   assert.match(refuseNewUnv.stderr, /new unverifiable: http-mcp src\/new\.mjs computed-export obj\[key\] \(1\)/);
   assert.equal(readFileSync(newUnv.knownPath, 'utf8'), newUnv.rawKnown, 'file unchanged on refused new unverifiable');
@@ -333,7 +338,7 @@ test('an entry stands for one piece of code: code moved in the file stays known,
       assert.equal(last.status, status, `${label}: ${last.stderr}`);
       if (status === 0) assert.equal(/^notice: /m.test(last.stdout), exactStatus === 1, label);
       else assert.match(last.stderr, problem, label);
-      const exact = spawnSync(process.execPath, [CLI, '--run-root', run.env.DACS_IMPORT_CHECK_RUN_ROOT, '--known', path.join(checkout.dir, 'scripts/ci/import-check-known-findings.json'), '--exact'], { encoding: 'utf8' });
+      const exact = runCli('--run-root', run.env.DACS_IMPORT_CHECK_RUN_ROOT, '--known', path.join(checkout.dir, 'scripts/ci/import-check-known-findings.json'), '--exact');
       assert.equal(exact.status, exactStatus, `${label} (exact): ${exact.stderr}`);
       if (exactStatus === 1) assert.match(exact.stderr, status === 0 ? problem : /^(new unverifiable|unverifiable count mismatch): /, label);
     }));
@@ -404,7 +409,7 @@ test('workflow with only unverifiable known findings ends green without continue
     stdioReport: makeFinalReport('stdio-mcp'),
     known: unverifiableOnlyKnown,
   });
-  const direct = spawnSync(process.execPath, [CLI, '--run-root', staged.dir, '--known', staged.knownPath, '--checks', '2 2 0'], { encoding: 'utf8' });
+  const direct = runCli('--run-root', staged.dir, '--known', staged.knownPath, '--checks', '2 2 0');
   assert.equal(direct.status, 2);
   assert.equal(direct.stderr, 'http-mcp: final report has no checker evidence (unverifiable/run-manifest-mismatch)\n');
 });
@@ -524,7 +529,7 @@ test('two violations with one key, reports of two runs, and --checks mismatches 
     known: KNOWN_PRODUCT_VIOLATION,
   });
   for (const extraArgs of [[], ['--exact'], ['--update']]) {
-    const res = spawnSync(process.execPath, [CLI, '--run-root', repeatedStage.dir, '--known', repeatedStage.knownPath, ...extraArgs], { encoding: 'utf8' });
+    const res = runCli('--run-root', repeatedStage.dir, '--known', repeatedStage.knownPath, ...extraArgs);
     assert.equal(res.status, 1, `repeated violation ${extraArgs.join(' ')}`);
     assert.equal(res.stderr, 'repeated violation: http-mcp local-dacs-module src/dacs/local.mjs (module) (2)\n');
     assert.equal(readFileSync(repeatedStage.knownPath, 'utf8'), repeatedStage.rawKnown);
@@ -541,7 +546,7 @@ test('two violations with one key, reports of two runs, and --checks mismatches 
   assert.deepEqual(diffVerdict.problems, ['reports belong to different runs']);
   const diffStage = stageCliRun({ httpReport: differentRunReports['http-mcp'], stdioReport: differentRunReports['stdio-mcp'], known: emptyKnown });
   for (const extraArgs of [[], ['--exact'], ['--update']]) {
-    const res = spawnSync(process.execPath, [CLI, '--run-root', diffStage.dir, '--known', diffStage.knownPath, ...extraArgs], { encoding: 'utf8' });
+    const res = runCli('--run-root', diffStage.dir, '--known', diffStage.knownPath, ...extraArgs);
     assert.equal(res.status, 2, `different runs ${extraArgs.join(' ')}`);
     assert.equal(res.stderr, 'reports belong to different runs\n');
     assert.equal(readFileSync(diffStage.knownPath, 'utf8'), diffStage.rawKnown);
@@ -561,11 +566,11 @@ test('two violations with one key, reports of two runs, and --checks mismatches 
   ];
   for (const [label, httpReport, stdioReport, known, goodChecks, badList] of cases) {
     const staged = stageCliRun({ httpReport, stdioReport, known });
-    const passRes = spawnSync(process.execPath, [CLI, '--run-root', staged.dir, '--known', staged.knownPath, '--checks', goodChecks, '--exact'], { encoding: 'utf8' });
+    const passRes = runCli('--run-root', staged.dir, '--known', staged.knownPath, '--checks', goodChecks, '--exact');
     assert.equal(passRes.status, 0, `${label} good --checks: ${passRes.stderr}`);
     for (const badChecks of badList) {
       for (const extraArgs of [[], ['--exact'], ['--update']]) {
-        const badRes = spawnSync(process.execPath, [CLI, '--run-root', staged.dir, '--known', staged.knownPath, '--checks', badChecks, ...extraArgs], { encoding: 'utf8' });
+        const badRes = runCli('--run-root', staged.dir, '--known', staged.knownPath, '--checks', badChecks, ...extraArgs);
         assert.equal(badRes.status, 2, `${label} bad --checks=${JSON.stringify(badChecks)} ${extraArgs.join(' ')}`);
         assert.equal(badRes.stderr, `unverifiable: finalize and checks=${badChecks}\n`);
         assert.equal(readFileSync(staged.knownPath, 'utf8'), staged.rawKnown);
@@ -613,12 +618,12 @@ test('a failed or missing report, a killed checker, conflicting flags or a damag
   const dir = makeTempDir('known-cli');
   const knownPath = path.join(dir, 'known.json');
   writeFileSync(knownPath, JSON.stringify(emptyKnown));
-  const missingReport = spawnSync(process.execPath, [CLI, '--run-root', dir, '--known', knownPath, '--checks', '0 0 0'], { encoding: 'utf8' });
+  const missingReport = runCli('--run-root', dir, '--known', knownPath, '--checks', '0 0 0');
   assert.equal(missingReport.status, 2);
 
   writeFileSync(path.join(dir, 'import-check-http-mcp.json'), JSON.stringify(makeFinalReport('http-mcp')));
   writeFileSync(path.join(dir, 'import-check-stdio-mcp.json'), JSON.stringify(makeFinalReport('stdio-mcp')));
-  const conflicting = spawnSync(process.execPath, [CLI, '--run-root', dir, '--known', knownPath, '--exact', '--update'], { encoding: 'utf8' });
+  const conflicting = runCli('--run-root', dir, '--known', knownPath, '--exact', '--update');
   assert.equal(conflicting.status, 2);
   const [violation] = KNOWN_PRODUCT_VIOLATION.violations;
   const primitive = { plugin: 'http-mcp', rule: 'local-protocol-primitive', file: 'src/app.mjs', detail: 'agreement-hash:agreementHash', count: 1, cause: 'c', removal: 'r' };
@@ -626,7 +631,7 @@ test('a failed or missing report, a killed checker, conflicting flags or a damag
   const listOf = (violations, unverifiable, schemaVersion = 2) => JSON.stringify({ schemaVersion, violations, unverifiable });
   const statusWith = (list) => {
     writeFileSync(knownPath, list);
-    return spawnSync(process.execPath, [CLI, '--run-root', dir, '--known', knownPath, '--checks', '0 0 0'], { encoding: 'utf8' }).status;
+    return runCli('--run-root', dir, '--known', knownPath, '--checks', '0 0 0').status;
   };
   assert.equal(statusWith(listOf([violation, primitive], [place])), 0, 'the undamaged list is read');
   assert.equal(statusWith(listOf([], [{ ...place, kind: 'parse-error', detail: undefined }])), 0, 'a rule about a whole file needs no detail');
