@@ -46,6 +46,7 @@ export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approv
   expiresAt = '2026-01-01T01:00:00.000Z', linkExpiresAt = '2026-01-01T01:00:00.000Z', delivery = null, sellerSuspension = null, writesSuspended = false, agreementSignatureSaved = false, agreementWaitingForSeller = false } = {}) {
   const net = terms.network ?? network;
   const rail = terms.rail ?? RAIL;
+  const preparedAt = terms.preparedAt ?? '2026-01-01T00:00:00.000Z', serverNow = Date.parse(preparedAt);
   const baseDomain = { network: net, rail, mode: 'public-chain-read', chainIdentity };
   const builtTerms = {
     profile: terms.profile ?? 'dacs-chatgpt-plugin/fixed-price-dem-purchase/v1',
@@ -57,9 +58,9 @@ export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approv
     seller: { ...PRICED.seller, ...terms.seller },
     listing: { listingId: 'example', version: 1, contentHash: 'a'.repeat(64), anchor: null, ...terms.listing },
     price: { ...PRICED.price, ...terms.price },
-    preparedAt: terms.preparedAt ?? '2026-01-01T00:00:00.000Z',
+    preparedAt,
     approvalExpiresAt: terms.approvalExpiresAt ?? expiresAt,
-    ...(status === 'awaiting_approval' ? { paymentPossibleUntil: Date.now() + 60_000 } : {}),
+    ...(['awaiting_approval', 'approved'].includes(status) ? { paymentPossibleUntil: serverNow + 60_000 } : {}),
     ...(terms.protocol ? { protocol: { profile: AGREEMENT_PROFILE, jobId: null, ...terms.protocol } } : {}),
   };
   const builtEvidence = {
@@ -76,7 +77,7 @@ export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approv
     ...(builtTerms.protocol ? { protocol: protocolEvidence(builtTerms.protocol) } : {}),
     ...evidence,
   };
-  return { id, status, terms: builtTerms, termsHash, delivery, expiresAt, linkExpiresAt, sellerSuspension, writesSuspended, agreementSignatureSaved, agreementWaitingForSeller, evidence: builtEvidence };
+  return { id, status, serverNow, terms: builtTerms, termsHash, delivery, expiresAt, linkExpiresAt, sellerSuspension, writesSuspended, agreementSignatureSaved, agreementWaitingForSeller, evidence: builtEvidence };
 }
 
 /** The `terms` and `evidence` of a purchase prepared on the simulated fixture network, for `scriptedPurchaseView` and `openPortal`. */
@@ -284,6 +285,7 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
     if (name.endsWith('/tp1/authority')) return answer === 'abort' ? route.abort() : json(authority(answer));
     if (name.endsWith('/stop-state')) return json({ stopped: false });
     if (name.endsWith('/view')) return purchase(view);
+    if (flow === 'purchase' && name.endsWith('/wallet-check')) return json({ id: view.id, ready: true });
     if (name.endsWith('/challenge')) return purchase(scriptedPurchaseChallenge({
       challengeId: 'example',
       address,

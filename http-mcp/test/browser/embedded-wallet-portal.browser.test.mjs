@@ -250,7 +250,7 @@ test("the shipped purchase approval click dispatches once through the mounted em
     }, mode);
     await page.evaluate(() => {
       Object.defineProperty(window, 'effect', { get: () => window.approvalEffect, set(value) {
-        if (value.purpose) window.approvalEffect = value;
+        if (value.purpose === 'approval') window.approvalEffect = value;
         else window.paymentEffect = value;
       } });
     });
