@@ -347,6 +347,29 @@ test('repeated cancel matches the first on page and chat, also under another hol
     assert.equal(databaseRows(w.h.app.db), rowsAfterRestart);
   });
 
+  for (const reason of ['binding_generation', 'wallet', 'account_id', 'stop']) await t.test('a repeated page decline keeps the hold on ' + reason, async sub => {
+    const w = await startToDeliveryWorld(sub, { settings: MANY });
+    const order = await recordedOrder(w, 'repeated-page');
+    await w.restartApp();
+    const first = await w.route(order, 'decline', { page: 'agreement' });
+    assert.equal(first.body.status, 'cancelled');
+    updateRecoveryColumn(w.h.app.db, order.id, 'startup_binding_digest', 'other-digest');
+    await w.restartApp();
+    const { db, services } = w.h.app;
+    const input = { accountId: w.buyer.accountId, operationId: order.id };
+    const held = () => services.shownPurchase({ ...input, status: 'cancelled' }).held;
+    assert.equal(held(), true);
+    if (reason === 'stop') {
+      const { writeFileSync } = await import('node:fs');
+      const { join } = await import('node:path');
+      writeFileSync(join(w.h.config.dataDir, 'KILL'), 'stop');
+    } else updateRecoveryColumn(db, order.id, reason, 'other');
+    const before = databaseRows(db);
+    await assert.rejects(services.switchOn.endPurchase({ ...input, why: 'agreement' }), { code: reason === 'stop' ? 'writes_stopped' : 'recovery_held' });
+    assert.equal(held(), true);
+    assert.equal(databaseRows(db), before);
+  });
+
   await t.test('chat cancel repeated under recovery_binding_changed and recovery_generation_changed', async (sub) => {
     for (const [label, col, val] of [
       ['recovery_binding_changed', 'startup_binding_digest', 'other-digest'],
@@ -484,11 +507,12 @@ test('the page uses the latest relay capability after the recorded order check',
   await w.restartApp();
   const { db, services: { switchOn: { endPurchase, relayAccess } } } = w.h.app;
   const check = endPurchase.canCancelRecorded;
-  let mark, capability;
+  let mark, capability, allowedWithMark;
   t.mock.method(endPurchase, 'canCancelRecorded', async purchase => {
     const allowed = await check(purchase);
     if (allowed) {
       mark = createHandoutMarks({ db, now: Date.now }).mark(order.id);
+      allowedWithMark = await check(purchase);
       capability = relayAccess.mint({ operationId: order.id, phases: ['bind'] });
     }
     return allowed;
@@ -497,6 +521,7 @@ test('the page uses the latest relay capability after the recorded order check',
   assert.equal(view.status, 200, JSON.stringify(view.body));
   assert.equal(endPurchase.canCancelRecorded.mock.callCount(), 1);
   assert.ok(mark);
+  assert.equal(allowedWithMark, true);
   assert.ok(capability?.capabilityHash);
   assert.equal(view.body.canDecline, undefined);
   assert.equal(view.body.canCancelRecorded, undefined);

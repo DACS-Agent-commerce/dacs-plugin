@@ -1366,6 +1366,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (why === 'agreement' && ops.get(accountId, operationId)?.status === 'cancelled'
       && repeatedCancel({ accountId, operationId })
       && ops.history(operationId).at(-1)?.data?.reason === RECORDED_ORDER_CANCEL_REASON) {
+      if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
+      const row = rows.get(operationId);
+      if (row?.account_id !== accountId || row.wallet !== buyer.wallet || accounts.walletOwner(buyer.wallet) !== accountId
+        || row.binding_generation !== accounts.walletLinkGeneration(buyer.wallet)) {
+        throw new OperationError('recovery_held', 'the saved recovery context changed, so the purchase stays held');
+      }
       held.delete(operationId);
       return { ended: { state: 'ended', page: 'agreement', recordedOrder: true, message: recordedOrderEndedText(operationId) }, walletRelease: null };
     }

@@ -866,7 +866,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     try {
       if (!db || typeof db.prepare !== 'function' || !accounts?.walletOwner || !accounts?.walletLinkGeneration) return requireCurrent;
       recoveryRows ??= createRecoveryRows({ db, now });
-      return (requireCurrent || Boolean(recoveryRows.get(operation.id))) && !recoveryRows.linkCurrent(operation.id, accounts);
+      const row = recoveryRows.get(operation.id);
+      if (!row) return requireCurrent;
+      return accounts.walletOwner(row.wallet) !== row.account_id || accounts.walletLinkGeneration(row.wallet) !== row.binding_generation;
     } catch { return requireCurrent; }
   };
   const withoutPaymentTime = (terms) => {

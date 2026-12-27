@@ -88,3 +88,22 @@ test('a step that a Start or the chat calls keeps the same difference at the pur
   assert.notEqual(asEnded, ended, 'the same code from the client');
   assert.deepEqual([asEnded instanceof client.SellerRefusedError, asEnded.code, asEnded.message, asEnded.status], [true, 'not_found', 'the seller refused this request', 409]);
 });
+
+test('the purchase view reads the wallet link from one recovery row', async t => {
+  const { paidPurchase } = await import('./helpers/paid-readback-world.mjs');
+  const p = await paidPurchase(t), { h } = p.w, { db, services } = h.app;
+  const purchase = { id: p.operationId, token: services.ops.handoffTokenFor(p.operationId) };
+  const prepare = db.prepare.bind(db), reads = [];
+  t.mock.method(db, 'prepare', sql => {
+    const statement = prepare(sql);
+    if (sql === 'SELECT * FROM purchase_session_recovery WHERE operation_id = ?') {
+      const get = statement.get.bind(statement);
+      t.mock.method(statement, 'get', id => { reads.push(id); return get(id); });
+    }
+    return statement;
+  });
+  const result = await postJson(h, `/portal/api/purchase/${purchase.id}/view`, { token: purchase.token });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.linkChanged, undefined);
+  assert.deepEqual(reads, [purchase.id]);
+});

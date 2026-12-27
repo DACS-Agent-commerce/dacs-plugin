@@ -483,6 +483,20 @@ test('restart cancellation reads a held payment at the current node', async t =>
     assert.throws(() => copy.rows.reserve({ ...purchase, accounts: copy.accounts, effect: 'cancel', currentBindingDigest: () => HASH }), { code: CHANGED });
   });
 
+  await t.test('a new wallet link keeps the hold before the first network check', async t => {
+    const { copy, node, cancel, held } = await moved(t, p);
+    const before = recordOf(copy.db), open = t.mock.method(node, 'open');
+    await assert.rejects(cancel({ accounts: { ...copy.accounts, walletOwner: () => 'buyer', walletLinkGeneration: () => 'other' } }), { code: 'recovery_held' });
+    assert.deepEqual([open.mock.callCount(), held.get(id), recordOf(copy.db)], [0, CHANGED, before]);
+  });
+  await t.test('a stop after the nonce read leaves the second network check unstarted', async t => {
+    const { copy, cancel, observations, held } = await moved(t, p);
+    const before = recordOf(copy.db);
+    let stopped = false;
+    await assert.rejects(cancel({ stopped: () => stopped, payerNonce: async () => { stopped = true; return p.nonce - 1; } }), { code: 'writes_stopped' });
+    assert.deepEqual([stopped, observations.length, held.get(id), recordOf(copy.db)], [true, 1, CHANGED, before]);
+  });
+
   await t.test('a payment closed before the move stays held until the new node proves the chain and finish commits once', async t => {
     const copy = p.open();
     let stopped = false;

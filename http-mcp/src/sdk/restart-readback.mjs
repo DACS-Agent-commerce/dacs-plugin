@@ -941,6 +941,12 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
               let terms;
               try { terms = JSON.parse(rawOp.get(operationId, accountId)?.terms); } catch { refuse('the saved purchase state is unreadable'); }
               if (terms?.buyer?.wallet !== wallet) refuse('the saved purchase state is incomplete or unreadable');
+              const rec = recoveryRow.get(operationId);
+              if (!rec) throw rowMissing();
+              if (rec.account_id !== accountId || rec.wallet !== wallet || rec.binding_generation !== accounts.walletLinkGeneration(wallet)) {
+                refuse('the saved recovery context changed');
+              }
+              if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
               proof = await proveRestartPayment(held, row, verifier);
             };
             await observe();
