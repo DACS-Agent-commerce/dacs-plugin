@@ -5,6 +5,7 @@
 // read from the routes that the browser helpers register, without a browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { contentHash } from '@kynesyslabs/dacs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { linkedUser, tokenFrom, tool } from './helpers/flows.mjs';
 import { startHarness } from './helpers/harness.mjs';
@@ -70,6 +71,10 @@ test('scripted purchase /view answers match the real server keys for each status
   const baseTerms = seededPurchaseTerms(h, { seller, listingId: 'key-check', price: '4', amountOs: '4000000000' });
   const realView = async (key, purchase) => {
     const { id, token } = seedHandoffPurchase(h, { accountId, wallet, key, terms: baseTerms, ...purchase });
+    if (purchase.protocol) {
+      const { terms } = h.app.services.ops.get(accountId, id);
+      h.app.db.prepare('UPDATE operations SET terms_hash=? WHERE id=?').run(contentHash(terms), id);
+    }
     const res = await postJson(h, `/portal/api/purchase/${id}/view`, { token });
     assert.equal(res.status, 200, `${key}: real /view status`);
     assert.equal(res.body.status, purchase.status);
