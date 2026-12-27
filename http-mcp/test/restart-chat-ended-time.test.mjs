@@ -12,7 +12,7 @@ const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
 
 const RECORDED = 'This purchase is on hold after a restart. The order was recorded, and the price was not paid. You can end this purchase on its page or in ChatGPT.';
-const UNKNOWN = /It is not known whether your wallet signed or sent something for it\. Do not start or pay it a second time\./;
+const UNKNOWN = /It is not known whether your wallet signed or sent a payment for it\. Do not start or pay it a second time\./;
 const HASH = 'b'.repeat(64);
 
 // An order at `awaiting_approval` with the receipt that the client saves for it, whose time to approve ended a minute ago.
