@@ -84,7 +84,7 @@ test('a declined or expired order-record reservation ends with its budget day an
   });
 });
 
-test('a declined or expired order-record answer tells the buyer in plain words whether the amount still counts for the day it was reserved and never that something was paid', async t => {
+test('a declined or expired order-record answer tells the buyer in plain words whether the amount still counts for the day it is counted for and never that something was paid', async t => {
   const assertNoPaidClaim = message => {
     assert.match(message, /Nothing was paid\./);
     const withoutNegation = message.replaceAll(/Nothing was paid\./g, '');
