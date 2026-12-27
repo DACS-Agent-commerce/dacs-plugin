@@ -1237,14 +1237,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     AND lane_stage='signed' AND approved_hash=? AND lease_hash IS NOT NULL AND confirmed_hash IS NULL`);
   // Record an unresolved cancel once. Re-read the payment under the lock in case another action finished it.
   const keepPaymentHeld = ({ accountId, operationId }, { refusal, answer }) => transaction(db, () => {
-    const unreadable = error => logger.warn('purchase_recovery_lane_unreadable', { operationId, code: error?.code ?? 'unknown' });
+    const unreadable = error => {
+      const code = error?.code;
+      logger.warn('purchase_recovery_lane_unreadable', { operationId, code: typeof code === 'string' && /^[\w-]{1,64}$/.test(code) ? code : 'unknown' });
+    };
     let operation;
     try { operation = ops.get(accountId, operationId); }
     catch (error) {
       unreadable(error);
       // Recheck only the buyer's saved operation under this lock. Its current status is required.
       operation = ops.get(accountId, operationId);
-      if (operation?.status === 'payment_uncertain') return { operation, cancelled: false, message: paymentKeptText(operationId) };
     }
     const { id, status } = operation;
     if (!paymentIsOut(status)) {
