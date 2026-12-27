@@ -86,7 +86,7 @@ test('committed import-check-known-findings.json is valid, holds all 17 violatio
   assert.equal(known.violations.filter((v) => v.plugin === 'http-mcp').length, 6);
   assert.equal(known.violations.filter((v) => v.plugin === 'stdio-mcp').length, 11);
   assert.equal(known.unverifiable.filter((u) => u.plugin === 'http-mcp').reduce((s, u) => s + u.count, 0), 107);
-  assert.equal(known.unverifiable.filter((u) => u.plugin === 'stdio-mcp').reduce((s, u) => s + u.count, 0), 217);
+  assert.equal(known.unverifiable.filter((u) => u.plugin === 'stdio-mcp').reduce((s, u) => s + u.count, 0), 221);
   assert.equal(knownFindingsCount(known), 345);
   assert.equal(isReleaseReadyKnownFindings(known), false);
   for (const v of known.violations.filter((entry) => entry.rule === 'local-protocol-primitive')) {
