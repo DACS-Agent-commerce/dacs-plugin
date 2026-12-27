@@ -13,7 +13,8 @@ import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES, neededSdkArchiv
 /**
  * The SHA-256 of each approved owner line an approval record must hold, in their order, each with the exact list of
  * packages (`name`, `version`, `integrity`) that its question covers. The first entry covers no version or digest; the
- * second covers exactly the three pinned SDK archives below and nothing wider.
+ * second covers exactly the three alpha.2 archives below and the third exactly the three alpha.3 archives, and nothing
+ * wider.
  */
 const OWNER_APPROVALS = [
   { hash: '5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', packages: [] },
@@ -23,6 +24,14 @@ const OWNER_APPROVALS = [
       { name: '@kynesyslabs/dacs', version: '0.1.0-alpha.2', integrity: 'sha512-zGrFQ0zxrmqwu5HCRr+IVd3JVTuzoDiliOrZBS1vOM5pEjxMZVWTO3gs79U7f+a4V5XBJwU7iR+RFwn2mGzyUg==' },
       { name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.2', integrity: 'sha512-lHcHbJfmMtCTfYtyz3yV6jX/56hFBhC3ep7h1gh8BhlhEya/CGBeFb5LzS4ANjxDyHhB4eAjo9MWXXJPG26FfQ==' },
       { name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.2', integrity: 'sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w==' },
+    ],
+  },
+  {
+    hash: '88e134e90a7ac64bb2c68e68156c01e01fbb590ea812b20c67f2193b34a18fdb',
+    packages: [
+      { name: '@kynesyslabs/dacs', version: '0.1.0-alpha.3', integrity: 'sha512-D690zk+jGlSg7yqQnRSznTfsV7Cq0PpBRghDlZowkr7bDFUh3RnE+X249ueL9WSHCBHCHaSg0T90vlcYDJ3K2Q==' },
+      { name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.3', integrity: 'sha512-8tc2Tc9C9/R8HQJV+QdZzNjEg1Ydw6/9a8QSmdlvt9Ebi+NZD48x+v9qg0S9N+PK7mEXTLr/2BEhpYEEIZPqRg==' },
+      { name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.3', integrity: 'sha512-bxcRgE1bP0OdrnI82GCtBcXdwpB8VUSS6S9eNhFmub/mp+lOkkF5pTjhXnvJ0qq2+ms0Es1OMPw4C2omcYNKWg==' },
     ],
   },
 ];
@@ -102,7 +111,7 @@ function readApprovedLines(file) {
   const record = readObject(file, MAX_RECORD_BYTES, `approval record: not a readable file of 1 to ${MAX_RECORD_BYTES} bytes`, 'approval record: not a JSON object');
   need(!('core' in record) || 'packages' in record, 'approval record: record incomplete');
   need(Array.isArray(record.ownerLines) && record.ownerLines.length === OWNER_APPROVALS.length
-    && OWNER_APPROVALS.every(({ hash }, index) => record.ownerLines[index] === hash), 'approval record: the owner lines are not the two approved ones');
+    && OWNER_APPROVALS.every(({ hash }, index) => record.ownerLines[index] === hash), 'approval record: the owner lines are not the approved ones');
   need(row({ schemaVersion: (version) => version === 2, revision: text(/\S/), ownerLines: Array.isArray, packages: Array.isArray })(record), 'approval record: malformed fields');
   for (const [index, line] of record.packages.entries()) {
     need(isPackageLine(line), `approval record: malformed package line ${index + 1}`);
@@ -156,7 +165,7 @@ function disagreements(needed, lines, first) {
   });
 }
 
-/** Refuses any record package not covered by the pinned list of one of the two owner lines. */
+/** Refuses any record package not covered by the pinned list of one of the owner lines. */
 function checkApprovalCoverage(lines) {
   const covered = (line) => OWNER_APPROVALS.some(({ packages }) => packages.some((entry) => entry.name === line.name && entry.version === line.version && entry.integrity === line.integrity));
   stop(REFUSED, [...lines].sort((a, b) => compareText(a.name, b.name)).filter((line) => !covered(line)).map(({ name, version }) => `"${name}" ${version}: not covered by the owner's approval`));

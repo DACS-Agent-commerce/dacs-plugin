@@ -4,6 +4,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
+import { NODE_VERSION } from './node-version.mjs';
 import { doubles } from './purchase-doubles.mjs';
 
 process.env.NODE_ENV = 'test';
@@ -183,7 +184,7 @@ function createScriptedNode(clock, advance, blocksFile, { onNode, onRead } = {})
     getLastBlockNumber: () => accepted(node.height),
     getAddressNonce: () => accepted(node.nonce),
     getNetworkParameters: () => accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }),
-    getNetworkInfo: () => accepted({ chainId: 1, nodeVersion: { version: '0.9.8' }, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
+    getNetworkInfo: () => accepted({ chainId: 1, nodeVersion: NODE_VERSION, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
     searchStoragePrograms: ({ query }) => accepted(
       blocks.filter(isStorage).map(programOf).filter(({ programName }) => programName === query).map(({ storageAddress, programName }) => ({ storageAddress, programName })),
     ),

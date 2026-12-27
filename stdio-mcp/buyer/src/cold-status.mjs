@@ -19,7 +19,8 @@ const realPathOf = keystorePath => { try { return realpathSync(keystorePath); } 
 /**
  * Build `status(purchaseId)` over `{keystorePath, chainRpcUrl}`. It resolves the view of the saved purchase with `verified: false` and a fixed
  * `labels.verification`, whatever the node address is. `heldStep(purchaseId)` is a synchronous lookup that answers the step that holds the
- * purchase, or null; it is handed to the view mapper as it is. Rejects with a `code`: runtime_unsupported, purchase_id_invalid,
+ * purchase, null once the check at the opening found that nothing holds it, or undefined while that check has not run or its purchase part is
+ * closed; it is handed to the view mapper as it is. Rejects with a `code`: runtime_unsupported, purchase_id_invalid,
  * keystore_address_unavailable, purchase_not_found, or a refusal of openSavedPurchases. A purchase without a readable history refuses
  * purchase_store_unavailable. Callers must have `heldStep` read a live factory without calling `get()`: `createPurchaseViewMapper` asks it
  * while it builds the view, and shows a purchase whose records do not match as `purchase_held_unmatched`.
@@ -40,7 +41,7 @@ export function createColdStatus(config, heldStep) {
         guards: {effectsStoppedReason: () => null}, clock: {now: () => Date.now()}, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep});
       const snapshot = await journal.read(), view = nameKept(mapPurchaseView(operation), isReserved(snapshot, purchaseId));
       const shown = Object.freeze({...view, verified: false, labels: Object.freeze({...view.labels, verification: isHttps(chainRpcUrl) ? SAVED_ONLY : NOT_HTTPS})});
-      return await sayStart(shown, () => ({operation, history, snapshot}));
+      return await sayStart(shown, () => { const held = heldStep(purchaseId); return {operation, history, snapshot, heldStep: held, isUnchecked: held === undefined}; });
     } finally { saved.close(); }
   };
 }

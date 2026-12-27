@@ -50,12 +50,9 @@ test('the first payment question shows the signing cutoff and ends there before 
       return 'approve';
     },
   });
-  signBy = world.clock.now() + 120_000;
-  world.on('readers.operation', run => {
-    const current = structuredClone(run());
-    current.state.protocol.sessionBegin.scope.expiresAt = signBy + 60_000;
-    return current;
-  });
+  const end = anchored.operation.state.protocol.sessionDelegation.payload.expiresAt;
+  world.advance(end - 8 * MINUTE - world.clock.now());
+  signBy = end - PAYMENT_START_MIN_LEFT;
   const start = world.effects(), { value } = await world.pay(anchored);
   const [page] = world.pages;
   await page.visit;
@@ -67,7 +64,37 @@ test('the first payment question shows the signing cutoff and ends there before 
   assert.deepEqual([world.pages.length, world.effects().signatures, world.effects().broadcasts], [1, start.signatures, start.broadcasts]);
 });
 
-const MINUTE = 60_000, DELEGATION_MARGIN = 5 * MINUTE, SIGN_MARGIN = MINUTE;
+const MINUTE = 60_000, PAYMENT_START_MIN_LEFT = 7 * MINUTE;
+
+for (const [source, setEnd] of [
+  ["the seller's begin", (op, end) => { op.state.protocol.sessionBegin.scope.expiresAt = end; }],
+  ['the approval terms', (op, end) => { op.terms.approvalExpiresAt = new Date(end).toISOString(); }],
+  ['the saved purchase', (op, end) => { op.expiresAt = new Date(end).toISOString(); }],
+]) {
+  test(`${source} sets the first payment cutoff when it ends first`, async t => {
+    const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)), {
+      answer(page, buyer) {
+        buyer.advance(signBy - buyer.clock.now());
+        return 'approve';
+      },
+    });
+    const end = world.clock.now() + 9 * MINUTE, signBy = end - PAYMENT_START_MIN_LEFT;
+    world.on('readers.operation', run => {
+      const current = structuredClone(run());
+      setEnd(current, end);
+      return current;
+    });
+    const start = world.effects(), { value } = await world.pay(anchored);
+    const [page] = world.pages;
+    await page.visit;
+    assert.equal(page.expiresAt, signBy);
+    assert.ok(page.html.includes(`Sign before ${new Date(signBy).toISOString()}`));
+    await assert.rejects(page.handle.decision, /Approval expired/);
+    assert.notEqual(page.reply, 200);
+    assert.deepEqual([value.outcome.cause, world.pages.length, world.count('service.cancel'), world.count('service.issueApprovalChallenge')], ['approval_expired', 1, 1, 0]);
+    assert.deepEqual([world.effects().signatures, world.effects().broadcasts], [start.signatures, start.broadcasts]);
+  });
+}
 
 for (const beforeEnd of [5.5 * MINUTE, 4 * MINUTE]) {
   const label = beforeEnd === 5.5 * MINUTE ? '5 minutes 30 seconds' : '4 minutes';
@@ -84,22 +111,47 @@ for (const beforeEnd of [5.5 * MINUTE, 4 * MINUTE]) {
 }
 
 test('the first payment question opened 9 minutes before delegation end shows the accepted cutoff', async t => {
-  let signBy;
   const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)), {
     answer(page, buyer) {
-      if (page.kind === 'pay-approval') buyer.advance(signBy - 1000 - buyer.clock.now());
+      if (page.kind === 'pay-approval') buyer.advance(page.expiresAt - 1000 - buyer.clock.now());
+      else buyer.advance(2000); // The handoff is complete when the first cutoff passes.
       return 'approve';
     },
   });
   const end = anchored.operation.state.protocol.sessionDelegation.payload.expiresAt;
   world.advance(end - 9 * MINUTE - world.clock.now());
-  signBy = end - DELEGATION_MARGIN - SIGN_MARGIN;
+  const signBy = end - PAYMENT_START_MIN_LEFT, start = world.effects();
   const { code, value } = await world.pay(anchored);
-  const [page] = world.pages;
+  const [page, payment] = world.pages;
   await page.visit;
+  assert.deepEqual([code, value.status], [null, 'settled_verified'], JSON.stringify(value.outcome));
   assert.equal(page.expiresAt, signBy);
   assert.ok(page.html.includes(`Sign before ${new Date(signBy).toISOString()}. Later approvals cannot be used.`));
   assert.equal(world.count('service.issueApprovalChallenge'), 1);
-  assert.equal(code, null);
   assert.notEqual(value.outcome.code, 'seller_delegation_expiring');
+  await payment.visit;
+  const { challenge } = JSON.parse((await world.saved(anchored.id)).approval2.binding);
+  const signPaymentBy = Date.parse(challenge.issuedAt) + 4 * MINUTE;
+  assert.equal(payment.expiresAt, signPaymentBy);
+  assert.ok(payment.html.includes(`Sign before ${new Date(signPaymentBy).toISOString()}`));
+  assert.deepEqual([world.count('guard.claimPreparedWrite'), world.effects().signatures - start.signatures, world.effects().broadcasts - start.broadcasts], [1, 1, 1]);
+});
+
+test('a yes one second after the first payment cutoff requests no challenge', async t => {
+  const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)), {
+    answer(page, buyer) {
+      buyer.advance(page.expiresAt + 1000 - buyer.clock.now());
+      return 'approve';
+    },
+  });
+  const end = anchored.operation.state.protocol.sessionDelegation.payload.expiresAt;
+  world.advance(end - 9 * MINUTE - world.clock.now());
+  const start = world.effects(), { value } = await world.pay(anchored);
+  const [page] = world.pages;
+  await page.visit;
+  assert.equal(page.expiresAt, end - PAYMENT_START_MIN_LEFT);
+  await assert.rejects(page.handle.decision, /Approval expired/);
+  assert.notEqual(page.reply, 200);
+  assert.deepEqual([value.outcome.cause, world.pages.length, world.count('service.issueApprovalChallenge'), world.count('wallet.request')], ['approval_expired', 1, 0, 0]);
+  assert.deepEqual([world.effects().signatures, world.effects().broadcasts], [start.signatures, start.broadcasts]);
 });

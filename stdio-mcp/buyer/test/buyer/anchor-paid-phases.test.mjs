@@ -27,7 +27,7 @@ test('a stop, an expiry, a closed approval or a lost reservation at sign, confir
       let signs = 0;
       return world.on('guard.finalCheck', (run, { phase: now }) => {
         run();
-        if (now === EARLIER[phase] && (now !== 'sign' || ++signs === 2)) closing = cause(world).then(() => { isClosed = true; });
+        if (now === EARLIER[phase] && (now !== 'sign' || ++signs === 3)) closing = cause(world).then(() => { isClosed = true; });
         if (now === phase) assert.ok(isClosed, 'the approval was closed before this check');
         return now === phase ? run() : undefined;
       });
@@ -38,8 +38,7 @@ test('a stop, an expiry, a closed approval or a lost reservation at sign, confir
     const held = name === 'a lost reservation' ? ['payment'] : BOTH;
     // A claimed order record stays held during a stop, once its approval was closed, and while the journal and the ledger do not agree.
     if (phase === 'sign' && name === 'an expiry') return assertReleased(run, { status: 'expired', code: 'unavailable' });
-    // A refusal before the confirm request comes back as the wallet's own answer, and the client ends the purchase if its time is not over.
     const writeState = phase === 'sign' || (isClose && phase === 'confirmTx') ? 'claimed' : 'issued';
-    assertHeld(run, { held, writeState, isClosed: isClose, isRejected: phase === 'confirmTx' && name !== 'an expiry' });
+    assertHeld(run, { held, writeState, isClosed: isClose });
   });
 });

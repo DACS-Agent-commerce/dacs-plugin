@@ -47,12 +47,20 @@ const allowed = {
     names: [], preloads: ['../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/guards.test.mjs': {replaces: 'nothing itself: it starts a child with the activation hook',
     names: [], preloads: ['../helpers/activation-hook.mjs']},
-  // It loads server.mjs once more to note which port the real runtime.mjs hands out. The hooks of its children are strings, so `names` does not list them.
-  // Another child on a PTY gets a temporary hook that observes runtime.mjs and cold-status.mjs below resolve-purchase.mjs.
+  // It loads server.mjs once more to note which port the real runtime.mjs hands out. The hooks of its children are in test/helpers/runtime/.
   'test/buyer/runtime.test.mjs': {replaces: 'in its children: the client\'s purchase switch, the purchase factory, the fee limits, the display checker and the Listing reader as server.mjs imports them, observed or stood in for',
-    names: ['../../src/runtime.mjs', './runtime.mjs', '/src/server.mjs?noting-ports', '?noting-ports', 'module'],
-    preloads: ['../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', 'process',
+    names: ['../helpers/runtime/ports.mjs', './runtime.mjs', '/src/server.mjs?noting-ports'],
+    preloads: ['../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs', '../helpers/activation-hook.mjs',
       '../helpers/activation-hook.mjs', '../helpers/client-hold-hook.mjs']},
+  // The next four run only in children that runtime.test.mjs starts.
+  'test/helpers/runtime/disconnect.mjs': {replaces: 'the purchase factory, the fee limits and, for the display case, the Listing reader as server.mjs imports them',
+    names: ['../../../src/', './display.mjs', './fee-ceilings.mjs', './loading.mjs', './purchase.mjs', './runtime.mjs', 'server.mjs'], preloads: []},
+  'test/helpers/runtime/pty-driver.mjs': {replaces: 'nothing itself: it starts the entry on a PTY with the hook that the test names',
+    names: [], preloads: ['process']},
+  'test/helpers/runtime/settings-hook.mjs': {replaces: 'runtime.mjs and cold-status.mjs below resolve-purchase.mjs by wrappers that note their calls',
+    names: ['../../../src/cold-status.mjs', '../../../src/runtime.mjs', './settings-runtime.mjs', './settings-status.mjs', '/resolve-purchase.mjs'], preloads: []},
+  'test/helpers/runtime/status.mjs': {replaces: 'the purchase factory as server.mjs imports it, observed',
+    names: ['./runtime.mjs', './status-factory.mjs', '/src/server.mjs'], preloads: []},
   'test/buyer/wallet-integration.test.mjs': {replaces: 'nothing itself: it starts children with the activation hook and the fee hook',
     names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/fee-ceiling-hook.mjs', '../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/keystore-lock.test.mjs': {replaces: 'nothing itself: it starts the purchase server with its worker loaded first, which answers the admission reads',

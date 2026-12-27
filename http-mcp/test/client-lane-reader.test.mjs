@@ -41,6 +41,7 @@ test('the server builds one lane reader', () => {
     .map((entry) => relative(SRC, join(entry.parentPath, entry.name))).sort();
   // Journal capacity uses grant existence, confirmed_hash and capability_hash for broadcast lookup.
   // It takes no signed state from the grant: that is for the lane reader, the stored rules and the Agreement delivery.
-  assert.deepEqual(grantReaders, [join('portal', 'agreement-create-delivery.mjs'), join('store', 'database.mjs'), join('wallet', 'relay-journal-room.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
+  // The switch looks for a signature lease of the approved payment only to word the answer of a cancel that ended nothing.
+  assert.deepEqual(grantReaders, [join('portal', 'agreement-create-delivery.mjs'), join('sdk', 'switch-on.mjs'), join('store', 'database.mjs'), join('wallet', 'relay-journal-room.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
   assert.doesNotMatch(readFileSync(join(SRC, 'wallet', 'relay-journal-room.mjs'), 'utf8'), /lane_stage/);
 });

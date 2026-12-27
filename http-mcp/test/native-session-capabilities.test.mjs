@@ -20,6 +20,7 @@ import { fixtureListing } from './fixtures/listings.mjs';
 import { DECLARATIONS, NATIVE_FUNCTIONS, SELLER, SELLER_ENDPOINT, admittedSessionWorld, sessionProtocolClient, verifiedListing } from './helpers/admitted-session.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser, tool, toolRaw } from './helpers/flows.mjs';
+import { paymentApproval, paymentWorld } from './helpers/payment-approval.mjs';
 import { assertListingPayable, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
 import { START_ROUTES, startBody } from './helpers/start-routes.mjs';
 import { NODE_ORIGIN, accountOf, postJson, prepareArgs, recordingClient, recoveryRow } from './helpers/switch-on-world.mjs';
@@ -448,12 +449,14 @@ test('a prepared purchase is held before session reconstruction after restart', 
 });
 
 test("the receipt reservation uses the host's two ceilings and mandate cap and refuses a receipt that does not match", async (t) => {
-  const world = await admittedSessionWorld(t);
-  const { prepared } = await world.openSession(await world.linkBuyer());
+  let time = Date.now();
+  const world = await paymentWorld(t, admittedSessionWorld, { now: () => time }), buyer = await world.linkBuyer();
+  const { prepared } = await world.openSession(buyer);
   const [options] = world.captured.protocols, { protocol } = world.captured.serviceOptions[0], agreementHash = 'a'.repeat(64);
+  const session = await paymentApproval(prepared, buyer.user.wallet, options);
   assert.deepEqual([options.receiptFeeCeilings, options.buyerMandateCapOs], [{ payFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, anchorFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS }, '200000000000']);
   const withReceipt = (reservedMaximumOs, amountOs = prepared.terms.price.amountOs) => ({ ...prepared, terms: { ...prepared.terms, price: { ...prepared.terms.price, amountOs } },
-    state: { ...prepared.state, protocol: { ...prepared.state.protocol, agreement: { hash: agreementHash }, ...(reservedMaximumOs === null ? {} : { sellerReceipt: { agreementHash, reservedMaximumOs: String(reservedMaximumOs) } }) } } });
+    state: { ...prepared.state, protocol: { ...prepared.state.protocol, ...session, agreement: { hash: agreementHash }, ...(reservedMaximumOs === null ? {} : { sellerReceipt: { agreementHash, reservedMaximumOs: String(reservedMaximumOs) } }) } } });
   const price = BigInt(prepared.terms.price.amountOs), fee = 7n, ceilings = 2n * BigInt(PAID_WRITE_FEE_CEILING_OS), cap = BigInt(BUYER_MANDATE_CAP_OS);
   const accepts = (...receipt) => assert.equal(protocol.assertSellerReceiptReservation(withReceipt(...receipt), fee), undefined);
   const refuses = (...receipt) => assert.throws(() => protocol.assertSellerReceiptReservation(withReceipt(...receipt), fee), { code: 'seller_receipt_reservation_insufficient' });
@@ -463,8 +466,21 @@ test("the receipt reservation uses the host's two ceilings and mandate cap and r
   const high = String(cap - 1000n);
   accepts(cap, high);
   refuses(cap + 1n, high);
-  assert.throws(() => protocol.assertSellerReceiptReservation({ ...withReceipt(price + fee), state: { protocol: { agreement: { hash: 'b'.repeat(64) }, sellerReceipt: { agreementHash, reservedMaximumOs: String(price + fee) } } } }, fee),
+  assert.throws(() => protocol.assertSellerReceiptReservation({ ...withReceipt(price + fee), state: { protocol: { ...session, agreement: { hash: 'b'.repeat(64) }, sellerReceipt: { agreementHash, reservedMaximumOs: String(price + fee) } } } }, fee),
     { code: 'seller_receipt_reservation_insufficient' });
+  const lastStart = session.sessionBegin.scope.expiresAt - 7 * 60_000;
+  await t.test('one millisecond before the last payment start', () => {
+    time = lastStart - 1;
+    accepts(price + fee);
+  });
+  await t.test('exactly seven minutes remain', () => {
+    time = lastStart;
+    accepts(price + fee);
+  });
+  await t.test('one millisecond after the last payment start', () => {
+    time = lastStart + 1;
+    assert.throws(() => protocol.assertSellerReceiptReservation(withReceipt(price + fee), fee), { code: 'payment_time_too_short' });
+  });
 });
 
 test('the mandate cap is larger than both receipt ceilings together', () => {

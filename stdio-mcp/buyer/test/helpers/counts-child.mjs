@@ -68,13 +68,11 @@ async function openGate() {
 let gate;
 
 /**
- * The connection of the enrollment reader. The reader takes the refusal of block zero as `{result, response}` and block one without its `id`,
- * so those members are left out of the two answers. With `isChanged` the lowest bit of the last byte of the enrollment signature differs too.
+ * The connection of the enrollment reader, keeping the reviewed Node2 reply fields. With `isChanged` the lowest bit of the last byte of the
+ * enrollment signature differs too.
  */
 const readerFetch = isChanged => async (...request) => {
   const answer = await globalThis.fetch(...request), body = await answer.json();
-  if (body.result === 400) for (const name of ['require_reply', 'extra']) delete body[name];
-  if (body.response?.number === 1) delete body.response.id;
   if (isChanged && typeof body.response?.signature === 'string') {
     const bytes = Buffer.from(body.response.signature, 'base64url');
     bytes[bytes.length - 1] ^= 1;

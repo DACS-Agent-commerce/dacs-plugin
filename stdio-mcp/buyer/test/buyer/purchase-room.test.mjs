@@ -475,7 +475,7 @@ for (const stage of ['Approval 2', 'first signature', 'paid preview', 'preview r
           const input = await w.paidInput(owner, purchase, 'payment');
           if (stage === 'preview refresh') {
             await w.runPaid(owner, input, 'record');
-            w.node({height: 2});
+            w.node({height: 2, networkFee: 2});
           }
           const shown = w.decide(await w.preview(input));
           await exercise(() => stage === 'paid preview' ? w.record(owner, shown) : w.refresh(owner, shown));

@@ -74,10 +74,22 @@ async function deliveryOf(world, order) {
 }
 
 /** A purchase whose payment is verified and whose seller was not asked for the delivery, with the recovery row that `prepare` saves. */
-async function paidWorld(t) {
+async function paidWorld(t, delayFromEnd) {
   const world = await sellerComposition(t), w = await enabledApp(t, world), order = await world.order(await world.buyer()), { accountId, wallet } = order.buyer;
   await world.handedOff(order);
   const txHash = await world.pay(order, 'included');
+  if (delayFromEnd !== undefined) {
+    const read = world.nodeAnswer, includedAt = world.row(order).state.protocol.sessionDelegation.payload.expiresAt + delayFromEnd;
+    world.clock = includedAt;
+    world.nodeAnswer = (call) => {
+      const answer = read(call);
+      if (!answer || call.message !== 'getBlockByNumber') return answer;
+      return answer.json().then(body => {
+        body.response.content.timestamp = includedAt / 1000;
+        return Response.json(body);
+      });
+    };
+  }
   world.resolve = () => undefined;
   await world.facade.reportWalletResult({ ...order.args, txHash });
   world.resolve = null;
@@ -103,7 +115,7 @@ const tables = (w) => Object.fromEntries(JSON.parse(databaseRows(w.h.app.db)));
  * node reads only and changes nothing but the record of the delivery on the purchase, beside new events of that purchase. Resolves
  * the seller requests with the saved protocol state after it.
  */
-async function check({ world, w, order }, answer) {
+async function check({ world, w, order }, answer, { verifyAnswer = false } = {}) {
   const before = tables(w), row = world.row(order), wallet = () => [w.captured.walletRequests.length, w.captured.bridges.reduce((n, { requestWallets }) => n + requestWallets, 0)], asked = wallet();
   world.answer = () => ({ status: 200, answer });
   world.forget();
@@ -111,8 +123,11 @@ async function check({ world, w, order }, answer) {
   const { status, body } = await finished(() => postJson(w.h, `/portal/api/purchase/${order.id}/protocol/recheck`, { token: order.args.token }));
   assert.deepEqual([status, body.status], [200, 'settled_verified'], JSON.stringify(body));
   assert.deepEqual([wallet(), world.forbidden], [asked, []], 'the wallet is asked for no signature');
-  assert.ok(w.asked.length > 0);
-  assert.deepEqual([w.asked.filter((message) => !NODE_READS.has(message)), w.node.writes], [[], []], 'the node gets reads only');
+  const reads = [...w.asked];
+  if (verifyAnswer) assert.equal(reads.pop(), 'getNetworkInfo', 'the signature domain for the delivery answer');
+  assert.ok(reads.length > 0);
+  for (const message of reads) assert.ok(NODE_READS.has(message), message);
+  assert.deepEqual(w.node.writes, [], 'the node gets reads only');
   const now = tables(w), after = world.row(order), { state: { protocol: was } } = row, { state: { protocol } } = after, saved = before.operation_events.length;
   assert.deepEqual([changed(before, now), changed(row, after).filter((name) => name !== 'updatedAt'), changed(row.state, after.state)], [['operation_events', 'operations'], ['state'], ['protocol']]);
   assert.deepEqual(changed(was, protocol).filter((name) => !RECORD.includes(name)), [], 'only the record of the delivery changes');
@@ -121,21 +136,106 @@ async function check({ world, w, order }, answer) {
   const sent = world.sends.map(({ origin, path, parsed }) => [origin, path, parsed.body.route]), [{ parsed } = {}] = world.sends;
   // The command carries the capability and the delegation saved when the session began, and no signature made for it.
   if (parsed) assert.deepEqual([Object.keys(parsed).sort(), parsed.delegation, parsed.capability], [['body', 'bodyHash', 'capability', 'delegation', 'requestId', 'scope'], was.sessionDelegation, was.sessionCommandCapability.token]);
-  return { sent, protocol };
+  return { sent, protocol, evidence: body.evidence };
 }
+
+test('a late check reports a payment included during the approval', async (t) => {
+  const paid = await paidWorld(t), { seller, world, order } = paid;
+  await paid.link();
+  world.clock += 31 * MINUTE;
+  const { transfer, sessionDelegation } = world.row(order).state.protocol;
+  assert.equal(transfer.includedAt, START);
+  assert.ok(transfer.includedAt < sessionDelegation.payload.expiresAt && sessionDelegation.payload.expiresAt < world.clock);
+  const late = await check(paid, seller.pending);
+  assert.equal(world.sends[0].parsed.body.payload.txHash, transfer.txHash);
+  assert.deepEqual([late.sent, ...unasked(late.protocol)], [[COMMAND], 'payment-evidenced', null, 'native-evidence', 'verified-source-native-read']);
+});
+
+/** A late report and the lookups of its delivery use one saved command. */
+async function checkLateReport(paid, transfer, next) {
+  const { world, order, seller } = paid, { terms, state: { protocol: before } } = world.row(order);
+  const { sessionBegin, sessionCommandCapability, sessionDelegation, agreementBinding } = before;
+  assert.deepEqual(before.transfer, transfer);
+  const { txHash, blockNumber } = transfer, { jobId } = terms.protocol, route = DACS_SELLER_HTTP_PATHS.payments;
+  const send = world.send, wire = [];
+  world.send = (request) => {
+    wire.push([request.headers['x-dacs-replay-only'], Buffer.from(request.body).toString('base64url')]);
+    return send(request);
+  };
+  assert.ok(world.clock > sessionDelegation.payload.expiresAt);
+  const first = await check(paid, seller.pending);
+  assert.deepEqual(first.sent, [COMMAND]);
+  const { requestId } = world.sends[0].parsed, scope = { ...sessionBegin.scope, route, agreementHash: agreementBinding.agreementHash };
+  const payload = { jobId, txHash, payerPayingKey: order.buyer.wallet.claim, nativePaymentEvidence: terms.protocol.nativePaymentEvidence };
+  const command = { capability: sessionCommandCapability.token, requestId, scope, delegation: sessionDelegation, body: { route, jobId, payload } };
+  const bodyHash = digest(command), text = canonicalize({ ...command, bodyHash }), bodyB64 = Buffer.from(text).toString('base64url');
+  assert.deepEqual(wire, [[undefined, bodyB64]]);
+  // The client saves the request first and the handoff on the next revision.
+  const handoff = { jobId, buyer: scope.buyer, seller: scope.seller, route, bodyHash, wireBodyHash: null, bodyB64,
+    capabilityRef: sha256Hex(command.capability), stage: 'pending', revision: before.revision + 2 };
+  const key = `session:${requestId}`;
+  assert.equal(before.sellerRequests[key], undefined);
+  function saved({ protocol, evidence }, attempts) {
+    assert.deepEqual(protocol.transfer, transfer);
+    assert.equal(protocol.sessionBegin.approvalSnapshot.approved.approvedAmountOs, terms.price.amountOs);
+    assert.deepEqual([evidence.reportedTxHash, evidence.receipt.txHash, evidence.receipt.blockNumber, evidence.receipt.amountOs], [txHash, txHash, blockNumber, terms.price.amountOs]);
+    assert.equal(evidence.next, next);
+    assert.equal(evidence.protocol.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${order.id}. Check again on this page to go on with the delivery.`);
+    assert.deepEqual([protocol.stage, protocol.delivery, protocol.attempts.at(-1)], ['payment-evidenced', null,
+      { at: new Date(world.clock).toISOString(), step: 'native-evidence', outcome: 'verified-source-native-read' }]);
+    assert.deepEqual(protocol.paymentEvidence, { ref: seller.paid.ref, anchorReceipt: seller.paid.receipt, txHash, blockNumber });
+    assert.deepEqual(protocol.chainReadback, { ...before.chainReadback, [seller.pending.evidenceAddress]: seller.paid.signedProjection });
+    assert.deepEqual(protocol.nativeEvidence, { status: 'native-evidence-read-back', sellerStatus: 'payment-evidenced', reason: 'delivery-held',
+      evidenceAddress: seller.pending.evidenceAddress, evidenceHash: seller.pending.evidenceHash, nativeReadback: 'present', nativeReadReason: null,
+      anchorAttempt: null, delivery: 'pending', finality: 'source-pinned-one-node-view-not-independent' });
+    assert.deepEqual(protocol.delegatedCommandHandoffs, { ...before.delegatedCommandHandoffs, [requestId]: handoff });
+    const { attemptId } = protocol.sellerRequests[key];
+    assert.deepEqual(protocol.sellerRequests, { ...before.sellerRequests, [key]: { path: DACS_SELLER_SESSION_PATHS.commands, stage: before.stage,
+      bodyB64, bodyHash: sha256Hex(text), attemptId, attempts, clearAttempts: 0, lastClass: 'unknown', sentAt: world.clock } });
+  }
+  // Admission and transmission each record an attempt. A pending lookup is followed by the same late report.
+  saved(first, 2);
+  const second = await check(paid, seller.pending);
+  assert.deepEqual(second.sent, [COMMAND, COMMAND]);
+  assert.deepEqual(wire.slice(1), [['1', bodyB64], [undefined, bodyB64]]);
+  saved(second, 4);
+  // A delivery-ready answer completes the lookup. The chain still shows only the payment evidence.
+  const ready = await check(paid, seller.ready);
+  assert.deepEqual(ready.sent, [COMMAND]);
+  assert.deepEqual(wire.slice(3), [['1', bodyB64]]);
+  assert.deepEqual(ready.protocol.delegatedCommandHandoffs, first.protocol.delegatedCommandHandoffs);
+  assert.deepEqual(ready.protocol.transfer, transfer);
+  assert.deepEqual(ready.protocol.paymentEvidence, first.protocol.paymentEvidence);
+  assert.deepEqual([ready.protocol.nativeEvidence.delivery, ready.protocol.delivery, ready.evidence.next], ['delivery-ready', null, next]);
+}
+
+test('a late check reports the verified payment and explains the delivery for each block time', async (t) => {
+  const atOrAfter = 'paid. This program verified the payment on the chain. Its block came at or after the end of this approval. A person at the seller must release the delivery. Send no second payment. Keep the transaction hash and ask the seller.';
+  const unknown = 'paid, delivery not confirmed yet; do not pay again (the seller has not confirmed the delivery; ask again later)';
+  for (const [name, delay] of [['at the end', 0], ['after the end', 1000], ['missing'], ['unreadable']]) {
+    await t.test(name, async (t) => {
+      const paid = await paidWorld(t, delay), { world, order } = paid;
+      const { transfer, sessionDelegation } = world.row(order).state.protocol;
+      if (delay === undefined) {
+        if (name === 'missing') delete transfer.includedAt;
+        else transfer.includedAt = 'unreadable';
+        world.save(order, { transfer });
+      } else assert.equal(transfer.includedAt, sessionDelegation.payload.expiresAt + delay);
+      await paid.link();
+      world.clock = START + 31 * MINUTE;
+      await checkLateReport(paid, transfer, delay === undefined ? unknown : atOrAfter);
+    });
+  }
+});
 
 test('after the same wallet is linked again a plain check asks the seller for the delivery and saves it, with no signature and no write', async (t) => {
   await t.test('without a restart', async (t) => {
-    const paid = await paidWorld(t), { seller, world } = paid;
+    const paid = await paidWorld(t), { seller } = paid;
     await paid.link();
-    world.clock += 31 * MINUTE;
-    const late = await check(paid, seller.pending);
-    assert.deepEqual([late.sent, ...unasked(late.protocol)], [[], ...UNASKED], 'the seller is asked within the time of the approval only');
-    world.clock = START;
     const pending = await check(paid, seller.pending);
     assert.deepEqual([pending.sent, pending.protocol.stage, pending.protocol.delivery ?? null], [[COMMAND], 'payment-evidenced', null]);
     paid.shows();
-    const saved = await check(paid, seller.ready);
+    const saved = await check(paid, seller.ready, { verifyAnswer: true });
     assert.deepEqual([saved.sent, saved.protocol.stage, saved.protocol.delivery.report], [[COMMAND], 'delivered', seller.report.artifact]);
     const again = await check(paid, seller.ready);
     assert.deepEqual([again.sent, again.protocol.stage, again.protocol.delivery], [[], 'delivered', saved.protocol.delivery], 'the seller is not asked for what is saved');
@@ -147,7 +247,7 @@ test('after the same wallet is linked again a plain check asks the seller for th
     assert.deepEqual([answered.sent, answered.protocol.delivery ?? null], [[COMMAND], null], 'the chain does not show the delivery yet');
     await paid.restart();
     paid.shows();
-    const saved = await check(paid, seller.ready);
+    const saved = await check(paid, seller.ready, { verifyAnswer: true });
     assert.deepEqual([saved.sent, saved.protocol.stage, saved.protocol.delivery.report], [[], 'delivered', seller.report.artifact], 'the saved answer is read back from the chain');
     const again = await check(paid, seller.ready);
     assert.deepEqual([again.sent, again.protocol.stage, again.protocol.delivery], [[], 'delivered', saved.protocol.delivery]);

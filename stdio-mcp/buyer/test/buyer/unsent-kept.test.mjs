@@ -138,13 +138,18 @@ async function buyOther({ w }) {
   const effects = Object.fromEntries(Object.entries(w.effects()).map(([name, count]) => [name, count - before[name]]));
   return { isError, view, effects, pages: w.pages.slice(shown), sent: w.saved().blocks.slice(sent).map(({ signed: { content } }) => content.type), jobs: [...new Set(w.jobs.slice(asked))] };
 }
+/** Label the saved purchase in the diagnostic only when the answer names that same purchase. */
+function describeAnswer({ id }, view) {
+  const text = JSON.stringify(view);
+  return view.blockingPurchaseId === id ? text.replaceAll(id, '<saved purchase>') : text;
+}
 /** The next purchase goes through under a limit of `os`, which its reservation uses up. One order and one payment go out, and the seller is asked for this purchase alone. */
 async function assertBuysOther(stopped, os) {
   const { w, id, need } = stopped, first = [amountsOf(w, id), savedPurchase(w, id)];
   assert.equal(countedToday(w) + need, os);
   setLimit(w, os);
   const { view, effects: { transactions, confirms, broadcasts }, pages, sent, jobs } = await buyOther(stopped), reserved = amountsOf(w, view.purchaseId);
-  assert.deepEqual([view.status, transactions, confirms, broadcasts, sent], ['settled_verified', 2, 2, 2, ['storageProgram', 'native']], JSON.stringify(view));
+  assert.deepEqual([view.status, transactions, confirms, broadcasts, sent], ['settled_verified', 2, 2, 2, ['storageProgram', 'native']], describeAnswer(stopped, view));
   assert.notEqual(view.purchaseId, id);
   // The purchase, the seller's session, the order record and the payment have a page each, and none of them is about the first purchase.
   assert.deepEqual(pages.map(html => [html.includes(LISTING_ID), html.includes(id)]), Array(4).fill([false, false]));
@@ -158,7 +163,7 @@ async function assertRefusesOther(stopped, os) {
   const { w } = stopped, rows = w.reserved();
   setLimit(w, os);
   const { isError, view, effects, sent, jobs, pages } = await buyOther(stopped);
-  assert.deepEqual([isError, view.code], [true, 'purchase_budget_cap_exceeded'], JSON.stringify(view));
+  assert.deepEqual([isError, view.code], [true, 'purchase_budget_cap_exceeded'], describeAnswer(stopped, view));
   assert.deepEqual([effects, sent, jobs, pages], [NO_EFFECT, [], [], []]);
   assert.deepEqual(w.reserved(), rows);
 }
