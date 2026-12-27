@@ -84,14 +84,14 @@ function classifyConstraint(spec) {
   return isLocalSpec(spec) ? LOCAL_SPEC : null;
 }
 
-function classifyDirectSpec(rootPath, section, name, spec) {
+function classifyDirectSpec(rootPath, name, spec) {
   const constraint = classifyConstraint(spec);
-  if (constraint) return isRecordedLegacy(rootPath, name, spec) ? { ...LEGACY, name, section, spec } : constraint;
-  return EXACT_VERSION.test(spec) ? { state: 'published', cause: 'registry-exact-version-with-integrity', name, section, spec } : UNCLASSIFIABLE;
+  if (constraint) return isRecordedLegacy(rootPath, name, spec) ? { ...LEGACY, name, spec } : constraint;
+  return EXACT_VERSION.test(spec) ? { state: 'published', cause: 'registry-exact-version-with-integrity', name, spec } : UNCLASSIFIABLE;
 }
 
 function classifyManifest(rootPath, manifest) {
-  const direct = DIRECT_SECTIONS.flatMap((section) => sdkEntries(manifest[section], 'manifest').map(([name, spec]) => classifyDirectSpec(rootPath, section, name, spec)));
+  const direct = DIRECT_SECTIONS.flatMap((section) => sdkEntries(manifest[section], 'manifest').map(([name, spec]) => classifyDirectSpec(rootPath, name, spec)));
   const constraints = ['peerDependencies', 'overrides'].flatMap((section) => sdkEntries(manifest[section], 'manifest').map(([, spec]) => classifyConstraint(spec)));
   return [...direct, ...constraints].filter(Boolean);
 }
@@ -169,18 +169,21 @@ const worstOf = (findings) => STATE_RANK.map((state) => findings.find((finding) 
 /** Applies the policy to one root without any installation. Returns { root, state, cause, records }: the worst finding plus the lock's registry records. */
 async function checkRootPolicy(repo, { path: rootPath, optional }) {
   const dir = path.join(repo, rootPath);
-  const present = await lstat(dir).then((found) => found.isDirectory(), () => false);
-  if (!present) return { root: rootPath, ...(optional ? { state: 'absent', cause: 'optional-root-absent' } : unverifiable('root-absent')), records: [] };
+  const unusable = await lstat(dir).then((found) => (found.isDirectory() ? null : unverifiable('root-not-a-directory')), (error) => {
+    if (error.code !== 'ENOENT') return unverifiable('root-unreadable');
+    return optional ? { state: 'absent', cause: 'optional-root-absent' } : unverifiable('root-absent');
+  });
+  if (unusable) return { root: rootPath, ...unusable, records: [] };
   const findings = await findCommittedArchive(dir).catch((error) => [unverifiable(error.cause)]);
   const shrinkwrap = await lstat(path.join(dir, 'npm-shrinkwrap.json')).then(() => SHRINKWRAP, (error) => (error.code === 'ENOENT' ? null : unverifiable('lock-unreadable')));
   if (shrinkwrap) findings.push(shrinkwrap);
   try {
     const manifest = await readJsonObject(path.join(dir, 'package.json'), 'manifest');
     const manifestFindings = classifyManifest(rootPath, manifest);
+    findings.push(...manifestFindings); // before the lock is read, so that a lock that fails to read or parse cannot hide a refusal
     const lock = await readJsonObject(path.join(dir, 'package-lock.json'), 'lock');
     const missing = manifestFindings.some(({ name }) => name !== undefined && !isPlainObject(lock.packages?.[`node_modules/${name}`]));
-    const lockFindings = classifyLock(rootPath, lock);
-    findings.push(...manifestFindings, ...lockFindings, ...(missing ? [unverifiable('lock-record-missing')] : []),
+    findings.push(...classifyLock(rootPath, lock), ...(missing ? [unverifiable('lock-record-missing')] : []),
       ...(lockDisagrees(manifest, lock, manifestFindings) ? [unverifiable('lock-version-mismatch')] : []),
       ...(installsSdkAsOptional(manifest, lock) ? [OPTIONAL_SDK] : []));
   } catch (error) {
@@ -220,7 +223,7 @@ export async function checkSdkInput({ prepare, candidateDir, repo = DEFAULT_REPO
   const roots = await Promise.all(inventory.map(async (entry) => {
     const result = await checkRootPolicy(repo, entry);
     const needed = entry.prepare.includes(prepare);
-    const upgraded = needed && candidateDir && result.state === 'published' ? await checkCandidateArchives(candidateDir, result.records) : result;
+    const upgraded = needed && candidateDir !== undefined && result.state === 'published' ? await checkCandidateArchives(candidateDir, result.records) : result;
     return { root: result.root, state: upgraded.state, cause: upgraded.cause, needed };
   }));
   const states = new Set(roots.map(({ state }) => state));
@@ -245,6 +248,7 @@ async function main(argv) {
   try {
     const flags = parseFlags(argv, FLAGS);
     const prepare = parseChoice('--prepare', flags['--prepare'], PREPARATIONS);
+    if (flags['--candidate-dir'] === '') throw new ChoiceError('bad-arguments', '--candidate-dir is empty');
     const { exitCode, report } = await checkSdkInput({ prepare, candidateDir: flags['--candidate-dir'], repo: flags['--repo'] });
     await writeRecord(`${JSON.stringify(report, null, 2)}\n`, 'sdk-input.stdout');
     if (exitCode !== EXIT.available) await writeDiagnostic(exitCode === EXIT.refused ? 'sdk-input-refused' : 'sdk-input-unavailable', 'sdk-input.stderr');

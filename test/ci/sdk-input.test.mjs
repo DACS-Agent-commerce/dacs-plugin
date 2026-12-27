@@ -255,6 +255,67 @@ test('a malformed package.json or lock in any inventoried root, wallet-build inc
     assert.equal(runSdkInput(['--prepare', 'root'], writeCheckout(checkout)).status, 1);
   });
 
+  const refusedSpec = (c) => { addPublished(c, 'stdio-mcp'); c.files['stdio-mcp']['package.json'].dependencies[DEMOSDK] = 'file:../sdk.tgz'; };
+  const LOST_LOCKS = [
+    ['a missing lock', (pair) => { delete pair['package-lock.json']; }],
+    ['a lock that is not JSON', (pair) => { pair['package-lock.json'] = '{'; }],
+    ['a lock without a packages table', (pair) => { pair['package-lock.json'] = { lockfileVersion: 1 }; }],
+  ];
+  for (const [label, plant] of LOST_LOCKS) {
+    await t.test(`a refused manifest spec stays refused next to ${label}`, () => {
+      const checkout = makeCheckout();
+      refusedSpec(checkout);
+      plant(checkout.files['stdio-mcp']);
+      const result = runSdkInput(['--prepare', 'root'], writeCheckout(checkout));
+      assert.equal(result.status, 1, result.stderr);
+      assert.deepEqual(stateOf(result, 'stdio-mcp'), { root: 'stdio-mcp', state: 'refused', cause: 'local-path-spec' });
+    });
+  }
+
+  await t.test('an optional root is absent only when nothing is at its path', () => {
+    const PLANTS = [
+      ['a file', 'root-not-a-directory', (target) => writeFileSync(target, 'x')],
+      ['a link to a folder', 'root-not-a-directory', (target) => symlinkSync('../http-mcp', target)],
+      ['a broken link', 'root-not-a-directory', (target) => symlinkSync('nowhere', target)],
+      ['a link to itself', 'root-not-a-directory', (target) => symlinkSync('buyer', target)],
+    ];
+    for (const [label, cause, plant] of PLANTS) {
+      const checkout = makeCheckout();
+      delete checkout.files['stdio-mcp/buyer'];
+      const dir = writeCheckout(checkout);
+      plant(path.join(dir, 'stdio-mcp', 'buyer'));
+      const result = runSdkInput(['--prepare', 'root'], dir);
+      assert.equal(result.status, 2, label);
+      assert.deepEqual(stateOf(result, 'stdio-mcp/buyer'), { root: 'stdio-mcp/buyer', state: 'unverifiable', cause }, label);
+    }
+  });
+
+  await t.test('an optional root that cannot be inspected is unreadable, not absent', () => {
+    const checkout = makeCheckout();
+    delete checkout.files['stdio-mcp/buyer'];
+    delete checkout.files['stdio-mcp'];
+    const dir = writeCheckout(checkout);
+    writeFileSync(path.join(dir, 'stdio-mcp'), 'x'); // the root's parent is a file, so inspecting the root fails with ENOTDIR
+    const result = runSdkInput(['--prepare', 'root'], dir);
+    assert.equal(result.status, 2);
+    assert.equal(stateOf(result, 'stdio-mcp').cause, 'root-not-a-directory');
+    assert.deepEqual(stateOf(result, 'stdio-mcp/buyer'), { root: 'stdio-mcp/buyer', state: 'unverifiable', cause: 'root-unreadable' });
+  });
+
+  await t.test('an omitted --candidate-dir checks no archive, an empty one is refused, and a folder that does not exist holds no archive', () => {
+    const dir = writeCheckout(pinOnlyDemosdk(makeCheckout()));
+    const omitted = runSdkInput(['--prepare', 'stdio'], dir);
+    assert.equal(omitted.status, 0, omitted.stderr);
+    assert.equal(stateOf(omitted, 'stdio-mcp').state, 'published');
+    const empty = runSdkInput(['--prepare', 'stdio', '--candidate-dir', ''], dir);
+    assert.equal(empty.status, 2);
+    assert.equal(empty.stdout, '');
+    assert.match(empty.stderr, /^bad-arguments: /m);
+    const nowhere = runSdkInput(['--prepare', 'stdio', '--candidate-dir', path.join(dir, 'nowhere')], dir);
+    assert.equal(nowhere.status, 2);
+    assert.equal(stateOf(nowhere, 'stdio-mcp').cause, 'candidate-archive-missing');
+  });
+
   await t.test('--prepare and --candidate-dir refuse missing, unknown and repeated input before any report', () => {
     const dir = writeCheckout(makeCheckout());
     for (const args of [[], ['--prepare', 'all'], ['--prepare', 'root', '--prepare', 'root'], ['--prepare', 'root', '--candidate-dir'], ['--prepare', 'root', '--extra', 'x']]) {
