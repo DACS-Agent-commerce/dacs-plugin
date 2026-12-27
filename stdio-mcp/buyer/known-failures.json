@@ -54,5 +54,26 @@
     "class": "main-defect",
     "reason": "P291 covers daily reservations after a signed order stops.",
     "expect": "2 subtests failed"
+  },
+  {
+    "file": "buyer/test/buyer/factory-start.test.mjs",
+    "test": "a new block at both tries of an order record ends that purchase in the real factory, and the next one goes through",
+    "class": "main-defect",
+    "reason": "P285 covers the saved order request across both block checks.",
+    "expect": "This wallet is blocked by purchase <blocking purchase>. Its order record may or may not have been sent, so no new purchase or payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, try again. A contested archived order keeps this wallet blocked even after a restart. If it was never sent, restart this server and try again: the wallet is free if the saved records prove that. You can buy with another wallet. Nothing was signed or paid for this new request.\n+ actual - expected\n\n  [\n+   'purchase_wallet_blocked',\n+   undefined,\n-   null,\n-   'settled_verified',\n    [\n-     'issued',\n      'unsent'\n    ],\n    [\n+     0,\n+     0,\n+     0\n-     2,\n-     2,\n-     2\n    ]\n  ]\n"
+  },
+  {
+    "file": "buyer/test/buyer/signer.test.mjs",
+    "test": "with the testnet-tp1 activation > a node login for another request, a closed pass, no pass or any text is refused with no signature, and none is ever saved",
+    "class": "main-defect",
+    "reason": "P285 covers the saved order request across effect pass checks.",
+    "expect": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  [\n    false,\n+   'paid_approval_used'\n-   'effect_pass_invalid'\n  ]\n"
+  },
+  {
+    "file": "buyer/test/buyer/signer.test.mjs",
+    "test": "with the testnet-tp1 activation",
+    "class": "main-defect",
+    "reason": "P285 covers the saved order request across effect pass checks.",
+    "expect": "1 subtest failed"
   }
 ]
