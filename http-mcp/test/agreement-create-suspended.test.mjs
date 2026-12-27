@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { fetched, saveByHand } = await import('./helpers/sign-repeat-matrix.mjs');
 const { SIGNED_HASH, deliveryWorld, hashOf, serveDelivery, signedClaim, signedHistory } = await import('./helpers/create-delivery-world.mjs');
+const { testCreateAdmission } = await import('./helpers/create-grant.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 
 const REFUSED = [409, 'seller_suspended'], saved = w => hashOf(databaseRows(w.db));
@@ -51,7 +52,9 @@ test('a challenge of a request that a wallet fetched is refused while the suspen
 });
 
 test('a recovery pass is refused while the suspension is saved, and revokes and mints no relay capability', async t => {
-  const w = deliveryWorld(), post = await serveDelivery(t, w);
+  const w = deliveryWorld();
+  w.signedAdmission = testCreateAdmission({ ...w, now: w.clock.now }).admission;
+  const post = await serveDelivery(t, w);
   t.after(() => w.close());
   await w.send();
   const claim = await post('claim', await signedClaim(post, w)), start = { ...w.start(), recovery: true }, options = { journal: claim.body.journalCapability };
