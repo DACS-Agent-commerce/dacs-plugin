@@ -77,22 +77,31 @@ for (const page of ['plain', 'hooked']) for (const native of [true, false]) {
   });
 }
 
-test('a native payment is kept while the server is asked, so a drawing of the page in between still has it', async t => {
+async function checkedPayment(t, page, beforeCheck) {
   const address = '0x' + '1'.repeat(64), id = 'TEST';
   const terms = { buyer: { wallet: address }, listing: { listingId: id, version: 1, contentHash: 'x' },
     seller: { claim: 'TEST-seller', payee: '0x' + '7'.repeat(64) }, price: { amount: '1', amountOs: '1000000000' },
     domain: DOMAIN, network: DOMAIN.network, rail: 'demos-native:DEM', approvalExpiresAt: Date.now() + 100000 };
   const fixture = { id, terms, termsHash: 'TEST-terms-hash', address };
   const route = await purchasePageRoute(t, { ...fixture, status: 'payment_handoff', payload: matchingPayment(terms, address, { nonce: 7 }) });
-  const p = await open(true, { fixture, token: route.token });
-  const { promise, resolve: answer } = Promise.withResolvers();
-  t.after(answer);
+  const p = await open(true, { page, fixture, token: route.token });
+  t.after(p.h.destroy);
+  const replies = [];
   p.server.check = async count => {
-    if (count === 1) await promise;
+    await beforeCheck(count, route);
     const response = await route.fetch('/portal/api/purchase/TEST/wallet-check', { method: 'POST',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify(p.h.checks[count - 1]) });
-    return { ok: response.ok, status: response.status, data: await response.json() };
+    const data = await response.json();
+    replies.push([response.status, data.error]);
+    return { ok: response.ok, status: response.status, data };
   };
+  return { ...p, replies };
+}
+
+test('a native payment is kept while the server is asked, so a drawing of the page in between still has it', async t => {
+  const { promise, resolve: answer } = Promise.withResolvers();
+  t.after(answer);
+  const p = await checkedPayment(t, 'plain', count => count === 1 ? promise : undefined);
   const { clicked } = await p.click(p.named(SEND)[0]);
   p.h.context.redraw = { ...structuredClone(p.server.view) };
   p.h.window.fire('storage', { key: 'dacs:payment:TEST' });
@@ -104,6 +113,25 @@ test('a native payment is kept while the server is asked, so a drawing of the pa
   assert.deepEqual([p.sent(), p.named(SEND).length], [1, 0], p.log());
   assert.deepEqual(p.h.checks.map(body => body.signature.step), ['payment', 'payment']);
 });
+
+for (const page of ['plain', 'auto-advance']) {
+  test(`${page} keeps the second payment check on hold until an explicit status read`, async t => {
+    const p = await checkedPayment(t, page, (count, { purchases }) => {
+      if (count !== 2) return;
+      const read = purchases.status;
+      t.mock.method(purchases, 'status', (...args) => ({ ...read(...args), recoveryHeld: true }), { times: 1 });
+    });
+    await (await p.click(p.named(SEND)[0])).clicked;
+    assert.deepEqual(p.replies, [[200, undefined], [409, 'recovery_held']]);
+    assert.deepEqual([p.sent(), p.h.shared.notes(), p.server.reports, p.named(SEND).length, p.named(RECHECK).length], [0, [], [], 0, 1], p.text());
+    const before = p.h.requests.length;
+    await (await p.click(p.named(RECHECK)[0])).clicked;
+    assert.deepEqual(p.h.requests.slice(before).map(r => r.path), ['/portal/api/purchase/TEST/view']);
+    assert.deepEqual([p.sent(), p.h.shared.notes(), p.server.reports, p.named(SEND).length], [0, [], [], 1], p.text());
+    await (await p.click(p.named(SEND)[0])).clicked;
+    assert.deepEqual([p.sent(), p.server.handoffs, p.server.reports.length, p.named(SEND).length], [1, 1, 1, 0], p.log());
+  });
+}
 
 test('a kept payment whose purchase cannot be read in time asks no wallet and stays', async () => {
   const p = await open(true);
