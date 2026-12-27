@@ -816,7 +816,9 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
         if (servedMessage !== derived.message) throw new IntentMismatch('identity', 'the served identity message differs from the checked bytes');
         presented = true;
       }
-      const signature = await signDerived('identity', derived.message, mine, recorded?.challenge.expiresAt, { purpose: 'identity-presentation', submit });
+      const signature = await signDerived('identity', derived.message, mine, recorded?.challenge.expiresAt, {
+        purpose: 'identity-presentation', submit, details: tp1 ? { ...recorded.challenge, generatedAt: challengeTime } : undefined,
+      });
       bundleHash = derived.bundleHash;
       presentedAt = derived.presentedAt;
       return signature;

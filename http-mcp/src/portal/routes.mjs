@@ -768,8 +768,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       && p.sessionBegin?.buyerProofMessage === request.message && future(p.sessionBegin.scope?.expiresAt);
     if (request.step === 'delegation') return (!staged || record.stage === 'delegation') && !p.sessionDelegation?.signature
       && p.delegationMessage === request.message && future(p.sessionDelegation?.payload?.expiresAt);
-    return request.step === 'identity' && (!staged || record.stage === 'presentation') && p.identity?.message === request.message
-      && ((!staged && !p.challenge) || (future(p.challenge?.expiresAt) && p.challenge.sessionNonce && p.challenge.sessionNonce === p.identity.bundle?.sessionNonce));
+    if (request.step !== 'identity' || p.identity?.message !== request.message) return false;
+    if (!p.challenge) return !staged;
+    return future(p.challenge.expiresAt) && p.challenge.sessionNonce && p.challenge.sessionNonce === p.identity.bundle?.sessionNonce
+      && (!staged || (record.stage === 'presentation' && p.challenge.sessionNonce === request.sessionNonce && p.challenge.expiresAt === request.expiresAt
+        && Number.isSafeInteger(request.generatedAt) && p.challengeScope?.generatedAt === request.generatedAt));
   }
   // What the page asks before a purchase signature or payment.
   // It reads the saved purchase and answers whether that step still waits for the wallet. It hands nothing out, saves nothing and starts nothing.

@@ -163,11 +163,17 @@ test('the passive Start read binds the seller message, active step and current w
   for (const [step, stage, fields] of [
     ['begin', 'begin', { sessionBegin: { buyerProofMessage: message, scope: { expiresAt: Date.parse(future) } } }],
     ['delegation', 'delegation', { delegationMessage: message, sessionDelegation: { payload: { expiresAt: Date.parse(future) } } }],
-    ['identity', 'presentation', { identity: { message, bundle: { sessionNonce: 'TEST' } }, challenge: { sessionNonce: 'TEST', expiresAt: Date.parse(future) } }],
+    ['identity', 'presentation', { challengeScope: { generatedAt: 1 }, identity: { message, bundle: { sessionNonce: 'TEST' } }, challenge: { sessionNonce: 'TEST', expiresAt: Date.parse(future) } }],
   ]) {
     w.operation.state.protocol = { stage: 'identity', ...fields };
     w.record = { stage, id: intent, wallet };
-    const check = changes => w.post({ intent, signature: { ...binding, step, message, ...changes } });
+    const scope = step === 'identity' ? { ...fields.challenge, generatedAt: fields.challengeScope.generatedAt } : {};
+    const check = changes => w.post({ intent, signature: { ...binding, step, message, ...scope, ...changes } });
+    if (step === 'identity') {
+      for (const change of [{ expiresAt: scope.expiresAt + 1 }, { sessionNonce: 'other' }, { generatedAt: 2 }]) {
+        assert.equal((await check(change)).error, 'invalid_state');
+      }
+    }
     assert.deepEqual(await check(), { status: 200, id, ready: true });
     for (const change of [{ message: 'other' }, { termsHash: 'other' }, { step: 'other' }]) assert.equal((await check(change)).error, 'invalid_state');
     w.generation = 'second';

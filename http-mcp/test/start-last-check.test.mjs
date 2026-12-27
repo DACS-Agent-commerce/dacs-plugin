@@ -80,8 +80,10 @@ test('one matching read after the claim permits one Agreement signature and one 
 });
 
 test('each new seller signature checks the reviewed step before the wallet call', async () => {
-  const page = tab(await makeStagedFixture());
+  const fixture = await makeStagedFixture(), page = tab(fixture);
   await page.run();
+  const { sessionNonce, expiresAt, generatedAt } = page.w.checks[2].signature;
+  assert.deepEqual({ sessionNonce, expiresAt, generatedAt }, { ...fixture.challenge, ...fixture.challengeScope });
   assert.deepEqual(page.w.checks.map(body => body.signature?.step ?? 'agreement'),
     ['begin', 'delegation', 'identity', 'agreement', 'agreement']);
   assert.deepEqual(page.counts(), [4, 4, 1]);
