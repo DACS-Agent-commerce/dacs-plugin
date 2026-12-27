@@ -9,7 +9,8 @@ globalThis.document ??= { baseURI: 'http://127.0.0.1/portal/assets/embedded-wall
 globalThis.location ??= new URL(globalThis.document.baseURI);
 
 const [
-  { canonicalize, compositeVerificationAddress, contentHash, createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, sha256Hex },
+  { canonicalize, compositeVerificationAddress, contentHash, createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, fixedPriceAgreementSignedBytes, sha256Hex },
+  { verifyDemosSignature },
   { TP1_APPROVED_IDENTITY_RECORD },
   { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS },
   { boundedJson },
@@ -33,6 +34,7 @@ const [
   recorderNamespace,
 ] = await Promise.all([
   import('@kynesyslabs/dacs'),
+  import(new URL('./signatures.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))),
   import('@kynesyslabs/dacs/wire'),
   import('@kynesyslabs/dacs-client'),
   import('../../public/portal/embedded-wallet/bounded-http.mjs'),
@@ -255,6 +257,15 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
 
   const { db, services: { ops, switchOn, clientJournal } } = h.app;
   const ports = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
+  // This fixture starts after context acceptance. Keep the sign stage only for the exact record issued here.
+  const signedStarts = new WeakMap();
+  for (const method of ['get', 'current']) {
+    const read = ports.starts[method];
+    ports.starts[method] = key => {
+      const record = read(key);
+      return signedStarts.get(record) ?? record;
+    };
+  }
 
   // Seeds an agreement-signing purchase whose request waits for a wallet: queued by the operation wallet, either directly or
   // through the client bridge. The server has a live Start for it, and no gate knows of it yet.
@@ -303,6 +314,10 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
       seller: { identityBundle: liveListing.seller.identity, vetRecordRef: sellerVetRef },
     });
     const plan = createFixedPriceAgreementSigningPlan(draft);
+    const agreementMessage = Buffer.from(fixedPriceAgreementSignedBytes(plan)).toString();
+    const signed = await signer.signMessage(agreementMessage, { algorithm: 'ed25519', raw: true });
+    const agreement = Buffer.from(signed.data.replace(/^0x/, ''), 'hex').toString('base64url');
+    assert.equal(verifyDemosSignature({ address, message: agreementMessage, signature: agreement }), true);
 
     const { operation, handoffToken: token } = ops.createIdempotent({
       accountId,
@@ -313,7 +328,7 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
       terms: input.view.terms,
       termsHash: input.view.termsHash,
       expiresAt,
-      state: { protocol: { stage: 'agreement-signing', planned: { draft, plan } } },
+      state: { protocol: { stage: 'agreement-signing', planned: { draft, plan, agreementMessage }, signatures: { agreement } } },
     });
     const id = operation.id;
     const handoffExpiresAt = new Date(Math.max(clock.now(), Date.now()) + HOUR).toISOString();
@@ -327,7 +342,7 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
       assert.equal(anchored.status, 'indeterminate');
       assert.equal(anchored.code, 'outcome_unknown');
     } else {
-      const reqValue = request ?? await buildValidCreateRequest({ address, mnemonic, sellerParty, jobId: useJobId, draft, agreementArtifact, binding: transportBinding, nonce: node.nonce + 1, clock });
+      const reqValue = request ?? await buildValidCreateRequest({ address, buyerSignature: agreement, sellerParty, jobId: useJobId, draft, agreementArtifact, binding: transportBinding, nonce: node.nonce + 1, clock });
       const opWallet = ports.delivery.walletFactoryFor(id)();
       const queued = await opWallet.request({ method: 'sendTransaction', params: [reqValue] }, { feeCeilingOs });
       assert.equal(queued.success, false);
@@ -335,7 +350,9 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
     }
 
     // Issue live Start on server.
-    const liveStart = ports.starts.issue(ops.get(accountId, id), address);
+    const issued = ports.starts.issue(ops.get(accountId, id), address);
+    const liveStart = Object.freeze({ ...issued, stage: 'sign' });
+    signedStarts.set(issued, liveStart);
     input.view.id = id;
     input.start.intent = { id: liveStart.id, expiresAt: new Date(liveStart.expiresAt).toISOString() };
     input.start.wallet = { plannedNonce: node.nonce + 1 };
@@ -424,17 +441,20 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
 }
 
 // Builds a well-formed TP-1 Agreement CREATE request matching the checked draft.
-export async function buildValidCreateRequest({ address, mnemonic, sellerParty, jobId, draft, agreementArtifact, binding, nonce, clock }) {
+export async function buildValidCreateRequest({ address, mnemonic, buyerSignature, sellerParty, jobId, draft, agreementArtifact, binding, nonce, clock }) {
   const buyerDid = `did:demos:agent:${address.slice(2)}`;
   const contentHashHex = sha256Hex(canonicalize(draft));
   const msg = `dacs-payee-bound-agreement:v1:${contentHashHex}`;
-  const tmpBuyer = new Demos();
-  await tmpBuyer.connectWallet(mnemonic, { algorithm: 'ed25519' });
-  const buyerSigHex = (await tmpBuyer.signMessage(msg, { algorithm: 'ed25519', raw: true })).data.replace(/^0x/, '');
+  if (!agreementArtifact && !buyerSignature) {
+    const tmpBuyer = new Demos();
+    await tmpBuyer.connectWallet(mnemonic, { algorithm: 'ed25519' });
+    const signed = await tmpBuyer.signMessage(msg, { algorithm: 'ed25519', raw: true });
+    buyerSignature = Buffer.from(signed.data.replace(/^0x/, ''), 'hex').toString('base64url');
+  }
   const artifact = agreementArtifact ?? {
     ...draft,
     signatures: [
-      { party: buyerDid, algorithm: 'ed25519', value: Buffer.from(buyerSigHex, 'hex').toString('base64url') },
+      { party: buyerDid, algorithm: 'ed25519', value: buyerSignature },
       { party: draft.parties[1].primaryClaim, algorithm: 'ed25519', value: sellerParty.signBytes(Buffer.from(msg)).toString('base64url') },
     ],
   };
