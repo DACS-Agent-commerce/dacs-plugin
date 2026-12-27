@@ -1,6 +1,7 @@
 // Embedded wallet: every call to the same-origin network binding endpoint has
 // a deadline and a byte cap, and fails with network_binding_unavailable when
 // either is passed. Offline: the binding endpoint is an in-process fake fetch.
+import { localEffect } from './helpers/wallet-check.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSdkWalletSession, createDevnetNativeWalletTransport } from '../public/portal/embedded-wallet/sdk-provider.mjs';
@@ -140,7 +141,9 @@ test('the bind call of a native send is bounded by the same byte cap', async (t)
   const wallet = await unlockedNativeWallet(t);
   const binding = { bindingVersion: 'dacs-demos-network-binding/v1', network: 'devnet-test', chainIdentity: 'c'.repeat(64) };
   replaceFetch(t, async () => jsonReply({ binding, padding: 'p'.repeat(BINDING_MAX_BYTES) }));
-  const res = await wallet.request({ method: 'sendTransaction', params: [nativeSend(wallet.getPublicAccount().address)] });
+  const { address } = wallet.getPublicAccount();
+  const effect = localEffect('purchase', 'payment', () => wallet.getPublicAccount()?.address === address);
+  const res = await wallet.request({ method: 'sendTransaction', params: [nativeSend(address)], effect });
   assert.equal(res.success, false);
   assert.equal(res.error.code, 'network_binding_unavailable');
 });
@@ -156,7 +159,9 @@ test('a readback reply under the byte cap is returned unchanged', async (t) => {
 test('a binding refusal under the byte cap keeps its own error code', async (t) => {
   const wallet = await unlockedNativeWallet(t);
   replaceFetch(t, async () => new Response(JSON.stringify({ error: 'wallet_auth_stale' }), { status: 409, headers: { 'content-type': 'application/json' } }));
-  const res = await wallet.request({ method: 'sendTransaction', params: [nativeSend(wallet.getPublicAccount().address)] });
+  const { address } = wallet.getPublicAccount();
+  const effect = localEffect('purchase', 'payment', () => wallet.getPublicAccount()?.address === address);
+  const res = await wallet.request({ method: 'sendTransaction', params: [nativeSend(address)], effect });
   assert.equal(res.success, false);
   assert.equal(res.error.code, 'wallet_auth_stale');
 });

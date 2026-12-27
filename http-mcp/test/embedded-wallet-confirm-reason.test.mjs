@@ -2,6 +2,7 @@
 // confirm_rejected message carries the node's reason, cut to a fixed length and
 // stripped of control characters. Offline: the Demos node is replaced by an
 // in-process subclass of the SDK class.
+import { localEffect } from './helpers/wallet-check.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSdkWalletSession, TRANSPORT_PROFILE } from '../public/portal/embedded-wallet/sdk-provider.mjs';
@@ -48,7 +49,9 @@ async function sendRefusedByNode(t, confirmMessage) {
   });
   await wallet.create();
   t.after(() => wallet.lock());
-  return wallet.request({ method: 'sendTransaction', params: [nativeSend(wallet.getPublicAccount().address)] });
+  const { address } = wallet.getPublicAccount();
+  const effect = localEffect('purchase', 'payment', () => wallet.getPublicAccount()?.address === address);
+  return wallet.request({ method: 'sendTransaction', params: [nativeSend(address)], effect });
 }
 
 test('a confirm refusal keeps the node reason in the confirm_rejected message', async (t) => {

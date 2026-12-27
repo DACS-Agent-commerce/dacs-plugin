@@ -14,3 +14,15 @@ export function walletEffect(operationId, purpose, read) {
 export function localEffect(id, purpose, current) {
   return { ...walletEffect(id, purpose, () => ({ id, ready: current() })), approval: current };
 }
+
+// Capture the reviewed terms and step, then ask the purchase route again at key use.
+export function portalEffect(view, step, request, check) {
+  const { id, termsHash, terms } = view;
+  const bound = { id, termsHash, contentHash: terms.listing.contentHash, wallet: terms.buyer.wallet, ...request };
+  const body = step === 'agreement' ? { agreement: bound } : step === 'approval' ? { approval: bound }
+    : { signature: { ...bound, step } };
+  return walletEffect(id, step, async () => {
+    const { status, body: answer } = await check(body);
+    return status === 200 ? answer : null;
+  });
+}
