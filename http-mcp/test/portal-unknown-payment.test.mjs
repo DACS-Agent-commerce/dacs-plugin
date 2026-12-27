@@ -973,9 +973,9 @@ test('a wallet without its own records leaves a note only for an unknown outcome
 test('an unknown Agreement CREATE outcome reaches the page as the wallet states it, and nothing calls it refused', async () => {
   const message = 'the broadcast may or may not have reached the node. It is not retried; the server checks the chain for this transaction';
   const anchored = { stage: 'agreement-signing' };
-  const h = portalHarness({ status: 'agreement_pending', evidence: { protocol: anchored } }, async (path, _body, enrich) => {
-    const view = enrich({ status: 'agreement_pending', evidence: { protocol: anchored } });
-    return { ok: true, data: path.endsWith('/plan') ? { ...view, signRequest: { summary: {}, agreementMessage: 'TEST-terms' } } : view };
+  const h = portalHarness({ id: 'TEST', status: 'agreement_pending', evidence: { protocol: anchored } }, async (path, _body, enrich) => {
+    const view = enrich({ id: 'TEST', status: 'agreement_pending', evidence: { protocol: anchored } });
+    return { ok: true, data: path.endsWith('/plan') ? { ...view, signRequest: { agreementHash: 'TEST-plan', summary: {}, agreementMessage: 'TEST-terms' } } : view };
   }, { auto: false });
   // The broker hands the page's wallet one CREATE and passes on its error.
   h.context.broker = { authenticate: async () => {}, async approveOne(wallet) {
@@ -987,7 +987,7 @@ test('an unknown Agreement CREATE outcome reaches the page as the wallet states 
   vm.runInContext('offlineAgreementBroker = broker', h.context);
   await h.start();
   await h.document.getElementById('flow').querySelectorAll('button').find((button) => button.text === 'Sign the DACS Agreement').fire('click');
-  assert.ok(h.document.getElementById('log').text.includes(message));
+  assert.ok(h.document.getElementById('log').text.includes(message), h.document.getElementById('log').text);
   assert.doesNotMatch(h.document.getElementById('log').text, /refused|rejected|not sent/);
 });
 
