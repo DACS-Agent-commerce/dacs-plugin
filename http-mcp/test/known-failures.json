@@ -98,13 +98,6 @@
     "expect": "Expected values to be strictly equal:\n+ actual - expected\n\n+ 'sdk_purchases_off'\n- 'legacy_publication_unresolved'\n"
   },
   {
-    "file": "test/legacy-publication-cancel.test.mjs",
-    "test": "legacy publication cancellation retains the reservation when nonce advanced",
-    "reason": "Needs a chain nonce, balance or network read; with SDK purchases off the app's chain reader makes identity reads only, so the read fails closed. Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "Expected values to be strictly equal:\n+ actual - expected\n\n+ 'internal_error'\n- 'invalid_state'\n     ^\n"
-  },
-  {
     "file": "test/mcp-error-envelope.test.mjs",
     "test": "operator buyer preserves the MCP refusal explanation and recovery guidance",
     "reason": "The test needs src/devnet-demo/operator-buyer.mjs, which is not carried. Card P55a ports or retires this test.",
@@ -222,13 +215,6 @@
     "reason": "Pins served bytes that changed while this file could not load. Card P55a ports or retires this test.",
     "class": "main-defect",
     "expect": "tx-signature.mjs: the separate probe stays unhooked\n+ actual - expected\n\n+ '// An absent signatureDomain is inactive only with a boolean forks.osDenomination.activated.\\n' +\n+   '// Remembered activation can only cause refusal.\\n' +\n+   \"const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);\\n\" +\n+   'const plain = (v) => object(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));\\n' +\n+   'export function txSignatureText(answer, hash, activatedChains = new Set()) {\\n' +\n+   \"  if (!object(answer) || !Object.hasOwn(answer, 'forks')) return null;\\n\" +\n+   '  const { forks } = answer;\\n' +\n+   \"  if (!plain(forks) || !Object.hasOwn(forks, 'osDenomination')) return null;\\n\" +\n+   '  const { osDenomination } = forks;\\n' +\n+   \"  if (!plain(osDenomination) || !Object.hasOwn(osDenomination, 'activated') || typeof osDenomination.activated !== 'boolean') return null;\\n\" +\n+   '  const fork = forks.signatureDomain, chainId = answer.chainId;\\n' +\n+   \"  if (Object.hasOwn(forks, 'signatureDomain') && (!object(fork) || typeof fork.activated !== 'boolean')) return null;\\n\" +\n+   '  // A full list remembers no further chain, so an unseen one gets neither form.\\n' +\n+   '  if (!activatedChains.has(chainId) && activatedChains.size >= 16) return null;\\n' +\n+   '  if (fork?.activated !== true) return activatedChains.has(chainId) ? null : hash;\\n' +\n+   '  if (!Number.isSafeInteger(chainId) || chainId < 0) return null;\\n' +\n+   '  activatedChains.add(chainId);\\n' +\n+   '  return `demos-tx:v1:${chainId}:${hash}`;\\n' +\n+   '}\\n'\n- \"export { txSignatureText } from '../portal/embedded-wallet/tx-signature.mjs';\\n\"\n"
-  },
-  {
-    "file": "test/v2-publication-removal.test.mjs",
-    "test": "retired launchers leave no CLI-only stop exports or stop-request module",
-    "reason": "The test needs src/devnet-demo/stop.mjs, which is not carried. Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "src/devnet-demo/stop.mjs'"
   },
   {"file": "test/agreement-context-durable-vet.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P42aa replaces src/dacs/dem-delivery-context-consumer.mjs; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/dacs/dem-delivery-context-consumer.mjs"},
   {"file": "test/agreement-context-integration.browser.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P42aa replaces src/dacs/purchase-protocol.mjs; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/dacs/purchase-protocol.mjs"},
