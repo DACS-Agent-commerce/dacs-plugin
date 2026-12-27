@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import * as client from '@kynesyslabs/dacs-client';
+import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import { createApp } from '../../src/app.mjs';
 import { loadConfig } from '../../src/config.mjs';
 import { purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
@@ -12,7 +13,7 @@ export const wallet = '0x' + '1'.repeat(64);
 export async function openServer(dataDir, { namespace = client, nodeWalletNamespace, beforeProtocol, node = tp1Node() } = {}) {
   const config = switchedOn()(loadConfig({ DACS_DATA_DIR: dataDir, DACS_PUBLIC_ORIGIN: 'https://app.example.test',
     DACS_OAUTH_COOKIE_KEYS: randomBytes(32).toString('hex'), DACS_CHAIN_RPC_URL: NODE_ORIGIN }));
-  const sessions = [], writes = [], signatures = [];
+  const sessions = [], writes = [], bridges = [], walletRequests = [];
   const purchaseClientNamespace = { ...namespace, createProtocolPurchases(options) {
     if (options.passiveOnly) return namespace.createProtocolPurchases(options);
     beforeProtocol?.(options);
@@ -22,7 +23,13 @@ export async function openServer(dataDir, { namespace = client, nodeWalletNamesp
   } };
   const app = await createApp({ config, purchaseClientNamespace, nodeWalletNamespace, listingVerifierFactory: () => fixtureVerifier(),
     logger: createLogger({ level: 'debug', sink() {} }),
-    walletBridgeNamespace: { createPurchaseWalletBridge() { signatures.push('wallet'); assert.fail('unexpected wallet request'); } },
+    walletBridgeNamespace: { createPurchaseWalletBridge({ walletFactory }) {
+      bridges.push('bridge');
+      return createPurchaseWalletBridge({ walletFactory: () => ({ ...walletFactory(), requestWallet() {
+        walletRequests.push('signature');
+        assert.fail('unexpected wallet request');
+      } }) });
+    } },
     fetchImpl(input, init) {
       const message = JSON.parse(init.body).params[0].message;
       if (message === 'getAddressNonce' || message === 'searchStoragePrograms') {
@@ -50,7 +57,8 @@ export async function openServer(dataDir, { namespace = client, nodeWalletNamesp
   async function close() {
     await app.close();
     assert.equal(purchasePathHeld(), true);
-    assert.deepEqual(signatures, []);
+    assert.deepEqual(walletRequests, []);
+    assert.deepEqual(bridges, []);
     assert.deepEqual(writes, []);
   }
   return { ...app, sessions, link, prepare, reopen, close };

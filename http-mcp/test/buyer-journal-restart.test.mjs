@@ -25,9 +25,9 @@ function withSeller(client) {
         return { endpoint: protocol.listing.seller.publicEndpoint, approval: {
           readBeginState: () => ({ current: true }),
           read() {
-            const { buyer, originalDeadline, currentDeadline, signedRev } = protocol.sessionBegin.approvalSnapshot;
+            const { buyer, originalDeadline, currentDeadline, signedRev, approved } = protocol.sessionBegin.approvalSnapshot;
             return { current: true, purchaseId: id, buyer, binding, signedDelegation: protocol.sessionDelegation, rev: signedRev,
-              originalDeadline, currentDeadline, approvedAt: originalDeadline - 1, approvedAmountOs: terms.price.amountOs,
+              originalDeadline, currentDeadline, approvedAt: approved.approvedAt, approvedAmountOs: terms.price.amountOs,
               terminal: false, withdrawn: false };
           },
         } };
@@ -41,6 +41,7 @@ function savePaid({ db, services: { coordinates } }, { id, terms, state }) {
   const p = state.protocol, { scope, approvalSnapshot } = p.sessionBegin;
   const sessionDelegation = { payload: { expiresAt: scope.expiresAt }, signature: 'fixture' };
   approvalSnapshot.signedRev = sha256Hex(canonicalize(sessionDelegation));
+  approvalSnapshot.approved = { approvedAt: Date.now(), approvedAmountOs: terms.price.amountOs };
   const artifact = { jobId: terms.protocol.jobId, listingRef: terms.listing,
     parties: [{ role: 'buyer', primaryClaim: scope.buyer }, { role: 'seller', primaryClaim: terms.seller.claim }],
     terms: { price: terms.price, payoutBindings: [{ payeeAddress: terms.seller.payee, phaseIndex: 2, railId: 'demos-native:DEM' }] } };
@@ -100,14 +101,22 @@ async function opening(dir, previous, firstRead) {
     const proof = coordinates.get(paid.id);
     assert.equal(proof.reportedTxHash, txHash);
     assert.ok(proof.verifiedAt);
-    const next = { orders, connection: binding.local.connectionId, journalId: journal.journalId };
+    if (previous) assert.deepEqual(proof, previous.proof);
+    assert.equal(server.db.prepare("SELECT count(*) AS total FROM operations WHERE kind = 'purchase'").get().total, orders.length);
+    await assert.rejects(purchases.protocolRecheck({ operationId: paid.id, token: ops.handoffTokenFor(paid.id) }), { code: 'purchase_path_held' });
+    assert.deepEqual(ops.get(paid.accountId, paid.id), payment);
+    const next = { orders, connection: binding.local.connectionId, journalId: journal.journalId, proof };
     if (firstRead === 'restart' && !previous) {
       await readOpen();
       return next;
     }
     const result = await sessions[1].protocol.recheck(payment, proof);
+    assert.equal(result.id, paid.id);
     assert.equal(result.state.protocol.delivery?.jobId, paid.jobId, JSON.stringify(result.state.protocol.attempts?.at(-1)));
-    assert.equal(ops.get(paid.accountId, paid.id).state.protocol.paymentEvidence.txHash, txHash);
+    const saved = ops.get(paid.accountId, paid.id);
+    assert.equal(saved.status, 'settled_verified');
+    assert.equal(saved.state.protocol.delivery.jobId, paid.jobId);
+    assert.equal(saved.state.protocol.paymentEvidence.txHash, txHash);
     assert.deepEqual(coordinates.get(paid.id), proof);
     assert.deepEqual(reports, previous?.reported ? [] : [txHash]);
     assert.deepEqual(deliveries, [paid.jobId]);
