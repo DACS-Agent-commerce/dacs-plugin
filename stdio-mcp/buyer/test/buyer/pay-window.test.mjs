@@ -99,6 +99,72 @@ test('a handoff refusal needs its own saved record', async t => {
   assert.deepEqual([value.outcome.class, world.count('service.cancel'), saved.held, saved.entry.payment, counts(world)], ['unknown', 0, held, 'approved', [0, 0, 0]]);
 });
 
+async function checkHeld(world, id, before, proofs) {
+  const saved = await world.saved(id);
+  assert.deepEqual([saved.entry.payment, saved.approval2?.closed ?? null, saved.slots['2:payment']], ['approved', proofs ? false : null, undefined]);
+  assert.deepEqual([saved.active, saved.held, saved.debits, saved.reservations], [before.active, held, before.debits, before.reservations]);
+  assert.deepEqual([world.history(id).includes('payment_handoff'), world.count('wallet.request'), counts(world)], [false, proofs, [0, 0, 0]]);
+}
+
+for (const source of ['an earlier check', 'the handoff stage']) {
+  test(`a challenge refusal recorded for ${source} keeps the payment open`, async t => {
+    const { world, anchored } = await open(t), { id } = anchored, before = await world.saved(id);
+    left(world, anchored, 8);
+    const type = 'commitment_recheck_refused';
+    if (source === 'an earlier check') world.ops.record(id, type, { stage: 'pre-approval', reason: SHORT });
+    const mark = world.readers.history(id).length;
+    world.on('service.issueApprovalChallenge', run => { left(world, anchored, 6.9); return run(); });
+    world.on('readers.history', run => {
+      const rows = run();
+      if (source === 'an earlier check') return rows.slice(0, mark);
+      return rows.map(row => row.type === type ? { ...row, data: { ...row.data, stage: 'handoff' } } : row);
+    });
+    const { value } = await world.pay(anchored);
+    assert.equal(world.readers.history(id).slice(mark).find(row => row.type === type)?.data.reason, SHORT);
+    assert.deepEqual([value.outcome.class, world.readers.operation(id).status, world.count('service.cancel')], ['unknown', 'awaiting_approval', 0]);
+    await checkHeld(world, id, before, 0);
+  });
+}
+
+for (const mismatch of ['a payload', 'another purchase ID', 'a saved status of awaiting approval']) {
+  test(`a handoff refusal with ${mismatch} keeps the payment open`, async t => {
+    const { world, anchored } = await open(t), { id } = anchored, before = await world.saved(id);
+    left(world, anchored, 8);
+    world.on('service.approve', async run => {
+      left(world, anchored, 6.9);
+      const refusal = await run();
+      if (mismatch === 'a payload') return { ...refusal, payload: {} };
+      if (mismatch === 'another purchase ID') return { ...refusal, operation: { ...refusal.operation, id: 'pur_ABCDEFGHIJKLMNOP' } };
+      world.on('readers.operation', () => anchored.operation);
+      return refusal;
+    });
+    const { value } = await world.pay(anchored);
+    assert.equal(world.readers.history(id).findLast(row => row.type === 'handoff_refused')?.data.reason, SHORT);
+    assert.deepEqual([value.outcome.class, world.readers.operation(id).status, world.count('service.cancel')], ['unknown', 'approved', 0]);
+    await checkHeld(world, id, before, 1);
+  });
+}
+
+for (const stopped of [false, true]) {
+  test(`the second approval stays open when cancellation ${stopped ? 'finishes during a stop' : 'is not saved'}`, async t => {
+    const { world, anchored } = await open(t), { id } = anchored, before = await world.saved(id);
+    left(world, anchored, 8);
+    world.on('service.approve', run => { left(world, anchored, 6.9); return run(); });
+    world.on('service.cancel', async run => {
+      if (!stopped) throw new OperationError('rpc_unavailable', 'unavailable');
+      const answer = await run();
+      world.stop('kill');
+      return answer;
+    });
+    const { value } = await world.pay(anchored);
+    assert.deepEqual([world.count('service.cancel'), world.readers.operation(id).status], [1, stopped ? 'cancelled' : 'approved']);
+    if (stopped) assert.equal(value.outcome.code, 'writes_stopped');
+    else assert.equal(value.outcome.class, 'unknown');
+    assert.equal(world.count('guard.closeBinding'), 0);
+    await checkHeld(world, id, before, 1);
+  });
+}
+
 test('the client applies the payment start window only until handoff', async t => {
   const { world, anchored } = await open(t);
   left(world, anchored, 7.1);

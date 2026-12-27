@@ -24,8 +24,8 @@ const unknownWindow = { code: 'buyer_operation_refused' };
 const UNCONFIRMED = ['commitment_unverified', 'agreement_unverified'], isUnconfirmed = error => (!isSellerAnswer(error) || isOwnCheck(error)) && UNCONFIRMED.includes(error?.code);
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 const MAY_BE_OUT = [...STILL_CAN_LAND, 'payment_uncertain', 'broadcast_reported'], FIVE_MINUTES = 300_000, SIGN_MARGIN_MS = 60_000;
-/** Matches the client's SELLER_DELEGATION_SAFETY_MARGIN_MS (not exported by @kynesyslabs/dacs-client). */
-const DELEGATION_MARGIN_MS = 300_000;
+/** PAYMENT_START_MIN_LEFT_MS in @kynesyslabs/dacs-client 0.1.0-alpha.3, protocol-purchases.mjs:190, is internal. */
+const PAYMENT_START_MIN_LEFT_MS = 7 * 60_000;
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
 const demand = (condition, code, message, details) => { if (!condition) refuse(code, message, details); };
@@ -344,9 +344,10 @@ export function createPayDriver({
           const isKept = asked.has(purchaseId);
           if (isKept) demand(isApprovalKept(savedState(owner, purchaseId), clock.now(), guard), 'approval_write_spent');
           else {
-            // The challenge starts only after this answer. Use the signing window the client accepts now.
-            const sessionEnd = op.state.protocol.sessionDelegation?.payload?.expiresAt;
-            const signBy = signingDeadline(op, Math.min(capped, sessionEnd - DELEGATION_MARGIN_MS, clock.now() + FIVE_MINUTES));
+            // The client needs seven minutes left for the challenge and handoff. The signing margin applies separately.
+            const approvalEnd = Math.min(Date.parse(op.terms.approvalExpiresAt), Date.parse(op.expiresAt),
+              op.state.protocol.sessionBegin?.scope?.expiresAt, op.state.protocol.sessionDelegation?.payload?.expiresAt);
+            const signBy = Math.min(approvalEnd - PAYMENT_START_MIN_LEFT_MS, signingDeadline(op, Math.min(capped, clock.now() + FIVE_MINUTES)));
             if (!(clock.now() < signBy)) throw new ShortCircuit(await endBeforeHandoff(owner, purchaseId, operationId, 'approval_expired', markLocal));
             const card = payQuestionCard(op, limitOs, signBy);
             try { guard.startPaymentClock(owner, purchaseId); } catch (error) {
