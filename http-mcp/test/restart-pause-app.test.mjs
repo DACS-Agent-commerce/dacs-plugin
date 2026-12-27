@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createRestartCheck as restartCheck } from '../src/sdk/restart-readback.mjs';
 import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 
-export { startRestartReadback } from '../src/sdk/restart-readback.mjs';
+export { RECHECK_BOUNDS, startRestartReadback } from '../src/sdk/restart-readback.mjs';
 
 // Observe the two callbacks supplied by the app while using the usual restart check.
 let checks;
