@@ -12,6 +12,8 @@ test('CI runs in a digest-pinned container matching the locked browser version',
   const image = workflow.match(/image: (mcr\.microsoft\.com\/playwright:v([^@]+)@sha256:([a-f0-9]{64}))\n/);
   assert.ok(image, 'the job must select immutable container bytes');
   assert.equal(image[2], `${pkg.devDependencies['playwright-core']}-noble`);
+  const images = [...workflow.matchAll(/^ {6}image: (\S+)$/gm)].map((match) => match[1]);
+  assert.deepEqual(images, [image[1], image[1]], 'the archive job and the shards run in the same container');
   assert.match(workflow, /options: --init --ipc=host/);
   assert.match(workflow, /shell: bash/);
   assert.match(workflow, /require\('playwright-core'\)\.chromium\.executablePath\(\)/);
@@ -37,8 +39,8 @@ test('CI gives the checkout and HOME to pwuser before running tests without root
   assert.match(workflow.slice(prepare, run), /test "\$\(id -u pwuser\)" = 1001/);
   assert.match(workflow.slice(prepare, run), /test "\$\(id -g pwuser\)" = 1001/);
   assert.match(workflow.slice(prepare, run), /chown -R 1001:1001 "\$GITHUB_WORKSPACE" "\$HOME"/);
-  assert.match(workflow.slice(run), /setpriv --reuid=1001 --regid=1001 --clear-groups bash -c '[\s\S]*umask 0022[\s\S]*exec npm run test:ci\n\s*'/);
-  assert.equal((workflow.match(/npm run test:ci/g) ?? []).length, 1, 'the suite must only run after dropping privileges');
+  assert.match(workflow.slice(run), /setpriv --reuid=1001 --regid=1001 --clear-groups bash -c '[\s\S]*umask 0022[\s\S]*exec npm run test:shard -- --shard \$\{\{ matrix\.shard \}\}\/4\n\s*'/);
+  assert.equal((workflow.match(/npm run test\b/g) ?? []).length, 1, 'the suite must only run after dropping privileges');
 });
 
 // The overnight-acceptance browser helper (test/helpers/overnight-acceptance-browser.mjs) fails every file that uses
@@ -47,13 +49,15 @@ test('CI gives the browser tests a download parent outside /tmp in pwuser\'s HOM
   const run = workflow.slice(workflow.indexOf('- name: Run tests as pwuser'), workflow.indexOf('- name: Upload per-file results'));
   const parent = run.match(/^\s*export DACS_TEST_DOWNLOAD_PARENT="\$HOME\/([\w.-]+)"$/m);
   assert.ok(parent, 'the run step exports DACS_TEST_DOWNLOAD_PARENT under "$HOME", which the prepare step gives to pwuser');
-  assert.ok(run.indexOf(parent[0]) < run.indexOf('exec npm run test:ci'), 'exported before the suite starts');
+  assert.ok(run.indexOf(parent[0]) < run.indexOf('exec npm run test:shard'), 'exported before the suite starts');
   assert.ok(run.indexOf(parent[0]) > run.indexOf('setpriv --reuid=1001'), 'exported in the pwuser shell, where HOME is the prepared one');
 });
 
 test('CI runs the whole suite, browser files included, in the digest-pinned container with no seller-reference checkout, and uploads results even on failure', () => {
   assert.match(pkg.scripts['test:ci'], /^node scripts\/run-test-files\.mjs \. test-results\.jsonl \d+ --browser /, 'test:ci adds the browser files');
-  assert.equal((workflow.match(/\bnpm run test:ci\b/g) ?? []).length, 1);
+  assert.equal(pkg.scripts['test:ci'], `${pkg.scripts['test:shard']} && node scripts/audit-deferred-passes.mjs test-events.jsonl`, 'the shards run the suite of test:ci');
+  assert.equal((workflow.match(/\bnpm run test:shard\b/g) ?? []).length, 1);
+  assert.equal((workflow.match(/run: node scripts\/audit-deferred-passes\.mjs test-events\.jsonl\n/g) ?? []).length, 1, 'the audit runs once, over the joined results');
   const container = workflow.match(/^ {6}image: (\S+)$/m);
   assert.ok(container, 'the job runs in one container');
   const [repository, digest] = container[1].split('@');
@@ -62,7 +66,8 @@ test('CI runs the whole suite, browser files included, in the digest-pinned cont
   assert.ok(workflow.includes(`echo "- container: ${container[1]}"`), 'the runner record names the same container');
 
   assert.doesNotMatch(workflow, /seller|DACS_SELLER_INTEROP_REFERENCE/i, 'no seller-reference env, checkout, cache path or install');
-  assert.equal((workflow.match(/uses: actions\/checkout@/g) ?? []).length, 1, 'one checkout, of this repository');
+  assert.equal((workflow.match(/uses: actions\/checkout@/g) ?? []).length, 3, 'one checkout in each of the three jobs');
+  assert.doesNotMatch(workflow, /^\s*repository:/m, 'each of this repository');
   assert.match(workflow, /cache-dependency-path: \|\n {12}http-mcp\/package-lock\.json\n {12}http-mcp\/wallet-build\/package-lock\.json\n/);
 
   const upload = workflow.slice(workflow.indexOf('- name: Upload per-file results'));
@@ -83,7 +88,7 @@ test('the suite does not run as root on GitHub Actions', { skip: !process.env.GI
 
 test('CI runs the pinned SDK relay authorization tests at the lockfile commit and needs all seven to pass', (t) => {
   const name = '- name: Run the pinned SDK relay authorization tests';
-  const pack = workflow.indexOf('- name: Pack the pinned SDK source'), step = workflow.indexOf(name), next = workflow.indexOf('- name: Validate the SDK input before the http-mcp install');
+  const pack = workflow.indexOf('- name: Pack the pinned SDK source'), step = workflow.indexOf(name), next = workflow.indexOf('- name: Complete the offline package candidate');
   assert.ok(pack > 0 && step > pack && step < next);
   const block = workflow.slice(step, next);
   assert.doesNotMatch(block, /^\s*(if|continue-on-error):/m);
