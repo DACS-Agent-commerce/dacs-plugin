@@ -200,6 +200,12 @@ test('a pending CREATE approval with an unknown outcome is never repeated throug
   await h.clock.advance(500);assert.doesNotMatch(h.document.getElementById('flow').text,/Approve Agreement CREATE/);await button.fire('click');assert.equal(calls,1);assert.equal(sessions,1);assert.deepEqual(h.wallet.map(req=>req.method),['TEST-create']);h.destroy();
 });
 
+// A successful plan saves the signing stage before returning the request.
+function savedPlan(view,enrich,request){
+  view.evidence={...view.evidence,protocol:{...view.evidence.protocol,stage:'agreement-signing'}};
+  return{ok:true,data:{...enrich(view),signRequest:{kind:'agreement',...request}}};
+}
+
 test('a signature whose POST was lost is requested once: recovery and a reload of the tab stay readback-only',async t=>{
   const lost=()=>Promise.reject(new TypeError('TEST lost POST'));
   const kinds=[
@@ -217,6 +223,7 @@ test('a signature whose POST was lost is requested once: recovery and a reload o
     const answer=async(path,_body,enrich)=>{
       if(path.endsWith(post))return lost();
       const r=reply(path);
+      if(path.endsWith('/agreement/plan')&&r)return savedPlan(initial,enrich,r);
       return r==='challenge'?{ok:true,data:{challengeId:'TEST-challenge'}}:r?{ok:true,data:{signRequest:r}}:{ok:true,data:enrich(initial)};
     };
     const signButton=h=>h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>label.test(b.text));
@@ -244,7 +251,7 @@ test('a 202 from the plan step, then a saved plan: the same tab asks for the Agr
   const h=portalHarness(view,async(path,body,enrich)=>{
     if(path.endsWith('/agreement/identity'))return{ok:true,data:{signRequest:{message:'TEST-identity'}}};
     if(path.endsWith('/agreement/plan'))return body.signature!==undefined&&!saved?{ok:true,status:202,data:{error:'plan_in_progress',message:'TEST plan step still running'}}
-      :{ok:true,data:{signRequest:{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message',anchorMessage:'TEST-anchor'}}};
+      :savedPlan(view,enrich,{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message',anchorMessage:'TEST-anchor'});
     if(path.endsWith('/agreement/sign'))return{ok:true,data:enrich({...view,autoAdvance:{requiresSignature:false}})};
     return{ok:true,data:enrich(view)};
   },{storage});
@@ -326,7 +333,7 @@ test('in the same page a lost Agreement submission keeps its broker session: the
   const held={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity',limits:{payment:'held'}}}},recorded={...held,delivery:{state:'issued'},autoAdvance:{requiresSignature:false},evidence:{protocol:{stage:'agreement-signing',limits:{payment:'held'}}}};
   let submitted=false;
   const h=portalHarness(held,async(path,_body,enrich)=>path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}
-    :path.endsWith('/agreement/plan')?{ok:true,data:{signRequest:{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'}}}
+    :path.endsWith('/agreement/plan')?savedPlan(held,enrich,{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'})
     :path.endsWith('/agreement/sign')?(submitted=true,Promise.reject(new TypeError('TEST lost POST'))):{ok:true,data:enrich(submitted?recorded:held)});
   const baseFetch=h.context.fetch;
   h.context.fetch=async(path,options)=>path.endsWith('/view')&&submitted?baseFetch(path.replace(/\/view$/,'/auto/recheck'),options):baseFetch(path,options);
@@ -464,9 +471,9 @@ test('after destroy the controller starts no check, claims nothing, ignores view
 // Continuations that resume after pagehide submit nothing.
 const native={protocol:{stage:'payment-held',nativePayment:{}}};
 const held={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity',limits:{payment:'held'}}}};
-const agreementAnswer=(path,enrich)=>path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}
-  :path.endsWith('/agreement/plan')?{ok:true,data:{signRequest:{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'}}}
-  :{ok:true,data:enrich(held)};
+const agreementAnswer=(path,enrich,view={...held})=>path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}
+  :path.endsWith('/agreement/plan')?savedPlan(view,enrich,{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'})
+  :{ok:true,data:enrich(view)};
 // The wallet answers at once, except its request number `at`, which waits for release().
 function holdWallet(h,at){
   const hold={release:null};
@@ -536,7 +543,8 @@ test('a signature that returns after pagehide is not submitted',async()=>{
 
 test('a broker session that completes after pagehide submits no Agreement',async()=>{
   let release;
-  const h=portalHarness(held,async(path,_body,enrich)=>agreementAnswer(path,enrich));
+  const view={...held};
+  const h=portalHarness(view,async(path,_body,enrich)=>agreementAnswer(path,enrich,view));
   h.context.fakeBroker={authenticate:async({sign})=>{await sign('TEST-session');await new Promise(r=>release=r);},approveOne:async()=>{throw new Error('TEST no CREATE');}};
   vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);
   await h.start();
