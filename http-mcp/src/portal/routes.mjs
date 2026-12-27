@@ -260,8 +260,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   // The faults that a request was answered with, or that were logged when their check was collected.
   const toldFaults = new WeakSet();
-  const logFault = (req, fault) => {
-    if (errorStatus(fault) === 500) logger.error('portal_error', { path: req.path, message: fault.message });
+  const logFault = (req, fault, status = errorStatus(fault)) => {
+    if (status === 500) logger.error('portal_error', { path: req.route.path, message: 'portal_internal_error' });
   };
   const api = (handler, { read = false, beforeRead } = {}) => async (req, res) => {
     let operation = null;
@@ -298,7 +298,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       res.json(result);
     } catch (error) {
       const status = errorStatus(error);
-      if (status === 500) logger.error('portal_error', { path: req.path, message: error.message });
+      logFault(req, error, status);
       if (error instanceof Error) toldFaults.add(error);
       if (read) {
         try {
