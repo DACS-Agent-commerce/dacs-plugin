@@ -91,6 +91,26 @@ test('a payment is sent once after the page saved its Agreement record, and with
   });
 });
 
+test('createClaim requires the saved Agreement signature before the wallet is asked', async (t) => {
+  const d = await createDirectDriver(t), requests = [];
+  const w = await openServedPage(t, d, { onSession: session => ({ ...session, request(input, options) {
+    if (input.method !== 'readEffectHistory') requests.push(input.method);
+    return session.request(input, options);
+  } }) });
+  const p = await d.seedPurchase(), { db, services: { ops } } = d.h.app;
+  const { state } = ops.get(d.accountId, p.id);
+  assert.ok(state.protocol.signatures?.agreement);
+  delete state.protocol.signatures.agreement;
+  db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), p.id);
+  await assert.rejects(w.click(p), { code: 'invalid_state', notAsked: true });
+  const checks = d.purchaseRequests.filter(({ path }) => path.endsWith('/wallet-check'));
+  assert.deepEqual(checks.map(({ body, answer }) => [JSON.parse(body).signature.step, JSON.parse(answer).error]), [['createClaim', 'invalid_state']]);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(d.relayRequests.map(({ path }) => path), ['/portal/api/devnet-native-wallet-profile']);
+  assert.deepEqual([d.innerSignCalls.length, d.signEvents.length, d.claimRequests.length, d.journalRequests.length, d.node.broadcasts.length], [0, 0, 0, 0, 0]);
+  assert.equal(d.ports.delivery.forOperation(p.id).state, 'issued');
+});
+
 test('with purchases off a Start from an open page is refused, and the wallet is asked and signs nothing', async (t) => {
   const d = await createDirectDriver(t), w = await openServedPage(t, d), p = await d.seedPurchase(), on = await d.seedPurchase(anotherJob(p));
   const rows = () => JSON.stringify(['operations', 'operation_events', 'agreement_create_deliveries', 'agreement_create_events', 'signed_relay_grants']

@@ -158,16 +158,20 @@ test('body limits and canonical member checks run before authentication or stora
 
 test('journal and result logs contain only the error code and path on failure and no public record or capability', async t => {
   const { w, h, ports } = await world(t), logs = [];
-  const fail = () => { throw new Error(w.capability + w.hash); };
+  const message = w.capability + w.hash;
+  const fail = () => { throw new Error(message); };
   const origin = await mountEvidence(t, { ...ports, accounts: h.app.services.accounts, readPurchase: fail, logger: { error: (...args) => logs.push(args) } });
   await stored(w);
   await refused(w.put({ ...w.first, stage: 'other' }), 'evidence_conflict');
+  const setupLogs = [...h.logs];
   for (const [route, body] of [['journal', write(w.first)], ['result', w.report]]) {
     await refused(w.send(route, body, w.capability, origin), 'server_error', 500);
-    const [, fields] = logs.at(-1);
-    assert.deepEqual(fields, { path: `/portal/api/purchase/${w.id}/agreement-create/${route}`, code: 'server_error' });
   }
-  for (const secret of [w.capability, w.hash, w.first.signedTransaction.content, w.token]) assert.ok(!JSON.stringify([h.logs, logs]).includes(secret));
+  assert.deepEqual(logs, ['journal', 'result'].map(route => ['agreement_create_error',
+    { path: `/portal/api/purchase/:id/agreement-create/${route}`, code: 'server_error' }]));
+  assert.deepEqual(h.logs, setupLogs);
+  for (const line of logs) assert.ok(!JSON.stringify(line).includes(w.id));
+  for (const secret of [message, w.capability, w.hash, w.first.signedTransaction.content, w.token]) assert.ok(!JSON.stringify([h.logs, logs]).includes(secret));
 });
 
 test('a first dispatch refuses each ending cause without an intent or send', async t => {

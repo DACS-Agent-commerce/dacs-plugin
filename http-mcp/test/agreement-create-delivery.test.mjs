@@ -757,12 +757,18 @@ test('a number that JSON allows but canonical JSON cannot hold is refused invali
 
 test('a server error is logged by the router without any capability or request bytes', async t => {
   const { w, answer } = await claimedWorld(t), body = passBody(w);
-  w.relayAccess = { ...w.relayAccess, mint: () => { throw new Error('capability store failure'); } };
+  const message = 'capability store failure';
+  w.relayAccess = { ...w.relayAccess, mint: () => { throw new Error(message); } };
   const post = await serveDelivery(t, w);
   assert.equal((await post('pass', body, { journal: answer.journalCapability })).status, 500);
   const lines = w.logger.lines.filter(line => line.includes('agreement_create_error'));
-  assert.equal(lines.length, 1); assert.match(lines[0], /capability store failure/);
-  for (const secret of [answer.journalCapability, answer.request]) assert.equal(w.logger.lines.some(line => line.includes(secret)), false);
+  assert.deepEqual(lines.map(line => JSON.parse(line)), [{ level: 'error', event: 'agreement_create_error',
+    fields: { code: 'server_error', path: '/portal/api/purchase/:id/agreement-create/pass' } }]);
+  // The fixture uses the literal route segment "purchase" as both its id and token.
+  for (const line of w.logger.lines) {
+    const text = line.replace('/portal/api/purchase/:id/', '');
+    for (const secret of [message, w.load().id, body.token, answer.journalCapability, answer.relayAccess.capability, answer.request]) assert.equal(text.includes(secret), false);
+  }
 });
 
 test('the old offline-agreement broker purpose and statement stay beside the claim purpose', async t => {
