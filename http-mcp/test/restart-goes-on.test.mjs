@@ -357,17 +357,17 @@ test('restart hold and paused cancel texts report only what the saved records pr
   const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
   const { db, services } = p.w.h.app;
   const readers = { readRestartProof: services.switchOn.readRestartProof };
-  assert.deepEqual(readers.readRestartProof(p.operationId), { requestFetched: false, paymentHandedOut: null });
+  assert.deepEqual(readers.readRestartProof(p.operationId), { requestFetched: null, paymentHandedOut: null });
   saveReportedHandout(p);
   assert.equal(services.switchOn.signedLane({ operationId: p.operationId, kind: 'pay' }), 'signed');
-  assert.deepEqual(readers.readRestartProof(p.operationId), { requestFetched: false, paymentHandedOut: true });
+  assert.deepEqual(readers.readRestartProof(p.operationId), { requestFetched: null, paymentHandedOut: true });
 
   const heldMap = new Map([[p.operationId, 'recovery_readback_only']]);
   const gate = createRecoveryGate({ descriptor: { ...services.switchOn, ...readers }, held: heldMap, provenUnfetched: () => false });
   let thrown;
   try { gate({ operationId: p.operationId, accountId: p.accountId, wallet: p.wallet, effect: 'protocolRecheck' }); } catch (err) { thrown = err; }
   assert.equal(thrown?.code, 'recovery_held');
-  assert.match(thrown.message, /No wallet fetched the Agreement request\. The payment was handed out\./);
+  assert.match(thrown.message, /It is not known whether a wallet fetched the Agreement request\. The payment was handed out\./);
   assert.doesNotMatch(thrown.message, /nothing was sent/i);
 
   // Unknown request state (walletAnchorClaimed without delivery row).
