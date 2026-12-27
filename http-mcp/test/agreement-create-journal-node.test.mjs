@@ -361,7 +361,7 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
   const covered = d.gate.coverCreate(d.session);
   const [firstPass, secondPass] = await Promise.allSettled([
     covered.request({ method: 'sendTransaction', params: [reqObj], effect: { operationId: id } }, { feeCeilingOs }),
-    d.session.request({ method: 'sendTransaction', params: [reqObj], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs }),
+    d.requestDuringCreate({ method: 'sendTransaction', params: [reqObj], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs }),
   ]);
   assert.equal(firstPass.status, 'fulfilled');
   assert.equal(firstPass.value.success, true, JSON.stringify(firstPass.value));

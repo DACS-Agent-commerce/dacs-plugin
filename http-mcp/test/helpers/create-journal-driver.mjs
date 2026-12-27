@@ -432,8 +432,26 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
     return { id, token, liveStart, claimed, requestText, feeCeilingOs: deliveryFeeCeiling, draft, plan };
   }
 
+  // Start the competing call as soon as the covered CREATE enters the wallet after its HTTP check.
+  function requestDuringCreate(input, options) {
+    const request = session.request;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        entry.mock.restore();
+        reject(new Error('CREATE did not reach the wallet'));
+      }, 10_000);
+      const entry = t.mock.method(session, 'request', (first, limit) => {
+        clearTimeout(timer);
+        const active = request(first, limit);
+        resolve(request(input, options));
+        return active;
+      }, { times: 1 });
+      t.after(() => { clearTimeout(timer); assert.equal(entry.mock.calls[0]?.arguments[0].method, 'sendTransaction'); });
+    });
+  }
+
   return {
-    h, settings, node, clock, publicOrigin, accountId, address, mnemonic, session, gate, ports, clientJournal, transportBinding,
+    h, settings, node, clock, publicOrigin, accountId, address, mnemonic, session, gate, ports, clientJournal, transportBinding, requestDuringCreate,
     indexedDB, locks, fakeClock, DriverDemos,
     journalRequests, relayRequests, claimRequests, purchaseRequests, signEvents, innerSignCalls,
     seedPurchase, seedApproved, seedAndClaim,
