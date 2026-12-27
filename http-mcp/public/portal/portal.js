@@ -1258,6 +1258,11 @@ async function purchaseFlow(id) {
       : view.linkExpiresAt ? el('p', { class: 'warn' }, pending
         ? `Approvals end on ${new Date(view.linkExpiresAt).toLocaleString()}. You may still be able to check a pending payment or delivery after that. Save your report when it appears.`
         : `This link works until ${new Date(view.linkExpiresAt).toLocaleString()}. Save or print your report before then: after that this page no longer opens.`) : null;
+    if (view.paymentReview) return flow(...compact(
+      el('h2', {}, 'Payment review'),
+      el('p', { class: 'warn', role: 'alert' }, view.paymentReview),
+      linkReminder, simulatedBanner(ev.simulated), details(termsRows(view)),
+    ));
     const report = showcaseReportView ? el('section', { id: 'purchased-report', class: 'purchased-report' }) : null;
     if (report) renderPurchasedReport(report, ev.protocol);
     if (view.status === 'settled_verified' && ev.receipt) {

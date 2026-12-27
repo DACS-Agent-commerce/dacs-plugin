@@ -436,6 +436,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     const shownAs = ({ accountId, id, status, state }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => {
       const held = purchasePathHeld(), stopNow = () => !held && Boolean(services.stopGuard?.stoppedNow());
       const deliveryPaused = shown?.linkReadbackOnly && status === 'settled_verified' && Boolean(state?.protocol?.sellerSuspension || services.stopGuard?.isSuspended(id));
+      if (shown?.paymentReview) return { status, ...shown, deliveryPaused, told: { next: shown.paymentReview } };
       const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held, canDecline: false })} ` : ''}${shown.paymentUnknown ? paymentOutcomeUnknownText(id) : outcomeUnknownText(id, shown.timeOver, { request: shown.request, chat: true, provable: shown.provable })}` }
         : shown?.earlierVersion ? { next: earlierVersionText({ held, canDecline: shown.status === 'agreement_pending' }) }
         : shown?.deliveryOpen || deliveryPaused ? { next: deliveryOpenText(id, { place: 'on the purchase page', held,
@@ -448,9 +449,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     // `verification` is what this call read. Beside an answer of the node the text does not say that nothing was checked.
     const nodeNotice = (shown, { outcome, observation } = {}) => shown.nodeChanged ? ` ${NODE_CHANGED_TEXT}${shown.chainUnproven && outcome !== 'chain_unproven'
       ? ` ${(observation?.status ?? 'unavailable') === 'unavailable' ? CHAIN_UNPROVEN_TEXT : CHAIN_UNPROVEN_READ_TEXT}` : ''}` : '';
-    const summarize = (operation, approvalUrl, chainMode, { status, told } = shownAs(operation),
+    const summarize = (operation, approvalUrl, chainMode, { status, told, paymentReview } = shownAs(operation),
       evidence = operation.terms.protocol || config.showcaseLedger ? services.purchases.portalEvidence(operation) : null) => ({
-      operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl,
+      operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl: paymentReview ? null : approvalUrl,
       linkExpiresAt: operation.handoffExpiresAt ?? null,
       terms: {
         network: operation.terms.network, rail: operation.terms.rail, buyerWallet: operation.terms.buyer.wallet, seller: operation.terms.seller.claim,
@@ -489,6 +490,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const wrapper = view.protocol?.delivery?.report;
       return modelResult(view, summary + purchasedReportNarration(out.protocol, Boolean(wrapper), shown, wrapper), closing);
     };
+    const statusResult = (out, shown) => purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out, shown));
 
     // The client saves only that the wallet was locked, so the purchase that may hold it is named from the app's own records.
     const lockedText = ({ id, accountId, status, terms }) => {
@@ -604,7 +606,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       }
       out.next += lockedText(r.operation);
       // A purchase held after a restart may still have a payment open; the buyer must not pay it again.
-      if (out.recoveryHeld && !(out.status === 'cancelled' && r.coordinates == null)) {
+      if (shown.paymentReview) out.next += nodeNotice(shown);
+      else if (out.recoveryHeld && !(out.status === 'cancelled' && r.coordinates == null)) {
         const notice = nodeNotice(shown).trim();
         const canCancelRecorded = endedOrderProven || !notice && Boolean(shown.recordedOrderCancelable && typeof shown.canCancelRecorded === 'function'
           && !shown.outcomeUnknown && !shown.suspended
@@ -626,7 +629,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         out.next = recordedOrderEndedText(out.operationId);
         if (out.protocol) out.protocol = { ...out.protocol, next: out.next };
       }
-      return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out, shown));
+      return statusResult(out, shown);
     }));
 
     server.registerTool('verify_deal', {
@@ -646,6 +649,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         out.next = HELD_PAYMENT_TEXT;
       }
       out.next += lockedText(r.operation) + nodeNotice(shown, out.verification);
+      if (shown.paymentReview) return statusResult(out, shown);
       const payment = paymentStatusText({ status: out.status, outcome: out.verification.outcome, held: shown.held === true });
       const outcome = out.verification.outcome == null ? 'no change' : VERIFY_OUTCOMES.has(out.verification.outcome) ? out.verification.outcome : 'see verification.outcome';
       const verification = out.verification;
