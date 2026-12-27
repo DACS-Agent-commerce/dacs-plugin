@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createIntentGate } from '../public/portal-intent/gate.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
 import { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD } from '../public/portal/seller-session-delegation.mjs';
-import { makeStagedFixture, makeStagedWorld } from './helpers/start-staged-tp1-world.mjs';
+import { makeServedClaim, makeStagedFixture, makeStagedWorld } from './helpers/start-staged-tp1-world.mjs';
 
 function tab(fixture, during, response, checkSignature) {
   const w = makeStagedWorld(fixture), calls = [], saved = [], claims = new Set();
@@ -128,4 +128,26 @@ test('the pinned wallet refreshes the same Agreement after asking', async () => 
     assert.match(held.message, /held/i);
     assert.deepEqual(page.w.checks[2], page.w.checks[1]);
   }
+});
+
+test('the order request checks the claimed delivery just before calling its wallet', async () => {
+  const fixture = await makeStagedFixture({ resumeKind: 'signed' }), served = makeServedClaim(fixture);
+  const page = tab(fixture);
+  let asked = 0;
+  const stage5 = async ({ gate, origin }) => {
+    await gate.signCreateClaim(served, { origin, start: fixture.intent.record, submit: async () => ({}) });
+    gate.expectAgreementCreate();
+    page.w.onCheck = refuse('writes_suspended');
+    const order = gate.coverCreate({ request() { asked++; } });
+    await assert.rejects(order.request({ method: 'sendTransaction', effect: { operationId: fixture.intent.purchase } },
+      { feeCeilingOs: served.delivery.feeCeilingOs }), /paused/i);
+    assert.equal(asked, 0);
+    return { view: null };
+  };
+  await runStart({ ...page.w.runArgs(), gate: page.gate, stage5 });
+  const [claim, order] = page.w.checks.map(check => check.signature);
+  assert.equal(claim.challengeId, served.challengeId);
+  assert.equal(order.step, 'agreementCreate');
+  assert.equal(order.requestHash, served.delivery.requestHash);
+  assert.equal(order.deliveryId, served.delivery.id);
 });

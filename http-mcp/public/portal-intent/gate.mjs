@@ -104,7 +104,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   let create = null; // { agreementHash } once the Agreement is checked
   let bundleHash = null;
   let presentedAt = null;
-  let agreementHash = null;
+  let agreementHash = null, claimedDelivery = null;
   let spentOs = 0n;
   let refusal = null;
   let sdkError = null; // the session's EmbeddedWalletError class, once fenceSdk ran
@@ -134,6 +134,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     bundleHash = null;
     presentedAt = null;
     agreementHash = null;
+    claimedDelivery = null;
     spentOs = 0n;
   }
   // Throws when a newer Start or a drop happened since `mine` was taken.
@@ -578,7 +579,20 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
           if (createRequest) throw new IntentMismatch('step', 'another Agreement CREATE request is still running in this wallet');
           createRequest = scope;
           try {
-            const answer = await provider.request(args, limit === null ? options : Object.freeze({ feeCeilingOs: limit.toString() }));
+            const confirm = signatureCheck('agreementCreate', undefined, { agreementHash, ...claimedDelivery });
+            const approvalRefresh = async () => {
+              alive(scope.mine);
+              current();
+              await confirm();
+              alive(scope.mine);
+              current();
+              return !scope.stopped && !scope.issued;
+            };
+            await approvalRefresh();
+            alive(scope.mine);
+            current('agreementCreate');
+            const effect = { ...args.effect, operationId: approved.purchase, purpose: 'agreementCreate', approvalRefresh };
+            const answer = await provider.request({ ...args, effect }, limit === null ? options : Object.freeze({ feeCeilingOs: limit.toString() }));
             // The session can wrap a refused node read, confirm or signature
             // in its own failure (nodeRead and confirmed catch them); report
             // the fence's reason, as the buyer is told.
@@ -912,10 +926,13 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       const checked = current('createClaim');
       const mine = generation;
       if (!agreementHash) throw new IntentMismatch('agreement', 'the Agreement was not checked first');
-      const { message, deliveryExpires } = createClaimMessage(checked, served, { origin, start, agreementHash, now: now() });
-      return signDerived('createClaim', message, mine, Math.min(Date.parse(served.expiresAt), deliveryExpires), {
+      const { message, deliveryExpires, deliveryId, requestHash } = createClaimMessage(checked, served, { origin, start, agreementHash, now: now() });
+      const signed = await signDerived('createClaim', message, mine, Math.min(Date.parse(served.expiresAt), deliveryExpires), {
         purpose: 'create-claim', submit, details: { agreementHash, challengeId: served.challengeId, expiresAt: served.expiresAt },
       });
+      alive(mine);
+      claimedDelivery = { deliveryId, requestHash };
+      return signed;
     },
     // Arms the one covered write for the Agreement this gate checked.
     expectAgreementCreate() {

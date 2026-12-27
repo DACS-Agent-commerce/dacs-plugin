@@ -60,3 +60,12 @@ test('a missing answer and a page closed during either approval read stop at tha
     }
   }
 });
+
+test('both entries check the noted payment inside the wallet lock and supply a transaction refresh', () => {
+  const page = readFileSync(new URL('portal.js', directory), 'utf8');
+  for (const source of [page, autoAdvancePortalSource(page)]) {
+    const send = source.slice(source.indexOf('  const send = async () => {'), source.indexOf('    const res = await checked.request(request);'));
+    assert.equal(send.includes('await effect.approvalRefresh()'), true);
+    assert.equal(source.includes("purpose: 'payment', approvalRefresh"), true);
+  }
+});

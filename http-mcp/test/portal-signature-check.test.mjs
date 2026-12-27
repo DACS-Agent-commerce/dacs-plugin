@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,7 +35,8 @@ async function portal(t) {
     },
     status: () => ({ operation: state.operation }),
   };
-  const store = { prepare: sql => sql.startsWith('SELECT * FROM purchase_session_recovery')
+  const store = { prepare: sql => sql.startsWith('SELECT * FROM write_coordinates') ? { get: () => state.payment }
+    : sql.startsWith('SELECT * FROM purchase_session_recovery')
     ? { get: () => ({ wallet, account_id: accountId, binding_generation: 'first' }) } : db.prepare(sql) };
   const accounts = { walletOwner: () => accountId, walletLinkGeneration: () => state.generation };
   const startIntents = { mount() {}, admit: () => state.operation, get: () => state.record, check(op, token, intent, open) {
@@ -219,5 +221,38 @@ test('step-by-step checks follow the saved presentation, seller authorization an
   assert.equal((await check('brokerSession', 'session')).ready, true);
   assert.equal((await check('brokerSession', 'other')).error, 'invalid_state');
   assert.equal((await check('bundle', 'other')).error, 'invalid_state');
+  assert.deepEqual(w.calls, []);
+});
+
+test('the order check follows the claimed request until retirement', async t => {
+  const w = await portal(t), intent = 'TEST-start';
+  w.operation.state.protocol.signatures = { agreement: 'TEST' };
+  w.record = { stage: 'sign', id: intent, wallet };
+  w.delivery = { id: 'TEST-order', state: 'claimed', requestHash: 'TEST-request', retirement: null };
+  const check = changes => w.post({ intent, signature: { ...binding, step: 'agreementCreate', agreementHash: agreement.agreementHash,
+    deliveryId: 'TEST-order', requestHash: 'TEST-request', ...changes } });
+  assert.equal((await check()).ready, true);
+  for (const change of [{ requestHash: 'other' }, { agreementHash: 'other' }, { deliveryId: 'other' }]) assert.equal((await check(change)).error, 'invalid_state');
+  w.delivery.retirement = 'retired';
+  assert.equal((await check()).error, 'invalid_state');
+  assert.deepEqual(w.calls, []);
+});
+
+test('the payment check compares the stored handoff and reports no result', async t => {
+  const w = await portal(t), payload = { content: { nonce: 3 } };
+  w.operation.status = 'payment_handoff';
+  w.operation.state.protocol = { agreement: { artifact: { terms: { deadline: Date.parse(future) } } } };
+  const saved = { operation_id: id, kind: 'dem-transfer', from_address: wallet, payload: JSON.stringify(payload),
+    payload_hash: createHash('sha256').update(JSON.stringify(payload)).digest('hex') };
+  w.payment = saved;
+  const check = () => w.post({ signature: { ...binding, step: 'payment', payload } });
+  assert.equal((await check()).ready, true);
+  for (const change of [{ payload_hash: 'other' }, { payload: '{}' }, { from_address: 'other' }, { reported_tx_hash: 'TEST' }]) {
+    w.payment = { ...saved, ...change };
+    assert.equal((await check()).error, 'invalid_state');
+  }
+  w.payment = saved;
+  w.generation = 'second';
+  assert.equal((await check()).error, 'recovery_held');
   assert.deepEqual(w.calls, []);
 });

@@ -83,3 +83,25 @@ test('sign-in and wallet linking use their own approved challenges', async () =>
     assert.deepEqual(w.counts(), [1, 1, 1]);
   }
 });
+
+test('the payment question refreshes the handoff before the transaction signer', async () => {
+  const order = [];
+  class WalletDouble {
+    newMnemonic() { return 'TEST'; }
+    async connectWallet() {}
+    getAddress() { return address; }
+    async connect(url) { this.rpc_url = url; }
+    async nodeCall() { return { networkFee: 0, rpcFee: 0 }; }
+    async sign() { order.push('sign'); throw new Error('No transaction'); }
+  }
+  const wallet = createSdkWalletSession({ DemosCtor: WalletDouble,
+    transactionTransport: { profile: 'simulated-loopback', network: 'TEST', rpcUrl: 'http://localhost' },
+    approve() { order.push('prompt'); return true; } });
+  await wallet.create();
+  const to = '0x' + '2'.repeat(64), amount = '1000000000';
+  const content = { type: 'native', from: address, to, amount, nonce: 1, data: ['native', { nativeOperation: 'send', args: [to, amount] }] };
+  const result = await wallet.request({ method: 'sendTransaction', params: [{ content }],
+    effect: { operationId: 'TEST', purpose: 'payment', approvalRefresh() { order.push('check'); return false; } } });
+  assert.deepEqual(order, ['prompt', 'check']);
+  assert.equal(result.error.code, 'approval_consumed');
+});

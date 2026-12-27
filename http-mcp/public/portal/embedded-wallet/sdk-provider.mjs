@@ -1650,12 +1650,18 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
   }
 
-  async function signApproved({ demos, transaction, nonce, consent, arm, matches, started, view, checkEnvelope }) {
+  async function signApproved({ demos, transaction, nonce, consent, arm, matches, started, view, checkEnvelope, refresh }) {
     const tx = structuredClone(transaction);
     let network;
+    const binding = pin && await pin.refresh();
+    if (refresh) {
+      let ready = false;
+      try { ready = await refresh() === true; } catch { /* No confirmation. */ }
+      stillCurrent(started);
+      if (!ready) throw new EmbeddedWalletError('approval_consumed', 'This purchase is on hold. Check the saved purchase.');
+    }
     if (pin) {
-      // The node's genesis is read again before the runtime is asked to sign; another one, or a failed read, refuses here.
-      const { chainIdentity } = await pin.refresh();
+      const { chainIdentity } = binding;
       // The inner signer runs both in the tick in which it uses the key, on the one answer the runtime signs with.
       arm({ tx, signatureText: () => readableForkAnswer(network) ? txSignatureText(network, tx.hash, activatedChains) : null,
         check(content) {
@@ -1687,6 +1693,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       || (transport.devnetDemo && tx?.kind === DEVNET_DEMO_STORAGE_KIND);
     if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review',pin ? HELD_MESSAGE : 'the native-only source capability does not enable this CREATE, listing or identity write');
     const operationId = effect?.operationId;
+    if (effect?.purpose === 'payment' || effect?.purpose === 'agreementCreate') {
+      if (typeof effect.approvalRefresh !== 'function') throw new EmbeddedWalletError('approval_consumed', 'This purchase needs a current signature check.');
+      context.refresh = effect.approvalRefresh;
+    }
     if (pin && !nonempty(operationId)) throw new EmbeddedWalletError('tp1_effect_context_required', 'This transaction needs an approved operation.');
     if (tx?.kind === DACS_STORAGE_ANCHOR_KIND || sourceCreate) return storageProgramAnchor(tx, operationId, context, feeCeilingOs);
     if (tx?.content?.type === 'storageProgram') return storageProgramCreate(tx);
@@ -1765,7 +1775,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         if(demos.rpc_url !== transport.rpcUrl || lease.binding?.network !== networkFence.network || lease.binding?.chainIdentity !== networkFence.chainIdentity) throw new EmbeddedWalletError('network_binding_unavailable','the approved native binding differs; nothing was signed');
         if(await nextNonce(demos,started,address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan','the native nonce changed during approval; nothing was signed');
       }
-      ({ signed, answer } = await signApproved({ demos, transaction: tx, nonce: plan.nonce, consent, arm, matches, started, view }));
+      ({ signed, answer } = await signApproved({ demos, refresh: context.refresh, transaction: tx, nonce: plan.nonce, consent, arm, matches, started, view }));
       stillCurrent(started);
       return signed;
     };
@@ -1949,7 +1959,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const sign = async (arm, signStep) => {
       if (usingBound) await storeLock(lane, () => checkNonceLane(), signStep && Object.freeze({ handle: signStep.handle, journalLock: signStep.journalLock }));
       if (source) lease = await sourcePhase({ phase: 'signature', binding });
-      ({ signed, answer } = await signApproved({ demos, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started, view, checkEnvelope: pin ? checkEnvelope : undefined }));
+      ({ signed, answer } = await signApproved({ demos, refresh: context.refresh, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started, view, checkEnvelope: pin ? checkEnvelope : undefined }));
       stillCurrent(started);
       return signed;
     };

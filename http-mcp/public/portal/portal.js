@@ -419,6 +419,12 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk, evid
       const note = paymentNotes.read(id);
       return note && note.nonce === nonce && note.txHash === null;
     };
+    if (noted && kind === 'payment') {
+      if (typeof effect?.approvalRefresh !== 'function' || await effect.approvalRefresh() !== true) {
+        throw Object.assign(new Error('Payment stays held. Check the saved purchase. Do not pay again.'), { notAsked: true });
+      }
+      requireSameWallet(checked, checkedAddress, approved.payer, approvedTerms(approved));
+    }
     if (proof) proof.asked = true;
     const res = await checked.request(request);
     if (proof && noted && res?.success === false && res.data?.lease) proof.lease = { state: res.data.lease, nonce };
@@ -1227,8 +1233,7 @@ async function purchaseFlow(id) {
     // Kept before the server is asked, so that no answer leaves the page without the payment.
     keptPayment = { view, reason: 'The server has not confirmed yet that this purchase still waits for its payment, so your wallet was not asked for it.', again: !native };
     try {
-      const answer = await answerSoon('wallet-check');
-      if (answer?.ready !== true || answer.id !== id) failure = new Error('no confirmation');
+      await confirmSignature(view, 'payment', { payload: view.payload });
     } catch (error) { failure = error; }
     if (!failure && provider === checked && address === checkedAddress) { keptPayment = null; return; }
     const code = failure?.code ?? 'wallet_check_failed', paused = code === 'seller_suspended' || (code !== 'seller_refused' && STOP_REFUSALS.has(code));
@@ -1751,11 +1756,25 @@ async function purchaseFlow(id) {
     unsent = null;
     const proof = view.evidence?.protocol?.nativePayment ? { blocked: !!view.evidence.reportedTxHash } : null;
     const walletSend = senderFor(proof, view.evidence), asked = provider, askedAddress = address;
+    let held = null;
+    const approvalRefresh = async () => {
+      try {
+        await confirmSignature(view, 'payment', { payload: view.payload });
+        requireSameWallet(asked, askedAddress, view.terms.buyer.wallet, view.terms);
+        needAgreementTime(view);
+        matchApproved(approvedRecord(), view.payload, address);
+        return true;
+      } catch (error) {
+        held = new Error(`${error.state ?? error.message} Payment stays held. Do not pay again. Check the saved purchase.`);
+        return false;
+      }
+    };
     let txHash = null;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload, { effect: { operationId: id }, beforeAsk() { needAgreementTime(view); } });
+      txHash = await walletSend(view.payload, { effect: { operationId: id, purpose: 'payment', approvalRefresh }, beforeAsk() { needAgreementTime(view); } });
     } catch (error) {
+      if (held) { render(view); throw held; }
       const reported = await reportWalletError(view, error);
       if (proof?.lease) {
         // The notice speaks of the wallet that was asked.

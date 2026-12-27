@@ -8,14 +8,14 @@ import { createPurchaseStepLog } from '../util/purchase-step-log.mjs';
 // changes go through this JSON API, and every state change requires a wallet
 // signature checked against server-held bindings, except one that only ends work.
 import express from 'express';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { PURPOSES, ChallengeError } from '../wallet/challenges.mjs';
 import { normalizeDemosAddress, WalletFormatError } from '../wallet/demos-signature.mjs';
-import { createCoordinateStore, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { canonicalize, createCoordinateStore, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 import { closingEvidence, closingPurchase, purchaseReadAccess } from '../sdk/switch-on.mjs';
 import { AccountError } from '../accounts.mjs';
@@ -730,9 +730,24 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }
   function currentSignature(operation, intent, request, at) {
     const p = operation.state?.protocol, staged = intent !== undefined, record = staged && startIntents?.get(intent);
-    if (!p || p.notSaved || p.bootstrapEnd || operation.status !== 'agreement_pending' || !request.message
-      || (staged && (!record || record.wallet !== request.wallet || record.id !== intent))) return false;
     const future = time => Number.isSafeInteger(time) && time > at;
+    if (!staged && request.step === 'payment') {
+      const saved = paymentCoordinates().get(operation.id);
+      return operation.status === 'payment_handoff' && !p?.notSaved && (!p?.agreement || future(p.agreement.artifact?.terms?.deadline))
+        && saved?.kind === 'dem-transfer' && saved.operationId === operation.id && saved.from === request.wallet
+        && !saved.reportedTxHash && !saved.verifiedAt && request.payload && isDeepStrictEqual(request.payload, saved.payload)
+        && createHash('sha256').update(canonicalize(saved.payload)).digest('hex') === saved.payloadHash;
+    }
+    if (!p || p.notSaved || p.bootstrapEnd || operation.status !== 'agreement_pending'
+      || (staged && (!record || record.wallet !== request.wallet || record.id !== intent))) return false;
+    if (staged && request.step === 'agreementCreate') {
+      const delivery = createDelivery?.forOperation(operation.id);
+      return record.stage === 'sign' && p.stage === 'agreement-signing' && p.signatures?.agreement && future(p.planned?.draft?.terms?.deadline)
+        && request.agreementHash && request.agreementHash === p.planned.plan?.agreementHash && delivery?.state === 'claimed'
+        && delivery.retirement === null && request.deliveryId && request.deliveryId === delivery.id
+        && request.requestHash && request.requestHash === delivery.requestHash;
+    }
+    if (!request.message) return false;
     if (!staged && request.step === 'brokerSession') {
       const binding = currentChallenge(operation, request, at, PURPOSES.OFFLINE_AGREEMENT_BROKER);
       return p.stage === 'agreement-signing' && future(p.planned?.draft?.terms?.deadline) && binding && binding.account === operation.accountId
