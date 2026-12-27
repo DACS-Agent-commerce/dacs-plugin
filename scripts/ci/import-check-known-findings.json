@@ -22,6 +22,15 @@
     {
       "plugin": "http-mcp",
       "rule": "local-protocol-primitive",
+      "file": "public/portal/embedded-wallet/canonical-value.mjs",
+      "detail": "canonical-json:encodeValue",
+      "count": 1,
+      "cause": "The browser wallet encodes the values it compares, preserving key order where required.",
+      "removal": "Use a common browser encoder once it supports the same key ordering."
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
       "file": "public/portal/purchased-report.mjs",
       "detail": "canonical-json:canon",
       "count": 1,
@@ -54,6 +63,15 @@
       "count": 1,
       "cause": "canonical-json: inner recursive helper inside canonicalWithPreserved",
       "removal": "Ends together with canonicalWithPreserved"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/sdk/restart-payment-cancel.mjs",
+      "detail": "canonical-json:failedProof",
+      "count": 1,
+      "cause": "The cancellation check encodes network, chain identity and wallet in the saved journal key.",
+      "removal": "Use a shared journal key encoder when the client provides one with the same format."
     },
     {
       "plugin": "stdio-mcp",
@@ -198,6 +216,30 @@
       "detail": "value[k]",
       "count": 1,
       "reason": "member of a value that the local JSON writer encodes; that writer is a listed violation"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal-intent/intent.mjs",
+      "kind": "unresolved-import",
+      "detail": "<non-local-specifier> sha256:4acce33964bc45f822f464d5de47c10d5c99254a72e88578bfbf7b7c2c4e9ad5",
+      "count": 1,
+      "reason": "The browser imports the permission records module from its served asset URL."
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal-intent/intent.mjs",
+      "kind": "computed-member-read",
+      "detail": "PERMISSION_MESSAGES[answer.code]",
+      "count": 1,
+      "reason": "The page checks the fixed permission message table for an own entry before reading it."
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/embedded-wallet/canonical-value.mjs",
+      "kind": "computed-member-read",
+      "detail": "value[key]",
+      "count": 1,
+      "reason": "The browser encoder reads each own enumerable key of the value."
     },
     {
       "plugin": "http-mcp",
@@ -785,6 +827,14 @@
     },
     {
       "plugin": "http-mcp",
+      "file": "src/sdk/restart-payment-cancel.mjs",
+      "kind": "cyclic-waived-import",
+      "detail": "../wallet/signed-relay-admission.mjs",
+      "count": 1,
+      "reason": "Recovery reads the confirmed hash and the transfer digest from the signed relay module."
+    },
+    {
+      "plugin": "http-mcp",
       "file": "src/sdk/switch-on.mjs",
       "kind": "computed-export",
       "detail": "facade[name] = async (args) => { if (SESSION_RENEWALS.includes(name)) { admitAction(name, args); throw new OperationError('session_gone_reapprove', 'a seller se… sha256:2bc49182abec29afc36b58d05c50d60ce2908c0c9576b00207c08f99c341e18f",
@@ -822,14 +872,6 @@
       "detail": "passive.readers[name]",
       "count": 1,
       "reason": "read-only member, for the names in PURCHASE_SERVICE_PASSIVE"
-    },
-    {
-      "plugin": "http-mcp",
-      "file": "src/sdk/unsent-agreement.mjs",
-      "kind": "computed-member-read",
-      "detail": "{ claimed: 'fetched', retired: 'retired', issued: 'waiting' }[record.delivery.state]",
-      "count": 1,
-      "reason": "state name from a fixed table of three entries"
     },
     {
       "plugin": "http-mcp",
@@ -1500,8 +1542,32 @@
       "file": "buyer/src/engine-pay.mjs",
       "kind": "computed-member-read",
       "detail": "slots[PAY_SLOT]",
-      "count": 2,
+      "count": 3,
       "reason": "saved use of the payment approval, under the fixed name '2:payment'; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
+      "detail": "slots[PROOF_SLOT]",
+      "count": 1,
+      "reason": "Read the saved proof of approval under the fixed approval proof key."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[id]?.[PROOF_SLOT]",
+      "count": 1,
+      "reason": "Check the saved approval proof for this purchase after closing the approval."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[id][PAY_SLOT]",
+      "count": 1,
+      "reason": "Check the payment slot for this purchase when confirming the saved closure."
     },
     {
       "plugin": "stdio-mcp",
