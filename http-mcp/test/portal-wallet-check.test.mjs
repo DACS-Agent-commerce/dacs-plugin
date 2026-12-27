@@ -410,3 +410,23 @@ test('a saved link hold needs a current view before the kept native payment is o
     } finally { h.destroy(); }
   }
 });
+
+test('a refresh refusal inside the wallet keeps the requested payment with empty history', async () => {
+  const server = payment(true), h = open(server, { page: 'auto-advance' });
+  let calls = 0;
+  server.check = () => calls ? refusal('writes_suspended') : undefined;
+  h.context.fakeProvider.request = async ({ method, effect, params }) => {
+    if (method === 'readEffectHistory') return { success: true, data: { lane: params[0].lane, hash: null, records: [] } };
+    calls++;
+    await effect.approvalRefresh();
+    return { success: false, data: null, error: { code: 'approval_consumed', message: 'TEST' } };
+  };
+  try {
+    await h.start();
+    await h.click(h.named(SEND));
+    assert.deepEqual([calls, server.reports.length, h.checks.length], [1, 1, 3]);
+    assert.deepEqual(JSON.parse(h.shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
+    assert.equal(h.storage.getItem('dacs:auto:TEST:payment'), 'asked');
+    assert.equal(h.named(SEND), undefined);
+  } finally { h.destroy(); }
+});

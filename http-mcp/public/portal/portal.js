@@ -1798,6 +1798,7 @@ async function purchaseFlow(id) {
         matchApproved(approvedRecord(), view.payload, address);
         return true;
       } catch (error) {
+        if (proof?.asked) proof.blocked = true;
         held = error;
         return false;
       }
