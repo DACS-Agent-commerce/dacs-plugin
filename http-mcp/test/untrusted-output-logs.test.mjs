@@ -186,7 +186,10 @@ test('every kind of outside text in every declared log field is escaped, cut and
     const printed = keys.filter(key => key !== 'event').map(key =>
       key === 'code' ? 'cause' : event === 'tp1_startup_binding_refused' && key === 'cause' ? 'startupCause' : key);
     assert.deepEqual(Object.keys(members), printed, event);
-    for (const value of Object.values(members)) checkText(value, kind);
+    for (const [key, value] of Object.entries(members)) {
+      if (key === 'errorCode') assert.equal(value, LOG_NOT_LOGGED);
+      else checkText(value, kind);
+    }
   }
   logger.error(HOSTILE.control, { message: HOSTILE.instruction });
   assert.deepEqual(Object.keys(JSON.parse(lines.at(-1))), ['at', 'level', 'event', 'fields']);
@@ -195,6 +198,8 @@ test('every kind of outside text in every declared log field is escaped, cut and
   const step = { step: HOSTILE.control, phase: { [canary]: canary }, [canary]: canary, get action() { return assert.fail('accessor called'); } };
   assert.deepEqual(scrubFields({ purchaseId: 'x', jobId: () => 1, steps: [step, canary, HOSTILE.nested] }, 'purchase_timeline'),
     { purchaseId: 'x', jobId: LOG_NOT_LOGGED, steps: [{ step: '\\u{A}\\u{202E}' + canary, phase: LOG_NOT_LOGGED, action: LOG_NOT_LOGGED }, canary, {}] });
+  for (const code of [null, -32000, 'ECONNREFUSED', 'agreement_handoff_issued']) assert.deepEqual(scrubFields({ errorCode: code }, 'payment_close_unresolved'), { errorCode: code });
+  for (const code of ['0x' + 'a'.repeat(64), 'a'.repeat(64), 'two words', ['listed'], true]) assert.deepEqual(scrubFields({ errorCode: code }, 'payment_close_unresolved'), { errorCode: LOG_NOT_LOGGED });
   assert.deepEqual(scrubFields({ message: HOSTILE.nested }, 'tool_error'), { message: LOG_NOT_LOGGED });
   assert.deepEqual(scrubFields({ scopes: [[[[[canary]]]]] }, 'mcp_tool'), { scopes: [[[[LOG_NOT_LOGGED]]]] });
   for (const none of [undefined, null, canary, [canary]]) assert.deepEqual(scrubFields(none, 'tool_error'), {});
