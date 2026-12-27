@@ -34,7 +34,9 @@ test('the retirement flag matches the installed client on a proven spent request
   assert.equal(marks(w, purchase).at(-1).state, 'retired');
   assert.equal(record().delivery.state, 'retired');
   assert.equal(typeof canReleaseRetired, 'boolean');
-  assert.deepEqual(answer.walletRelease, { state: canReleaseRetired ? 'free' : 'fetched-not-freed', purchaseId: operationId });
+  const { purchaseId, ...release } = answer.walletRelease;
+  assert.equal(purchaseId, operationId);
+  assert.deepEqual(release, { state: canReleaseRetired ? 'free' : 'fetched-not-freed' });
   assert.equal((await purchase.plan()).stage, canReleaseRetired ? 'denied-unsigned' : 'handoff-issued');
   const view = await post(w, purchase, 'view');
   assert.equal(view.http, 200);
