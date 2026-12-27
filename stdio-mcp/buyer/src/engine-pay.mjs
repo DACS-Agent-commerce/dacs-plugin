@@ -232,10 +232,10 @@ export function createPayDriver({
     return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ?? new OperationError(reason, reason) });
   }
 
-  async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory, { threeHeights = false } = {}) {
+  async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory, { threeHeights = false, threeFees = true } = {}) {
     requireOwner(owner);
     if (paySlot(owner, purchaseId)?.writeState === 'issued') return { view: mapPurchaseView(readers.operation(purchaseId)) };
-    const [staleMsg, openMsg] = reason === 'paid_approval_stale' ? [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT]
+    const [staleMsg, openMsg] = reason === 'paid_approval_stale' ? (threeFees ? [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT] : [UNSIGNED_PAYMENT_TEXT, UNSIGNED_PAYMENT_TEXT])
       : reason === 'paid_approval_height' ? (threeHeights ? [HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT] : [UNSIGNED_PAYMENT_TEXT, UNSIGNED_PAYMENT_TEXT]) : [];
     const capMsg = reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : undefined;
     // No claim stands here, so nothing was signed, also when the purchase itself could not be ended.
@@ -459,7 +459,7 @@ export function createPayDriver({
                   if (heightRefused && isApproved) heightChanges++;
                   if (++changes >= MAX_PAYMENT_PAGES) {
                     if (isStopped?.()) refuse('writes_stopped');
-                    return boundDecisionRefused(owner, purchaseId, operationId, heightRefused ? 'paid_approval_height' : 'paid_approval_stale', markHistory, { threeHeights: heightRefused && heightChanges >= MAX_PAYMENT_PAGES });
+                    return boundDecisionRefused(owner, purchaseId, operationId, heightRefused ? 'paid_approval_height' : 'paid_approval_stale', markHistory, { threeHeights: heightRefused && heightChanges >= MAX_PAYMENT_PAGES, threeFees: !heightRefused && heightChanges === 0 });
                   }
                 }
                 // A preview that needs no page differs from this one only in its height.
