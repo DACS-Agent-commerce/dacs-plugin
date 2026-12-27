@@ -897,11 +897,11 @@ test('an approval or a handoff lifts a pause with a payment or without a refusal
 });
 
 test('a No lifts a pause only when the purchase is saved as ended with a known outcome', async (t) => {
-  let record = null;
+  let record = null, walletRelease = null;
   const delivery = { releaseRecord: args => record ?? saved.releaseRecord(args) };
   const stored = state => ({ complete: true, delivery: { state, requestHash: HASH_A } });
   const world = makeMountedPortal(t, {
-    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, signedLane, now: Date.now }), walletRelease: null }),
+    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, signedLane, now: Date.now }), walletRelease }),
     routerOptions: { shownPurchase: (args) => shownPurchase({ ...args, ops: world.ops, delivery, signedLane, now: Date.now }) },
   });
   const signedLane = createSignedLaneReader({ db: world.db });
@@ -932,6 +932,14 @@ test('a No lifts a pause only when the purchase is saved as ended with a known o
     assert.deepEqual([res.status, res.body.ended?.state, world.ops.get(p.accountId, p.id).status], [200, ended, after], label);
     assert.deepEqual([world.stopGuard.isSuspended(p.id), res.body.writesSuspended], [stays, stays], label);
   }
+
+  const p = world.seed('original connection required', { status: 'agreement_pending', state: { protocol: signing } });
+  record = { operationId: p.id, ...stored('issued') };
+  walletRelease = { state: 'binding-changed', purchaseId: p.id };
+  world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
+  const result = await postRaw(server.origin, `/portal/api/purchase/${p.id}/decline`, { token: p.token, page: 'agreement' });
+  assert.deepEqual([result.status, result.body.status, result.body.walletRelease], [200, 'cancelled', walletRelease]);
+  assert.deepEqual([world.stopGuard.isSuspended(p.id), result.body.writesSuspended], [false, false]);
 });
 
 // Each explicit route with a body it accepts and the client method it calls.
@@ -989,14 +997,20 @@ test("a seller's refusal on a step-by-step route is answered as the seller's wit
   let seeded = 0;
   const pauses = (id) => world.db.prepare('SELECT cause FROM stop_suspensions WHERE operation_id = ?').all(id).map(({ cause }) => cause);
   const ask = async (route, body, error, prepare = () => {}) => {
-    const p = world.seed(`seller-code-${seeded++}`, route === 'report' ? { status: 'payment_handoff' } : {});
+    const setup = /^(?:agreement|protocol)\//.test(route) ? { status: 'agreement_pending', state: { protocol: { stage: 'identity', attempts: [] } } } : {};
+    const p = world.seed(`seller-code-${seeded++}`, route === 'report' ? { status: 'payment_handoff' } : setup);
     prepare(p);
     thrown = () => error(p);
     const { status, body: answer } = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...body }, { origin: PUBLIC_ORIGIN });
     return { status, answer, pauses: pauses(p.id) };
   };
-  const end = ({ id }, code, more = {}) => world.db.prepare("UPDATE operations SET status = 'agreement_rejected', state = ? WHERE id = ?")
-    .run(JSON.stringify({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', code, status: 429, ...more } } }), id);
+  const end = ({ id }, code, more = {}) => {
+    const reason = more.local ? 'TEST' : `${code}: ${SELLER_TEXT}`;
+    const attempt = { at: new Date().toISOString(), step: 'agreement-context', outcome: 'rejected', reason };
+    const bootstrapEnd = { kind: 'failed-bootstrap', code, ...(more.local ? {} : { status: 429 }), ...more };
+    world.db.prepare("UPDATE operations SET status = 'agreement_rejected', state = ? WHERE id = ?")
+      .run(JSON.stringify({ protocol: { stage: 'bootstrap-failed', bootstrapEnd, attempts: [attempt] } }), id);
+  };
 
   for (const [route, , body] of calls) {
     for (const code of SELLER_CODES) {

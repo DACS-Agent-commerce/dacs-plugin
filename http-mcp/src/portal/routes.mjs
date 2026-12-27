@@ -233,12 +233,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.get(['/portal/authorize/:uid', '/portal/link', '/portal/purchase/:id', '/portal/identity/:id'], page);
 
   const json = express.json({ limit: '64kb' });
-  // The refusal of the purchase hold is this server's own. Once the hold is open, a seller can have chosen that code.
-  const savedError = (error, id, token) => sessionError(error, () => id && !(error.code === 'purchase_path_held' && purchasePathHeld()) && !stopGuard?.stoppedNow()
-    ? operations?.getByHandoff(id, token) : null);
-  // Only the client's own call can answer with the seller's saved end, so the end is looked up where that call fails. What a route
-  // refuses itself, before the call or around it, keeps its own code.
-  const callClient = async (id, token, call) => { try { return await call(); } catch (error) { throw savedError(error, id, token); } };
+  // Bind the client's error check to the authenticated purchase that entered this action.
+  const clientFor = (before) => async (id, token, call) => {
+    try { return await call(); } catch (error) {
+      throw sessionError(error, () => id && !(error.code === 'purchase_path_held' && purchasePathHeld()) && !stopGuard?.stoppedNow() ? operations?.getByHandoff(id, token) : null, before);
+    }
+  };
   // The purchase a page action names, for its timeline record. Without a passive purchase reader (SDK purchases
   // off) the read refuses not_configured: nothing is recorded, and the route's own call gives the answer.
   const actionPurchase = (req) => {
@@ -279,7 +279,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       const received = operation && { purchaseId: operation.id, jobId: operation.terms.protocol?.jobId ?? null, timestampMs: now(),
         step: 'page-action-received', phase: 'complete', durationMs: 0, action: route };
       if (received && !read) timeline.record(received);
-      const result=await handler(req,res);
+      const result = await handler(req, res, clientFor(operation));
       if (received && read) timeline.record(received);
       if(route) {
         for(const [field,kind] of [['signature','wallet-message'],['agreementSignature','Agreement'],['anchorSignature','anchor-authorization'],['bundleSignature','completed-bundle']]) {
@@ -649,7 +649,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (bestRank < 2) purchasePoll.collect(id + ':read', collect);
     return best;
   }
-  if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
+  if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req, _res, callClient)=>{
     const operation=purchases.portalOperation(req.params.id,req.body?.token);
     // A check that met the stop attaches nothing, also when the stop is gone before the client looks. It has a poll of its own,
     // so that no later click is answered with it.
@@ -739,7 +739,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (answer.ended?.state === 'ended' && isEnded(after) && release !== 'try-again' && release !== 'uncertain') resume?.taken();
     return purchaseView(after, answer);
   }));
-  router.post('/portal/api/purchase/:id/challenge', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/challenge', json, api(async (req, _res, callClient) => {
     const resume = resumeExplicit(req, 'challenge');
     const result = await callClient(req.params.id, req.body?.token, () => purchases.issueApprovalChallenge({ operationId: req.params.id, token: req.body?.token, address: address(req.body?.address) }));
     resume?.taken();
@@ -821,28 +821,28 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   // The client refuses a handoff in its answer too, without a throw: nothing was offered then, and the pause stays.
   const wasTaken = ({ payload, refused }) => Boolean(payload || !refused);
-  router.post('/portal/api/purchase/:id/approve', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/approve', json, api(async (req, _res, callClient) => {
     const resume = resumeExplicit(req, 'approve'), proof = paymentProof(req, 'approve');
     const result = await callClient(req.params.id, req.body?.token, () => purchases.approve({ operationId: req.params.id, token: req.body?.token, challengeId: String(req.body?.challengeId ?? ''), signature: String(req.body?.signature ?? '') }));
     const extra = handoffAnswer(req, result, proof);
     if (wasTaken(result)) resume?.taken();
     return purchaseView(result.operation, extra);
   }));
-  router.post('/portal/api/purchase/:id/handoff', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/handoff', json, api(async (req, _res, callClient) => {
     const resume = resumeExplicit(req, 'handoff'), proof = paymentProof(req, 'prepareHandoff');
     const result = await callClient(req.params.id, req.body?.token, () => purchases.prepareHandoff({ operationId: req.params.id, token: req.body?.token }));
     const extra = handoffAnswer(req, result, proof);
     if (wasTaken(result)) resume?.taken();
     return purchaseView(result.operation, extra);
   }));
-  router.post('/portal/api/purchase/:id/native-payment/lane', json, readApi(async (req) => {
+  router.post('/portal/api/purchase/:id/native-payment/lane', json, readApi(async (req, _res, callClient) => {
     if (req.get('origin') !== config.publicOrigin) throw new OperationError('origin_mismatch', 'same-origin wallet lane reads are required');
     const resume = resumeExplicit(req, 'native-payment/lane');
     const result = await callClient(req.params.id, req.body?.token, () => purchases.nativePaymentLane({ operationId: req.params.id, token: req.body?.token, key: req.body?.key }));
     resume?.taken();
     return result;
   }));
-  router.post('/portal/api/purchase/:id/native-payment/readback', json, readApi(async (req) => {
+  router.post('/portal/api/purchase/:id/native-payment/readback', json, readApi(async (req, _res, callClient) => {
     if (req.get('origin') !== config.publicOrigin) throw new OperationError('origin_mismatch', 'same-origin wallet lane reads are required');
     if (typeof purchases.nativePaymentLaneRead !== 'function') throw new OperationError('not_configured', 'native payment lane readback is not configured');
     const { record } = await callClient(req.params.id, req.body?.token, () => purchases.nativePaymentLaneRead({ operationId: req.params.id, token: req.body?.token, key: req.body?.key }));
@@ -899,7 +899,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const { result, pending } = await purchasePoll.report(pollKey(params.id, readback), work, current, saved, checkContext(operation));
     return pending ? { operation: result, verification: { outcome: 'unavailable' }, poll: { pending: true, afterMs: 1000 } } : result;
   };
-  router.post('/portal/api/purchase/:id/report', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/report', json, api(async (req, _res, callClient) => {
     const operation = actionPurchase(req);
     if (operation?.status === 'settled_verified') {
       const reports = savedReports.all(operation.id);
@@ -962,13 +962,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const id = (req) => req.params.id;
   const token = (req) => req.body?.token;
   const sig = (value) => String(value ?? '');
-  router.post('/portal/api/purchase/:id/agreement/identity', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/agreement/identity', json, api(async (req, _res, callClient) => {
     const resume = resumeExplicit(req, 'agreement/identity');
     const r = await callClient(id(req), token(req), () => purchases.agreementIdentity({ operationId: id(req), token: token(req), address: address(req.body?.address) }));
     resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'identity-presentation', message: r.message, ...(r.delegation ? { delegation: r.delegation } : {}) } });
   }));
-  router.post('/portal/api/purchase/:id/agreement/plan', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/agreement/plan', json, api(async (req, _res, callClient) => {
     const resume = resumeExplicit(req, 'agreement/plan');
     let r;
     try {
@@ -979,20 +979,20 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'agreement', ...r.request } });
   }));
-  router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req, _res, callClient) => {
     const resume = resumeExplicit(req, 'agreement/sign');
     const r = await askClient(id(req), () => callClient(id(req), token(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) })), () => savedOnly(req), () => meetStop(id(req), 'agreement/sign', resume));
     const onlyRead = r.verification?.outcome === 'readback_only';
     if (r.verification && !isEnded(r.operation)) { if (!onlyRead) resume?.kept(); } else resume?.taken();
     return purchaseView(r.operation);
   }));
-  router.post('/portal/api/purchase/:id/completion/request', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/completion/request', json, api(async (req, _res, callClient) => {
     const resume = resumeExplicit(req, 'completion/request');
     const r = await callClient(id(req), token(req), () => purchases.completionRequest({ operationId: id(req), token: token(req) }));
     resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'completed-bundle', ...r.request } });
   }));
-  router.post('/portal/api/purchase/:id/completion/countersign', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/completion/countersign', json, api(async (req, _res, callClient) => {
     const resume = resumeExplicit(req, 'completion/countersign');
     const r = await callClient(id(req), token(req), () => purchases.completionCountersign({ operationId: id(req), token: token(req), bundleSignature: sig(req.body?.bundleSignature), anchorSignature: sig(req.body?.anchorSignature) }));
     resume?.taken();
@@ -1007,7 +1007,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     purchases.portalOperation(operationId, tok);
     return purchaseView(result.operation, { verification: result.verification ?? null, poll: { pending, afterMs: 1000 }, ...paymentStatus(result) });
   }
-  router.post('/portal/api/purchase/:id/protocol/recheck', json, readApi(async (req) => {
+  router.post('/portal/api/purchase/:id/protocol/recheck', json, readApi(async (req, _res, callClient) => {
     const operation = purchases.portalOperation(id(req), token(req));
     const readback = checkAccess(operation, 'protocol/recheck', req.body) === 'readback';
     if (readback && stopGuard?.isSuspended(operation.id)) return pausedRead(operation, token(req), 'protocol/recheck');

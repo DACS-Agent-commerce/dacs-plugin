@@ -861,7 +861,12 @@ test("a seller's refusal that ends the session at the plan step is answered as t
   const planned = async (end, error) => {
     const { world, suspendRow } = await stopStagedWorld(t, { routerOptions: { operations: { getByHandoff: (...args) => world.ops.getByHandoff(...args) } } });
     await world.openStage('context');
-    world.points['agreementPlan:entry'] = () => { world.write({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', ...end } }, status: 'agreement_rejected' }); throw error; };
+    world.points['agreementPlan:entry'] = () => {
+      const reason = end.local ? error.message : `${end.code}: TEST seller text`;
+      const attempt = { at: new Date(world.clock.at).toISOString(), step: 'agreement-context', outcome: 'rejected', reason };
+      world.write({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', ...end }, attempts: [attempt] }, status: 'agreement_rejected' });
+      throw error;
+    };
     const { status, body } = await world.stage('context');
     assert.deepEqual(suspendRow(), [], error.code);
     return [status, body];

@@ -26,17 +26,20 @@ async function world(t) {
   ({ h } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace } }));
   const user = await linkedUser(h), accountId = accountOf(h, user), wallet = user.wallet.address;
   let count = 0;
-  const seed = () => ({ accountId, wallet, ...seedHandoffPurchase(h, { accountId, wallet, key: `origin-${count++}` }) });
+  const seed = () => ({ accountId, wallet, ...seedHandoffPurchase(h, { accountId, wallet, key: `origin-${count++}`,
+    status: 'agreement_pending', state: { protocol: { stage: 'identity', attempts: [] } } }) });
   const saved = (id) => h.app.services.ops.get(accountId, id);
   // The end as the client saves it before it throws.
-  const end = (id, code) => {
+  const end = (id, code, status = 429) => {
     const { state } = saved(id);
-    h.app.db.prepare('UPDATE operations SET state = ? WHERE id = ?')
-      .run(JSON.stringify({ ...state, protocol: { ...state?.protocol, stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', code, status: 409 } } }), id);
+    const attempt = { at: new Date().toISOString(), step: 'agreement-context', outcome: 'rejected', reason: `${code}: ${SELLER_TEXT}` };
+    const protocol = { ...state.protocol, stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', code, status }, attempts: [attempt] };
+    h.app.db.prepare("UPDATE operations SET status = 'agreement_rejected', state = ? WHERE id = ?")
+      .run(JSON.stringify({ ...state, protocol }), id);
   };
   const pauses = (id) => h.app.db.prepare('SELECT cause FROM stop_suspensions WHERE operation_id = ?').all(id).map(({ cause }) => cause);
   return { h, calls, seed, saved, end, pauses, purchases: h.app.services.purchases,
-    answers(code) { answer = (id) => { end(id, code); return new client.OperationError(code, `${code}: ${SELLER_TEXT}`); }; },
+    answers(code, status) { answer = (id) => { end(id, code, status); return new client.OperationError(code, `${code}: ${SELLER_TEXT}`); }; },
     post: ({ id, token }, route, body = {}) => postJson(h, `/portal/api/purchase/${id}/${route}`, { token, ...body }) };
 }
 
@@ -69,22 +72,23 @@ test("a seller's end that the client's call just answered is told as the seller'
 });
 
 test('a step that a Start or the chat calls keeps the same difference at the purchase service', async (t) => {
-  const w = await world(t), p = w.seed(), { accountId, wallet } = p, args = { operationId: p.id, token: p.token };
+  const w = await world(t);
   const told = async (code, call) => {
-    const error = await codeOf(call());
+    const p = w.seed(), before = w.saved(p.id);
+    const error = await codeOf(call({ accountId: p.accountId, wallet: p.wallet, args: { operationId: p.id, token: p.token } }));
     assert.equal(error.code, code);
-    w.end(p.id, code);
-    return [error, sessionError(error, () => w.saved(p.id))];
+    if (!w.saved(p.id).state.protocol.bootstrapEnd) w.end(p.id, code);
+    return [error, sessionError(error, () => w.saved(p.id), before)];
   };
   const kill = join(w.h.dataDir, 'KILL');
   writeFileSync(kill, '');
-  const [stopped, asStopped] = await told('writes_stopped', () => invokeBuyerBegin(w.purchases, { accountId, wallet, action: 'agreementBeginRequest', args: { ...args, address: wallet } }));
+  const [stopped, asStopped] = await told('writes_stopped', ({ accountId, wallet, args }) => invokeBuyerBegin(w.purchases, { accountId, wallet, action: 'agreementBeginRequest', args: { ...args, address: wallet } }));
   rmSync(kill);
   assert.equal(asStopped, stopped, 'a begin step under the stop');
-  const [closed, asClosed] = await told('not_found', () => w.purchases.verifyDeal({ accountId: 'TEST-other', operationId: p.id }));
+  const [closed, asClosed] = await told('not_found', ({ args }) => w.purchases.verifyDeal({ accountId: 'TEST-other', operationId: args.operationId }));
   assert.equal(asClosed, closed, 'a check of another account');
-  w.answers('not_found');
-  const [ended, asEnded] = await told('not_found', () => w.purchases.completionRequest(args));
+  w.answers('not_found', 409);
+  const [ended, asEnded] = await told('not_found', ({ args }) => w.purchases.completionRequest(args));
   assert.notEqual(asEnded, ended, 'the same code from the client');
   assert.deepEqual([asEnded instanceof client.SellerRefusedError, asEnded.code, asEnded.message, asEnded.status], [true, 'not_found', 'the seller refused this request', 409]);
 });

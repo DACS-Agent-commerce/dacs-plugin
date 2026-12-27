@@ -303,7 +303,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
           let result;
           try { result = await clientStep(record, token, name, more); } catch (caught) {
             const held = caught?.code === 'purchase_path_held' && purchasePathHeld();
-            const error = sessionError(caught, () => held || stopGuard?.stoppedNow() ? null : authenticated(id, token));
+            const error = sessionError(caught, () => held || stopGuard?.stoppedNow() ? null : authenticated(id, token), operation);
             // The client's own stop saves the pause, also when the stop is gone by now or a newer Start replaced this one.
             if (SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard?.commitObservation({ operationId: id, route: `intent/${action}`, cause: error.code });
             current();
