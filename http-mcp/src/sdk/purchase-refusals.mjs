@@ -1,5 +1,5 @@
 // Whether the client accepts a proven retired delivery for wallet release. Used only for buyer guidance.
-export const canReleaseRetired = true;
+export const canReleaseRetired = false;
 
 // The fixed sentences for a purchase that is refused, ended or not proven, each with the buyer's next step.
 const REFUSALS = Object.freeze({
