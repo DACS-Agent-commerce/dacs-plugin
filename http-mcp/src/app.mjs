@@ -463,7 +463,6 @@ async function assembleApp(options, cleanup) {
         if (!reviews.found(args.operationId)) return shown;
         return { ...shown, paymentReview: paymentStatusText({ operationId: args.operationId, outcome: 'payment_to_check' }) };
       };
-      services.returnedPaymentsToCheck = reviews.list;
       const nextReview = new Map();
       const stopReviewWatch = ops.onTransition(({ id, accountId }) => {
         if (nextReview.has(id) && CLOSED_PURCHASE_STATUSES.has(ops.get(accountId, id)?.status)) nextReview.delete(id);
