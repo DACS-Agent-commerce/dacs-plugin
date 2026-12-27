@@ -23,7 +23,9 @@ test('the delegated payment stops at expiry and the client keeps its margin befo
   world.events.length = 0;
   world.clock.now = () => end - 1000;
   await assert.rejects(world.service.issueApprovalChallenge({ operationId: id, token: world.readers.token(id), address: operation.terms.buyer.wallet }),
-    { code: 'seller_delegation_expiring' });
+    { code: 'payment_time_too_short' });
+  assert.equal(world.history(id).filter(type => type === 'payment_handoff').length, 0);
+  assert.deepEqual([world.count('wallet.request'), world.count('guard.claimPreparedWrite'), world.effects()], [0, 0, effects]);
   world.events.length = 0;
   const near = await resume(world, id);
   assert.deepEqual([near.code, near.value?.outcome.code, near.value?.outcome.cause, near.value?.outcome.class, near.value?.next], [null, 'order_recorded_never_paid', 'approval_expired', 'readback-only', 'none']);
