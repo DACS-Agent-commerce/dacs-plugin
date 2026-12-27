@@ -477,12 +477,17 @@ test('a saved confirmation holds the payment and takes precedence over a return'
 });
 
 test('concurrent client answers use the saved end of the same lease', async t => {
-  const { giveBack, grant } = await payment(t);
+  const { w, giveBack, grant } = await payment(t);
   let reply;
   const waiting = new Promise(resolve => { reply = resolve; });
   const slow = giveBack(() => waiting);
+  const pending = grant();
+  assert.deepEqual([pending.given_back_at, pending.lease_ended_at], [w.clock.now(), null]);
+  w.clock.at += 20;
   const fast = await giveBack(() => ({ ended: true }));
   const saved = grant();
+  assert.deepEqual({ ...saved }, { ...pending, lease_ended_at: w.clock.now() });
+  w.clock.at += 20;
   reply({ ended: false, reason: 'lane-busy' });
   assert.deepEqual(fast, ended);
   assert.deepEqual(await slow, ended);

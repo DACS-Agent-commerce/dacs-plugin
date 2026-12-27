@@ -57,13 +57,24 @@ test('an unproven cancel refusal on a payment with a recorded signature lease re
 
   const returns = createLeaseReturn({ db, giveBackLease: async () => ({ ended: true }) });
   const lane = { accountId: w.buyer.accountId, operationId: a.id, kind: 'pay' };
+  const savedTimes = () => db.prepare("SELECT given_back_at, lease_ended_at FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay'").get(a.id);
   assert.deepEqual(returns.giveBack(lane), { givenBack: true });
+  const pending = savedTimes();
+  assert.ok(pending.given_back_at > 0 && pending.lease_ended_at === null);
   trigger = true;
   assert.deepEqual(await cancelTool(w, a), answer, 'the client still holds the lease');
+  assert.deepEqual(savedTimes(), pending);
+  assert.equal(w.events(a, 'cancelled').length, 0);
   assert.deepEqual(await returns.endLease(lane), { ended: true });
+  const returned = savedTimes();
+  assert.equal(returned.given_back_at, pending.given_back_at);
+  assert.ok(returned.lease_ended_at >= pending.given_back_at);
   trigger = true;
   assert.deepEqual(await cancelTool(w, a), { ...answer,
     text: `Not cancelled: nothing shows that this payment was never sent. ${a.id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.` });
+  assert.deepEqual(savedTimes(), returned);
+  assert.deepEqual(refusals.map(item => item.message), Array(3).fill('native_payment_cancel_unproven'));
+  assert.equal(w.events(a, 'cancelled').length, 0);
   db.exec('DROP TRIGGER temp.test_unproven');
   assert.equal(w.status(a), 'payment_uncertain');
   await assert.rejects(w.prepare('next'), { code: 'unresolved_payment', details: { operationId: a.id, status: 'payment_uncertain' } });
