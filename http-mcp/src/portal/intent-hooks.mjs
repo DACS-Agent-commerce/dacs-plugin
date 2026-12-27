@@ -53,7 +53,7 @@ export const INTENT_HOOKS = Object.freeze([
     replacement: `    needBoundWallet(t);\n${START_BRANCH}    let planned = await savedPlan();\n` }),
   Object.freeze({ asset: 'portal.js', name: 'signed-agreement-continuation',
     anchor: '    const startContinue = null;\n',
-    replacement: "    const startEmbeddedOpen = walletSource === 'embedded' && Boolean(startIntent) && provider?.isDacsEmbeddedWallet === true && provider.isLocked?.() !== true;\n    const startOtherWallet = Boolean(address) && address !== t.buyer.wallet;\n    const startContinue = { open: startEmbeddedOpen, other: startOtherWallet, can: startEmbeddedOpen && !startOtherWallet && (() => { if (typeof startIntent.covers !== 'function') return true; try { return startIntent.covers({ provider, terms: t }) === true; } catch { return false; } })() };\n" }),
+    replacement: "    const startEmbeddedOpen = walletSource === 'embedded' && Boolean(startIntent) && provider?.isDacsEmbeddedWallet === true && provider.isLocked?.() !== true;\n    const startOtherWallet = Boolean(address) && address !== t.buyer.wallet;\n    const startContinue = { open: startEmbeddedOpen, other: startOtherWallet, can: agreementSignedSigning && startEmbeddedOpen && !startOtherWallet && (() => { if (typeof startIntent.covers !== 'function') return true; try { return startIntent.covers({ provider, terms: t }) === true; } catch { return false; } })() };\n" }),
   Object.freeze({ asset: 'portal.js', name: 'signed-agreement-wallet-redraw',
     anchor: '  onConnected = async () => {\n',
     replacement: "  onWalletChange = () => { if (lastView?.status === 'agreement_pending' && lastView.agreementSignatureSaved === true) render(lastView); };\n  onConnected = async () => {\n    onWalletChange?.();\n" }),
