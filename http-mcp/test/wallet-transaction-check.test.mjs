@@ -17,4 +17,19 @@ for (const kind of ['pay', 'create']) {
       assert.deepEqual([prompts, w.inputs, w.posts], [[1], [], []]);
     } finally { w.restore(); }
   });
+
+  test(`the pinned ${kind} request reads its chain authority after the purchase answer`, async t => {
+    const w = await transactionWallet(t, kind);
+    try {
+      w.session.setRelayAccess('a'.repeat(43));
+      w.phase = phase => phase === 'give-back' ? { givenBack: true, ended: true } : { binding: w.observe(), leaseId: 'c0ffee00'.repeat(4) };
+      let before;
+      const answer = await w.send({ ...w.effect, purpose: kind === 'pay' ? 'payment' : 'agreementCreate',
+        approvalRefresh() { before = w.reads; w.changed = true; return true; } });
+      assert.ok(Number.isInteger(before) && w.reads > before, JSON.stringify({ before, after: w.reads, events: w.events, code: answer.error?.code, reason: answer.error?.message }));
+      assert.equal(answer.success, false);
+      assert.equal(w.events.includes('sign'), false);
+      assert.deepEqual([w.inputs, w.posts], [[], []]);
+    } finally { w.restore(); }
+  });
 }

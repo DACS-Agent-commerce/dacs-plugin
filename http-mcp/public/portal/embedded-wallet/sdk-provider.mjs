@@ -1653,7 +1653,6 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   async function signApproved({ demos, transaction, nonce, consent, arm, matches, started, view, checkEnvelope, refresh }) {
     const tx = structuredClone(transaction);
     let network;
-    const binding = pin && await pin.refresh();
     if (refresh) {
       let ready = false;
       try { ready = await refresh() === true; } catch { /* No confirmation. */ }
@@ -1661,7 +1660,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (!ready) throw new EmbeddedWalletError('approval_consumed', 'This purchase is on hold. Check the saved purchase.');
     }
     if (pin) {
-      const { chainIdentity } = binding;
+      const { chainIdentity } = await pin.refresh();
+      stillCurrent(started);
       // The inner signer runs both in the tick in which it uses the key, on the one answer the runtime signs with.
       arm({ tx, signatureText: () => readableForkAnswer(network) ? txSignatureText(network, tx.hash, activatedChains) : null,
         check(content) {
