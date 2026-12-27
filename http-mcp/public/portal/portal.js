@@ -477,6 +477,7 @@ async function api(path, body, signal) {
     const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), ...(signal && { signal }), credentials: 'same-origin' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error([data.message || `request failed (${response.status})`, data.buyerFunding?.message].filter(Boolean).join(' ')), { code: data.error });
+    if ((body?.agreement || body?.approval) && response.status !== undefined && response.status !== 200) throw new Error('The signature check is incomplete.');
     // The ledger is drawn as it is, so each of its texts becomes one plain line here.
     if (data.showcaseProgress) data.showcaseProgress = JSON.parse(JSON.stringify(data.showcaseProgress), (_key, value) => (typeof value === 'string' ? sellerTextLine(value) : value));
     // Every purchase status read carries evidence; an unreadable body (read as {} above) is a failed read.
@@ -849,10 +850,11 @@ async function purchaseFlow(id) {
     }
   }
   async function confirmSignature(view, step, request) {
-    const t = view.terms, binding = { id, termsHash: view.termsHash, contentHash: t.listing.contentHash, wallet: t.buyer.wallet };
+    const t = view.terms, bound = { id, termsHash: view.termsHash, contentHash: t.listing.contentHash, wallet: t.buyer.wallet, ...request };
     let code;
     try {
-      const answer = await signatureRead(`/portal/api/purchase/${id}/wallet-check`, { token, [step]: { ...binding, ...request } });
+      const body = step === 'agreement' ? { token, agreement: bound } : { token, approval: bound };
+      const answer = await signatureRead(`/portal/api/purchase/${id}/wallet-check`, body);
       if (answer?.id === id && answer.ready === true && Object.keys(answer).length === 2) return;
     } catch (error) { code = error.code; }
     const state = code === 'recovery_held' ? 'This purchase is on hold. Check the linked wallet.'

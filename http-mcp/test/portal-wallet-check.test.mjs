@@ -257,3 +257,35 @@ test('an expired or undated approval challenge stays before the wallet prompt', 
     assert.match(h.log(), /expired/i);
   }
 });
+
+test('only a completed signature check authorizes a prompt and a late answer has no effect', { timeout: 5000 }, async () => {
+  for (const step of ['agreement', 'approval']) {
+    for (const late of [false, true]) {
+      const server = step === 'agreement' ? agreement() : payment(true, 'awaiting_approval');
+      const h = open(server, { answers: { 'agreement/plan': () => ({ ok: true, data: PLAN }) } });
+      const entered = Promise.withResolvers(), answer = Promise.withResolvers();
+      let controller;
+      h.context.AbortSignal = { timeout(ms) {
+        assert.ok(ms > 0 && ms <= 10_000);
+        controller = new AbortController();
+        return controller.signal;
+      } };
+      server.check = () => {
+        entered.resolve();
+        return late ? answer.promise : { ok: true, status: 202, data: { id: 'TEST', ready: true } };
+      };
+      await h.start();
+      const button = () => step === 'agreement' ? h.button(SIGN) : h.named(APPROVE);
+      const click = h.click(button());
+      await Promise.race([entered.promise, click]);
+      if (late) controller?.abort();
+      await click;
+      answer.resolve({ ok: true, status: 200, data: { id: 'TEST', ready: true } });
+      await flush();
+      assert.equal(h.checks.length, 1, h.log());
+      assert.deepEqual([h.wallet, h.shared.keys(), h.steps().includes('approve'), h.steps().includes('agreement/sign')], [[], [], false, false]);
+      assert.match(h.log(), /unknown/i);
+      assert.ok(button() && !button().disabled);
+    }
+  }
+});
