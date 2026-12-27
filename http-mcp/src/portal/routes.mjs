@@ -724,10 +724,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     } else {
       const operation = purchases.portalOperation(id, given);
       pathOpen();
+      const shown = shownAs(operation, operation.status);
+      if (shown.paymentReview) throw new OperationError('recovery_held', shown.paymentReview);
       if (isRecoveryHeld(operation)) throw new OperationError('recovery_held', 'This purchase is on hold after a restart.');
       if (isLinkChanged(operation)) throw new OperationError('recovery_held', 'This purchase is on hold because the wallet link has changed.');
       if (operation.state?.protocol?.sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Use “Re-check DACS steps” to go on.');
-      const shown = shownAs(operation, operation.status);
       if (shown.outcomeUnknown || !['approved', 'payment_handoff'].includes(shown.status)) throw new OperationError('invalid_state', 'this purchase does not wait for its payment');
     }
     return { id, ready: true };
