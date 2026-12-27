@@ -144,6 +144,49 @@ test('a marker added while the wallet is being opened refuses the signing and ne
   assert.equal(proofs, 0);
 });
 
+test('a stop marker written while the wallet is being opened means no identity proof is signed', async (t) => {
+  const h = await harness({}, {
+    openWallet: async () => {
+      writeFileSync(join(h.config.stateDir, 'KILL'), '');
+      return h.wallet;
+    },
+  });
+  t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
+  let proofs = 0;
+  h.wallet.proofPayload = async () => {
+    proofs++;
+    return 'synthetic proof payload';
+  };
+  const staged = await h.call('demos_identity_proof_payload', { context: 'github', subject: 'example-user' });
+  assert.equal(staged.isError, false, staged.text);
+  const r = await h.call('demos_tx_submit', { prepared_id: staged.json.prepared_id, confirmation_code: h.channel.last().code });
+  assert.match(r.text, /kill switch engaged/);
+  assert.equal(proofs, 0);
+});
+
+test('an unreadable marker path is named with its code by the network info, the status and the wallet pages, never as a fence or missing writes', async (t) => {
+  const page = async (h: Awaited<ReturnType<typeof harness>>) => {
+    const response = await fetch(`${h.channel.last().approveUrl!}/approve`, { method: 'POST', body: new URLSearchParams({ passphrase: 'a long passphrase', confirm: 'a long passphrase' }) });
+    return response.text();
+  };
+  const h = await harness({ DEMOS_MNEMONIC_FILE: '' }, { approval: true });
+  t.after(async () => { await h.approval!.stop(); rmSync(h.config.stateDir, { recursive: true, force: true }); });
+  const prepared = await h.call('demos_onboard_create_wallet');
+  assert.equal(prepared.isError, false, prepared.text);
+  // A file where the keystore's folder is expected.
+  writeFileSync(join(h.config.stateDir, 'not-a-folder'), '');
+  h.config.keystorePath = join(h.config.stateDir, 'not-a-folder', 'wallet.keystore.json');
+  const blocker = 'cannot check the purchase-only marker (ENOTDIR)';
+  assert.equal((await h.call('demos_network_info')).json.safety.writes, `disabled: ${blocker}`);
+  const { json } = await h.call('demos_onboard_status');
+  assert.equal(json.next.step, 'check wallet path');
+  assert.ok(json.next.say.includes(blocker), json.next.say);
+  assert.doesNotMatch(json.next.say, /Enable wallet writes/);
+  const html = await page(h);
+  assert.ok(html.includes(`The server ${blocker}; no wallet is created.`), html);
+  assert.doesNotMatch(html, /fenced/);
+});
+
 test('a fenced wallet refuses to stage an identity proof, with no approval sent and no wallet opened', async (t) => {
   let opens = 0;
   const h = await harness({}, { openWallet: async () => (opens++, h.wallet) });
