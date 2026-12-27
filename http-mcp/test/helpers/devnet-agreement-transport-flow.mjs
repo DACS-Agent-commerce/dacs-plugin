@@ -1,3 +1,4 @@
+import { purchaseWallet } from './purchase-wallet.mjs';
 import assert from 'node:assert/strict';
 import { startDevnetAgreementTransportHarness } from './devnet-agreement-transport-harness.mjs';
 import { startDevnetAgreementTransportSeller } from './devnet-agreement-transport-seller.mjs';
@@ -24,10 +25,10 @@ export async function devnetAgreementTransportFlow(t, options = {}) {
     approve: async (r) => { approvals.push(structuredClone(r)); return r.content?.action === 'native DEM transfer' ? allowPayment : true; } });
   await wallet.create(); t.after(() => wallet.lock());
   const buyer = await linkPackagedWallet(h, wallet), address = wallet.getPublicAccount().address;
-  const sign = async (message) => { const r = await wallet.request({ method: 'sign', params: [message] }); assert.equal(r.success, true); return r.data.signature; };
   const seller = await startDevnetAgreementTransportSeller(h, { listingId: `native-payment-${++counter}`, durable: true, ...options.sellerOptions });
   const prepare = () => tool(h, buyer, 'prepare_purchase', { listingId: seller.listing.listingId, version: 1, seller: seller.wallet.claim, idempotencyKey: `native-payment-${counter}-${Date.now()}`, protocol: 'dacs-sr2-wallet-agreement' });
   const prepared = await prepare(); assert.equal(prepared.status, 'agreement_pending', JSON.stringify(prepared)); const id = prepared.operationId, token = tokenFrom(prepared.approvalUrl);
+  const { sign, payment } = purchaseWallet(h, wallet, id, token);
   const api = (part, body = {}) => post(`${h.origin}/portal/api/purchase/${id}/${part}`, { token, ...body }, h.origin);
   client = createOfflineAgreementBrokerClient({ id, token, api: async (path, body) => { const r = await post(`${h.origin}${path}`, body, h.origin); if (r.httpStatus !== 200) throw Object.assign(new Error(r.message), { code: r.error }); return r; } });
   const account = h.app.services.accounts.walletOwner(address);
@@ -35,9 +36,9 @@ export async function devnetAgreementTransportFlow(t, options = {}) {
     allowPayment: (v) => { allowPayment = v; }, op: () => h.app.services.ops.get(account, id), verify: (txHash) => tool(h, buyer, 'verify_deal', { operationId: id, ...(txHash ? { txHash } : {}) }),
     async agreement({ beforeWalletApproval, afterWalletApproval } = {}) {
       const identity = await api('agreement/identity', { address });
-      const planned = await api('agreement/plan', { signature: await sign(identity.signRequest.message) });
+      const planned = await api('agreement/plan', { signature: await sign(identity.signRequest.message, 'identity') });
       assert.equal(planned.httpStatus, 200, JSON.stringify(planned));
-      const agreementSignature = await sign(planned.signRequest.agreementMessage);
+      const agreementSignature = await sign(planned.signRequest.agreementMessage, 'agreement', planned.signRequest);
       await client.authenticate({ address, sign });
       assert.equal((await api('agreement/sign', { agreementSignature })).httpStatus, 200);
       await beforeWalletApproval?.();
@@ -45,18 +46,19 @@ export async function devnetAgreementTransportFlow(t, options = {}) {
       await afterWalletApproval?.();
       return tool(h, buyer, 'verify_deal', { operationId: id });
     },
-    async approve() { const challenge = await api('challenge', { address }); assert.equal(challenge.httpStatus, 200, JSON.stringify(challenge)); return { challenge, handoff: await api('approve', { challengeId: challenge.challengeId, signature: await sign(challenge.message) }) }; },
+    async approve() { const challenge = await api('challenge', { address }); assert.equal(challenge.httpStatus, 200, JSON.stringify(challenge)); return { challenge, handoff: await api('approve', { challengeId: challenge.challengeId, signature: await sign(challenge.message, 'approval', challenge) }) }; },
     async otherDraft() {
       const preparedOther = await prepare(), otherId = preparedOther.operationId, otherToken = tokenFrom(preparedOther.approvalUrl);
       assert.equal(preparedOther.status, 'agreement_pending', JSON.stringify(preparedOther));
+      const { sign: otherSign } = purchaseWallet(h, wallet, otherId, otherToken);
       const otherApi = (part, body = {}) => post(`${h.origin}/portal/api/purchase/${otherId}/${part}`, { token: otherToken, ...body }, h.origin);
       const identity = await otherApi('agreement/identity', { address });
-      const plan = await otherApi('agreement/plan', { signature: await sign(identity.signRequest.message) });
+      const plan = await otherApi('agreement/plan', { signature: await otherSign(identity.signRequest.message, 'identity') });
       assert.equal(plan.httpStatus, 200, JSON.stringify(plan));
       const otherClient = createOfflineAgreementBrokerClient({ id: otherId, token: otherToken, api: async (path, body) => { const r = await post(`${h.origin}${path}`, body, h.origin); if (r.httpStatus !== 200) throw Object.assign(new Error(r.message), { code: r.error }); return r; } });
-      await otherClient.authenticate({ address, sign });
-      const agreementSignature = await sign(plan.signRequest.agreementMessage);
+      await otherClient.authenticate({ address, sign: otherSign });
+      const agreementSignature = await otherSign(plan.signRequest.agreementMessage, 'agreement', plan.signRequest);
       return { submit: () => otherApi('agreement/sign', { agreementSignature }) };
     },
-    send: (payload) => { client.useNativePaymentLane(); return wallet.request({ method: 'sendTransaction', params: [payload] }); } };
+    send: (payload) => { client.useNativePaymentLane(); return wallet.request({ method: 'sendTransaction', params: [payload], effect: payment(payload) }); } };
 }

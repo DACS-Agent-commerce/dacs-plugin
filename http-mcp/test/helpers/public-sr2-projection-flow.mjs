@@ -1,5 +1,6 @@
 // Ordinary functional acceptance: actual MCP/portal/broker and packaged wallet,
 // realistic normalizing loopback RPC, actual seller HTTP; simulated evidence.
+import { purchaseWallet } from './purchase-wallet.mjs';
 import assert from 'node:assert/strict';
 import { startSr2Harness, startSr2Seller } from './seller-sr2-agreement-harness.mjs';
 import { linkPackagedWallet } from './offline-agreement-fixture.mjs';
@@ -33,22 +34,22 @@ export async function publicProjectionFlow(t, { capability = true, durable = fal
     approve: async (request) => { approvals.push(structuredClone(request)); return true; } });
   await wallet.create(); t.after(() => wallet.lock());
   const buyer = await linkPackagedWallet(h, wallet), address = wallet.getPublicAccount().address;
-  const sign = async (message) => { const result = await wallet.request({ method: 'sign', params: [message] }); assert.equal(result.success, true); return result.data.signature; };
   const seller = await startSr2Seller(h, { listingId: `public-sr2-${++counter}`, durable });
   const receiveProposal = seller.agent.receiveProposal;
   seller.agent.receiveProposal = (body) => { seller.proposal = structuredClone(body); return receiveProposal(body); };
   const prepared = await tool(h, buyer, 'prepare_purchase', { listingId: seller.listing.listingId, version: 1, seller: seller.wallet.claim, idempotencyKey: `public-sr2-${counter}`, protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(prepared.status, 'agreement_pending', JSON.stringify(prepared));
   const id = prepared.operationId, token = tokenFrom(prepared.approvalUrl);
+  const { sign } = purchaseWallet(h, wallet, id, token);
   client = createOfflineAgreementBrokerClient({ id, token, api: async (path, body) => {
     const answer = await post(`${h.origin}${path}`, body, h.origin);
     if (answer.httpStatus !== 200) throw Object.assign(new Error(answer.message), { code: answer.error });
     return answer;
   } });
   const identity = await post(`${h.origin}/portal/api/purchase/${id}/agreement/identity`, { token, address });
-  const planned = await post(`${h.origin}/portal/api/purchase/${id}/agreement/plan`, { token, signature: await sign(identity.signRequest.message) });
+  const planned = await post(`${h.origin}/portal/api/purchase/${id}/agreement/plan`, { token, signature: await sign(identity.signRequest.message, 'identity') });
   assert.equal(planned.httpStatus, 200, JSON.stringify(planned));
-  const agreementSignature = await sign(planned.signRequest.agreementMessage);
+  const agreementSignature = await sign(planned.signRequest.agreementMessage, 'agreement', planned.signRequest);
   const account = h.app.services.accounts.walletOwner(address);
   return { h, wallet, buyer, address, seller, approvals, journal, memory, id, token, sign,
     op: () => h.app.services.ops.get(account, id),

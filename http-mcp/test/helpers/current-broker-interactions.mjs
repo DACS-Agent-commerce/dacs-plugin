@@ -3,6 +3,7 @@
 // journal that can be closed and reopened between steps; actual OAuth/MCP and
 // portal routes; one packaged SDK wallet (real signatures) whose approval
 // callback is synthetic consent. Every chain/seller observation is simulated.
+import { purchaseWallet } from './purchase-wallet.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -76,7 +77,6 @@ export async function nodeBrokerSetup(t, runtime, { lossyReopen = false, now } =
   await wallet.create(); t.after(() => wallet.lock());
   const user = await linkPackagedWallet(h, wallet), address = wallet.getPublicAccount().address;
   const account = h.app.services.accounts.walletOwner(address);
-  const sign = async (message) => { const a = await wallet.request({ method: 'sign', params: [message] }); assert.equal(a.success, true); return a.data.signature; };
   let app = h.app;
   // `seller(h, listingId)` may supply another loopback seller; `beforeSign`
   // receives the retained operation after planning (interop operator facts).
@@ -85,12 +85,13 @@ export async function nodeBrokerSetup(t, runtime, { lossyReopen = false, now } =
     const p = await tool(h, user, 'prepare_purchase', { listingId: seller.listing.listingId, version: 1, seller: seller.wallet.claim, idempotencyKey: `current-broker-${label}-${counter}`, protocol: 'dacs-sr2-wallet-agreement' });
     assert.equal(p.status, 'agreement_pending', JSON.stringify(p));
     const token = tokenFrom(p.approvalUrl), id = p.operationId;
+    const { sign } = purchaseWallet(h, wallet, id, token);
     const client = createOfflineAgreementBrokerClient({ id, token, api });
     const identity = await portal(h, `/portal/api/purchase/${id}/agreement/identity`, { token, address });
-    const planned = await portal(h, `/portal/api/purchase/${id}/agreement/plan`, { token, signature: await sign(identity.signRequest.message) });
+    const planned = await portal(h, `/portal/api/purchase/${id}/agreement/plan`, { token, signature: await sign(identity.signRequest.message, 'identity') });
     assert.equal(planned.error, undefined, JSON.stringify(planned));
     if (beforeSign) await beforeSign(app.services.ops.get(account, id), seller);
-    const signature = await sign(planned.signRequest.agreementMessage);
+    const signature = await sign(planned.signRequest.agreementMessage, 'agreement', planned.signRequest);
     const raw = (part, body) => post(`/portal/api/purchase/${id}/browser-agreement/${part}`, body);
     return { label, p, id, token, client, seller, logicalAddress: `dacs3:agreement:${p.protocol.jobId}`,
       authenticate: () => client.authenticate({ address, sign }),
