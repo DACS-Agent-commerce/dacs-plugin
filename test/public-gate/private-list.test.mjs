@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from '
 import path from 'node:path';
 import { test } from 'node:test';
 import { readPrivateList } from '../../scripts/public-gate/rules-private.mjs';
-import { hermeticGitEnvironment, makeTempDir } from '../lib/gate-fixtures.mjs';
+import { completeArgs, hermeticGitEnvironment, makeTempDir, ROOT_COMMIT, runGate } from '../lib/gate-fixtures.mjs';
 
 const ENTRY = ['quartz', 'lantern'].join('-');
 const LIMITS = { maxPrivateListBytes: 65_536, maxPrivateEntries: 2000, gitDeadlineMs: 20_000 };
@@ -163,13 +163,18 @@ function withWrappedGit(prelude, body) {
   }
 }
 
-test('a repository whose worktree list git refuses is refused with git-refused, not read as if it had no other worktree', () => {
+test('a repository whose worktree list git refuses is refused with a cause of its own, not read as if it had no other worktree', () => {
   const { base, dir } = worktreeRepo();
   const linked = path.join(base, 'linked');
   git(dir, ['worktree', 'add', '-q', linked, '-b', 'other']);
   const list = listIn(dir, 'notes');
   const refuseWorktreeList = 'case "$*" in *"worktree list"*) echo "unknown option: -z" >&2; exit 129;; esac';
-  withWrappedGit(refuseWorktreeList, () => assert.throws(() => read(list, linked), { cause: 'git-refused' }));
+  withWrappedGit(refuseWorktreeList, () => {
+    assert.throws(() => read(list, linked), { cause: 'worktree-list-refused' });
+    const result = runGate(completeArgs({ dir: linked, commit: ROOT_COMMIT }, list));
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /^worktree-list-refused: git did not list the worktrees of the repository \(git 2\.36 or later is needed\)$/m);
+  });
 });
 
 const withDeadline = (gitDeadlineMs) => ({ ...LIMITS, gitDeadlineMs });
