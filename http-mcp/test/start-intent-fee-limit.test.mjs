@@ -16,7 +16,7 @@ const startOf = (profile) => ({ purchase: 'purchase', wallet: WALLET, account: '
   network: { name: 'TEST', rail: 'demos-native:DEM' }, expiresAt: 600_000 });
 
 async function openGate(profile) {
-  const gate = createIntentGate({ approve: async () => true, now: () => 0 });
+  const gate = createIntentGate({ approve: async () => true, checkSignature: async step => step === 'agreementCreate', now: () => 0 });
   gate.attach({ isLocked: () => false, getPublicAccount: () => ({ address: WALLET }) });
   await gate.open(startOf(profile));
   const calls = [];
@@ -34,7 +34,10 @@ test('the gate passes the limit to the wallet and refuses a limit that is missin
   const options = { feeCeilingOs: APPROVED_OS };
   assert.equal(await covered.request(request, options), 'answered');
   assert.equal(calls.length, 1);
-  assert.equal(calls[0][0], request);
+  const { effect, ...forwarded } = calls[0][0];
+  assert.deepEqual(forwarded, request);
+  assert.deepEqual(effect, { operationId: 'purchase', purpose: 'agreementCreate', approvalRefresh: effect.approvalRefresh });
+  assert.equal(await effect.approvalRefresh(), true);
   assert.deepEqual(calls[0][1], { feeCeilingOs: APPROVED_OS });
   await assert.rejects(covered.request(request, options), (e) => e.field === 'step');
   assert.deepEqual(READABLE_FEE_LIMITS.map(readFeeLimit), READABLE_FEE_LIMITS.map(BigInt));

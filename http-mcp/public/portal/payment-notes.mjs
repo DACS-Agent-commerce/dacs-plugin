@@ -132,8 +132,13 @@ export function createPaymentNotes(storage, locks) {
     throw Object.assign(new Error(`The payment check is busy in another tab, or another tab is asking a wallet for it. ${UNCERTAIN} Wait for the other tab to finish or close it. Then check the purchase status in ChatGPT. The purchase stays held. Do not start another purchase.`), { code: 'payment_check_busy', notAsked: true });
   }
   /** Notes a payment and then runs `send`. One tab at a time holds the check, the note and the whole wallet request. */
-  const once = (id, nonce, send, before, evidence) => alone(id, () => {
+  const once = (id, nonce, send, before, evidence, refresh) => alone(id, async () => {
     refuseNoted(id, true);
+    // Keep the last server read under the lock, before either the tab claim or the note.
+    if (refresh) {
+      await refresh();
+      refuseNoted(id, true);
+    }
     before?.();
     write(id, { nonce, txHash: null });
     const saved = readSaved(id);

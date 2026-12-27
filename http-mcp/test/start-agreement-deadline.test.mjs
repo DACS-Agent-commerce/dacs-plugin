@@ -24,6 +24,7 @@ test('Start checks the five-second Agreement deadline again after claiming the s
     const calls = [];
     let time = now;
     const gate = createIntentGate({
+      checkSignature: async () => true,
       approve: async () => true, now: () => time, checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD,
       claimSignature: async (_intent, step) => {
         calls.push(step);

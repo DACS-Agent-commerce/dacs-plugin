@@ -10,6 +10,20 @@ const text = (value) => typeof value === 'string' && value !== '';
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const answered = (p, step) => { const entry = p.delegatedCommandHandoffs?.[step?.requestId]; return entry?.stage === 'answered' ? entry : null; };
 
+const signedDraft = (planned, signatures) => object(planned?.draft) && text(signatures?.agreement);
+export const AGREEMENT_SIGNATURE_UNKNOWN = 'The Agreement signature status is unknown. This purchase stays on hold. Check the saved purchase. Do not sign again.';
+
+/** The seller's answer is a saved step. Elapsed request time alone does not establish one. */
+export function agreementProgress(p, { status, outcomeUnknown, stage = p?.stage, delivery = null }) {
+  const signed = signedDraft(p?.planned, p?.signatures);
+  const signing = status === 'agreement_pending' && !outcomeUnknown && stage === 'agreement-signing';
+  return {
+    agreementSignatureSaved: signed,
+    agreementSignatureUnknown: signing && !signed && (p?.signatures != null || delivery !== null || Boolean(p?.proposalResult || p?.walletAnchor || p?.walletAnchorClaimed)),
+    agreementWaitingForSeller: signing && signed && !p.proposalResult && !p.walletAnchor && !p.walletAnchorClaimed && delivery === null,
+  };
+}
+
 // The proof describes the saved begin scope, including the original expiry. A saved request carries that same proof.
 function matchesBegin({ scope, requestId, proofPayload, buyerProofMessage, body, challengeScope }) {
   const { buyer, seller, jobId, listingPin, expiresAt, contextScopeHash } = scope;
@@ -131,7 +145,7 @@ export function startPlan(p, { delivery = null, sessionGone = false } = {}) {
   fits((!accepted || accepted.sessionNonce === sessionNonce) && (!context || accepted));
   const draft = planned?.draft, vet = (role) => draft.parties.find((party) => party?.role === role)?.vetRecordRef;
   fits(!planned || (context?.resolved && draft?.generatedAt === generatedAt && Array.isArray(draft.parties) && object(vet('buyer') ?? null) && object(vet('seller') ?? null)));
-  fits((!signatures || (planned && text(signatures.agreement))) && (!delivery || signatures));
+  fits((!signatures || signedDraft(planned, signatures)) && (!delivery || signatures));
 
   if (!delegation || !p.delegationMessage) return { kind: 'begin', message: begin.buyerProofMessage, scope: begin.scope, needsProof: !begin.body && !begin.claim };
   if (!delegation.signature) return null;

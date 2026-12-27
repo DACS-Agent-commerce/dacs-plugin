@@ -134,7 +134,7 @@ async function approvedPurchase({ user, wallet }, price = '2') {
   const id = url.pathname.split('/').pop();
   const token = new URLSearchParams(url.hash.slice(1)).get('t');
   const challenge = await post(h.origin, `/portal/api/purchase/${id}/challenge`, { token, address: wallet.address });
-  const signed = await wallet.session.request({ method: 'sign', params: [challenge.body.message] });
+  const signed = await wallet.session.request({ method: 'sign', effect: { approval: () => true, approvalRefresh: async () => true }, params: [challenge.body.message] });
   const approved = await post(h.origin, `/portal/api/purchase/${id}/approve`, { token, challengeId: challenge.body.challengeId, signature: signed.data.signature });
   assert.equal(approved.body.status, 'payment_handoff', JSON.stringify(approved.body));
   return { id, token, seller, operationId: prepared.operationId, payload: approved.body.payload };

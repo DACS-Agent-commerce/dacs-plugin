@@ -24,7 +24,7 @@ const posts = (w) => w.posts.map(({ extra }) => extra);
 async function startWallet(t, kind, options = {}) {
   const time = { now: 0 }, dialogs = [], signers = [], phases = [];
   let approve;
-  const gate = createIntentGate({ approve: (request) => { dialogs.push(request); return approve(request); }, now: () => time.now });
+  const gate = createIntentGate({ checkSignature: async () => true, approve: (request) => { dialogs.push(request); return approve(request); }, now: () => time.now });
   const w = await transactionWallet(t, kind, { ...options, open(session) {
     ({ approve } = session);
     // The gate cannot check a testnet Agreement at this point of the work, so a CREATE is approved by the wallet's own dialog.

@@ -234,6 +234,7 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
   }
 
   const gate = createIntentGate({
+    checkSignature: async () => true,
     approve: async () => true,
     checkDelegation: checkSellerSessionDelegation,
     sameWireProfile,

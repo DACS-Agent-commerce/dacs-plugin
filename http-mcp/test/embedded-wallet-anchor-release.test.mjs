@@ -60,7 +60,7 @@ async function agreementRequest(wallet, address) {
       payoutBindings: [{ payeeAddress: `0x${sellerKey}`, phaseIndex: 2, railId: 'demos-native:DEM' }] },
   };
   const message = `dacs-payee-bound-agreement:v1:${digest(canonical(data))}`;
-  const buyerSigned = await wallet.request({ method: 'sign', params: [message] });
+  const buyerSigned = await wallet.request({ method: 'sign', effect: { approval: () => true, approvalRefresh: async () => true }, params: [message] });
   assert.equal(buyerSigned.success, true, JSON.stringify(buyerSigned));
   const buyerBytes = Buffer.from(String(buyerSigned.data.signature).replace(/^0x/, ''), 'hex');
   data.signatures = [

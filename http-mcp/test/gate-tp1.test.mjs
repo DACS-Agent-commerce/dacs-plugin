@@ -27,7 +27,7 @@ const later = () => { let resolve; const promise = new Promise((done) => { resol
 /** One gate over a wallet that signs whatever the gate lets through. */
 function walletGate({ claimSignature, dialog = () => true } = {}) {
   const wallet = party(1).address, w = { time: now, signed: [], dialogs: [], wallet };
-  w.gate = createIntentGate({ approve: async (request) => { w.dialogs.push(request); return dialog(request, w.dialogs.length); }, checkDelegation: checkSellerSessionDelegation,
+  w.gate = createIntentGate({ checkSignature: async () => true, approve: async (request) => { w.dialogs.push(request); return dialog(request, w.dialogs.length); }, checkDelegation: checkSellerSessionDelegation,
     sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => w.time, claimSignature });
   w.gate.attach({ isLocked: () => false, getPublicAccount: () => ({ address: wallet }), request: async ({ method, params, effect }) => {
     if (method === 'readEffectHistory') return { success: true, data: { lane: params[0].lane, identity: null, hash: null, records: [] } };
@@ -659,7 +659,7 @@ test('an older start that completes a stage after a newer start began leaves the
   plan.resolve();
   const { error } = await stale;
   assert.deepEqual([error?.name, error?.field], ['IntentMismatch', 'superseded']);
-  assert.deepEqual(older.posts, ['start', 'delegation', 'presentation', 'context']);
+  assert.deepEqual(older.posts, ['start', 'delegation', 'wallet-check', 'presentation', 'context']);
   assert.equal(w.signed.length, 1);
   answer.resolve(true);
   assert.equal((await newer.run).status, 'awaiting_approval');
@@ -686,7 +686,7 @@ test('an older start whose answer arrives after the newer start was approved sig
 test('a start that completes normally ends the gate and leaves no permit', async () => {
   const w = walletGate(), { run, posts } = flow(w);
   assert.equal((await run).status, 'awaiting_approval');
-  assert.deepEqual(posts, ['start', 'delegation', 'presentation', 'context', 'wallet-check', 'sign']);
+  assert.deepEqual(posts, ['start', 'delegation', 'wallet-check', 'presentation', 'context', 'wallet-check', 'wallet-check', 'sign']);
   assert.equal(w.gate.active, false);
   assert.equal(w.dialogs.length, 1);
   await assert.rejects(w.gate.signIdentity({}), mismatch('intent'));

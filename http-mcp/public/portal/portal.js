@@ -414,6 +414,14 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk, evid
     requireSameWallet(checked, checkedAddress, approved?.payer ?? checkedAddress, approved && approvedTerms(approved));
     try { beforeAsk?.(); } catch (error) { throw Object.assign(error, { notAsked: true }); }
   };
+  const refresh = async () => {
+    if (noted && kind === 'payment') {
+      if (typeof effect?.approvalRefresh !== 'function' || await effect.approvalRefresh() !== true) {
+        throw Object.assign(new Error('Payment stays held. Check the saved purchase. Do not pay again.'), { notAsked: true });
+      }
+      requireSameWallet(checked, checkedAddress, approved.payer, approvedTerms(approved));
+    }
+  };
   const send = async () => {
     if (proof && noted) proof.pending = () => {
       const note = paymentNotes.read(id);
@@ -449,7 +457,7 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk, evid
     if (noted) paymentNotes.write(id, { nonce, txHash });
     return txHash;
   };
-  if (noted) return paymentNotes.once(id, nonce, send, check, evidence);
+  if (noted) return paymentNotes.once(id, nonce, send, check, evidence, refresh);
   paymentNotes.refuseNoted(id);
   check();
   return send();
@@ -460,13 +468,34 @@ const viewReceivedAt = new WeakMap();
 const steadyNow = () => (typeof globalThis.performance?.now === 'function' ? performance.now() : NaN);
 const readableServerTime = (value) => Number.isSafeInteger(value) && value > 0;
 const copyViewClock = (from, to) => { if (from && viewReceivedAt.has(from)) viewReceivedAt.set(to, viewReceivedAt.get(from)); return to; };
-async function api(path, body) {
+async function signatureRead(path, body) {
+  const clock = typeof globalThis.performance?.now === 'function' ? steadyNow : Date.now;
+  const started = clock();
+  const signal = globalThis.AbortSignal?.timeout?.(10_000);
+  let timer, stop;
+  const late = new Promise((_, reject) => {
+    stop = () => reject(new Error('Purchase status is unknown. Check the purchase before trying again.'));
+    if (signal) signal.addEventListener('abort', stop, { once: true });
+    else timer = setTimeout(stop, 10_000);
+  });
+  try {
+    const answer = await Promise.race([api(path, body, signal), late]);
+    const elapsed = clock() - started;
+    if (signal?.aborted || !(elapsed >= 0 && elapsed < 10_000)) throw new Error('Purchase status is unknown. Check the saved purchase.');
+    return answer;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+  }
+}
+async function api(path, body, signal) {
   const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
   const reportRead = showcaseReportView && /^\/portal\/api\/purchase\/[^/]+\/(view|report|protocol\/recheck|auto\/recheck)$/.test(path);
   try {
-    const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), credentials: 'same-origin' });
+    const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), ...(signal && { signal }), credentials: 'same-origin' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error([data.message || `request failed (${response.status})`, data.buyerFunding?.message].filter(Boolean).join(' ')), { code: data.error });
+    if (path.endsWith('/wallet-check') && response.status !== 200) throw new Error('The signature check is incomplete.');
     // The ledger is drawn as it is, so each of its texts becomes one plain line here.
     if (data.showcaseProgress) data.showcaseProgress = JSON.parse(JSON.stringify(data.showcaseProgress), (_key, value) => (typeof value === 'string' ? sellerTextLine(value) : value));
     // Every purchase status read carries evidence; an unreadable body (read as {} above) is a failed read.
@@ -743,14 +772,17 @@ async function purchaseFlow(id) {
   const needBoundWallet = (t) => {
     if (address !== t.buyer.wallet) throw new Error('connect the wallet bound to this purchase');
   };
+  const purchaseTime = (view) => {
+    const received = view && viewReceivedAt.get(view);
+    if (!readableServerTime(view?.serverNow) || !Number.isFinite(received)) return NaN;
+    const elapsed = steadyNow() - received;
+    return Number.isFinite(elapsed) && elapsed >= 0 ? view.serverNow + elapsed : NaN;
+  };
+  const signatureTime = view => view.serverNow === undefined && view.terms?.protocol?.wireProfile === undefined ? Date.now() : purchaseTime(view);
   const agreementCurrent = (view) => {
     const agreement = view.evidence?.protocol?.agreement;
     if (!agreement && view.terms?.protocol?.wireProfile === undefined) return true;
-    const received = view && viewReceivedAt.get(view);
-    if (!Number.isSafeInteger(agreement?.deadline) || !readableServerTime(view?.serverNow) || !Number.isFinite(received)) return false;
-    const elapsed = steadyNow() - received;
-    const now = view.serverNow + elapsed;
-    return Number.isFinite(elapsed) && elapsed >= 0 && Number.isFinite(now) && now < agreement.deadline;
+    return Number.isSafeInteger(agreement?.deadline) && purchaseTime(view) < agreement.deadline;
   };
   const needAgreementTime = (view) => {
     if (!agreementCurrent(view)) throw Object.assign(new Error('The Agreement deadline has passed or cannot be verified. Check the purchase status.'), { code: 'approval_consumed' });
@@ -764,7 +796,7 @@ async function purchaseFlow(id) {
     };
   };
   // The Agreement broker waits before each of its requests, so the wallet is compared again at the request itself.
-  const brokerSign = (sameWallet) => async (message) => { sameWallet(); return walletSign(message); };
+  const brokerSign = (sameWallet) => (message) => signStep(message, sameWallet, 'brokerSession');
   const brokerWallet = (sameWallet) => ({ request: (request) => { sameWallet(); return provider.request(request); } });
   // Step-by-step signing is for purchases without the SDK, on a page that knows its profile.
   const needStepByStep = (t) => {
@@ -791,7 +823,7 @@ async function purchaseFlow(id) {
   // continues from a plan saved meanwhile: the server returns a saved plan as
   // it is, without a signature.
   async function savedPlan() {
-    const view = await api(`/portal/api/purchase/${id}/view`, { token });
+    const view = await signatureRead(`/portal/api/purchase/${id}/view`, { token });
     const p = view.evidence?.protocol, pending = view.status === 'agreement_pending' && !view.evidence?.outcomeUnknown;
     if (!pending || view.agreementSignatureSaved === true) {
       render(view);
@@ -811,13 +843,13 @@ async function purchaseFlow(id) {
     const delegation = identity.signRequest.delegation ? checkSellerSessionDelegation(identity.signRequest.delegation, t) : null;
     log('Sign your identity presentation in your wallet (no funds move).');
     sameWallet();
-    const presentation = await walletSign(identity.signRequest.message);
+    const presentation = await signStep(identity.signRequest.message, sameWallet, 'identity');
     let delegationSignature;
     if (delegation) {
       log(describeSellerSessionDelegation(delegation));
       log('Sign this app-session authorization in your wallet.');
       sameWallet();
-      delegationSignature = await walletSign(identity.signRequest.delegation.message);
+      delegationSignature = await signStep(identity.signRequest.delegation.message, sameWallet, 'delegation');
     }
     try {
       const planned = await api(`/portal/api/purchase/${id}/agreement/plan`, { token, signature: presentation, delegationSignature });
@@ -835,18 +867,62 @@ async function purchaseFlow(id) {
       throw error;
     }
   }
+  async function confirmSignature(view, step, request) {
+    const t = view.terms, bound = { id, termsHash: view.termsHash, contentHash: t.listing.contentHash, wallet: t.buyer.wallet, ...request };
+    let code;
+    try {
+      const body = step === 'agreement' ? { token, agreement: bound } : step === 'approval' ? { token, approval: bound }
+        : { token, signature: { ...bound, step } };
+      const answer = await signatureRead(`/portal/api/purchase/${id}/wallet-check`, body);
+      if (answer?.id === id && answer.ready === true && Object.keys(answer).length === 2) return;
+    } catch (error) { code = error.code; }
+    const state = code === 'recovery_held' ? 'This purchase is on hold. Check the linked wallet.'
+      : code === 'writes_stopped' ? 'This purchase is paused. Writes are stopped.'
+      : code === 'seller_suspended' || STOP_REFUSALS.has(code) ? 'This purchase is paused.'
+        : code === 'invalid_state' ? 'The saved step changed or expired.' : 'The purchase status is unknown.';
+    throw Object.assign(new Error(`${state} The wallet was not asked to sign. Check the purchase before trying again.`), { code, state, notAsked: true, viewRead: true });
+  }
+  async function signStep(message, sameWallet, step, request = { message }, view = lastView) {
+    let held = null, active = true;
+    const approval = () => {
+      sameWallet();
+      return active && (view.expiresAt === undefined || Date.parse(view.expiresAt) > signatureTime(view))
+        && (view.linkExpiresAt === undefined || Date.parse(view.linkExpiresAt) > signatureTime(view));
+    };
+    const check = async () => {
+      await confirmSignature(view, step, request);
+      if (!approval()) throw new Error('The saved step expired. Check the purchase status.');
+    };
+    const approvalRefresh = async () => {
+      try { await check(); return true; } catch (error) {
+        active = false;
+        held = new Error(`${error.state ?? error.message} Signing is on hold. Check the saved purchase.`);
+        return false;
+      }
+    };
+    sameWallet();
+    await check();
+    sameWallet();
+    try {
+      const signed = await walletSign(message, { operationId: id, purpose: step, approval, approvalRefresh });
+      if (held) throw held;
+      return signed.signature;
+    } catch (error) { throw held ?? error; }
+    finally { active = false; }
+  }
   async function signAgreement(t) {
     // Only a wallet that could later pay on the bound network signs anything.
     needWallet({ writes: 'payment' });
     needPaymentNetwork(t);
     const sameWallet = sameSigner(t, true);
+    const reviewed = lastView;
     needBoundWallet(t);
     let planned = await savedPlan();
     needStepByStep(t);
     if (planned === false) return;
     planned ??= await planAgreement(t, sameWallet);
     if (planned === false) return;
-    const latest = await api(`/portal/api/purchase/${id}/view`, { token });
+    const latest = await signatureRead(`/portal/api/purchase/${id}/view`, { token });
     if (latest.agreementSignatureSaved === true || latest.status !== 'agreement_pending' || latest.evidence?.outcomeUnknown) {
       render(latest);
       return;
@@ -855,16 +931,25 @@ async function purchaseFlow(id) {
       render(latest);
       throw new Error(`This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on ${latest.sellerSuspension ? 'after “Re-check DACS steps”' : 'after the pause'}.`);
     }
+    const { agreementHash, agreementMessage, anchorMessage } = planned.signRequest;
+    if (latest.id !== id || latest.evidence?.protocol?.stage !== 'agreement-signing' || !reviewed.termsHash || latest.termsHash !== reviewed.termsHash
+      || latest.terms?.buyer?.wallet !== t.buyer.wallet || latest.terms?.listing?.contentHash !== t.listing.contentHash
+      || (latest.expiresAt !== undefined && !(Date.parse(latest.expiresAt) > signatureTime(latest)))
+      || (latest.linkExpiresAt !== undefined && !(Date.parse(latest.linkExpiresAt) > signatureTime(latest)))
+      || latest.delivery || latest.linkChanged || latest.recoveryHeld || latest.linkReadbackOnly || latest.evidence?.protocol?.notSaved) {
+      throw new Error('The saved purchase or wallet link changed. Signing is on hold. Check the purchase before trying again.');
+    }
+    const request = { agreementHash, agreementMessage, anchorMessage };
     const s = planned.signRequest.summary;
     log(`Agreement ${planned.signRequest.agreementHash}: ${s.amount} (${s.amountOs} OS) to ${s.payee}, deadline ${s.deadline}.`);
     log('Sign the Agreement in your wallet (no funds move).');
     sameWallet();
-    const agreementSignature = await walletSign(planned.signRequest.agreementMessage);
+    const agreementSignature = await signStep(agreementMessage, sameWallet, 'agreement', request, reviewed);
     let anchorSignature;
     if (planned.signRequest.anchorMessage) {
       log('Sign the Agreement anchor authorization in your wallet (SIMULATED fixture write; no funds move).');
       sameWallet();
-      anchorSignature = await walletSign(planned.signRequest.anchorMessage);
+      anchorSignature = await signStep(anchorMessage, sameWallet, 'agreement', request, reviewed);
     } else {
       if (offlineAgreementBroker) {
         log('Authenticate this exact Agreement browser session with your linked wallet. Payment remains held.');
@@ -898,10 +983,10 @@ async function purchaseFlow(id) {
     }
     log(`Counter-sign the completed bundle ${request.signRequest.bundleHash} in your wallet. This records protocol completion, not satisfaction with the service.`);
     sameWallet();
-    const bundleSignature = await walletSign(request.signRequest.bundleMessage);
+    const bundleSignature = await signStep(request.signRequest.bundleMessage, sameWallet, 'bundle');
     log('Sign the anchor authorization for your bundle copy (SIMULATED fixture write; no funds move).');
     sameWallet();
-    const anchorSignature = await walletSign(request.signRequest.anchorMessage);
+    const anchorSignature = await signStep(request.signRequest.anchorMessage, sameWallet, 'bundleAnchor');
     const next = await api(`/portal/api/purchase/${id}/completion/countersign`, { token, bundleSignature, anchorSignature }).catch(afterSignature);
     log(`DACS step: ${next.evidence?.protocol?.stage ?? next.status}.`, next.evidence?.protocol?.stage === 'completed' ? 'ok' : '');
     render(next);
@@ -964,6 +1049,15 @@ async function purchaseFlow(id) {
   const recheckAction = () => {
     recheckShown = true;
     return el('div', {}, action('Re-check DACS steps', async () => {
+      if (keptPayment?.held) {
+        const kept = keptPayment, saved = await answerSoon('view');
+        if (keptPayment !== kept) return;
+        if (saved.status === 'payment_handoff' && !saved.linkChanged && !saved.recoveryHeld && !saved.linkReadbackOnly && !saved.linkClosed) {
+          keptPayment = { view: kept.view, reason: 'Your wallet was not asked. Review the saved payment before continuing.' };
+        }
+        render(saved);
+        return;
+      }
       explicitRecheck = !lastView?.linkReadbackOnly;
       try { render(await recheckUntilSettled()); } catch (error) {
         clearPendingCheck();
@@ -1160,20 +1254,24 @@ async function purchaseFlow(id) {
     // Kept before the server is asked, so that no answer leaves the page without the payment.
     keptPayment = { view, reason: 'The server has not confirmed yet that this purchase still waits for its payment, so your wallet was not asked for it.', again: !native };
     try {
-      const answer = await answerSoon('wallet-check');
-      if (answer?.ready !== true || answer.id !== id) failure = new Error('no confirmation');
+      await confirmSignature(view, 'payment', { payload: view.payload });
     } catch (error) { failure = error; }
     if (!failure && provider === checked && address === checkedAddress) { keptPayment = null; return; }
+    return keepUnasked(view, failure, checkedAddress);
+  };
+  const keepUnasked = async (view, failure, checkedAddress) => {
+    const native = Boolean(view.evidence?.protocol?.nativePayment);
+    const saved = await answerSoon('view').catch(() => null);
     const code = failure?.code ?? 'wallet_check_failed', paused = code === 'seller_suspended' || (code !== 'seller_refused' && STOP_REFUSALS.has(code));
     // The re-check lifts a saved pause of a native payment. The request that hands any other payment out lifts it itself.
     const byRecheck = code === 'seller_suspended' || (native && code === 'writes_suspended');
-    const error = !failure ? walletChanged(checkedAddress) : Object.assign(new Error(paused
+    const held = code === 'recovery_held' && (!saved || saved.recoveryHeld || saved.linkChanged || saved.linkReadbackOnly);
+    const error = !failure || code === 'wallet_changed' ? walletChanged(checkedAddress) : Object.assign(new Error(paused
       ? `This purchase is paused, so your wallet was not asked for the payment; keep this page open: the payment stays ready here, and you can send it ${byRecheck ? 'after “Re-check DACS steps”' : 'after the pause'}.`
-      : code === 'recovery_held' ? 'This purchase is on hold, so your wallet was not asked for the payment. Do not pay again. Check the purchase status in ChatGPT.'
+      : code === 'approval_consumed' ? failure.message
+      : held ? 'This purchase is on hold, so your wallet was not asked for the payment. Do not pay again. Check the purchase status in ChatGPT.'
       : 'The server did not confirm that this purchase still waits for its payment, so your wallet was not asked for it; you can try again.'), { code, notAsked: true, viewRead: true });
-    const saved = failure ? await answerSoon('view').catch(() => null) : null;
-    const held = code === 'recovery_held';
-    keptPayment = { view, reason: error.message, held, byRecheck, again: !held && !native && failure !== null };
+    keptPayment = { view, reason: error.message, held, byRecheck: byRecheck && !saved, again: !held && !native && failure !== null };
     render(saved ?? view);
     throw error;
   };
@@ -1520,6 +1618,9 @@ async function purchaseFlow(id) {
       }
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), checkedPayment(view, async () => {
+        const checked = provider, checkedAddress = address;
+        needPaymentNetwork(t);
+        needBoundWallet(t);
         let challenge;
         try {
           needAgreementTime(view);
@@ -1532,32 +1633,61 @@ async function purchaseFlow(id) {
           }
           throw error;
         }
-        // The server's re-checks passed; only a wallet on the bound network signs.
-        needPaymentNetwork(t);
+        const sameWallet = () => requireSameWallet(checked, checkedAddress, t.buyer.wallet, t);
+        sameWallet();
         let approved;
         try { approved = newApproval(t, view.termsHash, challenge.message); } catch (error) { refuse(error.message); }
-        log('Sign the exact purchase terms in your wallet.');
         if (t.domain?.mode !== 'simulated-fixture' && typeof provider.setRelayAccess !== 'function') throw new Error('The embedded wallet cannot accept payment access.');
-        let current = true;
-        const approval = () => (current && Date.parse(challenge.expiresAt) > Date.now() && agreementCurrent(view)) || 'approval_consumed';
+        const { challengeId, message, expiresAt } = challenge;
+        let current = true, held = null;
+        const approval = () => (current && provider === checked && address === checkedAddress && Date.parse(expiresAt) > signatureTime(view) && agreementCurrent(view)) || 'approval_consumed';
+        const check = async () => {
+          const valid = () => {
+            sameWallet();
+            needAgreementTime(view);
+            if (!challengeId || approval() !== true) throw new Error('The approval expired or is unavailable. Try again to review fresh terms.');
+          };
+          valid();
+          await confirmSignature(view, 'approval', { challengeId, message, expiresAt });
+          valid();
+          return true;
+        };
         const approvalRefresh = async () => {
-          const fresh = await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null);
-          current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !fresh.evidence?.outcomeUnknown && !!view.termsHash && fresh.termsHash === view.termsHash && agreementCurrent(fresh);
+          if (!current) return 'approval_consumed';
+          try {
+            const fresh = await signatureRead(`/portal/api/purchase/${id}/view`, { token });
+            if (fresh.writesStopped || fresh.writesSuspended || fresh.sellerSuspension) throw new Error('This purchase is paused. Check the saved purchase.');
+            if (fresh.evidence?.outcomeUnknown) throw new Error('Purchase status is unknown. Check the saved purchase.');
+            if (fresh.linkChanged || fresh.recoveryHeld || fresh.linkReadbackOnly || fresh.terms?.buyer?.wallet !== t.buyer.wallet)
+              throw new Error('Approval is on hold. Check the linked wallet.');
+            if (fresh.id !== id || fresh.status !== 'awaiting_approval' || fresh.termsHash !== view.termsHash || fresh.terms?.listing?.contentHash !== t.listing.contentHash)
+              throw new Error('The saved purchase changed. Check the purchase before trying again.');
+            if (!agreementCurrent(fresh) || (fresh.expiresAt !== undefined && !(Date.parse(fresh.expiresAt) > signatureTime(fresh)))
+              || (fresh.linkExpiresAt !== undefined && !(Date.parse(fresh.linkExpiresAt) > signatureTime(fresh))))
+              throw new Error('The purchase or wallet link expired or could not be verified. Check the saved purchase.');
+            await check();
+          } catch (error) {
+            current = false;
+            held = error.state ? new Error(`${error.state} Approval is on hold. Check the saved purchase.`) : error;
+          }
           return approval();
         };
         // The wallet passes on a failed request as an error of its own, so the request's error is remembered here.
         let unanswered = null;
         const post = async (signature) => {
           needAgreementTime(view);
+          if (approval() !== true) throw held ?? new Error('The approval expired or was already used. Check the saved purchase.');
+          current = false;
           approvedPayments.save(id, approved);
           const next = await askPayment('approve', { challengeId: challenge.challengeId, signature }).catch((error) => { unanswered = error; return afterSignature(error); });
-          current = false;
           return next;
         };
-        const checked = provider, checkedAddress = address;
+        await check();
+        sameWallet();
         needAgreementTime(view);
+        log('Sign the exact purchase terms in your wallet.');
         const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post })
-          .catch((error) => { throw unanswered ? Object.assign(error, { signatureSent: true, viewRead: unanswered.viewRead }) : error; });
+          .catch((error) => { throw unanswered ? Object.assign(error, { signatureSent: true, viewRead: unanswered.viewRead }) : held ?? error; });
         const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
         log('Approval recorded.', 'ok');
         await payHanded(next, checked, checkedAddress);
@@ -1565,7 +1695,7 @@ async function purchaseFlow(id) {
     } else if (keptPayment && !keptPayment.again) {
       nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason));
       if (!keptPayment.held) nodes.push(action(simLabel('Send payment from wallet'), retryKept));
-      if ((view.sellerSuspension || keptPayment.byRecheck) && !resumable) nodes.push(recheckAction());
+      if ((keptPayment.held || view.sellerSuspension || keptPayment.byRecheck) && !resumable) nodes.push(recheckAction());
     } else if (view.status === 'payment_handoff' && ev.protocol?.nativePayment) {
       nodes.push(el('p', {}, 'This payment was given to the purchase page once, and this page cannot tell whether a wallet sent it. The purchase stays held, and the payment will not be given out again. Do not pay again. If your wallet shows a transaction hash, keep it. verify_deal only reads the saved purchase and cannot save a new hash.'));
     } else if (view.status === 'approved' || view.status === 'payment_handoff') {
@@ -1584,8 +1714,9 @@ async function purchaseFlow(id) {
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
     if (resumable) nodes.push(...compact(
-      view.writesSuspended === true && UNKNOWN_STATUSES.has(view.status) && !keptPayment && (!(proven || notSent) || view.poll?.pending || view.checkFailed) ? el('p', {}, view.poll?.pending && (!view.poll.deadlineReached || view.resumePending)
+      view.writesSuspended === true && UNKNOWN_STATUSES.has(view.status) && (!(proven || notSent) || view.poll?.pending || view.checkFailed) ? el('p', {}, view.poll?.pending && (!view.poll.deadlineReached || view.resumePending)
         ? 'Checking this payment is in progress. No payment is sent again.'
+        : keptPayment ? 'This payment stays on this page while the purchase is paused. Use “Re-check DACS steps” to continue.'
         : `Checking this payment was paused${view.checkFailed ? '' : ' while writes were stopped'}. Use “Re-check DACS steps” to continue. No payment is sent again.`) : null,
       recheckAction(),
     ));
@@ -1663,11 +1794,26 @@ async function purchaseFlow(id) {
     unsent = null;
     const proof = view.evidence?.protocol?.nativePayment ? { blocked: !!view.evidence.reportedTxHash } : null;
     const walletSend = senderFor(proof, view.evidence), asked = provider, askedAddress = address;
-    let txHash = null;
+    let held = null;
+    const approvalRefresh = async () => {
+      try {
+        await confirmSignature(view, 'payment', { payload: view.payload });
+        requireSameWallet(asked, askedAddress, view.terms.buyer.wallet, view.terms);
+        needAgreementTime(view);
+        matchApproved(approvedRecord(), view.payload, address);
+        return true;
+      } catch (error) {
+        if (proof?.asked) proof.blocked = true;
+        held = error;
+        return false;
+      }
+    };
+    let txHash = null, walletAsked = false;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload, { effect: { operationId: id }, beforeAsk() { needAgreementTime(view); } });
+      txHash = await walletSend(view.payload, { effect: { operationId: id, purpose: 'payment', approvalRefresh }, beforeAsk() { needAgreementTime(view); walletAsked = true; } });
     } catch (error) {
+      if (held && !walletAsked) return keepUnasked(view, held, askedAddress);
       const reported = await reportWalletError(view, error);
       if (proof?.lease) {
         // The notice speaks of the wallet that was asked.

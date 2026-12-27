@@ -250,13 +250,14 @@ export function createStage5({ descriptors, makeJournal, boundedJson, session, n
         result = outcomeOf(await gate.coverCreate(tracked).request({ method: 'sendTransaction', params: [transaction], effect: { operationId: id } }, { feeCeilingOs }), transaction.transaction?.content?.nonce);
       }
     } catch (error) {
-      // Before the wallet is asked, IntentMismatch is a refusal; after, the outcome is unknown.
-      result = !asked && error instanceof IntentMismatch ? { outcome: 'refused', code: error.code } : { outcome: 'unknown', code: 'outcome_unknown' };
+      // The tracked call determines whether a refusal is still before the wallet.
+      result = !asked && (error instanceof IntentMismatch || error?.notAsked === true)
+        ? { outcome: 'refused', code: publicCode(error) ?? 'wallet_check_failed' } : { outcome: 'unknown', code: 'outcome_unknown' };
     } finally { binding.unbind(); }
     if (result.report) {
       await post('result', { token, ...result.report }, SMALL_REPLY_MAX_BYTES, (json, { status }) => status === 200 && exactly(json, ['recorded', 'count']) && json.recorded === true && Number.isSafeInteger(json.count),
         { 'x-dacs-create-journal': journalCapability }).catch(() => {});
-    } else if (result.outcome === 'refused' && (result.code === 'user_rejected' || await neverStarted(id))) {
+    } else if (result.outcome === 'refused' && ((asked && result.code === 'user_rejected') || await neverStarted(id))) {
       const report = post('retire', { token, hash: null, history: [] }, SMALL_REPLY_MAX_BYTES,
         (json, { status }) => status === 200 && exactly(json, ['retirement']) && plain(json.retirement) && typeof json.retirement.state === 'string',
         { 'x-dacs-create-journal': journalCapability }).catch(() => {});

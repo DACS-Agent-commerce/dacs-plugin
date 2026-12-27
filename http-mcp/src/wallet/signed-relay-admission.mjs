@@ -242,6 +242,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   const grantByHash = db.prepare('SELECT * FROM signed_relay_grants WHERE capability_hash=?');
   const capability = db.prepare('SELECT * FROM relay_capabilities WHERE capability_hash=?');
   const purchase = db.prepare("SELECT * FROM operations WHERE id=? AND kind='purchase'");
+  const paused = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id=?');
+  const link = db.prepare('SELECT account_id, wallet, binding_generation FROM purchase_session_recovery WHERE operation_id=?');
   const coordinates = db.prepare('SELECT * FROM write_coordinates WHERE operation_id=?');
   const approval = db.prepare('SELECT * FROM approvals WHERE operation_id=?');
   const deliveries = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id=?');
@@ -479,10 +481,21 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     }
   }
 
+  // Read the saved pauses and wallet link in the reservation transaction and at transport handoff.
+  function checkPurchase(grant) {
+    const id = grant.operation_id, row = link.get(id);
+    requireRelay(!paused.get(id) && !JSON.parse(purchase.get(id).state).protocol?.sellerSuspension);
+    if (row) requireRelay(row.account_id === grant.account_id && row.wallet === grant.wallet
+      && row.binding_generation && accounts.walletLinkGeneration(row.wallet) === row.binding_generation);
+    // The installed delivery also requires a current recovery row for this purchase.
+    delivery.checkChallenge?.(id);
+  }
+
   // The unique indexes choose the lane holder and consume each signature and claim before dispatch.
   function reserve(access, read, requestHash, authHash) {
     const sweptAt = transaction(db, () => {
       const { grant } = live(access, false, FINISH_SIGNED_PHASES.has(read.phase)), at = now(), key = grant.capability_hash;
+      if (read.phase !== 'bind') checkPurchase(grant);
       requireFirst(grant, read.phase);
       const count = db.prepare('SELECT count(*) AS n FROM signed_relay_auth WHERE capability_hash=?').get(key);
       requireRelay(count.n < AUTH_LIMIT);
@@ -625,7 +638,11 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       requireRelay(object(verdict) && [Object.prototype, null].includes(Object.getPrototypeOf(verdict))
         && Object.keys(verdict).length === 2 && typeof verdict.then !== 'function'
         && verdict.current === true && object(verdict.binding));
-      const { grant } = transaction(db, () => live(access, true, true));
+      const { grant } = transaction(db, () => {
+        const current = live(access, true, true);
+        checkPurchase(current.grant);
+        return current;
+      });
       requireRelay(isHash(admitted?.confirmed_hash) && grant.confirmed_hash === admitted.confirmed_hash
         && ['confirmTx', 'broadcastTx'].includes(admitted.phase)
         && newestFirst.get(access.capabilityHash, admitted.phase)?.auth_hash === admitted.auth_hash

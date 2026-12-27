@@ -23,6 +23,7 @@ import { CREATE_JOURNAL_HEADER, createAgreementCreateDelivery } from '../../src/
 import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
 import { canonicalWithPreserved } from '../../src/portal/agreement-create-lane.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
+import { createRecoveryRows } from '../../src/sdk/purchase-recovery.mjs';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { anchorStands, endAgreement, endRetired, lastAnchorEvent, releaseUnsentAgreement, shownPurchase } from '../../src/sdk/unsent-agreement.mjs';
@@ -85,6 +86,11 @@ export async function installedStart(t, { askWaitMs, reserve } = {}) {
   const { opened, purchase, buyer, clock, node } = world, { db, ops, service } = opened, { accounts, challenges, relayAccess } = opened.world, logger = createLogger({ level: 'error', sink: line => w.logs.push(line) });
   completeRow(world);
   const ids = reserve?.(world);
+  if (!reserve) {
+    accounts.walletLinkGeneration ??= address => accounts.walletOwner(address) === ACCOUNT ? 'TEST-link' : null;
+    createRecoveryRows({ db, now: clock.now }).create({ operationId: purchase.id, accountId: ACCOUNT, wallet: buyer.address,
+      accounts, currentBindingDigest: () => '1'.repeat(64) });
+  }
   Object.defineProperty(world.stop, 'on', { get: () => existsSync(killPath), set() { throw new Error('the stop file decides'); } });
   // The routes ask with the purchase and the client with its token, as in the server's own facade.
   const purchases = Object.freeze({ ...service, portalEvidence: operation => service.portalEvidence(operation.id, purchase.token),

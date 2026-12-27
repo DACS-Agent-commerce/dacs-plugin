@@ -119,7 +119,7 @@ async function click(t, status, until, { view = paymentView(status), automatic =
   } };
   const fetch = async path => {
     const route = path.split('/').at(-1);
-    const reply = data => ({ ok: true, json: async () => data });
+    const reply = data => ({ ok: true, status: 200, json: async () => data });
     if (route === 'profile') return reply({ writes: 'off' });
     if (route === 'view') {
       const target = refreshing && fresh ? fresh : view;
@@ -318,7 +318,7 @@ test('Pay ignores browser clock jumps while the page is open', async t => {
   } };
   const fetch = async path => {
     const route = path.split('/').at(-1);
-    const reply = data => ({ ok: true, json: async () => data });
+    const reply = data => ({ ok: true, status: 200, json: async () => data });
     if (route === 'profile') return reply({ writes: 'off' });
     if (route === 'view') return reply(view);
     if (route === 'wallet-check') return reply({ id, ready: true });

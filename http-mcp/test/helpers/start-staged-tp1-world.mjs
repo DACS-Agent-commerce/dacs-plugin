@@ -306,6 +306,7 @@ export async function makeRealWalletStagedWorld(t, { needsProof = true, resumeKi
   }
 
   w.gate = createIntentGate({
+    checkSignature: async () => true,
     approve: async (request) => { w.dialogs.push(request); return dialog(request, w.dialogs.length); },
     checkDelegation: checkSellerSessionDelegation,
     sameWireProfile,

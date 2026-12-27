@@ -312,7 +312,7 @@ test('native send, fork inactive: the bare-hash control still verifies and is se
 test('ordinary messages still sign and verify under SDK 4.0.35, and a page request for the RPC-auth digest is still refused', async (t) => {
   const w = await nativeSession(t, { domain: { active: true, chainId: 7 } });
   const message = `dacs-payee-bound-agreement:v1:${sha256('scope')}`;
-  const out = await w.session.request({ method: 'sign', params: [message] });
+  const out = await w.session.request({ method: 'sign', effect: { approval: () => true, approvalRefresh: async () => true }, params: [message] });
   assert.equal(out.success, true, JSON.stringify(out));
   assert.equal(verifiesOver(w.address, message, out.data.signature), true);
   const digest = sha256(`ed25519:${w.address}:${Date.now()}`);

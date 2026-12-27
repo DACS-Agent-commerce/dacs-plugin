@@ -32,6 +32,7 @@ const { sellerTextLine } = await import('../public/portal/seller-text.mjs');
 const { createIntentGate } = await import('../public/portal-intent/gate.mjs');
 const { runStart } = await import('../public/portal-intent/start-flow.mjs');
 const { createOperationStore, OperationError } = await import('../src/operations.mjs');
+const { createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
@@ -162,10 +163,11 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
     },
   };
 
+  let accounts;
   async function open() {
     db = openDatabase(join(dir, 'app.sqlite'));
     ops = createOperationStore({ db, handoffSecret: 'start-line-secret'.repeat(3), now: () => clock.at });
-    const accounts = { walletOwner: (addr) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(addr)?.account_id };
+    accounts = { walletLinkGeneration: addr => addr === wallet ? 'TEST-link' : null, walletOwner: (addr) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(addr)?.account_id };
     const step = (k) => [k, async (args) => { await w.before[k]?.(args); return steps[k](args); }];
     const beginMap = Object.fromEntries(['agreementBeginRequest', 'agreementBeginAccept'].map(step));
     const stagedMap = Object.fromEntries(Object.keys(steps).filter((k) => !beginMap[k]).map(step));
@@ -244,6 +246,7 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
       state: { protocol: { stage: 'identity', listing: fx.input.start.listing } },
       expiresAt: fx.input.view.expiresAt,
     });
+    createRecoveryRows({ db, now: () => clock.at }).create({ operationId: operation.id, accountId, wallet, accounts, currentBindingDigest: () => '1'.repeat(64) });
     return { id: operation.id, token: handoffToken };
   };
   Object.assign(w, w.addPurchase('start-line-interaction', fx.scope.jobId));
@@ -430,7 +433,7 @@ test('3b: a purchase whose outcome is unknown is never offered a new Start on th
 
 test('3c: a Start page left open over a server restart signs nothing a second time', async (t) => {
   // Part A: Start pauses at step 2 dialog after step 1 signed, server restarts while page stays open,
-  // approving step 2 fails 409 intent_refused at /delegation with no identity/agreement signature.
+  // step 2 checks the saved Start before asking for the delegation signature.
   // The page then reads the purchase, says that the plugin was restarted and has no Start button left,
   // and a click of the button from before it refuses 409 intent_refused with zero new dialogs or signatures.
   {
@@ -457,12 +460,12 @@ test('3c: a Start page left open over a server restart signs nothing a second ti
     await firstClick;
     await flush();
 
-    // Step 2 signed delegation once, posted to restarted server, got 409 intent_refused, and stopped before identity/agreement.
+    // Only the proof from before the restart is signed.
     const afterFirst = b.signed.length;
-    assert.equal(afterFirst, 2, 'only begin proof and one delegation attempt before 409 refusal');
+    assert.equal(afterFirst, 1, 'only the begin proof before the saved Start check');
     assert.equal(b.signed.filter((s) => s.purpose === 'identity-presentation').length, 0);
     assert.equal(b.signed.filter((s) => s.purpose === 'agreement').length, 0);
-    assert.match(page.log(), /unknown or was replaced/i);
+    assert.match(page.log(), /saved step, purchase or wallet link changed or expired/i);
     assert.doesNotMatch(page.log(), /restarted during this purchase/i);
     assert.match(page.text(), /restarted during this purchase, so it cannot be started again here, and nothing was paid/i);
     assert.equal(page.start(), null, 'the page that read the purchase again has no Start button');

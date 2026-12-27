@@ -2,7 +2,7 @@
 // DOM-free: start.mjs and Node tests call runStart with injected boundedJson and sellerTextLine.
 // Six ordered POSTs (start -> begin -> delegation -> presentation -> context -> sign), each with
 // a per-route validator, bounded size/deadline, at most one signature, live-gate checks and stage5 handoff.
-import { IntentMismatch, buildIntent, canonicalJson } from './intent.mjs';
+import { IntentMismatch, buildIntent, canonicalJson, sha256Hex } from './intent.mjs';
 import { pendingClaim } from './create-stage.mjs';
 
 const MAX_BYTES = 65_536;
@@ -210,23 +210,35 @@ export async function runStart({
     if (view && typeof view === 'object' && view.id === id) error.view = view;
     return Object.assign(error, { viewRead: true });
   }
-  // The server's word right before the wallet is asked for the Agreement signature. Without its yes the wallet is not asked, and the
-  // purchase stays as it is for the next click.
-  async function confirmAgreement(intent) {
+  // The preflight and the final check use the same reviewed draft and hash.
+  let reviewed = null, reviewDeadline;
+  async function checkSignature(step, message, details) {
+    const { intent } = started.start;
+    const binding = { id, wallet: address, termsHash: started.termsHash, contentHash: started.terms.listing.contentHash };
+    const agreement = step === 'agreement' ? reviewed : null;
+    if (step === 'agreement' && (!agreement || details?.agreementHash !== agreement.agreementHash)) {
+      throw Object.assign(new Error('The reviewed Agreement changed. Check the saved purchase.'), { notAsked: true });
+    }
+    const request = agreement ? { agreement } : { signature: { ...binding, step, message, ...details } };
     let reply = null;
+    const sentAt = now();
     try {
       reply = await boundedJson(`/portal/api/purchase/${encodeURIComponent(id)}/wallet-check`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, intent }),
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, intent: intent.id, ...request }),
         maxBytes: MAX_BYTES, deadlineMs: WALLET_CHECK_DEADLINE_MS, accept: acceptWalletCheck, credentials: 'same-origin',
       });
-    } catch { /* No answer is no yes. */ }
-    const answered = reply && acceptWalletCheck(reply.json, { status: reply.status });
-    if (answered && reply.status === 200 && reply.json.id === id) return;
-    const code = answered && isErrorStatus(reply.status) ? reply.json.error : 'wallet_check_failed';
-    const text = PAUSES.has(code) ? 'This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps after the pause.'
-      : code === 'seller_suspended' ? 'The seller steps of this purchase are paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on after “Re-check DACS steps”.'
-        : 'The server did not confirm that this purchase still waits for your signature, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps.';
-    throw await withSavedView(Object.assign(new Error(text), { code, notAsked: true }));
+    } catch { /* Without an answer the step stays held. */ }
+    const at = now(), answered = reply && acceptWalletCheck(reply.json, { status: reply.status });
+    const expires = agreement ? reviewDeadline : Date.parse(intent.expiresAt);
+    if (answered && reply.status === 200 && reply.json.id === id && at < expires && at >= sentAt && at - sentAt < WALLET_CHECK_DEADLINE_MS) return true;
+    const code = !(at < expires) ? 'expired' : answered && isErrorStatus(reply.status) ? reply.json.error : 'wallet_check_failed';
+    const state = code === 'recovery_held' ? 'This purchase is on hold. Check the linked wallet.'
+      : code === 'writes_stopped' ? 'Purchase writes are stopped.'
+        : PAUSES.has(code) || code === 'seller_suspended' ? 'This purchase is paused.'
+          : code === 'expired' ? 'The Start or Agreement expired.'
+            : ['invalid_state', 'intent_refused'].includes(code) ? 'The saved step, purchase or wallet link changed or expired.'
+              : 'Purchase status is unknown.';
+    throw await withSavedView(Object.assign(new Error(`${state} Your wallet was not asked to sign. Check the saved purchase.`), { code, state, notAsked: true }));
   }
   let signatureStarted = false;
   // Preserves typed HTTP refusals (such as 409 write-fee-cap or session_gone_reapprove) thrown inside a signed submit callback.
@@ -289,7 +301,7 @@ export async function runStart({
   }
   if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
   if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
-  const fence = gate.beginStart(address);
+  const fence = gate.beginStart(address, checkSignature);
   try {
     signatureStarted = resume?.kind === 'reuse-delegation' || resume?.kind === 'pending' || resume?.kind === 'accepted' || resume?.kind === 'signed'
       || (resume?.kind === 'begin' && resume.needsProof === false);
@@ -349,7 +361,11 @@ export async function runStart({
 
     async function signAndFinish(draft) {
       log(`Agreement checked: deliverable ${sellerTextLine(approved.agreement.deliverable.hash)}.`);
-      await confirmAgreement(recordId);
+      const bytes = canonicalJson(draft);
+      reviewDeadline = Math.min(approved.expiresAt, draft.terms.deadline);
+      reviewed = { id, wallet: address, termsHash: approved.termsHash, contentHash: approved.listing.contentHash,
+        agreementHash: await sha256Hex(bytes), draft: JSON.parse(bytes) };
+      await checkSignature('agreement', null, reviewed);
       stillLive();
       const sigRes = await withStageSubmit(
         (submit) => gate.signAgreement(draft, { submit }),
