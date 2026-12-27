@@ -26,7 +26,7 @@ function listen(server, port = 0) {
 // `configure` maps the loaded configuration before createApp sees it; tests use it for settings loadConfig refuses,
 // such as SDK purchases on. `appOptions` are further createApp options, given at every boot; their `recorderNamespace`
 // also goes to loadConfig, as the shipped bin passes it.
-export async function startHarness({ env = {}, chain: existingChain, directory: existingDirectory, logs, fetchImpl, configure = (config) => config, appOptions = {} } = {}) {
+export async function startHarness({ env = {}, chain: existingChain, directory: existingDirectory, logs, fetchImpl, configure = (config) => config, appOptions = {}, wrapApp = (app) => app } = {}) {
   const chain = existingChain ?? (await startChainFixture());
   const directory = existingDirectory ?? (await startDirectoryFixture());
   // The harness owns (and removes on close) only a data dir it created itself;
@@ -58,7 +58,7 @@ export async function startHarness({ env = {}, chain: existingChain, directory: 
     const logger = createLogger({ level: 'debug', sink: (line) => lines.push(line) });
     const created = await createApp({ config, logger, ...(fetchImpl ? { fetchImpl } : {}), ...appOptions });
     server.removeAllListeners('request');
-    server.on('request', created.app);
+    server.on('request', wrapApp(created.app, origin));
     return { config, created };
   }
 

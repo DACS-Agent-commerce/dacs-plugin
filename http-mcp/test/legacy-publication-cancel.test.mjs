@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness } from './helpers/harness.mjs';
+import { routedFetch, switchedOn, tp1Node } from './helpers/switch-on-world.mjs';
 import { linkedUser, tool, seedSellerListing, approvePurchase } from './helpers/flows.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
@@ -62,14 +63,27 @@ test('an abandoned v1 publication survives restart, can be cancelled by its owne
 
 for (const state of ['nonce advanced', 'broadcast_reported', 'publication_uncertain']) {
   test(`legacy publication cancellation retains the reservation when ${state}`, async t => {
-    const h = await startHarness(); t.after(() => h.close());
+    // Only the handoff needs the SDK nonce reader. Route that read to the owner's loopback fixture.
+    const node = state === 'nonce advanced' ? tp1Node() : null;
+    const h = await startHarness(node ? { configure: switchedOn(), fetchImpl: routedFetch(node) } : {});
+    t.after(() => h.close());
     const owner = await linkedUser(h);
     const publication = historicalPublication(h, owner, state === 'nonce advanced' ? 'publication_handoff' : state);
-    if (state === 'nonce advanced') h.chain.setNonce(owner.wallet.address, 1);
+    if (node) {
+      h.chain.setNonce(owner.wallet.address, 1);
+      const read = node.fetch;
+      node.fetch = (input, init) => {
+        const call = init?.body && JSON.parse(init.body).params?.[0];
+        if (call?.message !== 'getAddressNonce') return read(input, init);
+        node.reads.push(call.message);
+        return Response.json({ result: 200, response: h.chain.nonceOf(call.data.address) });
+      };
+    }
     const before = h.app.services.ops.get(publication.accountId, publication.id);
     const reservation = h.app.services.coordinates.get(publication.id);
     const result = await tool(h, owner, 'cancel_wallet_handoff', { operationId: publication.id });
     assert.equal(result.error, 'invalid_state');
+    if (node) assert.ok(node.reads.includes('getAddressNonce'), 'the cancellation checked the nonce');
     assert.deepEqual(h.app.services.ops.get(publication.accountId, publication.id), before);
     assert.deepEqual(h.app.services.coordinates.get(publication.id), reservation);
   });
