@@ -509,8 +509,8 @@ export function observeGate(rawGate, events = []) {
     get active() { return rawGate.active; },
     get lastRefusal() { return rawGate.lastRefusal; },
     get fencesSdk() { return rawGate.fencesSdk; },
-    beginStart(wallet) {
-      const fence = rawGate.beginStart(wallet);
+    beginStart(wallet, check) {
+      const fence = rawGate.beginStart(wallet, check);
       begins.push(fence);
       events.push(['gate:begin', fence]);
       return fence;

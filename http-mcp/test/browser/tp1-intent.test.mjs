@@ -54,7 +54,12 @@ for (const page of PAGES) {
     await click(known, 'dacs-countersign');
     assert.deepEqual(known.wallet.map(({ params }) => params[0]), [signRequest.bundleMessage, signRequest.anchorMessage]);
     assert.deepEqual(posts(known), ['completion/request', 'completion/countersign']);
-    const agreement = portalHarness(pending, answer, { page });
+    const purchase = structuredClone(pending);
+    const agreement = portalHarness(purchase, async (path, body, enrich) => {
+      const reply = await answer(path, body, enrich);
+      if (path.endsWith('/agreement/plan')) purchase.evidence.protocol.stage = 'agreement-signing';
+      return reply;
+    }, { page });
     await agreement.start();
     await click(agreement, 'dacs-sign-agreement');
     assert.deepEqual(agreement.wallet.map(({ params }) => params[0]), [signRequest.message, signRequest.agreementMessage, signRequest.anchorMessage]);

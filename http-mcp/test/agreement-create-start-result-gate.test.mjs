@@ -58,7 +58,15 @@ function bindPurchaseDomain(d, p) {
     .run(JSON.stringify(p.input.view.terms), p.input.view.termsHash, p.id);
   d.h.app.db.prepare('UPDATE agreement_create_deliveries SET terms_hash = ? WHERE operation_id = ?')
     .run(p.input.view.termsHash, p.id);
-  const liveStart = d.ports.starts.issue(d.h.app.services.ops.get(d.accountId, p.id), d.address);
+  const { starts } = d.ports, { get, current, restarted } = starts;
+  const issued = starts.issue(d.h.app.services.ops.get(d.accountId, p.id), d.address);
+  // The scripted Start arrived in this process and reached the signed resume for these terms.
+  const liveStart = Object.freeze({ ...issued, stage: 'sign', resume: 'signed' });
+  const signed = record => record === issued ? liveStart : record;
+  starts.get = id => signed(get(id));
+  starts.current = id => signed(current(id));
+  starts.restarted = operation => restarted(operation) && !(current(operation.id) === issued
+    && operation.termsHash === issued.termsHash && issued.expiresAt > d.clock.now());
   p.liveStart = liveStart;
   p.input.start.intent = { id: liveStart.id, expiresAt: new Date(liveStart.expiresAt).toISOString() };
   return p;
