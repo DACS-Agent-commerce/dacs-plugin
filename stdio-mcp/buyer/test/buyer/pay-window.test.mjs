@@ -31,7 +31,7 @@ for (const minutes of [7, 6]) {
     world.clock.now = () => end - minutes * MINUTE;
     const result = await resume(world, anchored.id);
     assert.deepEqual([result.code, result.value?.outcome.code, result.value?.outcome.cause], [null, 'order_recorded_never_paid', 'approval_expired']);
-    assert.deepEqual([world.effects(), world.count('page.prepare'), world.count('service.cancel'), (await world.saved(anchored.id)).held], [before, 0, 1, held]);
+    assert.deepEqual([world.effects(), world.count('guard.startPaymentClock'), world.count('page.prepare'), world.count('service.cancel'), (await world.saved(anchored.id)).held], [before, 0, 0, 1, held]);
   });
 }
 
