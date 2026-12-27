@@ -286,7 +286,8 @@ const pathsIn = (value, path = []) => value !== null && typeof value === 'object
 /** A copy of `row` with one value changed, or left out. */
 function rowWith(row, path, isLeftOut) {
   const copy = structuredClone(row), last = path.at(-1), holder = path.slice(0, -1).reduce((part, key) => part[key], copy);
-  if (isLeftOut) delete holder[last];
+  // As undefined it also leaves out the helper's own value, and the answer's JSON has no such field.
+  if (isLeftOut) holder[last] = undefined;
   else holder[last] = typeof holder[last] === 'number' ? holder[last] - 1 : `${holder[last].slice(0, -1)}${holder[last].endsWith('0') ? '1' : '0'}`;
   return copy;
 }
