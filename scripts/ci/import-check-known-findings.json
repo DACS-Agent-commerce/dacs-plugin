@@ -1507,6 +1507,30 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/engine-pay.mjs",
       "kind": "computed-member-read",
+      "detail": "slots[PROOF_SLOT]",
+      "count": 1,
+      "reason": "saved use of the approval message, under the fixed name of its slot; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[id]?.[PROOF_SLOT]",
+      "count": 1,
+      "reason": "saved use of the approval message after its close, under the fixed name of its slot; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[id][PAY_SLOT]",
+      "count": 1,
+      "reason": "saved use of the payment approval, under the fixed name '2:payment'; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "computed-member-read",
       "detail": "useIntents[purchaseId]",
       "count": 1,
       "reason": "saved slots of one purchase, looked up by its id; the value is data read from the journal"
