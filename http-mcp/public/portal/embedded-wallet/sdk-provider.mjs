@@ -408,7 +408,10 @@ const purposes = new Set(['identity-presentation', 'delegation', 'agreement', 'a
 const startPurposes = new Set(['identity-presentation', 'delegation', 'agreement']);
 const nonempty = (text) => typeof text === 'string' && text.length > 0;
 function messageEffect(effect, pinVersion) {
-  if (!effect) throw new EmbeddedWalletError('tp1_effect_context_required', 'This signature needs an approved operation.');
+  // A step-by-step readiness check carries neither an approved revision nor a submission.
+  if (!effect || (typeof effect.approvalRefresh === 'function' && effect.approvalRevision === undefined && effect.submit === undefined)) {
+    throw new EmbeddedWalletError('tp1_effect_context_required', 'This signature needs an approved operation.');
+  }
   const { operationId, approvalRevision, purpose, approval, approvalRefresh, submit } = effect;
   if (!nonempty(operationId) || !nonempty(approvalRevision) || approvalRevision.length > 128 || !purposes.has(purpose)
     || typeof approval !== 'function' || typeof submit !== 'function'
