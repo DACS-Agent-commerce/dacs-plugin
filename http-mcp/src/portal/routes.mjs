@@ -122,8 +122,8 @@ const asksToResume = body => body?.resume !== undefined || body?.resumeSuspensio
 const GUARDED_START_ROUTES = ['intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
 const REPORTABLE_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
 const SDK_STOP_CODES = new Set(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
-// Refusals under which nothing records a wallet report: purchases off, the client's purchase hold, or a TP-1 binding failure.
-const REPORT_NOT_RECORDED = /^(?:sdk_purchases_off|profile_not_admitted|tp1_[a-z0-9_]{1,59})$/;
+// Refusals before a wallet report is recorded include session and journal binding checks.
+const REPORT_NOT_RECORDED = /^(?:sdk_purchases_off|profile_not_admitted|buyer_journal_tie_refused|tp1_[a-z0-9_]{1,59})$/;
 
 function errorStatus(error) {
   if (error instanceof OutboundError || error instanceof SellerUnavailableError) return 503;
@@ -857,7 +857,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return { record };
   }));
   // walletErrorCode: the wallet's structured error code (portal.js pay()), recorded, never trusted alone.
-  // With SDK purchases off, the client's own hold (profile_not_admitted), or after a failed TP-1 binding nothing records
+  // With SDK purchases off, the client's hold, or a refused TP-1 or journal binding nothing records
   // the report: 503 not_configured, details.reason the refusal's own code. The server's purchase hold answers 409
   // purchase_path_held.
   const reportNotTaken = (error) => {
