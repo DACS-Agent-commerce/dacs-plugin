@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {createApprovedPayments,matchApproved} from '../public/portal/approved-payment.mjs';
 import {autoAdvancePortalPage,autoAdvancePortalSource} from '../src/portal/auto-advance-assets.mjs';
 import {createPurchaseAutoAdvance,createPurchaseWalletIdle,purchasePhase} from '../src/portal/purchase-auto-advance.mjs';
 import {mountEmbeddedWallet} from '../public/portal/embedded-wallet/ui.mjs';
@@ -618,9 +620,18 @@ test('every sender in the page compares, not only the buttons', async () => {
   ]) {
     const h = portalHarness({ status: 'approved' }, approving(), { auto: false, ...pinned, ...options }), payload = h.payment();
     change(payload.content);
-    const sent = vm.runInContext('walletSend', h.context)(payload, { effect: { operationId: 'TEST' } });
+    const approvals = createApprovedPayments(() => h.shared);
+    let refreshes = 0;
+    const approvalRefresh = async () => {
+      refreshes++;
+      const handoff = h.payment();
+      matchApproved(approvals.read('TEST'), payload, handoff.content.from);
+      return isDeepStrictEqual(payload, handoff);
+    };
+    const sent = vm.runInContext('walletSend', h.context)(payload, { effect: { operationId: 'TEST', approvalRefresh } });
     if (field) await assert.rejects(sent, { message: `The payment does not match the purchase you approved (${field}). ${CHECK_STATUS}` }, name);
     else assert.equal(await sent, HASH);
+    assert.equal(refreshes, field ? 0 : 1, name);
     assert.equal(h.wallet.length, field ? 0 : 1, name);
     assert.deepEqual(h.shared.notes(), field ? [] : ['dacs:payment:TEST'], name);
   }
