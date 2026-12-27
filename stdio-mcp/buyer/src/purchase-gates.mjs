@@ -61,7 +61,7 @@ export function walletBlockedText(id, stage, paying) {
   const [blocked, freed, unsent] = stage === 'payment'
     ? [`an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new purchase or payment can start from this wallet.`, 'that it was paid, restart this server to free the wallet.', 'this version cannot free the wallet.']
     : [`purchase ${id}. Its order record may or may not have been sent, so no new purchase or payment can start from this wallet.`, 'what happened to it, try again. A contested archived order keeps this wallet blocked even after a restart.',
-      'restart this server and try again: the wallet is free if the saved records prove that.'];
+      'restarting this server and trying again may free the wallet if the saved records prove it, but this version may keep it blocked even after a restart.'];
   return `This wallet is blocked by ${blocked} Check it with dacs_purchase_status and that purchase ID. If the network shows ${freed} `
     + `If it was never sent, ${unsent} You can buy with another wallet. `
     + (paying ? 'No payment was signed or sent for this purchase. The fee for starting it was already spent.' : 'Nothing was signed or paid for this new request.');

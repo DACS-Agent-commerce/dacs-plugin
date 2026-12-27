@@ -15,7 +15,7 @@ const { createLaneView, walletLane } = await import('../src/portal/agreement-cre
 const { walletHolder } = await import('../src/sdk/unsent-agreement.mjs');
 
 const PROVEN = 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';
-const keptText = id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`;
+const keptText = id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but the wallet could not be freed from it now, so this wallet stays locked. Do not send it again. Asking again later may free it if the saved records and chain confirm that.`;
 const STAYS = 'The purchase already started: a wallet fetched the Agreement request and may have signed it. This wallet stays locked. Do not approve it again.';
 const staysText = id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again.`;
 const NUMBER_USED = numberUsed;
