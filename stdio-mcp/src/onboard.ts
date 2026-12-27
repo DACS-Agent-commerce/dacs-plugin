@@ -12,7 +12,7 @@
  * Linking the identity itself reuses demos_identity_proof_payload → (human posts) →
  * demos_identity_attest_prepare → off-chat approval → demos_tx_submit.
  */
-import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
@@ -108,9 +108,13 @@ function safeUnlink(p: string): void {
   }
 }
 
-/** Removes p. Returns null when it is gone (or was never there), else the error code that kept it on disk. */
-function unlinkOrReport(p: string): string | null {
+const reviewPassphrase = 'Only the owner should check this locally. Stop all wallet processes and verify that the keystore is still absent. Remove the file only if it is a regular file known to be left over from this setup. Otherwise leave it alone and check the configuration. Never share its contents.';
+
+/** A partial write cannot be identified by its contents. Check the exclusive open's identity instead. */
+function unlinkOrReport(p: string, created: BigIntStats): string | null {
   try {
+    const current = lstatSync(p, { bigint: true });
+    if (current.dev !== created.dev || current.ino !== created.ino) return 'path changed';
     unlinkSync(p);
     return null;
   } catch (e) {
@@ -234,9 +238,16 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
         spending_limit_dem: limitOs !== null ? osToDem(limitOs) : null,
       };
       let next: { step: string; tool?: string; say: string };
+      const pf = config.keystorePassphraseFile;
       if (blocked && blocked.startsWith('purchase-only wallet')) next = { step: 'wallet fenced', say: `Writes are off (${blocked}). This wallet is fenced for purchase-only use; enabling wallet writes does not lift that, so nothing more can be done here.` };
       else if (blocked && /^this wallet (is|was) in use/.test(blocked)) next = { step: 'wallet in use', say: `Writes are off for now: ${blocked}` };
-      else if (blocked) next = { step: 'enable writes', say: `Writes are off (${blocked}). In Claude Code: /config → demos plugin → "Enable wallet writes", then reconnect (/mcp).` };
+      else if (!address && config.keystorePath && pf && lexists(pf)) {
+        const location = pf === join(config.stateDir, 'wallet.passphrase') ? '<state directory>/wallet.passphrase' : 'the path set by DEMOS_KEYSTORE_PASSPHRASE_FILE';
+        next = {
+          step: 'check passphrase file',
+          say: `No keystore was found. A passphrase file at ${location} may contain plaintext from interrupted wallet creation. ${reviewPassphrase} Recheck status before retrying.`,
+        };
+      } else if (blocked) next = { step: 'enable writes', say: `Writes are off (${blocked}). In Claude Code: /config → demos plugin → "Enable wallet writes", then reconnect (/mcp).` };
       else if (!address) next = { step: 'create wallet', tool: 'demos_onboard_create_wallet', say: 'Create a wallet. The recovery phrase is shown once, on your local page, never in this chat.' };
       else if (!steps.recovery_phrase_backed_up) next = { step: 'confirm backup', tool: 'demos_onboard_create_wallet', say: 'The recovery phrase was not confirmed yet. Calling demos_onboard_create_wallet again opens a page where the human enters their passphrase to see it once more and confirm.' };
       else if (steps.funded === null) next = { step: 'check balance', tool: 'demos_onboard_status', say: 'The balance is unknown. Check the onboarding status again when the balance is available.' };
@@ -370,11 +381,11 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
           if (config.keystorePassphrase !== undefined && config.keystorePassphrase !== pass) {
             return { error: 'A different passphrase is configured for this server (DEMOS_KEYSTORE_PASSPHRASE). Use that one, or remove it from the configuration first.' };
           }
-          const remember = form.remember === 'on' && !!config.keystorePassphraseFile && config.keystorePassphrase === undefined;
+          const pf = config.keystorePassphraseFile;
+          const remember = form.remember === 'on' && !!pf && config.keystorePassphrase === undefined;
           if (remember) {
-            const pf = config.keystorePassphraseFile!;
             if (resolve(pf) === resolve(path)) return { error: 'The passphrase file path equals the keystore path; fix the configuration.' };
-            if (lexists(pf)) return { error: `A passphrase file already exists at ${pf}. Remove it (or untick "remember") and try again.` };
+            if (lexists(pf)) return { error: `A passphrase file already exists at ${pf}. ${reviewPassphrase}` };
           }
           guard.register(pass);
           const mnemonic = d.walletFactory.newMnemonic();
@@ -386,14 +397,26 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
           if (decryptKeystore(ks, pass) !== mnemonic) return { error: 'Internal check failed; nothing was created.' };
           const bytes = Buffer.from(JSON.stringify(ks, null, 2) + '\n', 'utf8');
           mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-          // 1. passphrase file first (exclusive, private; never follows or replaces an existing path)
-          if (remember) writeFileSync(config.keystorePassphraseFile!, pass + '\n', { mode: 0o600, flag: 'wx' });
-          // 2. keystore: write + fsync a private temp file, then publish with link() (fails if the
-          //    target exists, so an existing wallet is never replaced and readers never see a partial file)
           const tmp = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+          let passFile: BigIntStats | undefined;
+          let savingPassphrase = remember;
+          let tmpCreated = false;
           let fencedLate = false;
           try {
+            if (remember) {
+              // Establish ownership before writing any bytes. A failed exclusive open owns nothing.
+              const fd = openSync(pf, 'wx', 0o600);
+              try {
+                passFile = fstatSync(fd, { bigint: true });
+                writeFileSync(fd, pass + '\n');
+              } finally {
+                closeSync(fd);
+              }
+              savingPassphrase = false;
+            }
+            // Publish the verified private temp file with link() so an existing wallet is never replaced.
             const fd = openSync(tmp, 'wx', 0o600);
+            tmpCreated = true;
             try {
               writeFileSync(fd, bytes); // writes the whole buffer (loops over short writes) or throws
               fsyncSync(fd);
@@ -411,16 +434,19 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
             }
             linkSync(tmp, path);
           } catch (e) {
-            // we created it a moment ago; a failed removal must be reported, never swallowed
-            const removalError = remember ? unlinkOrReport(config.keystorePassphraseFile!) : null;
+            const removalError = passFile ? unlinkOrReport(pf!, passFile) : null;
             const retainedNote = removalError
-              ? ` The remembered passphrase file could not be removed (${removalError}) and remains at ${config.keystorePassphraseFile!}; delete it before retrying.`
+              ? ` The remembered passphrase file could not be removed (${removalError}) at ${pf}. ${reviewPassphrase}`
               : '';
+            if (savingPassphrase) {
+              const detail = passFile ? retainedNote : ` Check the path at ${pf}. ${reviewPassphrase}`;
+              return { error: `No wallet was created. Could not save the passphrase.${detail}` };
+            }
             if (fencedLate) return { error: `This wallet is fenced for purchase-only use; no wallet is created.${retainedNote}` };
             if (removalError) return { error: `No wallet was created (${printable((e as Error).message).slice(0, 200)}).${retainedNote}` };
             throw e;
           } finally {
-            safeUnlink(tmp);
+            if (tmpCreated) safeUnlink(tmp);
           }
           const stateBefore = readState();
           /**
