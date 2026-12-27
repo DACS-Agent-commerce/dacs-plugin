@@ -10,7 +10,6 @@ import { createHash } from 'node:crypto';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { ESC_HELPER, LISTINGS_RENDER, SHOWCASE_STATUS_RENDER } from '../src/mcp/ui.mjs';
 import { startHarness } from './helpers/harness.mjs';
-import { startSignalsPurchase } from './helpers/github-signals-purchase.mjs';
 import { linkedUser, toolRaw, seedSellerListing, portal, tokenFrom, approvePurchase, reportPurchase } from './helpers/flows.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { createGithubSignals } from '../src/identity-signals/github.mjs';
@@ -74,15 +73,15 @@ for (const signals of ['off', 'on']) for (const ledger of [false, true]) for (co
 }
 
 test('all three on: GitHub signals stay display-only and the ledger stays its own; neither makes the other look verified', async () => {
-  const { h, identityChain, publish } = await startSignalsPurchase({ DACS_SHOWCASE_LEDGER: '1', DACS_SHOWCASE_PUBLICATION_VIEW: '1' });
+  const h = await startHarness({ env: { DACS_SELLER_IDENTITIES: 'on', DACS_IDENTITY_GITHUB_SIGNALS: 'on', DACS_SHOWCASE_LEDGER: '1', DACS_SHOWCASE_PUBLICATION_VIEW: '1' } });
   try {
     const seller = createEphemeralWallet(), login = 'combined-seller', listingId = 'github-signals-combined';
-    publish(seller, listingId);
+    seedSellerListing(h, seller, { listingId });
     h.chain.seedWeb2Identity(seller.address, 'github', { username: login, proof: `https://gist.github.com/${login}/abcdef` });
     const gist = { owner: { login, id: 123 }, files: { proof: { truncated: false, content: `demos:dw2p:ed25519:${seller.signHex(`demos-web2:v1:github:${login}:${seller.address}`)}` } } };
     const json = (data) => new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } });
     const fetchImpl = async (url) => json(url.pathname.startsWith('/gists/') ? gist : url.pathname === '/user/123' ? { id: 123, login, type: 'User', created_at: '2012-01-01T00:00:00Z' } : [{ id: 1, owner: { id: 123 }, fork: false, archived: false, name: 'work', stargazers_count: 17 }]);
-    Object.assign(h.app.services.sellerIdentities, createSellerIdentityReader({ config: h.config, chain: identityChain, githubSignals: createGithubSignals({ config: h.config, queue: createGithubQueue({}), fetchImpl }) }));
+    Object.assign(h.app.services.sellerIdentities, createSellerIdentityReader({ config: h.config, chain: h.app.services.chain, githubSignals: createGithubSignals({ config: h.config, queue: createGithubQueue({}), fetchImpl }) }));
     const displayOnly = (signals, where) => {
       assert.deepEqual(Object.keys(signals).slice(0, 2), ['vetStatus', 'label'], where);
       assert.equal(signals.vetStatus, 'not-vet', where);
