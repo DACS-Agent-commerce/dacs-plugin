@@ -338,17 +338,21 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   // Keep the check with the Start that reviewed these bytes, including across wallet waits.
   function signatureCheck(step, message, details) {
     const check = holder ? holder.check : checkSignature;
-    return async () => {
+    return async (kept = false) => {
       try {
         if (typeof check === 'function' && await check(step, message, details) === true) return true;
       } catch (error) {
         if (error?.notAsked) {
+          if (kept) {
+            error.outcomeUnknown = true;
+            error.message += ' The earlier signature outcome is unknown.';
+          }
           if (claimSignature) error.message += ' The signature claim stays held. Do not repeat this request.';
           throw error;
         }
       }
       const hold = claimSignature ? ' The signature claim stays held.' : '';
-      throw Object.assign(new Error(`The purchase check did not confirm this step. Status is unknown.${hold} Check the saved purchase.`), { notAsked: true });
+      throw Object.assign(new Error(`The purchase check did not confirm this step. Status is unknown.${hold} Check the saved purchase.`), { notAsked: true, ...(kept && { outcomeUnknown: true }) });
     };
   }
 
@@ -401,7 +405,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       assertTokenReady(tok);
       await claimOrUnknown(checked, step, checked.purchase);
       assertTokenReady(tok);
-      await confirm();
+      await confirm(tok.kept);
       assertTokenReady(tok);
       const { isLive, guardedSubmit } = makeLiveAndSubmit(tok, submit);
       const effect = effectFor(checked, purpose, { revision, submit: guardedSubmit, live: isLive, again: tok.kept });
@@ -761,7 +765,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
         await claimOrUnknown({ record: checked.record, wallet }, 'begin', checked.purchase);
         assertTokenReady(tok);
         const confirm = signatureCheck('begin', checked.message);
-        await confirm();
+        await confirm(tok.kept);
         assertTokenReady(tok);
         const { isLive, guardedSubmit } = makeLiveAndSubmit(tok, submit);
         const effect = effectFor({ purchase: checked.purchase }, 'delegation', { revision: rev, submit: guardedSubmit, live: isLive, again: tok.kept });
