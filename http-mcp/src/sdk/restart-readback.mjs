@@ -3,16 +3,26 @@
 // free a wallet or say that a purchase is unpaid. Every outcome other than `verified` leaves the purchase as it was, held.
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
+import { canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';
 import { agreementRequestHash, createCoordinateStore, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
 import { createOperationStore, OperationError } from '../operations.mjs';
 import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { hasSignedRelayGrant, openDatabase, transaction } from '../store/database.mjs';
+import { sha256Hex } from '../util/ids.mjs';
+import { PURPOSES } from '../wallet/challenges.mjs';
+import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
+import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
+import { savedGrant } from '../wallet/relay-record.mjs';
 import { createConfirmedCopyReader, createConfirmedHashReader } from '../wallet/signed-relay-admission.mjs';
 import { createDemosChainReader, readNode } from './chain-reader.mjs';
-import { createRecoveryRows, rowMissing, savedChainMatches } from './purchase-recovery.mjs';
-import { pausedCancelText } from './purchase-refusals.mjs';
-import { createRestartPaymentCancel, PAYMENT_CANCEL_REASON, paymentIsOut } from './restart-payment-cancel.mjs';
+import { createRecoveryRows, proveRestartPayment, rowMissing, savedChainMatches } from './purchase-recovery.mjs';
+import { pausedCancelText, recordedOrderEndedText } from './purchase-refusals.mjs';
+import { createRestartPaymentCancel, FAILED_PAYMENT_REASON, failedPaymentText, PAYMENT_CANCEL_REASON, paymentIsOut, REPORTED_HASH_SQL } from './restart-payment-cancel.mjs';
+import { unissuedPurchase } from './unissued-purchase.mjs';
+
+// The restart reader and cancel share the holds of one server. Share its verifier, never a previous observation.
+const cancelVerifiers = new WeakMap();
 
 /** For one start: how many purchases are read, the pause before each, and the time after which no further one is begun. */
 export const RESTART_BOUNDS = Object.freeze({ purchases: 20, pauseMs: 1_000, totalMs: 60_000 });
@@ -34,7 +44,11 @@ function copyOf(db, id) {
   return copy;
 }
 
-// In-memory copy of the wallet journal: an Agreement CREATE probe that is not found leaves the real journal untouched.
+// The cancel and the background check are built separately. Only the same server's journal, holds and
+// database can use its restart source. The client runs the payment readback on a copy under the real lane lock.
+const failureSources = new WeakMap();
+
+// In-memory copy of the wallet journal for the client's readback.
 function memoryJournal(entries) {
   const map = new Map(entries.map(([key, value]) => [key, structuredClone(value)])), locks = new Map();
   const withWalletLock = async (key, work) => {
@@ -56,9 +70,10 @@ function memoryJournal(entries) {
 }
 
 /**
- * Returns `{ due, check, close, drain }`. `due()` lists the held purchases whose payment was handed out, the last changed first.
+ * Returns `{ due, check, close, shutdown, drain }`. `due()` lists the held purchases whose payment was handed out, the last changed first.
  * `check(purchase, signal)` resolves the client's outcome for one of them; after `verified` its hold has ended, and `deliver`
- * was called unless the purchase path is held, `paused(id)` is true (the stop file) or a start already called it. `close()` closes the source, `drain()` waits a
+ * was called unless the purchase path is held, `paused(id)` is true (the stop file) or a start already called it. `close()` closes the pass's source,
+ * `shutdown()` also retires the server's failure reader, and `drain()` waits a
  * bounded time for the started deliveries. `parts` is the composition's `restartParts`, `held` the holds of this process.
  * `linkCurrent(id)`, whether the wallet still has the link of the purchase, is asked where a click resumes a purchase or ends its
  * pause, and before records of an Agreement are written. A proven payment is saved under a new link too; the recovery gate then
@@ -88,6 +103,25 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   const deliveries = [];
   const inFlight = new Map(), activeDeliveries = new Map(), recheckState = new Map();
   let source = null;
+  const cancelReads = new Set();
+  const openingReaders = new WeakMap(), closedOpenings = new WeakMap(), closingSources = new Set();
+  cancelVerifiers.set(held, { chain, observeChain: signal => observeChain(signal, true), cancelReads });
+
+  function closeOpening(opening) {
+    if (!closedOpenings.has(opening)) {
+      const closing = opening.then(opened => opened?.close()).catch(() => {});
+      closedOpenings.set(opening, closing);
+      closingSources.add(closing);
+      closing.finally(() => closingSources.delete(closing));
+    }
+    return closedOpenings.get(opening);
+  }
+
+  function readersOf(opening) {
+    let set = openingReaders.get(opening);
+    if (!set) { set = new Set(); openingReaders.set(opening, set); }
+    return set;
+  }
 
   // Forgets a refused opening so the next purchase opens again.
   function getSource() {
@@ -99,22 +133,40 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     return source;
   }
 
-  // Whether the node behind this server proves now that it is on the server's chain.
-  async function chainProven(operationId, signal) {
-    const proven = await observeChain(signal);
-    if (stopMet(operationId)) return { proven: false, outcome: 'readback_only' };
+  // Null when the node behind this server proves now that it is on the server's chain, else the outcome of the check. A proof that a
+  // stop ended is answered as the stop and says nothing about the network.
+  async function chainRefusal(operationId, signal) {
+    const proven = await observeChain(signal).catch(() => false);
+    if (stopMet(operationId)) return 'readback_only';
     noteChainProof?.(operationId, proven);
-    return proven ? { proven } : { proven, outcome: 'chain_unproven' };
+    return proven ? null : 'chain_unproven';
   }
 
-  async function observeChain(signal) {
+  async function observeChain(signal, cancelling = false) {
+    const opening = getSource();
+    const readers = readersOf(opening), reader = {};
+    readers.add(reader);
+    // Let a later cancel open its own source when this opening outlasts its caller, and close it only once the last reader leaves.
+    const leave = (abandon = false) => {
+      readers.delete(reader);
+      if (abandon && source === opening && !inFlight.size) source = null;
+      if (source !== opening && readers.size === 0) closeOpening(opening);
+    };
+    const onAbort = () => leave(cancelling);
+    signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const opened = await getSource();
+      let opened;
+      try {
+        opened = await opening;
+        signal?.throwIfAborted();
+      } finally { signal?.removeEventListener('abort', onAbort); }
       if (typeof opened?.observeBinding !== 'function') return false;
       const proven = await opened.observeBinding({ signal });
       return opened.pins?.network === chain.network && opened.pins?.chainIdentity === chain.pinnedIdentity
         && proven?.network === chain.network && proven?.chainIdentity === chain.pinnedIdentity;
-    } catch { return false; }
+    } finally {
+      leave(false);
+    }
   }
 
   // One answer for each read, so the saved decision rests on the very answers the copy was decided with.
@@ -182,9 +234,8 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     // The client's settlement would also close another open payment of this wallet; both stay held instead.
     if (!verifiedAt && coordinates.unresolvedForSender(wallet, operationId, UNVERIFIED).length > 0) return 'another_payment_open';
     if (bindingChanged) {
-      if (stopMet(operationId)) return 'readback_only';
-      const proof = await chainProven(operationId, signal);
-      if (!proof.proven) return proof.outcome;
+      const refusal = stopMet(operationId) ? 'readback_only' : await chainRefusal(operationId, signal);
+      if (refusal) return refusal;
     }
     const reader = readerOf(signal, { operationId, wallet, allowUnretained: Boolean(!verifiedAt && !hasJournalCopy && savedCopy) });
     const request = { accountId, operationId, txHash, attachOnly: true }, copy = copyOf(db, operationId);
@@ -235,8 +286,8 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       || walletRecord.signedTransaction.hash !== walletRecord.hash) return 'no_signed_copy';
     if (held.get(operationId) === 'recovery_binding_changed') {
       if (blockedByStop(operationId, resume)) return 'readback_only';
-      const proof = await chainProven(operationId, signal);
-      if (!proof.proven) return proof.outcome;
+      const refusal = await chainRefusal(operationId, signal);
+      if (refusal) return refusal;
     }
     if (walletRecord.stage === 'broadcast-accepted' && walletRecord.anchorReceipt && walletRecord.observation === 'native-read-visible') return 'verified';
     const plan = entries.find(([key, value]) => key.startsWith('sr2/adapter/') && value?.logicalAddress === request.logicalAddress
@@ -300,8 +351,8 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
         await activeDeliveries.get(operationId);
         return { outcome: 'verified', retryAfterMs: null };
       }
-      const proof = await chainProven(operationId, signal);
-      if (!proof.proven) return { outcome: proof.outcome, retryAfterMs: null };
+      const refusal = await chainRefusal(operationId, signal);
+      if (refusal) return { outcome: refusal, retryAfterMs: null };
       if (!inFlight.has(operationId) && !activeDeliveries.has(operationId)) return null;
     }
   }
@@ -311,7 +362,11 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   async function recheck(operation, options = {}) {
     const answer = operation ? await recheckHeld(operation, options) : null;
     // The work may have run without this click, or longer than the link it came with. Such a click ends no pause.
-    return options.resume && answer?.outcome === 'verified' && !linkCurrent(operation.id) ? { outcome: 'link_changed', retryAfterMs: null } : answer;
+    if (options.resume && answer?.outcome === 'verified') {
+      try { if (linkCurrent(operation.id)) return answer; } catch { /* Without a current link the pause stays. */ }
+      return { outcome: 'link_changed', retryAfterMs: null };
+    }
+    return answer;
   }
   async function recheckHeld(operation, { signal = new AbortController().signal, bounds = RECHECK_BOUNDS, resume = false }) {
     if (activeDeliveries.has(operation.id)) {
@@ -363,16 +418,32 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     return { outcome, retryAfterMs: pauseMs };
   }
 
+  if (openCreateSource) failureSources.set(held, async (store, original, entries, terms) => {
+    if (store !== db || original !== journal || terms.network !== chain.network || terms.domain.chainIdentity !== chain.pinnedIdentity) return null;
+    return openCreateSource(memoryJournal(entries));
+  });
+
   async function close() {
     if (inFlight.size > 0) await Promise.allSettled([...inFlight.values()]);
-    if (inFlight.size > 0 || !source) return;
+    if (inFlight.size > 0) return;
     const current = source;
     source = null;
-    await (await current.catch(() => null))?.close();
+    for (const read of cancelReads) read.abort();
+    if (current) closeOpening(current);
+    if (closingSources.size > 0) {
+      let timer;
+      try {
+        await Promise.race([
+          Promise.allSettled([...closingSources]),
+          new Promise(resolve => { timer = setTimeout(resolve, DRAIN_MS); timer.unref?.(); }),
+        ]);
+      } finally { clearTimeout(timer); }
+    }
   }
 
   return { check, recheck, isHeld, deliversHeld, stopsMet: () => stops, due: () => paymentOut.all(...PAYMENT_OUT).filter(({ operationId }) => isHeld(operationId)),
-    close, drain: () => Promise.race([Promise.allSettled(deliveries), sleep(DRAIN_MS, undefined, { ref: false })]) };
+    close, shutdown: () => { failureSources.delete(held); cancelVerifiers.delete(held); return close(); },
+    drain: () => Promise.race([Promise.allSettled(deliveries), sleep(DRAIN_MS, undefined, { ref: false })]) };
 }
 
 /**
@@ -419,6 +490,16 @@ const PREPARED = Object.freeze({ status: 'agreement_pending', stage: 'identity' 
 const PREPARED_STATE = new Set(['preparedVerification', 'protocol', 'sellerDisplayName']);
 const PREPARED_PROTOCOL = new Set(['stage', 'listing', 'attempts', 'anchorWrite']);
 export const CANCEL_REASON = 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent';
+export const RECORDED_ORDER_CANCEL_REASON = 'cancelled after restart; the order was recorded, and saved state proved nothing was paid or handed out';
+const RECORDED_ORDER_STATUSES = new Set(['awaiting_approval', 'approved']);
+const PAYMENT_EVENTS = new Set(['payment_handoff', 'payment_handout_ungranted', 'broadcast_reported', 'payment_uncertain', 'settled_verified', 'payment_close_checked', 'protocol_native_wallet_guard_issued']);
+const FINISHED_CREATE_EB_STATES = new Set(['signed', 'confirm-started', 'confirm-acknowledged', 'dispatch-started', 'dispatch-acknowledged']);
+const RESOLVED_NATIVE_STAGES = new Set(['observed', 'failed']);
+const HEX_64 = /^[0-9a-f]{64}$/;
+const WALLET_ADDRESS = /^0x[0-9a-f]{64}$/;
+const DECIMAL_NONCE = /^[1-9][0-9]*$/;
+const CLAIMS_VERSION = 'dacs-chatgpt-plugin/native-transfer-claims/v1';
+const CANCELLED_VERSION = 'dacs-chatgpt-plugin/cancelled-native-payments/v2';
 const BLOCKING_ROWS = [
   ['SELECT 1 FROM approvals WHERE operation_id = ?', 'an approval is already recorded'],
   ['SELECT 1 FROM challenges WHERE consumed_by = ?', 'an approval challenge was already claimed'],
@@ -429,8 +510,264 @@ const BLOCKING_ROWS = [
   ['SELECT 1 FROM relay_capabilities WHERE operation_id = ?', 'a wallet relay capability was issued for this purchase'],
 ];
 const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const text = (value) => typeof value === 'string' && value.length > 0;
+const wholeNonce = (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 // The client's own journal lock of one purchase's Agreement submission.
 const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
+const safeJson = (value) => { try { return JSON.stringify(value); } catch { return null; } };
+const canonicalSafe = (value) => { try { return canonicalize(value); } catch { return null; } };
+
+const validIso = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+
+// The client consumes the challenge, saves approval and moves to approved in one transaction.
+function approvalAgrees(db, operationId, accountId, wallet, row) {
+  const approval = db.prepare('SELECT * FROM approvals WHERE operation_id = ?').get(operationId);
+  if (row.status !== 'approved') return !approval;
+  if (!approval?.id || approval.terms_hash !== row.terms_hash || approval.signer_address !== wallet
+    || !validIso(approval.approved_at)) return false;
+  const challenge = db.prepare('SELECT * FROM challenges WHERE id = ?').get(approval.challenge_id);
+  if (challenge?.purpose !== PURPOSES.APPROVE_PURCHASE || challenge.account_id !== accountId
+    || !validIso(challenge.consumed_at) || challenge.consumed_by !== operationId) return false;
+  let binding;
+  try { binding = JSON.parse(challenge.binding); } catch { return false; }
+  return plainObject(binding) && binding.operation === operationId && binding.address === wallet && binding.account === accountId
+    && Object.hasOwn(binding, 'terms-hash') && binding['terms-hash'] === row.terms_hash
+    && verifyDemosSignature({ address: wallet, message: challenge.message, signature: approval.signature });
+}
+
+function parseCreateOrderFacts({ operationId, accountId, wallet, row, terms, state, events, deliveryRow }) {
+  if (!RECORDED_ORDER_STATUSES.has(row.status) || !WALLET_ADDRESS.test(wallet)) return null;
+  const { jobId } = terms.protocol, { network } = terms, chainIdentity = terms.domain?.chainIdentity, payee = terms.seller?.payee, amountOs = terms.price?.amountOs;
+  if (!text(jobId) || !text(network) || !HEX_64.test(chainIdentity ?? '') || !text(payee) || !text(String(amountOs ?? ''))) return null;
+  const p = state.protocol;
+  if (p.stage !== 'seller-committed' || p.nativePaymentLaneIssued || !plainObject(p.agreement?.anchorReceipt)) return null;
+  if (events.some(({ type }) => PAYMENT_EVENTS.has(type))) return null;
+  const receipt = p.agreement.anchorReceipt, writer = `did:demos:agent:${wallet.slice(2)}`;
+  const createHash = receipt.transactionRef?.value, logicalAddress = receipt.logicalAddress;
+  const createNonce = typeof receipt.nonce === 'string' && DECIMAL_NONCE.test(receipt.nonce) ? Number(receipt.nonce) : NaN;
+  if (receipt.state !== 'finalized' || receipt.observationDisposition !== 'established' || receipt.writer !== writer
+    || !text(logicalAddress) || !HEX_64.test(createHash ?? '') || !Number.isSafeInteger(createNonce) || createNonce < 1) return null;
+  if (!deliveryRow || deliveryRow.state !== 'claimed' || deliveryRow.account_id !== accountId || deliveryRow.wallet !== wallet
+    || deliveryRow.terms_hash !== row.terms_hash || deliveryRow.confirmed_hash !== createHash
+    || !HEX_64.test(deliveryRow.confirmed_canonical_hash ?? '')) return null;
+  let request;
+  try { request = JSON.parse(Buffer.from(deliveryRow.request_bytes).toString('utf8')); } catch { return null; }
+  if (!plainObject(request) || agreementRequestHash(request) !== deliveryRow.request_hash) return null;
+  const reqContent = request.transaction?.content, reqOp = Array.isArray(reqContent?.data) ? reqContent.data[1] : null;
+  if (request.artifactKind !== 'Agreement' || request.network !== network || request.jobId !== jobId || request.owner !== writer
+    || request.logicalAddress !== logicalAddress || receipt.contentHash !== request.contentHash
+    || !HEX_64.test(request.contentHash ?? '') || !HEX_64.test(request.envelopeHash ?? '')
+    || !plainObject(reqContent) || reqContent.type !== 'storageProgram' || reqContent.from !== wallet || reqContent.chainIdentity !== chainIdentity
+    || reqContent.nonce !== createNonce || !plainObject(reqOp) || reqOp.operation !== 'CREATE_STORAGE_PROGRAM'
+    || reqOp.programName !== logicalToStorageProgramName(logicalAddress) || !text(reqOp.storageAddress)
+    || receipt.nativeAddress !== reqOp.storageAddress || receipt.nativeAddress !== reqContent.to) return null;
+  const reqDataCanon = canonicalSafe(reqOp.data);
+  if (reqDataCanon === null) return null;
+  return {
+    operationId, jobId, wallet, network, chainIdentity, payee: payee.toLowerCase(), amountOs: String(amountOs),
+    writer, logicalAddress, createHash, createNonce, contentHash: request.contentHash, envelopeHash: request.envelopeHash,
+    confirmedCanonicalHash: deliveryRow.confirmed_canonical_hash,
+    programName: reqOp.programName, storageAddress: reqOp.storageAddress, reqDataCanon,
+    nativeLane: nativeWalletLaneKey({ network, chainIdentity }, wallet),
+    createWalletKey: `sr2/wallet/${walletLane({ network, chainIdentity, address: wallet })}`,
+    expectedTransferKey: `devnet/native-transfer/${createHash}`,
+  };
+}
+
+function isOwnCreateTx(tx, order) {
+  if (!plainObject(tx) || tx.hash !== order.createHash || !plainObject(tx.content)) return false;
+  const c = tx.content, op = Array.isArray(c.data) && c.data.length === 2 && c.data[0] === 'storageProgram' ? c.data[1] : null;
+  if (c.type !== 'storageProgram' || c.from !== order.wallet || c.nonce !== order.createNonce || (c.amount !== 0 && c.amount !== '0')) return false;
+  if (c.network !== undefined && c.network !== order.network) return false;
+  if (c.chainIdentity !== undefined && c.chainIdentity !== order.chainIdentity) return false;
+  if (c.to !== order.storageAddress || !plainObject(op)) return false;
+  if (op.operation !== 'CREATE_STORAGE_PROGRAM' || op.programName !== order.programName || op.storageAddress !== order.storageAddress) return false;
+  if (op.metadata?.logicalAddress !== order.logicalAddress || op.metadata?.contentHash !== order.contentHash
+    || op.metadata?.envelopeHash !== order.envelopeHash || op.metadata?.artifactKind !== 'Agreement') return false;
+  if (canonicalSafe(op.data) !== order.reqDataCanon) return false;
+  const contentJson = safeJson(c), signed = canonicalSafe(tx);
+  return contentJson !== null && sha256Hex(contentJson) === order.createHash
+    && signed !== null && sha256Hex(signed) === order.confirmedCanonicalHash;
+}
+
+function isOwnObservedCreate(key, value, order) {
+  if (key !== order.nativeLane && key !== order.expectedTransferKey) return false;
+  return plainObject(value) && value.stage === 'observed' && value.hash === order.createHash && value.nonce === order.createNonce
+    && value.networkBinding?.network === order.network && value.networkBinding?.chainIdentity === order.chainIdentity
+    && plainObject(value.receipt) && isOwnCreateTx(value.signedTransaction, order);
+}
+
+function isOwnSr2Wallet(key, value, order) {
+  return key === order.createWalletKey && plainObject(value) && value.stage === 'broadcast-accepted'
+    && value.hash === order.createHash && value.nonce === order.createNonce
+    && value.approved?.logicalAddress === order.logicalAddress && value.approved?.contentHash === order.contentHash
+    && value.approved?.envelopeHash === order.envelopeHash && plainObject(value.anchorReceipt)
+    && value.anchorReceipt.logicalAddress === order.logicalAddress && value.anchorReceipt.transactionRef?.value === order.createHash
+    && value.observation === 'native-read-visible' && isOwnCreateTx(value.signedTransaction, order);
+}
+
+function isOwnSr2Adapter(key, value, order) {
+  return key.startsWith('sr2/adapter/') && plainObject(value) && value.stage === 'verified'
+    && value.logicalAddress === order.logicalAddress && value.writer === order.writer && value.artifactKind === 'Agreement'
+    && value.hash === order.contentHash && value.envelopeHash === order.envelopeHash
+    && value.transactionHash === order.createHash && value.nonce === order.createNonce
+    && (value.authorizedTransaction === undefined || isOwnCreateTx(value.authorizedTransaction, order));
+}
+
+function parseEbEntry(key, value, lane) {
+  const prefix = `eb/${encodeURIComponent(lane)}/`;
+  if (!key.startsWith(prefix)) return null;
+  const parts = key.slice(prefix.length).split('/');
+  if (parts.length !== 3) return null;
+  const artifactHash = parts[0];
+  let passId, state;
+  try { [passId, state] = parts.slice(1).map(decodeURIComponent); } catch { return null; }
+  if (!HEX_64.test(artifactHash) || !text(passId) || !text(state)) return null;
+  if (key !== `${prefix}${artifactHash}/${encodeURIComponent(passId)}/${encodeURIComponent(state)}`) return null;
+  if (!plainObject(value) || value.lane !== lane || value.artifactHash !== artifactHash || value.passId !== passId || value.state !== state) return null;
+  return { artifactHash, passId, state, value };
+}
+
+function recordedOrderJournalProblem(entries, order) {
+  if (!Array.isArray(entries)) return 'the wallet journal is unreadable';
+  const namesOrder = (text_) => text_.includes(order.operationId) || text_.includes(order.jobId) || text_.includes(order.createHash);
+  const namesAgreement = (text_) => namesOrder(text_) || text_.includes(order.logicalAddress);
+  const ebPrefix = `eb/${encodeURIComponent(order.nativeLane)}/`;
+  const ownCreateArtifacts = new Map();
+  const ebEntries = [];
+  let hasObservedTransfer = false, hasObservedWallet = false;
+
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length !== 2) return 'the wallet journal is unreadable';
+    const [key, value] = entry;
+    if (!text(key) || !plainObject(value)) return 'the wallet journal is unreadable';
+    const serialized = safeJson(entry);
+    if (serialized === null) return 'the wallet journal is unreadable';
+    if (key.startsWith(ebPrefix)) {
+      const parsed = parseEbEntry(key, value, order.nativeLane);
+      if (!parsed) return 'the wallet journal is unreadable';
+      ebEntries.push({ ...parsed, serialized });
+      if (parsed.value.kind === 'create' && parsed.state === 'signed') {
+        if (typeof parsed.value.bytes !== 'string') return 'the wallet journal is unreadable';
+        let bytes, tx;
+        try {
+          bytes = Buffer.from(parsed.value.bytes, 'base64');
+          tx = JSON.parse(bytes.toString('utf8'));
+        } catch { return 'the wallet journal is unreadable'; }
+        if (sha256Hex(bytes) !== parsed.artifactHash) return 'the wallet journal is unreadable';
+        if (isOwnCreateTx(tx, order)) {
+          if (!text(parsed.value.operationId)) return 'the wallet journal is unreadable';
+          const prevOp = ownCreateArtifacts.get(parsed.artifactHash);
+          if (prevOp && prevOp !== parsed.value.operationId) return 'the wallet journal holds conflicting records for this purchase';
+          ownCreateArtifacts.set(parsed.artifactHash, parsed.value.operationId);
+        } else if (namesAgreement(serialized)) {
+          return 'a wallet journal record exists for this purchase that is not its finished order';
+        }
+      }
+    }
+  }
+
+  const createEbStates = new Map();
+  const safeNativeArtifacts = new Set();
+  for (const { artifactHash, state, value, serialized } of ebEntries) {
+    if (state === 'signed' && value.kind !== 'create' && value.kind !== 'native') {
+      return 'the wallet journal is unreadable';
+    }
+    if (value.kind === 'native' && state === 'signed') {
+      if (typeof value.bytes !== 'string') return 'the wallet journal is unreadable';
+      let tx;
+      try {
+        const bytes = Buffer.from(value.bytes, 'base64');
+        if (sha256Hex(bytes) !== artifactHash) return 'the wallet journal is unreadable';
+        tx = JSON.parse(bytes.toString('utf8'));
+      } catch { return 'the wallet journal is unreadable'; }
+      const nonce = tx?.content?.nonce;
+      if (!wholeNonce(nonce)) return 'the wallet journal is unreadable';
+      if (nonce >= order.createNonce || namesOrder(serialized)) {
+        return 'the wallet journal holds a signed transfer that may belong to this purchase';
+      }
+      safeNativeArtifacts.add(artifactHash);
+    }
+  }
+
+  for (const { artifactHash, state, value, serialized } of ebEntries) {
+    if (ownCreateArtifacts.has(artifactHash)) {
+      if (value.kind !== 'create' || !FINISHED_CREATE_EB_STATES.has(state) || value.operationId !== ownCreateArtifacts.get(artifactHash)) {
+        return 'the wallet journal holds an unfinished or unexpected record for this purchase';
+      }
+      let states = createEbStates.get(artifactHash);
+      if (!states) { states = new Set(); createEbStates.set(artifactHash, states); }
+      states.add(state);
+    } else if ((value.kind === 'native' && !safeNativeArtifacts.has(artifactHash)) || namesAgreement(serialized)) {
+      return 'a wallet journal record exists for this purchase that is not its finished order';
+    }
+  }
+
+  if (createEbStates.size !== 1) {
+    return createEbStates.size === 0
+      ? 'the finished wallet journal record of this order is missing'
+      : 'the wallet journal holds conflicting records for this purchase';
+  }
+  for (const states of createEbStates.values()) {
+    if (!states.has('confirm-acknowledged') || !states.has('dispatch-acknowledged')) {
+      return 'the wallet journal holds an unfinished order record for this purchase';
+    }
+  }
+
+  for (const entry of entries) {
+    const [key, value] = entry;
+    const serialized = safeJson(entry);
+    if (key.startsWith(ebPrefix)) continue;
+    if (key.startsWith('devnet/transfer-claims/')) {
+      if (key.includes(order.wallet) || namesOrder(serialized)) {
+        if (value.transferClaims !== CLAIMS_VERSION || !Array.isArray(value.claims)
+          || !value.claims.every((claim) => plainObject(claim) && wholeNonce(claim.nonce))) {
+          return 'the wallet journal is unreadable';
+        }
+        if (value.claims.some((claim) => claim.nonce >= order.createNonce
+          || namesOrder(safeJson(claim) ?? ''))) {
+          return 'the wallet journal holds a claim that may belong to this purchase';
+        }
+      }
+      continue;
+    }
+    if (key.startsWith('devnet/cancelled-payments/')) {
+      if (key.includes(order.wallet) || namesOrder(serialized)) {
+        if (value.cancelledPayments !== CANCELLED_VERSION || !Array.isArray(value.transfers)
+          || !value.transfers.every((item) => plainObject(item) && wholeNonce(item.nonce))) {
+          return 'the wallet journal is unreadable';
+        }
+        if (namesOrder(serialized)) return 'a wallet journal record exists for this purchase that is not its finished order';
+      }
+      continue;
+    }
+    if (isOwnObservedCreate(key, value, order)) {
+      if (key === order.expectedTransferKey) hasObservedTransfer = true;
+      if (key === order.nativeLane) hasObservedWallet = true;
+      continue;
+    }
+    if (isOwnSr2Wallet(key, value, order) || isOwnSr2Adapter(key, value, order)) continue;
+    if (key.startsWith('devnet/native-')) {
+      const tx = value.signedTransaction, payer = tx?.content?.from;
+      if (typeof payer !== 'string' || !WALLET_ADDRESS.test(payer)) return 'the wallet journal is unreadable';
+      if (payer === order.wallet) {
+        const nonce = tx?.content?.nonce;
+        if (!wholeNonce(nonce)) return 'the wallet journal is unreadable';
+        if (nonce >= order.createNonce || !RESOLVED_NATIVE_STAGES.has(value.stage) || namesOrder(serialized)) {
+          return 'the wallet journal holds a signed transfer that may belong to this purchase';
+        }
+      }
+      continue;
+    }
+    if ((key.startsWith('sr2/adapter/') || key.startsWith('sr2/wallet/')) && (key === order.createWalletKey || namesAgreement(serialized))) {
+      return 'a wallet journal record exists for this purchase that is not its finished order';
+    }
+    if (namesOrder(serialized)) return 'a wallet journal record exists for this purchase that is not its finished order';
+  }
+
+  if (!hasObservedTransfer || !hasObservedWallet) return 'the finished wallet journal record of this order is missing';
+  return null;
+}
 
 /**
  * Cancels a purchase held after a restart when its saved state is exactly what `prepare` leaves: its recovery row with an unchanged
@@ -443,28 +780,87 @@ const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
  * it, or not at all, since the submission then finds the purchase cancelled.
  *
  * With `closePayment` and `payerNonce`, a purchase whose payment was handed out is cancelled too when that payment stopped before
- * signing (restart-payment-cancel.mjs), also while the purchase carries its own pause, which stays saved. Without them it refuses,
+ * signing or its own failed execution is proven (restart-payment-cancel.mjs), also while the purchase carries its own pause, which stays saved. Without them it refuses,
  * as any purchase later than prepared. `readRestartProof(id)` (purchase-recovery.mjs) gives the refusal of a paused purchase its words;
  * without it that text says that nothing is known.
  */
-export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce, readRestartProof = () => ({}) }) {
-  const cancelPayment = closePayment && payerNonce ? createRestartPaymentCancel({ db, ops, closePayment, payerNonce }) : null;
+export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce, readRestartProof = () => ({}), coordinates = null, deliveryOf = null, signedLaneOf = null }) {
+  const cancelPayment = closePayment && payerNonce ? createRestartPaymentCancel({ db, ops, closePayment, payerNonce,
+    openSource: (journal, entries, terms) => failureSources.get(held)?.(db, journal, entries, terms) }) : null;
   const pausedRow = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
-  const rawOp = db.prepare("SELECT status, terms, state, withdrawn_at FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");
+  const rawOp = db.prepare("SELECT id, status, terms, terms_hash, state, withdrawn_at FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");
+  const hashReported = db.prepare(`SELECT ${REPORTED_HASH_SQL} AS reported FROM operations o WHERE o.id = ?`);
+  const otherHashReported = db.prepare(`SELECT 1 FROM purchase_wallet_reports r JOIN write_coordinates c ON c.operation_id = r.operation_id
+    WHERE r.operation_id = ? AND r.tx_hash IS NOT NULL AND r.tx_hash IS NOT c.reported_tx_hash LIMIT 1`);
+  const confirmedHashOf = createConfirmedHashReader({ db });
+  const handoutMarks = createHandoutMarks({ db, now });
   const recoveryRow = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
+  const createRow = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
+  const deliveryByOp = { get(operationId) {
+    const row = createRow.get(operationId), grant = savedGrant(db, operationId, 'create');
+    return row && grant?.lane_stage === 'signed' && grant.approved_hash === row.request_hash && grant.account_id === row.account_id
+      && grant.wallet.toLowerCase() === row.wallet.toLowerCase() ? { ...row, confirmed_hash: grant.confirmed_hash, confirmed_canonical_hash: grant.confirmed_canonical_hash } : undefined;
+  } };
   const blockingRows = BLOCKING_ROWS.map(([sql, detail]) => [db.prepare(`${sql} LIMIT 1`), detail]);
   const opEvents = db.prepare('SELECT type, data FROM operation_events WHERE operation_id = ? ORDER BY seq');
+  const failedPayment = db.prepare("SELECT reported_tx_hash, observation, verified_at FROM write_coordinates WHERE operation_id = ?");
   const withdraw = db.prepare('UPDATE operations SET withdrawn_at = COALESCE(withdrawn_at, ?) WHERE id = ?');
+  const revokeRelay = db.prepare('DELETE FROM relay_capabilities WHERE operation_id = ?');
   const finishRecovery = db.prepare("UPDATE purchase_session_recovery SET state = 'terminal', revision = revision + 1, updated_at = ? WHERE operation_id = ? AND state <> 'terminal'");
 
-  return async function cancelHeld({ accountId, operationId, wallet }) {
+  function readRecordedOrder({ accountId, operationId, wallet, row, events, terms, state }) {
+    const delivery = deliveryOf?.(), signedLane = signedLaneOf?.();
+    if (!coordinates || !delivery || !signedLane || !approvalAgrees(db, operationId, accountId, wallet, row)) return null;
+    if (!unissuedPurchase({ db, coordinates, delivery, signedLane, accountId, operationId })) return null;
+    return parseCreateOrderFacts({ accountId, operationId, wallet, row, terms, state, events, deliveryRow: deliveryByOp.get(operationId) });
+  }
+
+  async function canCancelRecorded({ accountId, operationId, wallet }) {
+    try {
+      if (stopped() || held.get(operationId) !== 'recovery_readback_only' || pausedRow.get(operationId)) return false;
+      const journal = journalOf?.();
+      if (!journal || accounts.walletOwner(wallet) !== accountId) return false;
+      const row = rawOp.get(operationId, accountId), rec = recoveryRow.get(operationId);
+      if (!row || !rec || !RECORDED_ORDER_STATUSES.has(row.status) || rec.state !== 'recovered') return false;
+      if (rec.account_id !== accountId || rec.wallet !== wallet || rec.binding_generation !== accounts.walletLinkGeneration(wallet)
+        || rec.startup_binding_digest !== currentBindingDigest()) return false;
+      const terms = JSON.parse(row.terms), state = JSON.parse(row.state), events = opEvents.all(operationId);
+      if (!plainObject(terms) || !plainObject(state) || terms.buyer?.wallet !== wallet || !plainObject(terms.protocol) || !plainObject(state.protocol)) return false;
+      const order = readRecordedOrder({ accountId, operationId, wallet, row, events, terms, state });
+      if (!order) return false;
+      const entries = await journal.entries();
+      return recordedOrderJournalProblem(entries, order) === null;
+    } catch { return false; }
+  }
+
+  const cancelHeld = async function cancelHeld({ accountId, operationId, wallet }) {
     if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
     const cause = held.get(operationId);
     if (cause === 'recovery_row_missing') throw rowMissing();
     const refuse = (detail) => { throw new OperationError('recovery_held', `${detail}, so this purchase was not cancelled`, { cause }); };
-    if (cause !== 'recovery_readback_only') refuse(`purchase hold (${cause ?? 'unknown'}) cannot be cancelled`);
-    const journal = journalOf?.();
-    if (!journal) refuse('the wallet journal is missing');
+    const changed = cause === 'recovery_binding_changed';
+    const refuseBinding = () => {
+      throw new OperationError('recovery_held', 'The saved payment and this node could not be verified on the same chain, so this purchase was not cancelled. Restore the earlier settings or use a node on the same chain.', { cause });
+    };
+    const refuseHold = () => refuse(`purchase hold (${cause ?? 'unknown'}) cannot be cancelled`);
+    const refuseChanged = (status) => {
+      if (!status) throw new OperationError('not_found', 'operation not found');
+      const message = status === 'agreement_pending'
+        ? "This purchase can't be cancelled because the server's node or its settings changed. Restore the earlier settings, restart the server and ask again. Do not pay again."
+        : status === 'settled_verified'
+          ? 'This purchase is already paid, so it was not cancelled. Do not pay again.'
+          : status === 'broadcast_reported'
+            ? 'A payment may already have been sent for this purchase, so it was not cancelled. Do not pay again.'
+            : paymentIsOut(status)
+              ? "This server cannot cancel this payment because the server's node or its settings changed, so this purchase was not cancelled. Restore the earlier settings, restart the server and ask again. Do not pay again."
+              : ['awaiting_approval', 'approved'].includes(status)
+                ? 'This purchase has moved past preparation and cannot be cancelled here, so this purchase was not cancelled. Restore the earlier settings and restart the server to check it. Do not pay again.'
+                : "This purchase cannot be cancelled because the server's node or its settings changed. Restore the earlier settings and restart the server to check it. Do not pay again.";
+      throw new OperationError('recovery_held', message, { cause });
+    };
+    if (!changed && cause !== 'recovery_readback_only') refuseHold();
+    const repeat = rawOp.get(operationId, accountId)?.status === 'cancelled';
+    let proof;
 
     // The purchase and its unchanged recovery row, as every cancel after a restart needs them.
     function read() {
@@ -472,9 +868,12 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       const row = rawOp.get(operationId, accountId), events = opEvents.all(operationId);
       // The purchase's own pause stops what the server does by itself. The cancel of a handed-out payment rests on its own proof, while
       // the hold and then the closed grant block signing and sending, and a purchase that is cancelled already has nothing left to pause.
-      if (!paymentIsOut(row?.status) && row?.status !== 'cancelled' && pausedRow.get(operationId)) throw new OperationError('writes_suspended', pausedCancelText(readRestartProof(operationId)));
+      if (!UNVERIFIED.includes(row?.status) && row?.status !== 'cancelled' && pausedRow.get(operationId)) throw new OperationError('writes_suspended', pausedCancelText(readRestartProof(operationId)));
       if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
       if (!row) throw new OperationError('not_found', 'operation not found');
+      if (!repeat && changed && !paymentIsOut(row.status)) refuseChanged(row.status);
+      const proven = changed && !repeat && proof?.matches(row);
+      if (!repeat && changed && !proven) refuseBinding();
       let terms, state;
       try { terms = JSON.parse(row.terms); state = JSON.parse(row.state); } catch { refuse('the saved purchase state is unreadable'); }
       if (!plainObject(terms) || !plainObject(state) || terms.buyer?.wallet !== wallet || !plainObject(terms.protocol) || !plainObject(state.protocol)) {
@@ -483,33 +882,62 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       const rec = recoveryRow.get(operationId);
       if (!rec) throw rowMissing();
       if (rec.account_id !== accountId || rec.wallet !== wallet || rec.binding_generation !== accounts.walletLinkGeneration(wallet)
-        || rec.startup_binding_digest !== currentBindingDigest()) refuse('the saved recovery context changed');
-      if (row.status !== 'cancelled' && rec.state !== 'recovered') refuse(`the recovery row is ${rec.state}`);
+        || (!repeat && rec.startup_binding_digest !== currentBindingDigest() && !proven)) refuse('the saved recovery context changed');
+      if (proven && rec.state === 'recovering') {
+        throw new OperationError('recovery_held', 'Recovery of this purchase is incomplete. Restore the earlier settings and restart the server before trying to cancel again.', { cause });
+      }
+      if (row.status !== 'cancelled' && rec.state !== 'recovered' && !(proven && rec.state === 'active')) refuse(`the recovery row is ${rec.state}`);
       return { row, events, terms, state, rec };
     }
     // Ends the purchase, kills any saved approval and ends the recovery row, in the caller's transaction.
-    function end(status, reason, message) {
+    function end(status, reason, message, { closeMarks = false, dropRelay = false } = {}) {
       const at = now();
       if (!Number.isSafeInteger(at)) refuse('the server clock is unreadable');
       const iso = new Date(at).toISOString();
-      ops.transition(operationId, status, 'cancelled', { data: { reason } });
       withdraw.run(iso, operationId);
+      if (closeMarks) handoutMarks.close(operationId);
+      if (dropRelay) revokeRelay.run(operationId);
+      ops.transition(operationId, status, 'cancelled', { data: { reason } });
       finishRecovery.run(iso, operationId);
       return { operation: ops.get(accountId, operationId), cancelled: true, message };
     }
 
-    function cancelUnder(entries) {
+    function savedFailure(event) {
+      if (event?.type !== 'payment_failure_checked') return false;
+      try {
+        const saved = failedPayment.get(operationId), proof = JSON.parse(event.data);
+        return saved?.verified_at === null && proof.txStatus === 'failed' && proof.txHash === saved.reported_tx_hash
+          && Number.isSafeInteger(proof.blockNumber) && proof.blockNumber > 0 && Number.isSafeInteger(proof.resultCommittedInBlock)
+          && proof.resultCommittedInBlock === proof.blockNumber + 1 && isDeepStrictEqual(proof, JSON.parse(saved.observation))
+          && Boolean(createConfirmedCopyReader({ db, operationId, wallet })(proof.txHash));
+      } catch { return false; }
+    }
+
+    function cancelUnder(entries, lockedLane = null) {
       const { row, events, terms, state, rec } = read();
       if (row.status === 'cancelled') {
-        // Only the record this function wrote: one of its reasons, the withdrawn approval and the ended recovery row.
-        const { type, data } = events.at(-1) ?? {}, own = [CANCEL_REASON, PAYMENT_CANCEL_REASON].some((reason) => data === JSON.stringify({ reason }));
+        // Only the record this function wrote: one of its reasons, the withdrawn approval and the ended recovery row, with no reported
+        // hash other than the one whose failure is saved.
+        const { type, data } = events.at(-1) ?? {}, failed = data === JSON.stringify({ reason: FAILED_PAYMENT_REASON });
+        const own = failed ? savedFailure(events.at(-2)) : [CANCEL_REASON, PAYMENT_CANCEL_REASON, RECORDED_ORDER_CANCEL_REASON].some((reason) => data === JSON.stringify({ reason }));
         if (type !== 'cancelled' || !own || !row.withdrawn_at || rec.state !== 'terminal') {
           throw new OperationError('recovery_held', 'this purchase is already cancelled, but not by this cancel, so its hold stays', { cause });
         }
-        return { operation: ops.get(accountId, operationId), cancelled: true };
+        if (failed ? otherHashReported.get(operationId) : hashReported.get(operationId)?.reported) {
+          throw new OperationError('recovery_held', 'this purchase is already cancelled, and a transaction hash was reported for it, so its hold stays', { cause });
+        }
+        return { operation: ops.get(accountId, operationId), cancelled: true, ...(failed ? { message: failedPaymentText(operationId) } : {}) };
       }
       const { jobId } = terms.protocol, p = state.protocol;
       if (typeof jobId !== 'string' || !jobId) refuse('the job id of this purchase is unknown');
+      if (coordinates && deliveryOf && signedLaneOf && RECORDED_ORDER_STATUSES.has(row.status) && p.stage === 'seller-committed') {
+        const order = readRecordedOrder({ accountId, operationId, wallet, row, events, terms, state });
+        if (!order) refuse('the saved records do not prove that nothing was paid or handed out for this recorded order');
+        if (lockedLane !== order.nativeLane) refuse('the purchase changed while cancelling');
+        const problem = recordedOrderJournalProblem(entries, order);
+        if (problem) refuse(problem);
+        return end(row.status, RECORDED_ORDER_CANCEL_REASON, recordedOrderEndedText(operationId), { closeMarks: true, dropRelay: true });
+      }
       if (entries.some((entry) => [jobId, operationId].some((id) => JSON.stringify(entry).includes(id)))) refuse('a wallet journal record exists for this purchase');
       if (row.status !== PREPARED.status || p.stage !== PREPARED.stage) refuse(`the purchase is at ${row.status}/${p.stage}, later than prepared`);
       const later = [...Object.keys(state).filter((key) => !PREPARED_STATE.has(key)), ...Object.keys(p).filter((key) => !PREPARED_PROTOCOL.has(key))];
@@ -521,15 +949,58 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       return end(row.status, CANCEL_REASON, `Cancelled ${operationId}. Nothing was signed, claimed, issued or sent.`);
     }
 
+    // A repeat reads only the saved cancellation, including its withdrawal, last event and terminal row.
+    if (repeat) {
+      const saved = transaction(db, () => cancelUnder());
+      held.delete(operationId);
+      return saved;
+    }
+    const journal = journalOf?.();
+    if (!journal) refuse('the wallet journal is missing');
     let result;
     try {
       await journal.withWalletLock(agreementLock(operationId), async () => {
-        if (cancelPayment && paymentIsOut(rawOp.get(operationId, accountId)?.status)) {
-          await cancelPayment({ accountId, operationId, wallet, journal, read, end, refuse, done: (saved) => { result = saved; } });
+        const row = rawOp.get(operationId, accountId);
+        // After a node change only a payment that stopped before signing can end; the failure proof needs the unchanged binding.
+        if (cancelPayment && (changed ? paymentIsOut(row?.status) : UNVERIFIED.includes(row?.status))) {
+          let cancel = cancelPayment, observe;
+          if (changed) {
+            const verifier = cancelVerifiers.get(held);
+            if (!verifier || confirmedHashOf(operationId)) refuseChanged(row.status);
+            observe = async () => {
+              if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
+              let terms;
+              try { terms = JSON.parse(rawOp.get(operationId, accountId)?.terms); } catch { refuse('the saved purchase state is unreadable'); }
+              if (terms?.buyer?.wallet !== wallet) refuse('the saved purchase state is incomplete or unreadable');
+              const rec = recoveryRow.get(operationId);
+              if (!rec) throw rowMissing();
+              if (rec.account_id !== accountId || rec.wallet !== wallet || rec.binding_generation !== accounts.walletLinkGeneration(wallet)) {
+                refuse('the saved recovery context changed');
+              }
+              if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
+              proof = await proveRestartPayment(held, row, verifier);
+            };
+            await observe();
+            cancel = createRestartPaymentCancel({ db, ops, payerNonce, closePayment: () => input => proof.close(closePayment(), input) });
+          }
+          await cancel({ accountId, operationId, wallet, journal, beforeClose: observe, read, end, refuse, done: (saved) => { result = saved; } });
           return;
         }
-        const entries = await journal.entries().catch(() => refuse('the wallet journal is unreadable'));
-        result = transaction(db, () => cancelUnder(entries));
+        if (changed) refuseChanged(row?.status);
+        let lane = null;
+        if (row && RECORDED_ORDER_STATUSES.has(row.status)) {
+          try {
+            const terms = JSON.parse(row.terms), chainIdentity = terms?.domain?.chainIdentity;
+            if (text(terms?.network) && HEX_64.test(chainIdentity ?? '') && WALLET_ADDRESS.test(wallet)) {
+              lane = nativeWalletLaneKey({ network: terms.network, chainIdentity }, wallet);
+            }
+          } catch { lane = null; }
+        }
+        const run = async () => {
+          const entries = await journal.entries().catch(() => refuse('the wallet journal is unreadable'));
+          result = transaction(db, () => cancelUnder(entries, lane));
+        };
+        await (lane ? journal.withWalletLock(lane, run) : run());
       });
     } catch (error) {
       // Once the cancel is saved, a lock that is released badly doesn't change it.
@@ -540,4 +1011,6 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
     starts?.revoke?.(operationId);
     return result;
   };
+  cancelHeld.canCancelRecorded = canCancelRecorded;
+  return cancelHeld;
 }

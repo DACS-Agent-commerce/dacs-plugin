@@ -1,5 +1,6 @@
 // Embedded wallet native payment debit checks on the simulated loopback profile
 // using the real bundled Demos SDK and the simulated loopback node.
+import { localEffect } from './helpers/wallet-check.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -65,6 +66,7 @@ async function send(t, chain, DemosCtor = Demos) {
   const beforeCalls = chain.calls.length;
   const result = await session.request({
     method: 'sendTransaction',
+    effect: localEffect('purchase', 'payment', () => session.getPublicAccount()?.address === address),
     params: [nativePayment(address, chain.nonceOf(address) + 1)],
   });
   session.lock();

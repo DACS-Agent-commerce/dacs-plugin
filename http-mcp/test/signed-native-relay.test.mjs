@@ -45,7 +45,8 @@ test('the signature answer is returned only after its lease is recorded', async 
     s.w.admission.recordLease = input => { record(refuse ? { ...input, leaseId: 'not a lease' } : input); order.push('lease'); };
     const bound = await f.steps.bind(), leased = await f.steps.signature(bound.body.binding); order.push('answer');
     if (!refuse) assert.deepEqual([leased.status, order, grantOf(s, f.relay).lease_hash], [200, ['lease', 'answer'], sha256Hex(leased.body.leaseId)]);
-    else assert.deepEqual([leased, order, grantOf(s, f.relay).lease_hash, refusals(s)], [denied, ['answer'], null, [{ phase: 'signature', cause: 'signed_relay_refused' }]]);
+    else assert.deepEqual([leased, order, grantOf(s, f.relay).lease_hash, refusals(s)], [{ status: 500, body: { error: 'network_binding_unavailable', message: 'native transport binding failed or its outcome is unknown; nothing is retried' } },
+      ['answer'], null, [{ phase: 'signature', cause: 'signed_relay_refused' }]]);
   }
 });
 

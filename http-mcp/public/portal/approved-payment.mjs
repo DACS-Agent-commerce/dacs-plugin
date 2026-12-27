@@ -3,7 +3,7 @@
 // It holds no token, capability, signature or key.
 const RAIL = 'demos-native:DEM';
 const OS_PER_DEM = 1_000_000_000n;
-const MAX_RECORD_CHARS = 8192;
+export const MAX_RECORD_CHARS = 8192;
 const MEMBERS = ['operation', 'termsHash', 'payee', 'amountOs', 'rail', 'network', 'chainIdentity', 'payer', 'domain', 'transportBinding'];
 const keyOf = (id) => `dacs:approved:${id}`;
 

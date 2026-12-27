@@ -14,7 +14,7 @@ async function withOpenEarlierStart(fx, overrides = {}) {
   assert.equal(w.gate.active, true);
   const gate = {
     ...w.gate,
-    beginStart(wallet) { beginCalls += 1; return origBegin(wallet); },
+    beginStart(wallet, check) { beginCalls += 1; return origBegin(wallet, check); },
     finish(fence) { finishCalls += 1; return origFinish(fence); },
   };
   return { w, gate, counts: () => ({ beginCalls, finishCalls, active: w.gate.active }) };

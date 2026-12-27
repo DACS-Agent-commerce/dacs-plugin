@@ -11,6 +11,7 @@ import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 
 const { admittedSessionWorld, measureBodies, postBrowserStage } = await import('./helpers/admitted-session.mjs');
+const { recordMarkedHandout } = await import('./fixtures/payment-record.mjs');
 const { claimEvidence, finishedRecord, largeAgreement } = await import('./helpers/create-evidence-world.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { tokenFrom } = await import('./helpers/flows.mjs');
@@ -107,7 +108,8 @@ const ENTERED = { code: 'client_entry_reached' };
 /**
  * The enabled app over the installed client whose paid members, all but `prepare`, stop at their entry: each records its call in
  * `entered` and refuses with its own code, so nothing behind it runs. `orderAt(status, options)` prepares one purchase of a buyer of
- * its own and saves `status` on it, with a seller commitment when `committed`; `effects()` is what no refused action may change.
+ * its own and saves `status` on it, with a seller commitment when `committed` and the record of its payment handout when `handedOut`;
+ * `effects()` is what no refused action may change.
  */
 async function entryWorld(t) {
   const entered = [], stopAt = (member) => async (args) => { entered.push([member, args]); throw new installedClient.OperationError(ENTERED.code, 'the test client entry was reached'); };
@@ -116,10 +118,11 @@ async function entryWorld(t) {
     return options.passiveOnly === true ? service : { ...service, ...Object.fromEntries(PAID_MEMBERS.map((member) => [member, stopAt(member)])) };
   } };
   const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace } });
-  async function orderAt(status, { committed = false } = {}) {
+  async function orderAt(status, { committed = false, handedOut = false } = {}) {
     const buyer = await world.linkBuyer(), { prepared: { id: operationId }, approvalUrl } = await world.openSession(buyer), { db, services: { ops } } = world.h.app;
     const { state } = ops.get(buyer.accountId, operationId), at = new Date().toISOString();
     if (committed) Object.assign(state.protocol, { stage: 'seller-committed', commitment: { contentHash: 'c'.repeat(64), committedAt: at, verifiedAt: at } });
+    if (handedOut) recordMarkedHandout(world.h.app, { operationId, accountId: buyer.accountId, wallet: buyer.wallet });
     db.prepare('UPDATE operations SET status = ?, state = ? WHERE id = ?').run(status, JSON.stringify(state), operationId);
     return { buyer, operationId, token: tokenFrom(approvalUrl), stored: () => world.h.app.services.ops.get(buyer.accountId, operationId) };
   }
@@ -138,10 +141,10 @@ test('no paid action of the enabled app answers the held refusal once the hold i
     ['protocolRecheck', 'settled_verified', { committed }, 0], ['completionRequest', 'settled_verified', { committed }, 0], ['completionCountersign', 'settled_verified', { committed }, 0],
     ['approve', 'awaiting_approval', { committed }, 0], ['prepareHandoff', 'approved', { committed }, 0], ['nativePaymentLane', 'payment_handoff', { committed }, 0],
     ['reportWalletResult', 'payment_handoff', {}, 0], ['reportWalletResult', 'payment_handoff', { committed }, 0], ['cancel', 'agreement_pending', { byAccount }, 0],
-    ['cancel', 'payment_handoff', { committed, byAccount }, 0], ['retireUnsentAgreementPlan', 'cancelled', { byAccount }, 0]];
+    ['cancel', 'payment_handoff', { committed, byAccount, handedOut: true }, 0], ['retireUnsentAgreementPlan', 'cancelled', { byAccount }, 0]];
   assert.deepEqual([...new Set(cases.map(([member]) => member))].sort(), [...PAID_MEMBERS].sort(), 'every paid member is asked');
-  for (const [member, status, { committed: isCommitted, byAccount: owned }, verified] of cases) {
-    const name = `${member} at ${status}`, { buyer, operationId, token, stored } = await orderAt(status, { committed: isCommitted });
+  for (const [member, status, { committed: isCommitted, byAccount: owned, handedOut }, verified] of cases) {
+    const name = `${member} at ${status}`, { buyer, operationId, token, stored } = await orderAt(status, { committed: isCommitted, handedOut });
     assert.equal(stored().terms.protocol.profile, AGREEMENT_PROFILE);
     const args = owned ? { accountId: buyer.accountId, operationId } : { operationId, token }, before = [effects(), stored()], checked = world.verifierCalls.length;
     entered.length = 0;

@@ -219,7 +219,7 @@ const STATUSES = new Set(['agreement_pending', 'agreement_rejected', 'awaiting_a
 // verify_deal outcomes (purchases.mjs).
 export const VERIFY_OUTCOMES = new Set(['verified', 'hash_required', 'no_transaction_reported', 'chain_unavailable', 'network_identity_mismatch',
   'awaiting_inclusion', 'pointer_rejected', 'superseded', 'mismatch', 'failed_unconfirmed', 'invalid_observation', 'readback_only', 'agreement_pending', 'not_broadcast',
-  'transaction_unconfirmed', 'execution_failed', 'pointer_changed']);
+  'transaction_unconfirmed', 'execution_failed', 'pointer_changed', 'payment_to_check']);
 // The plugin's own tuple mismatch sentences (purchases.mjs verifySettlement).
 const MISMATCHES = new Set(['payer is not the approved buyer wallet', 'transaction nonce is not the pre-saved expected nonce',
   'payee is not the listing seller', 'amount differs from the approved price']);
@@ -259,6 +259,12 @@ const SETTLEMENT = { txHash: sha256Hex, observedAt: isoTime, verifiedAt: isoTime
   purchaseCommitment: { value: sha256Hex, carriedOnChain: is(false) }, observation: OBSERVATION, slotConsumed: boolean, txNonce: nullOr(uint),
   mismatches: each(member(MISMATCHES)), rejectedReason: member(REJECTED_REASONS), supersededBy: operationRef, txStatus: nullOr(member(TX_STATUSES)),
   signedByAlternateKey: is(true), slotConsumedCarried: is(true), nativeNonceResolved: is(true), nativeLaneResolved: is(true) };
+// The closing purchase view carries a receipt and the saved observation time.
+const RECEIPT = { txHash: sha256Hex, blockNumber: uint, includedAt: isoTime, amountOs: osAmount, chainMode: SETTLEMENT.chainMode,
+  verifiedAt: isoTime, observationScope: SETTLEMENT.observationScope, finality: SETTLEMENT.finality, attribution: SETTLEMENT.attribution,
+  fulfillment: SETTLEMENT.fulfillment, rpcOrigin: origin, commitmentOnChain: is(false) };
+const EVIDENCE = { receipt: RECEIPT, reportedTxHash: sha256Hex, blockNumber: uint, includedAt: isoTime, paymentMode: SETTLEMENT.chainMode,
+  networkIdentity: matches(/^(?:unbound|genesis (?:[0-9a-f]{64}|null))$/), commitment: sha256Hex };
 // verify_deal also reports whether this read finished the native nonce or lane release.
 const VERIFICATION = { ...SETTLEMENT, outcome: member(VERIFY_OUTCOMES), status: oneOf('readback-only', 'indeterminate'),
   reason: is('the reported transaction changed during readback; retry the current pointer'), noResend: is(true), hash: sha256Hex,
@@ -375,6 +381,7 @@ function labelDiagnostics(scope, purchase, error, keyLists) {
   if (purchase) {
     checkField(scope, 'verification', VERIFICATION);
     checkField(scope, 'settlement', SETTLEMENT);
+    checkField(scope, 'evidence', EVIDENCE);
     checkField(scope, 'checks', each(CHECK));
     // The listing price as the purchase bound it; stored and portal copies keep it whole.
     label(scope.terms, 'amount', demPrice);

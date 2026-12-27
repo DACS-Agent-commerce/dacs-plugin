@@ -148,7 +148,7 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
   assert.equal(databaseRows(h.app.db), rows);
   Object.assign(node, { chainIdentity: approved, identityAfterListing: undefined });
   const open = new Date(Date.now() + 60000).toISOString();
-  operation = { id: 'pur_AAAAAAAAAAAAAAAA', accountId, status: 'agreement_rejected', expiresAt: open, handoffExpiresAt: open,
+  operation = { id: 'pur_AAAAAAAAAAAAAAAA', accountId, kind: 'purchase', status: 'agreement_rejected', expiresAt: open, handoffExpiresAt: open,
     terms: { buyer: { wallet: user.wallet.address }, seller: { claim: seller.claim }, protocol: { jobId: '1'.repeat(26), wireProfile: tp1WireProfile(), sellerTransport: { delegation: 'TEST' } } },
     state: { protocol: { listing: verified.listing, bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } } } };
   const response = await fetch(`${h.origin}/portal/api/purchase/${operation.id}/intent/start`, {

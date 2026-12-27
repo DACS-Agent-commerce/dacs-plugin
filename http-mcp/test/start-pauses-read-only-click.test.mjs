@@ -15,6 +15,7 @@ import { createChallengeService } from '../src/wallet/challenges.mjs';
 import { createStopGuard } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createLogger } from '../src/util/log.mjs';
+import { databaseRows } from './helpers/database-rows.mjs';
 import { BUYER, PUBLIC_ORIGIN } from './helpers/relay-world.mjs';
 
 const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
@@ -87,7 +88,7 @@ async function setup(t, { protocolRecheck, askClient, beforeRead } = {}) {
   /** Saves the client's own suspension of the purchase, or removes it without a `cause`. */
   const suspend = (cause) => db.prepare('UPDATE operations SET state = ? WHERE id = ?')
     .run(JSON.stringify({ protocol: { stage: 'agreement-signing', ...(cause ? { sellerSuspension: { id: 'TEST-suspension', cause, at } } : {}) } }), id);
-  return { id, stopGuard, post, rows, clear, suspend };
+  return { id, stopGuard, post, rows, clear, suspend, saved: () => databaseRows(db) };
 }
 
 test('a clicked protocol/recheck that returns readback_only leaves the pause row without refusing a waiting click', async (t) => {
@@ -103,19 +104,23 @@ test('a clicked protocol/recheck that returns readback_only leaves the pause row
   assert.deepEqual(s.rows(), []);
 });
 
-test('an agreement/sign click that only reads back leaves the pause row without refusing a waiting click', async (t) => {
+test('an agreement/sign of a paused purchase leaves the pause row without refusing a waiting click', async (t) => {
+  let asked = 0;
   const s = await setup(t, {
-    askClient: ({ readBack }) => readBack(),
+    askClient: ({ readBack }) => { asked++; return readBack(); },
   });
   s.stopGuard.commitObservation({ operationId: s.id, route: 'handoff', cause: 'stopped' });
-  const waiting = s.stopGuard.beginResume({ operationId: s.id, route: 'protocol/recheck' });
+  const waiting = s.stopGuard.beginResume({ operationId: s.id, route: 'intent/start' }), before = s.saved();
 
+  // A signature answers an earlier click, so only a fresh one ends the pause.
   const res = await s.post('agreement/sign', { agreementSignature: 'sig' });
-  assert.equal(res.status, 200);
+  assert.deepEqual([res.status, res.body.error], [409, 'writes_suspended']);
+  assert.deepEqual([asked, s.saved()], [0, before], 'the client is not asked, and nothing is signed, claimed or saved');
   assert.deepEqual(s.rows(), [{ operation_id: s.id, cause: 'stopped' }]);
   assert.doesNotThrow(() => waiting.still());
   waiting.taken();
   assert.deepEqual(s.rows(), []);
+  assert.deepEqual([(await s.post('agreement/sign', { agreementSignature: 'sig' })).status, asked], [200, 1], 'the Start click opens the purchase');
 });
 
 for (const [name, options] of [

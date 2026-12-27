@@ -16,6 +16,11 @@
 // TP-1 binds the wire delegation at Start, then the seller challenge and
 // seller-signed Vet references as each becomes available.
 
+const inBrowser = !import.meta.url.startsWith('file:');
+const [{ LOST_PERMISSION_MESSAGE }] = await Promise.all([
+  inBrowser ? import('/portal/assets/embedded-wallet/lease-records.mjs') : import('../portal/embedded-wallet/lease-records.mjs'),
+]);
+
 export const INTENT_VERSION = 'dacs-chatgpt-plugin/start-intent/v1';
 // Longest life of one approved intent; the server's own record expires too.
 export const INTENT_MAX_TTL_MS = 10 * 60 * 1000;
@@ -433,7 +438,7 @@ export const OPERATOR_AUTH_SIGNATURES = Object.freeze({ source: 2, confirmTx: 1,
 export const OPERATOR_AUTH_TOTAL = Object.values(OPERATOR_AUTH_SIGNATURES).reduce((a, b) => a + b, 0);
 // On testnet-tp1 one more: the claim of the exact confirmed hash, made before the broadcast.
 export const TP1_BROADCAST_CLAIM_AUTH_SIGNATURES = 1;
-export const operatorAuthLine = (wallet) => `   With the Agreement record the wallet also makes operator RPC auth signatures: ${OPERATOR_AUTH_TOTAL + TP1_BROADCAST_CLAIM_AUTH_SIGNATURES} on testnet-tp1 and ${OPERATOR_AUTH_TOTAL} on other profiles. They are ${OPERATOR_AUTH_SIGNATURES.source} for the source bind and signature requests, ${OPERATOR_AUTH_SIGNATURES.confirmTx} when the node validates the record (confirmTx), on testnet-tp1 ${TP1_BROADCAST_CLAIM_AUTH_SIGNATURES} for the claim of the exact confirmed hash before the broadcast, and ${OPERATOR_AUTH_SIGNATURES.broadcastTx} when it broadcasts it (broadcastTx). Each signs only SHA-256 of "ed25519:${wallet}:<current time>": no transaction, no funds moved. If this start is replaced, locked or expires before the record is issued, the wallet stops: no more of these signatures and no new operator or node request, except freeing the source lease. A request already sent, including the SDK's automatic retries of it, cannot be recalled; its answer is discarded.`;
+export const operatorAuthLine = (wallet) => `   With the Agreement record the wallet also makes operator RPC auth signatures: ${OPERATOR_AUTH_TOTAL + TP1_BROADCAST_CLAIM_AUTH_SIGNATURES} on testnet-tp1 and ${OPERATOR_AUTH_TOTAL} on other profiles. They are ${OPERATOR_AUTH_SIGNATURES.source} for the source bind and signature requests, ${OPERATOR_AUTH_SIGNATURES.confirmTx} when the node validates the record (confirmTx), on testnet-tp1 ${TP1_BROADCAST_CLAIM_AUTH_SIGNATURES} for the claim of the exact confirmed hash before the broadcast, and ${OPERATOR_AUTH_SIGNATURES.broadcastTx} when it broadcasts it (broadcastTx). Each signs only SHA-256 of "ed25519:${wallet}:<current time>": no transaction, no funds moved. If this start is replaced, locked or expires before the record is issued, the wallet stops: no more of these signatures and no new operator or node request, except giving back the unused permission. A request already sent, including the SDK's automatic retries of it, cannot be recalled; its answer is discarded.`;
 
 // The one dialog: plain words, every value the later checks hold to.
 export function describeIntent(intent) {
@@ -750,9 +755,22 @@ const RECOVERY_MESSAGES = Object.freeze({
   retired: 'The request to create this Agreement has been retired. Nothing was signed or sent now.',
 });
 
+const PERMISSION_MESSAGES = Object.freeze({
+  lease_held: 'The wallet stays held. The server has not confirmed that the permission was given back. Close this dialog and use “Ask again” on the page.',
+  lease_ended: 'The unused permission was given back. Nothing was signed or sent.',
+  lease_unknown: 'The wallet cannot tell yet whether permission was granted. The wallet stays held. Do not send again. Close this dialog and use “Ask again” on the page.',
+  lease_lost: LOST_PERMISSION_MESSAGE,
+  lease_key_called: 'The wallet may have signed. The wallet stays held. Do not send this request again.',
+  lease_not_requested: "No permission was requested. Nothing was signed or sent. This purchase can't go on. You can ask to cancel this purchase.",
+  lease_refused: "The server refused permission. Nothing was signed or sent. This purchase can't go on. You can ask to cancel this purchase.",
+  lease_unsaved: 'The wallet could not save the permission for signing. Nothing was signed or sent. The return is unconfirmed. The wallet stays held. Close this dialog and use “Ask again” on the page.',
+  lease_missing: 'This wallet has no record of the permission. Do not send again. You can ask to cancel this purchase.',
+});
+
 /** Fixed plain-language message for a recovery dialog answer, plus code and scope lines when present. */
 export function describeRecovery(answer) {
-  const message = Object.hasOwn(RECOVERY_MESSAGES, answer?.answer) ? RECOVERY_MESSAGES[answer.answer] : null;
+  const message = answer?.answer === 'readback_only' && Object.hasOwn(PERMISSION_MESSAGES, answer.code) ? PERMISSION_MESSAGES[answer.code]
+    : Object.hasOwn(RECOVERY_MESSAGES, answer?.answer) ? RECOVERY_MESSAGES[answer.answer] : null;
   if (!message) throw new TypeError('describeRecovery needs a known recovery answer');
   const lines = [message];
   if (typeof answer.code === 'string' && answer.code.length > 0) lines.push(`Code: ${answer.code}`);

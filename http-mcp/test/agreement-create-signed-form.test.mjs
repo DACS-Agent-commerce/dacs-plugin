@@ -1,6 +1,7 @@
 // End-to-end verification that an Agreement CREATE signed by the pinned Demos
 // SDK keeps its signed content key order through the mounted relay, journal,
 // and installed client bridge finish (directly and after app restart).
+import { createEffect } from './helpers/wallet-check.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -372,7 +373,7 @@ async function runRealSignedAgreementFlow(t, { targetBytes = null, jobId = c0.in
     adapter.useLane(binding.lane);
     session.setRelayAccess(claimed.relayAccess.capability);
     passAnswer = await session.request(
-      { method: 'sendTransaction', params: [JSON.parse(reqText)], effect: { operationId: opId } },
+      { method: 'sendTransaction', params: [JSON.parse(reqText)], effect: createEffect(opId, ports.delivery) },
       { feeCeilingOs: served.delivery.feeCeilingOs },
     );
   } finally {
@@ -653,7 +654,7 @@ test('browser read-after-put refuses reordered signedTransaction.content with jo
   try {
     realAdapter.useLane(binding.lane);
     session.setRelayAccess(claimed.relayAccess.capability);
-    answer = await session.request({ method: 'sendTransaction', params: [JSON.parse(reqText)], effect: { operationId: opId } }, { feeCeilingOs: served.delivery.feeCeilingOs });
+    answer = await session.request({ method: 'sendTransaction', params: [JSON.parse(reqText)], effect: createEffect(opId, ports.delivery) }, { feeCeilingOs: served.delivery.feeCeilingOs });
   } finally {
     binding.unbind();
   }
@@ -876,7 +877,7 @@ test('largest allowed Agreement passes mounted relay check and broadcast, and on
   const beforeConfirms = node.confirms.length;
   const beforeBroadcasts = node.broadcasts.length;
   const overAnswer = await overSession.request(
-    { method: 'sendTransaction', params: [overReq], effect: { operationId: overOp.id } },
+    { method: 'sendTransaction', params: [overReq], effect: createEffect(overOp.id, delivery) },
     { feeCeilingOs: PAID_WRITE_FEE_CEILING_OS },
   );
   assert.equal(overAnswer.success, false, JSON.stringify(overAnswer));

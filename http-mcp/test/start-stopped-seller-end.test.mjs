@@ -29,7 +29,7 @@ for (const stop of [true, false]) test('Start checks a saved seller end with HTT
     terms, termsHash: 'terms', state: { protocol: {} }, expiresAt: new Date(expiresAt).toISOString(),
   });
   const saved = {
-    challengeScope, contextScopeHash,
+    stage: 'identity', attempts: [], challengeScope, contextScopeHash,
     sessionBegin: { scope, requestId, challengeScope, proofPayload, buyerProofMessage: `dacs-session-begin:v1:${canonicalize(proofPayload)}`,
       body: { requestId, scope, challengeScope, buyerProof: { payload: proofPayload, signature: 'TEST-proof' } }, claim: 'did:demos:agent:session' },
     sessionDelegation: { payload: { ...named, sessionPublicKey: 'session' }, signature: 'saved' }, delegationMessage: 'delegation',
@@ -53,9 +53,11 @@ for (const stop of [true, false]) test('Start checks a saved seller end with HTT
       agreementIdentity: unused, agreementIdentityAccept: unused, agreementContextAccept: unused, agreementPlan: unused, agreementSubmit: unused,
       agreementDelegation() {
         calls++;
-        save.run(JSON.stringify({ protocol: { ...saved, stage: 'bootstrap-failed', bootstrapEnd: end } }), 'agreement_rejected', id);
+        const reason = `${end.code}: session ended`;
+        const attempt = { at: new Date().toISOString(), step: 'agreement-context', outcome: 'rejected', reason };
+        save.run(JSON.stringify({ protocol: { ...saved, stage: 'bootstrap-failed', bootstrapEnd: end, attempts: [attempt] } }), 'agreement_rejected', id);
         ended = true;
-        throw new OperationError(end.code, 'session ended');
+        throw new OperationError(end.code, reason);
       },
     },
   });

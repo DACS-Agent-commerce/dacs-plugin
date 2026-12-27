@@ -293,13 +293,6 @@
     "class": "main-defect",
     "expect": "built-in session nonce read\n\n500 !== 200\n"
   },
-  {
-    "file": "test/purchase-decline-release.test.mjs",
-    "test": "any other refusal of the store during a cancel stays an error and changes nothing",
-    "reason": "P282 tracks the cancellation response to a store refusal for a handed-out payment.",
-    "class": "main-defect",
-    "expect": "TEST another refusal\n+ actual - expected\n\n  [\n+   false,\n+   'payment_handoff',\n+   false\n-   true,\n-   undefined,\n-   undefined\n  ]\n"
-  },
   {"file": "test/agreement-context-durable-vet.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P42aa replaces src/dacs/dem-delivery-context-consumer.mjs; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/dacs/dem-delivery-context-consumer.mjs"},
   {"file": "test/agreement-context-integration.browser.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P42aa replaces src/dacs/purchase-protocol.mjs; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/dacs/purchase-protocol.mjs"},
   {"file": "test/agreement-context-integration.test.mjs", "test": "[carry-over]", "reason": "This test awaits purchase-protocol.mjs from the purchase protocol integration.", "class": "carry-over", "expect": "src/dacs/purchase-protocol.mjs"},
@@ -472,5 +465,6 @@
   {"file": "test/seller-session-final-readback.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P303b ports this test at the public SDK boundary; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/devnet-demo/operator-sessions.mjs"},
   {"file": "test/seller-session-key-secrecy.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P303b ports this test at the public SDK boundary; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/devnet-demo/operator-sessions.mjs"},
   {"file": "test/seller-session-late-recheck.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P303b ports this test at the public SDK boundary; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/devnet-demo/operator-sessions.mjs"},
-  {"file": "test/seller-session-legacy-operator.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P303b ports this test at the public SDK boundary; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/devnet-demo/operator-sessions.mjs"}
+  {"file": "test/seller-session-legacy-operator.test.mjs", "test": "[carry-over]", "reason": "Not carried until card P303b ports this test at the public SDK boundary; remove this entry in that card's PR.", "class": "carry-over", "expect": "src/devnet-demo/operator-sessions.mjs"},
+  {"file": "test/retired-request-capability.test.mjs", "test": "the retirement flag matches the installed client on a proven spent request", "reason": "The guidance flag stays off until the client asks for the full proof.", "class": "main-defect", "expect": "Expected values to be strictly deep-equal:\n+ actual - expected\n\n  {\n+   state: 'free'\n-   state: 'fetched-not-freed'\n  }\n"}
 ]

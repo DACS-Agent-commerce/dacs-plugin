@@ -16,11 +16,12 @@ const SENSITIVE = /token|secret|password|authorization|cookie|signature|code_ver
 const ERROR_CODE = /^[A-Za-z][A-Za-z0-9_]{0,47}$/;
 
 export const LOG_EVENT_FIELDS = Object.freeze({
+  wallet_journal_warning: ['status', 'warning', 'percent', 'error', 'warnAtPercent', 'maxRecords', 'maxTotalBytes', 'history', 'native', 'reserved'],
   external_issuer_unavailable: ['issuer', 'message'],
   mcp_protocol_error: ['message'],
   mcp_adapter_error: ['message'],
   tool_error: ['tool', 'message'],
-  agreement_create_error: ['path', 'message', 'code'],
+  agreement_create_error: ['path', 'code'],
   portal_error: ['path', 'message'],
   oauth_auth_request: ['request', 'phase', 'method', 'ms', 'status'],
   http: ['method', 'path', 'status', 'ms'],
@@ -45,6 +46,7 @@ export const LOG_EVENT_FIELDS = Object.freeze({
   payment_close_unavailable: ['cause'],
   payment_close_refused: ['step', 'cause'],
   payment_close_unresolved: ['operationId', 'errorCode'],
+  returned_payment_found: [],
   signed_relay_unavailable: ['cause'],
   signed_relay_admission_unavailable: ['code'],
   switch_on_close_failed: ['step', 'cause'],
@@ -74,6 +76,9 @@ export const LOG_EVENT_FIELDS = Object.freeze({
 });
 /** The keys read from an object, or from each object of an array, that a listed field holds. */
 export const LOG_NESTED_FIELDS = Object.freeze({
+  'wallet_journal_warning.history': ['rows', 'bytes', 'freeRows', 'freeBytes', 'percent'],
+  'wallet_journal_warning.native': ['rows', 'bytes', 'freeRows', 'freeBytes', 'percent'],
+  'wallet_journal_warning.reserved': ['historyRows', 'historyBytes', 'nativeRows', 'nativeBytes'],
   'purchase_timeline.steps': PURCHASE_STEP_FIELDS.filter((key) => key !== 'purchaseId' && key !== 'jobId'),
   'purchase_recovery_readback.outcome': ['status', 'stage', 'delivery', 'laneStage', 'finished', 'operationEvents', 'deliveryEvents', 'truncated'],
 });

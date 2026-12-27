@@ -50,10 +50,12 @@ test('a wallet on another network than the approval is not asked, and the text f
       const line = page.locator('#log .bad').last();
       await line.waitFor();
       const text = await line.innerText();
-      assert.ok(text.endsWith(` The connected wallet cannot be matched to the network of the purchase you approved. ${CHECK_STATUS}`), text);
+      assert.ok(text.endsWith(noted
+        ? ' A payment for this purchase may already have been sent, or another tab is asking a wallet for it. This browser cannot tell yet whether the payment was sent. The purchase stays held. Check the purchase status in ChatGPT. Do not buy it again.'
+        : ` The connected wallet cannot be matched to the network of the purchase you approved. ${CHECK_STATUS}`), text);
       assert.doesNotMatch(text, /Nothing/);
       assert.deepEqual(await page.evaluate(() => window.calls), action === approve ? ['sign'] : []);
-      assert.equal(requests.some(({ url }) => url.endsWith('/handoff')), step === 'handoff');
+      assert.equal(requests.some(({ url }) => url.endsWith('/handoff')), step === 'handoff' && !noted);
     });
   }
 });

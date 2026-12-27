@@ -316,7 +316,7 @@ test('OAuth account linking through the portal with a simulated wallet', { skip 
   await b.page.getByRole('button', { name: 'Approve exact terms' }).dblclick();
   await b.page.locator('#log').getByText(/Payments from an installed wallet extension are held/).first().waitFor();
   assert.deepEqual(b.extCalls, ['connect'], 'no approval signature and no sendTransaction from an extension wallet');
-  assert.equal(b.requests.filter((r) => new URL(r.url).pathname.endsWith('/challenge')).length, 1, 'double click sends only one challenge request');
+  assert.equal(b.requests.filter((r) => new URL(r.url).pathname.endsWith('/challenge')).length, 0, 'a held payment asks for no challenge');
   assert.deepEqual(b.requests.filter((r) => /\/(approve|handoff|report)$/.test(new URL(r.url).pathname)), [], 'no approve, handoff or report request');
   assert.equal(await b.page.getByRole('heading', { name: /receipt/i }).count(), 0);
   assert.deepEqual(b.consoleErrors, []);

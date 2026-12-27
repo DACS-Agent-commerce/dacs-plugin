@@ -16,7 +16,20 @@ const STAGES = { confirmTx: 'confirm', broadcastTx: 'broadcast' };
 const BINDING_MAX_BYTES = 262_144;
 const limited = { timeout: 60_000 };
 const networkFetch = globalThis.fetch;
-const until = async (done) => { while (!done()) await settle(); };
+async function until(t, reached, sending, step) {
+  let ended = false;
+  sending.then(() => { ended = true; }, () => { ended = true; });
+  const deadline = performance.now() + 30_000;
+  while (!reached()) {
+    t.signal.throwIfAborted();
+    if (ended) {
+      const result = await sending;
+      assert.fail(`The wallet finished before ${step}: ${result.error?.code ?? 'completed'}`);
+    }
+    assert.ok(performance.now() < deadline, `Waiting for ${step}`);
+    await settle();
+  }
+}
 // Reading a response body takes several turns of the event loop.
 const idle = async () => { for (let turn = 0; turn < 10; turn++) await settle(); };
 const kindsOf = (w) => w.rows().map(({ kind }) => kind);
@@ -47,8 +60,8 @@ async function receiver(t, w, faults) {
 // Another tab can use the wallet: the lane that ended did not keep the wallet lock.
 async function checkWalletFree(w) {
   const tab = await w.tab();
-  const signed = await tab.request({ method: 'sign', params: ['approve the terms'], effect: { operationId: 'message', purpose: 'approval',
-    approvalRevision: 'revision', approval: () => true, approvalRefresh: async () => true, submit: async () => 'accepted' } });
+  const signed = await tab.request({ method: 'sign', params: ['approve the terms'], effect: { ...w.effectFor('message'), purpose: 'approval',
+    approvalRevision: 'revision', approval: () => true, submit: async () => 'accepted' } });
   assert.equal(signed.success, true, JSON.stringify(signed.error));
 }
 
@@ -120,12 +133,12 @@ test('a later clock or replay refusal never turns an unknown payment into an uns
     // Refused by this wallet's own clock, then by the relay.
     const rows = clockRows(w), wallet = JSON.stringify(w.demos.getAddress()), last = rows.get(wallet);
     rows.set(wallet, Date.now() + 200_000);
-    const clock = await w.send({ ...w.effect, operationId: 'next' });
+    const clock = await w.send(w.effectFor('next'));
     if (kind === 'pay') assert.deepEqual([clock.error.code, clock.data.state], ['wallet_auth_clock', 'held']);
     else assert.equal(clock.success, false);
     rows.set(wallet, last);
     w.phase = () => Response.json({ error: 'wallet_auth_replayed' }, { status: 409 });
-    assert.equal((await w.send({ ...w.effect, operationId: 'next' })).success, false);
+    assert.equal((await w.send(w.effectFor('next'))).success, false);
     for (const restart of [false, true]) {
       if (restart) await w.reload();
       const again = await w.send();
@@ -156,7 +169,7 @@ test('a signed CREATE is posted at most twice, once to confirm and once to broad
     assert.equal(history.data.hash, w.signed.hash);
     assert.equal((await w.send()).success, false);
     // A lost broadcast answer holds the wallet's nonce against every other CREATE too.
-    if (lost === 'broadcastTx') assert.equal((await w.send({ ...w.effect, operationId: 'other' })).error.code, 'outcome_unknown');
+    if (lost === 'broadcastTx') assert.equal((await w.send(w.effectFor('other'))).error.code, 'outcome_unknown');
     assert.deepEqual([w.inputs.length, w.posts.length], reached);
     w.restore();
   }
@@ -301,8 +314,8 @@ test('a send whose answer never ends is given up after ten seconds, stays unknow
     const w = await transactionWallet(t, kind);
     let request, answer;
     const received = await receiver(t, w, { [extra]: (incoming) => { request = incoming; fault(incoming); } });
-    const sending = w.send().then((value) => { answer = value; });
-    await until(() => request);
+    const sending = w.send().then((value) => { answer = value; return value; });
+    await until(t, () => request, sending, extra);
     w.clock.advance(5_000);
     if (name === 'slow chunks') request.res.write(' ');
     w.clock.advance(4_999);
@@ -385,17 +398,18 @@ test('every binding call of a payment or CREATE is bounded in time and size, ref
   const outcome = { bind: ['network_binding_unavailable', undefined, 'held'], signature: ['network_binding_unavailable', undefined, 'withheld'], broadcast: ['outcome_unknown', 'network_binding_unavailable', 'unknown'] };
   for (const kind of KINDS) for (const phase of ['bind', 'signature', 'broadcast', 'release']) for (const fault of ['stalled', 'oversized']) {
     const w = await transactionWallet(t, kind), inits = {};
-    w.session.setRelayAccess('test relay');
+    const capability = 'test-relay-'.padEnd(43, 'a'), leaseId = 'ab'.repeat(16);
+    w.session.setRelayAccess(capability);
     w.phase = (name, init) => {
       inits[name] = init;
-      if (name !== phase) return undefined;
+      if (name !== phase) return { binding: w.observe(), leaseId };
       // The large answer is a complete, correct one, so only its size can refuse it.
-      return fault === 'stalled' ? new Promise(() => {}) : { binding: w.observe(), leaseId: 'lease', padding: ' '.repeat(BINDING_MAX_BYTES) };
+      return fault === 'stalled' ? new Promise(() => {}) : { binding: w.observe(), leaseId, padding: ' '.repeat(BINDING_MAX_BYTES) };
     };
     let answer;
-    const sending = w.send().then((value) => { answer = value; });
+    const sending = w.send().then((value) => { answer = value; return value; });
     if (fault === 'stalled') {
-      await until(() => inits[phase]);
+      await until(t, () => inits[phase], sending, phase);
       w.clock.advance(9_999);
       await settle();
       assert.equal(answer, undefined);
@@ -406,7 +420,7 @@ test('every binding call of a payment or CREATE is bounded in time and size, ref
     else assert.deepEqual([answer.error?.code, answer.error?.cause, answer.data.state], outcome[phase], `${kind} ${phase} ${fault}`);
     assert.equal(w.events.filter((event) => event === phase).length, 1);
     for (const [name, { redirect, credentials, headers }] of Object.entries(inits)) {
-      assert.deepEqual([redirect, credentials, headers['x-dacs-relay-access']], ['error', 'same-origin', 'test relay']);
+      assert.deepEqual([redirect, credentials, headers['x-dacs-relay-access']], ['error', 'same-origin', capability]);
       if (name === 'release') assert.equal(headers.identity, undefined);
       else checkAuthentication(w.demos.getAddress(), headers);
     }

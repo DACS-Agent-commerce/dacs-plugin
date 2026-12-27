@@ -61,25 +61,30 @@ test("readEffectHistory on a never-signed lane answers the named empty shape and
 });
 
 test("portal call sites under testnet-tp1: the identity-with-delegation, Agreement-with-anchor, broker-authentication and completion pairs sign nothing and post nothing", { skip: chromeSkipReason() || false }, async (t) => {
-  const { page } = await openPortal(t, await testBrowser(t));
+  let reviewed;
+  const { page } = await openPortal(t, await testBrowser(t), { respond(step, value) {
+    if (step === 'view') reviewed = value;
+    return value;
+  } });
   let held = true;
   const posts = [];
   await page.route('**/purchase/example/**', (route) => {
     const path = route.request().url().split('/').at(-1);
     posts.push(path);
+    if (path === 'wallet-check') return route.fulfill({ json: { id: reviewed.id, ready: true } });
     if (path === 'request' && held) return route.fulfill({ status: 409, json: { error: 'native_completion_held' } });
-    return route.fulfill({ json: { status: 'agreement_pending', evidence: { protocol: { stage: 'agreement-signing' } },
+    return route.fulfill({ json: { ...reviewed, status: 'agreement_pending', evidence: { protocol: { stage: 'agreement-signing' } },
       signRequest: { message: 'presentation', agreementMessage: 'terms', summary: {}, anchorMessage: 'anchor', bundleMessage: 'completion' } } });
   });
-  const invoke = (name) => page.evaluate(async ({ name, network, chainIdentity }) => {
-    const t = { domain: { mode: 'public-chain-read', network, chainIdentity }, buyer: { wallet: (await window.wallet.request({ method: 'connect' })).data } };
+  const invoke = (name) => page.evaluate(async ({ name, network, chainIdentity, listing }) => {
+    const t = { listing, domain: { mode: 'public-chain-read', network, chainIdentity }, buyer: { wallet: (await window.wallet.request({ method: 'connect' })).data } };
     try {
       if (name === 'broker') await window.walletSign('broker authentication');
       else if (name === 'planAgreement') await window.planAgreement(t);
       else if (name === 'signAgreement') await window.signAgreement(t);
       else await window.countersign(t);
     } catch (error) { return error.code ?? error.message; }
-  }, { name, ...transport() });
+  }, { name, ...transport(), listing: reviewed.terms.listing });
   // This page read the testnet profile, whose purchases are signed over the one Start, and then a page that knows no profile:
   // each of the three stops before the wallet, and only signAgreement reads the view and saved plan first.
   const asked = () => page.evaluate(() => window.calls.splice(0).filter((method) => method !== 'connect'));
@@ -98,7 +103,7 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
   assert.equal(await invoke('countersign'), 'native_completion_held');
   held = false;
   for (const site of ['planAgreement', 'signAgreement', 'broker', 'countersign']) assert.equal(await invoke(site), 'tp1_effect_context_required');
-  assert.deepEqual(posts, ['request', 'identity', 'view', 'plan', 'request']);
+  assert.deepEqual(posts, ['request', 'identity', 'wallet-check', 'view', 'plan', 'view', 'wallet-check', 'request', 'wallet-check']);
   assert.equal(await page.evaluate(() => window.primitives), 0);
 });
 
@@ -132,10 +137,12 @@ test("the page's step-by-step signing sites ask a testnet wallet for nothing on 
   }
   const quiet = () => [w.signatures.length, w.consents.length, w.sent.length, w.rows().length];
   const testnet = { writes: 'testnet-tp1', ...w.profile }, saved = { identity: [], agreement: ['agreement/plan'], completion: [] };
+  // While the Agreement is open, the page looks in the wallet's record for a permission that is still open.
+  const looks = { identity: ['readEffectHistory', 'readEffectHistory'], agreement: ['readEffectHistory', 'readEffectHistory'], completion: [] };
   for (const [profile, learned, refusal] of [[testnet, true, /needs the one purchase start in the embedded wallet/], [{ ...testnet, extra: 1 }, null, /could not read its wallet profile, so nothing is signed/]]) {
     for (const site of Object.keys(SITES)) {
       const seen = await clickAt(site, profile);
-      assert.deepEqual([seen.learned, seen.methods, seen.posts], [learned, [], saved[site]], `${site}: only a saved plan is read`);
+      assert.deepEqual([seen.learned, seen.methods, seen.posts], [learned, looks[site], saved[site]], `${site}: only a saved plan is read`);
       assert.match(seen.log, refusal, site);
       assert.deepEqual(quiet(), [0, 0, 0, 0], site);
     }
@@ -144,7 +151,7 @@ test("the page's step-by-step signing sites ask a testnet wallet for nothing on 
   const asks = { identity: ['agreement/identity'], agreement: ['agreement/plan'], completion: ['completion/request'] };
   for (const site of Object.keys(SITES)) {
     const seen = await clickAt(site, testnet, false);
-    assert.deepEqual([seen.methods, seen.posts], [['sign'], asks[site]], `${site}: no signature is posted`);
+    assert.deepEqual([seen.methods, seen.posts], [looks[site].toSpliced(1, 0, 'sign'), asks[site]], `${site}: no signature is posted`);
     assert.match(seen.log, /This signature needs an approved operation/, site);
     assert.deepEqual(quiet(), [0, 0, 0, 0], site);
     for (const [form, message] of Object.entries(forms)) {
@@ -490,7 +497,7 @@ test('TP-1 Agreement CREATE provider wiring commits the signed record before con
 test('transaction consent shows the review hold and only checked payment and binding fields', async (t) => {
   for (const kind of ['create', 'pay']) {
     const w = await wallet(t, kind);
-    const result = await w.send({ operationId: 'purchase', purpose: 'untrusted text', approval: () => false });
+    const result = await w.send({ ...w.effect, operationId: 'purchase', purpose: 'untrusted text', approval: () => false });
     assert.equal(result.success, true, JSON.stringify(result.error));
     assert.match(w.prompts[0].purpose, /The external security review is on hold\./);
     assert.doesNotMatch(JSON.stringify(w.prompts), /untrusted text/);
@@ -563,7 +570,7 @@ test('an uncertain journal write withholds CREATE and prevents another signature
   assert.equal(w.rows().at(-1).kind, 'broadcast-withheld');
   assert.equal(w.sent, undefined);
   await w.reload();
-  const refused = await w.send({ operationId: 'other' });
+  const refused = await w.send(w.effectFor('other'));
   assert.equal(refused.error.code, 'outcome_unknown');
   assert.deepEqual([refused.data.hash, refused.data.nonce], [w.signed.hash, 1]);
   assert.equal(w.events.filter(e => e === 'sign').length, 1);
@@ -578,7 +585,7 @@ test('a failed acceptance write keeps the issued nonce after reload', async (t) 
   assert.equal((await w.send()).error.code, 'outcome_unknown');
   assert.equal(w.journal.get(w.nonceLane).stage, 'broadcast-started');
   await w.reload();
-  assert.equal((await w.send({ operationId: 'other' })).error.code, 'outcome_unknown');
+  assert.equal((await w.send(w.effectFor('other'))).error.code, 'outcome_unknown');
   assert.equal(w.events.filter(e => e === 'send').length, 1);
 });
 
@@ -837,7 +844,7 @@ test('a node that does not answer the block height gets no signature', async (t)
     const again = await w.send();
     assert.deepEqual([again.success, again.error.code, again.data.state], [false, 'eb_lane_not_empty', 'withheld'], 'the same operation is not signed later');
     assert.deepEqual([w.inputs, w.confirms, w.sent], [[], [], undefined]);
-    assert.equal((await w.send({ operationId: 'other' })).success, true, 'another operation is signed once the node answers');
+    assert.equal((await w.send(w.effectFor('other'))).success, true, 'another operation is signed once the node answers');
     assert.equal(w.signed.content.reference_block, 41);
     w.restore();
   }
@@ -882,7 +889,7 @@ test('a chain already seen active cannot return to bare hash signing', async (t)
   checkStages(w, await w.send());
   w.inputs.length = w.events.length = 0;
   w.network.forks.signatureDomain.activated = false;
-  assert.equal((await w.send({ operationId: 'other' })).error.code, 'eb_inner_bytes_mismatch');
+  assert.equal((await w.send(w.effectFor('other'))).error.code, 'eb_inner_bytes_mismatch');
   assert.ok(w.events.includes('sign'));
   assert.deepEqual(w.inputs, []);
 });
@@ -927,7 +934,7 @@ test('the consent revision binds signed network fields and excludes a refreshed 
   checkStages(w, await w.send());
   const revision = w.rows()[0].approvalRevision;
   w.binding.endpoint = 'https://other.invalid/';
-  assert.equal((await w.send({ operationId: 'other' })).success, true);
+  assert.equal((await w.send(w.effectFor('other'))).success, true);
   const next = w.indexedDB.committedRecords(JSON.stringify(['pay', 'other', 1]));
   assert.equal(next[0].approvalRevision, revision);
 });
@@ -1115,7 +1122,7 @@ for (const kind of ['pay', 'create']) {
       tx.content.chainIdentity = 'different';
       observed = revision(tx.content);
     };
-    const result = await w.send({ operationId: 'purchase', approvalRevision: postSign });
+    const result = await w.send({ ...w.effect, operationId: 'purchase', approvalRevision: postSign });
     assert.equal(observed, postSign);
     assert.equal(result.error.code, 'eb_inner_content_mismatch');
     assert.deepEqual(w.inputs, []);
@@ -1127,7 +1134,7 @@ for (const kind of ['pay', 'create']) {
     w.atInner = null;
     assert.equal((await w.send()).error.code, 'eb_lane_not_empty');
     assert.deepEqual(w.inputs, []);
-    assert.equal((await w.send({ operationId: 'other' })).success, true);
+    assert.equal((await w.send(w.effectFor('other'))).success, true);
     const other = w.indexedDB.committedRecords(w.lane.replace('purchase', 'other'));
     assert.equal(signedRow(other).approvalRevision, approved);
   });
@@ -1388,7 +1395,8 @@ test('the page distinguishes a refusal before signing from a lost confirmation a
       assert.equal(phaseCount(w.events, 'broadcast'), label === 'broadcast' ? 1 : 0, label);
       const afterSign = label === 'confirm' || label === 'broadcast';
       assert.deepEqual([w.inputs.length, w.confirms.length, Number(w.sent !== undefined)], afterSign ? [1, 1, 0] : [0, 0, 0], label);
-      assert.equal(reads.length, afterSign ? 0 : 1, label);
+      // A record that only says that signing started is read a second time, for a permission that is still open.
+      assert.deepEqual(reads.map(({ params }) => params[0].lane), label === 'broadcast' ? [JSON.stringify(['create', 'purchase'])] : Array(afterSign ? 0 : label === 'signature' ? 2 : 1).fill(w.lane), label);
       if (!afterSign) assert.equal(reads[0].params[0].lane, w.lane, label);
       if (beforeBind) {
         assert.deepEqual(w.rows(), [], label);
@@ -1609,6 +1617,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     await page.click();
     assert.deepEqual([page.reply().error.code, page.reply().error.cause, page.reply().data.state], ['outcome_unknown', 'user_rejected', 'unknown']);
     checkUnknownPage(page, 'same-lane concurrent tab');
+    sameLane.declined = false;
     bind.go.resolve();
     assert.equal((await other).success, true);
   } finally {
@@ -1621,7 +1630,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     await warmConnect(timedOut);
     const otherSession = await separateTab(timedOut);
     const { bind, signature } = holdPhases(timedOut, 'bind', 'signature');
-    const other = timedOut.send({ ...timedOut.effect, operationId: 'other' }, otherSession);
+    const other = timedOut.send(timedOut.effectFor('other'), otherSession);
     await bind.reached.promise;
     const page = await openPage(timedOut);
     // This purchase's own lane lock is free, so the page takes it; the wait that runs out is the one for the wallet's lock.
@@ -1677,7 +1686,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     await warmConnect(otherPurchase);
     const otherSession = await separateTab(otherPurchase);
     const { bind } = holdPhases(otherPurchase, 'bind');
-    const other = otherPurchase.send({ ...otherPurchase.effect, operationId: 'other' }, otherSession);
+    const other = otherPurchase.send(otherPurchase.effectFor('other'), otherSession);
     await bind.reached.promise;
     otherPurchase.declined = true;
     const page = await openPage(otherPurchase);
@@ -1689,6 +1698,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     assert.deepEqual(page.buttons(), []);
     assert.deepEqual(page.shared.notes(), []);
     assert.equal(page.wallet.filter((req) => req.method === 'readEffectHistory').length, 1);
+    otherPurchase.declined = false;
     bind.go.resolve();
     assert.equal((await other).success, true);
   } finally {

@@ -23,8 +23,10 @@ test('an event after the handoff that names a transaction hash keeps the member 
   assert.equal(shown(await w.report(order, 'user_rejected')), true);
   const events = () => db.prepare('SELECT seq, type, data FROM operation_events WHERE operation_id = ? ORDER BY seq').all(order.id);
   const set = (seq, data) => db.prepare('UPDATE operation_events SET data = ? WHERE operation_id = ? AND seq = ?').run(data, order.id, seq);
-  const all = events(), handoff = all.findLastIndex(({ type }) => type === 'payment_handoff'), after = all.at(-1), before = all[handoff - 1];
-  assert.ok(handoff > 0 && all.indexOf(after) > handoff, 'the wallet error came after the handoff');
+  const all = events(), handoff = all.findLastIndex(({ type }) => type === 'payment_handoff'), after = all.at(-1);
+  // The mark of a handout names nothing but itself, so the last other event before the handoff gets the hash.
+  const before = all.slice(0, handoff).findLast(({ type }) => type !== 'payment_handout_marked');
+  assert.ok(before && all.indexOf(after) > handoff, 'the wallet error came after the handoff');
 
   const named = ({ data }) => JSON.stringify({ ...JSON.parse(data), txHash: 'd'.repeat(64) });
   set(after.seq, named(after));

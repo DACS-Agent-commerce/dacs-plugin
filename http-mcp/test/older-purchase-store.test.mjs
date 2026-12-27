@@ -11,10 +11,14 @@ import { openDatabase, SCHEMA_VERSION } from '../src/store/database.mjs';
 
 const OPEN = ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported', 'payment_uncertain'];
 const FINISHED = ['agreement_rejected', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'settled_verified'];
-const reason = version => `unsupported state schema version ${version}. Keep the whole data directory.`;
-const NEW_DIRECTORY = 'Start with a new data directory.';
-const FINISH = 'Finish open purchases with the version that made this store.';
-const openMessage = version => `${reason(version)} ${FINISH} ${NEW_DIRECTORY}`;
+const reason = (version, held, { maker = 'An earlier', files = '' } = {}) => `unsupported state schema version ${version}; expected ${SCHEMA_VERSION}. ${maker} version made this app database, so this version cannot open it. ` +
+  `Nothing in the file was changed. ${held} Keep the whole data directory${files}: the wallet journal in it (wallet-journal.sqlite) records what each wallet has already signed and sent, ` +
+  'and without it an unfinished purchase can be neither checked nor finished.';
+const HOLDS_ONE = 'It holds 1 unfinished purchase.', HOLDS_NONE = 'It holds no unfinished purchase.';
+const UNREAD = 'Its purchases could not be read, so treat it as holding an unfinished one.';
+const finish = (kept = 'the old folder and the old version') => `First finish every open purchase with the version that made the file. If one cannot be finished, keep ${kept} for it, ` +
+  'and do not buy with that wallet in the new one.';
+const openMessage = (version, held = HOLDS_ONE) => `${reason(version, held)} ${finish()} Then start this version with a new data directory.`;
 const INSTRUCTION = openMessage(3);
 const VERSION_CODE = 'unsupported_state_schema_version';
 
@@ -54,7 +58,7 @@ function refused(path, message = INSTRUCTION) {
   unchanged(path, () => assert.throws(() => openDatabase(path), { code: VERSION_CODE, message }));
 }
 
-const versionMessage = version => `${reason(version)} ${NEW_DIRECTORY}`;
+const versionMessage = version => `${reason(version, HOLDS_NONE)} Start this version with a new data directory.`;
 
 test('the store cases cover the purchase statuses of the installed client', () => {
   assert.deepEqual([...OPEN, ...FINISHED].sort(), Object.keys(PURCHASE_STATUS_HELP).sort());
@@ -103,13 +107,13 @@ test('unknown and unreadable purchase states in earlier versions receive the sam
     const { path, db, add } = store(t, { version: 2 });
     add(status, details);
     db.close();
-    refused(path, openMessage(2));
+    refused(path, openMessage(2, details?.state === '{' ? UNREAD : HOLDS_ONE));
   }
   const { path, db, add } = store(t, { version: 1 });
   add('approved');
   db.exec('ALTER TABLE operations DROP COLUMN status');
   db.close();
-  refused(path, openMessage(1));
+  refused(path, openMessage(1, UNREAD));
 });
 
 for (const [status, protocol, message] of [
@@ -323,14 +327,16 @@ test('empty older stores and other operations keep the version response', t => {
   }
 });
 
-const POSSIBLE = 'It may hold an open purchase. Use the version that made this store.';
+const possible = (version, maker, { files = '', setting = '' } = {}) => `${reason(version, 'This version cannot read its purchases, so treat it as holding an unfinished one.', { maker, files })} ` +
+  `${finish('the folder and the version that made it')} Then start this version with a new data directory${setting}.`;
+const ELSEWHERE = { files: ' and the files at DACS_DATABASE_PATH', setting: ' and unset or update DACS_DATABASE_PATH' };
 
 test('a newer store may hold an open purchase', t => {
   const version = SCHEMA_VERSION + 1;
   const { path, db, add } = store(t, { version });
   add('payment_uncertain');
   db.close();
-  refused(path, `unsupported state schema version ${version}. Keep the whole data directory. ${POSSIBLE}`);
+  refused(path, possible(version, 'A later'));
 });
 
 test('the version label is limited to ten decimal digits and the advice accounts for unknown versions', t => {
@@ -338,7 +344,7 @@ test('the version label is limited to ten decimal digits and the advice accounts
     ['3\nprivate value', '(unreadable)'], ['03', '03']]) {
     const { path, db } = store(t, { version });
     db.close();
-    refused(path, `unsupported state schema version ${label}. Keep the whole data directory. ${POSSIBLE}`);
+    refused(path, possible(label, label === '1234567890' ? 'A later' : 'Another'));
   }
 });
 
@@ -386,7 +392,7 @@ function startRefused(path, purchases, message) {
 test('startup names the database setting and gives one line for an unreadable version', t => {
   const { path, db } = store(t, { version: '4\nprivate value' });
   db.close();
-  startRefused(path, 'off', `unsupported state schema version (unreadable). Keep the whole data directory and the files at DACS_DATABASE_PATH. ${POSSIBLE}`);
+  startRefused(path, 'off', possible('(unreadable)', 'Another', ELSEWHERE));
 });
 
 for (const purchases of ['off', 'on']) {
@@ -395,11 +401,10 @@ for (const purchases of ['off', 'on']) {
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     add('payment_handoff');
     db.exec("BEGIN IMMEDIATE; UPDATE operations SET status = 'cancelled'");
-    const keep = 'unsupported state schema version 3. Keep the whole data directory and the files at DACS_DATABASE_PATH.';
-    const next = 'Start with a new data directory and unset or update DACS_DATABASE_PATH.';
-    startRefused(path, purchases, `${keep} ${FINISH} ${next}`);
+    const next = 'tart this version with a new data directory and unset or update DACS_DATABASE_PATH.';
+    startRefused(path, purchases, `${reason(3, HOLDS_ONE, ELSEWHERE)} ${finish()} Then s${next}`);
     assert.equal(db.isTransaction, true);
     db.exec('COMMIT');
-    startRefused(path, purchases, `${keep} ${next}`);
+    startRefused(path, purchases, `${reason(3, HOLDS_NONE, ELSEWHERE)} S${next}`);
   });
 }

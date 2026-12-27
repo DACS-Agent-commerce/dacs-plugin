@@ -208,7 +208,7 @@ for (const kind of KINDS) {
     const w = await transactionWallet(t, kind);
     assert.equal((await decline(w)).error.code, 'user_rejected');
     const { bind } = holdPhases(w, 'bind'), { session } = await separateTab(w);
-    const other = w.send({ ...w.effect, operationId: 'other' }, session);
+    const other = w.send(w.effectFor('other'), session);
     await bind.reached.promise;
     assert.deepEqual([await isHeld(w, walletLock(w)), await isHeld(w, laneLock(w))], [true, false]);
     const answer = await decline(w);
@@ -222,7 +222,7 @@ for (const kind of KINDS) {
     const w = await transactionWallet(t, kind), posting = createHold();
     assert.equal((await decline(w)).error.code, 'user_rejected');
     const { session } = await separateTab(w);
-    const other = session.request({ method: 'sign', params: ['approve the displayed terms'], effect: { ...w.effect, approval: () => true, operationId: 'other', purpose: 'completion',
+    const other = session.request({ method: 'sign', params: ['approve the displayed terms'], effect: { ...w.effectFor('other'), approval: () => true, operationId: 'other', purpose: 'completion',
       approvalRevision: 'revision', submit() { posting.reached.resolve(); return posting.go.promise; } } });
     await Promise.race([posting.reached.promise, other.then((answer) => assert.fail(JSON.stringify(answer)))]);
     assert.equal(await isHeld(w, walletLock(w)), true);
@@ -280,7 +280,7 @@ for (const kind of KINDS) {
   test(`${kind}: a wait for the wallet that runs out answers unknown, also when no tab works on this lane`, async (t) => {
     const w = await transactionWallet(t, kind), { session } = await separateTab(w);
     const { bind, signature } = holdPhases(w, 'bind', 'signature');
-    const other = w.send({ ...w.effect, operationId: 'other' }, session);
+    const other = w.send(w.effectFor('other'), session);
     await bind.reached.promise;
     const waiting = await sendBehind(w, w.session);
     // The other tab stays within its own limits while this one's wait runs out.
@@ -344,7 +344,7 @@ for (const kind of KINDS) {
     assert.equal((await w.send(w.effect, secondTab.session)).error.code, 'user_rejected');
     w.onConsent = undefined;
     const { session: holder } = await separateTab(w);
-    const held = holder.request({ method: 'sign', params: ['approve the displayed terms'], effect: { ...w.effect, approval: () => true,
+    const held = holder.request({ method: 'sign', params: ['approve the displayed terms'], effect: { ...w.effectFor('other'), approval: () => true,
       operationId: 'other', purpose: 'completion', approvalRevision: 'revision', submit() { posting.reached.resolve(); return posting.go.promise; } } });
     let first;
     try {
@@ -471,7 +471,7 @@ for (const kind of KINDS) {
       assert.equal((await w.send(w.effect, own.session)).error.code, 'user_rejected');
       w.onConsent = undefined;
       const { session: holder } = await separateTab(w);
-      const held = w.send({ ...w.effect, operationId: 'other' }, holder);
+      const held = w.send(w.effectFor('other'), holder);
       let pending;
       try {
         await bind.reached.promise;

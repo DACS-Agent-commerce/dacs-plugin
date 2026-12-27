@@ -55,7 +55,7 @@ const ROUTES = [
   ...rows('identity', EVERY, ['view', 'connected', 'proof', 'request', 'report', 'cancel'].map((action) => `POST /portal/api/identity/:id/${action}`)),
   ...rows('relay', [ON], [`POST ${BINDING_PATH}`, `POST ${RPC_PATH}`]),
   // Reads, and what changes nothing but the buyer's own row.
-  ...rows('purchase read', EVERY, ['view', 'report', 'withdraw-approval', 'native-payment/readback', 'protocol/recheck'].map((action) => `POST ${PURCHASE}/${action}`)),
+  ...rows('purchase read', EVERY, ['view', 'report', 'withdraw-approval', 'native-payment/readback', 'protocol/recheck', 'wallet-check'].map((action) => `POST ${PURCHASE}/${action}`)),
   ...rows('purchase read', [AUTO], [`POST ${PURCHASE}/auto/recheck`]),
   ...rows('purchase action', EVERY, ['challenge', 'approve', 'handoff', 'native-payment/lane', 'agreement/identity', 'agreement/plan', 'agreement/sign', 'completion/request', 'completion/countersign'].map((action) => `POST ${PURCHASE}/${action}`)),
   ...rows('purchase action', [ON], [`POST ${PURCHASE}/decline`]),
@@ -255,7 +255,12 @@ test('with purchases on each buyer reads its own purchase and no other', async (
       const elsewhere = await act(h, mine.id, action, { token: mine.token, address: a.address, headers: { ...b.bearer(), cookie: b.jar.header(h.origin + '/portal/api') } });
       // An approval can be withdrawn once; the second request is told so, as the same browser would be.
       if (action === 'withdraw-approval') assert.deepEqual([elsewhere.status, elsewhere.body.error], [409, 'approval_withdrawn']);
-      else assert.deepEqual(said(elsewhere), said(own), `${action} from the other browser`);
+      else {
+        // The page view also tells the server's time, which the second request reads later.
+        const [later, first] = [elsewhere, own].map((answer) => { const { serverNow, ...body } = answer.body; return { serverNow, answer: said({ ...answer, body }) }; });
+        assert.deepEqual(later.answer, first.answer, `${action} from the other browser`);
+        assert.ok(action === 'view' ? later.serverNow >= first.serverNow : later.serverNow === undefined && first.serverNow === undefined, `${action}: the server's time`);
+      }
     }
     const { body } = await act(h, mine.id, 'view', { token: mine.token, headers: b.bearer() });
     assert.equal(body.terms.buyer.wallet, a.address);
@@ -312,13 +317,16 @@ test('refused purchase actions keep both buyers’ saved pauses and all other ro
   const actions = actionsOf(ON, ['purchase action']);
   assert.equal(actions.length, 10);
   for (const action of actions) {
+    const refusal = ['approve', 'agreement/plan', 'agreement/sign', 'completion/countersign'].includes(action)
+      ? 'writes_suspended' : 'purchase_path_held';
     for (const [token, address, status, code] of [
       [yours.token, b.address, 404, 'not_found'],
-      [mine.token, b.address, 409, 'purchase_path_held'],
-      [mine.token, a.address, 409, 'purchase_path_held'],
+      [mine.token, b.address, 409, refusal],
+      [mine.token, a.address, 409, refusal],
     ]) {
       const answer = await withoutEffect(h, counters, action, () => act(h, mine.id, action, { token, address }));
       assert.deepEqual([answer.status, answer.body.error], [status, code], action);
+      assert.equal(Object.hasOwn(answer.body, 'payload'), false, action);
     }
   }
 });

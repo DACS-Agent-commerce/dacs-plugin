@@ -10,6 +10,7 @@ const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { ACTIONS, challenged, facts, fetched, nextPurchase } = await import('./helpers/sign-repeat-matrix.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { fetchRequest, openPurchase, releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 
 const OVER = ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.'];
@@ -68,7 +69,6 @@ test('the stop file and a saved pause leave a withdrawn purchase as it is, and a
 
 for (const [name, click, over] of [
   ['clicked re-check', w => w.recheck({ resume: true }), view => assert.deepEqual([view.http, view.status, view.writesSuspended], [200, 'cancelled', false])],
-  ['step-by-step sign', w => w.post('agreement/sign'), view => assert.deepEqual([view.http, view.status, view.writesSuspended], [200, 'cancelled', false])],
   ['clicked Start', w => w.post('intent/start', { address: w.buyer.address, buyerClick: true }), ({ http, error, message }) => assert.deepEqual([http, error, message], [409, ...OVER])],
 ]) test(`a ${name} that ends a paused, withdrawn purchase lifts its pause`, async t => {
   const w = await installedStart(t);
@@ -80,6 +80,27 @@ for (const [name, click, over] of [
   assert.equal(w.paused(), true);
   over(await click(w));
   assert.deepEqual([w.purchase.status(), w.ended, w.paused(), await w.planStage()], ['cancelled', ['withdrawn'], false, 'denied-unsigned']);
+});
+
+for (const withdrawn of [true, false]) test(`a step-by-step sign of a paused${withdrawn ? ', withdrawn' : ''} purchase signs, claims and saves nothing, and a click on Start then ${withdrawn ? 'ends' : 'opens'} it`, async t => {
+  const w = await installedStart(t);
+  await w.clickStart();
+  if (withdrawn) await withdraw(w);
+  w.stopFile.create();
+  assert.equal((await w.recheck()).error, 'writes_stopped');
+  w.stopFile.remove();
+  assert.equal(w.paused(), true);
+  const before = [await facts(w), databaseRows(w.db)], calls = asked(w), held = await w.post('agreement/sign');
+  assert.deepEqual([held.http, held.error], [409, 'writes_suspended']);
+  assert.deepEqual([[await facts(w), databaseRows(w.db)], asked(w), w.ended, w.paused()], [before, calls, [], true]);
+  const started = await w.post('intent/start', { address: w.buyer.address, buyerClick: true });
+  if (withdrawn) {
+    assert.deepEqual([started.http, started.error, started.message], [409, ...OVER]);
+    assert.deepEqual([w.purchase.status(), w.ended, w.paused(), await w.planStage()], ['cancelled', ['withdrawn'], false, 'denied-unsigned']);
+    return;
+  }
+  assert.deepEqual([started.http, w.paused(), w.ended], [200, false, []], JSON.stringify(started));
+  assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
 });
 
 test('a clicked Start itself ends a withdrawn purchase that no wallet fetched, and opens no new Start', async t => {

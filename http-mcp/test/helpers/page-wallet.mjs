@@ -2,6 +2,7 @@
 // loads, signing with the key of the world's linked buyer. Its requests go to the mounted routes, with the sign-in of the
 // buyer's page; every other request of the process passes unchanged. The world hands a purchase out, and `pay` gives its
 // payload and capability to the wallet as the page does.
+import { portalEffect } from './wallet-check.mjs';
 import './tp1-messages.mjs';
 import { createSdkWalletSession } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
@@ -108,7 +109,9 @@ export async function pageWallet(world) {
       const wanted = stop;
       try {
         session.setRelayAccess(order.relay.capability);
-        const answer = await session.request({ method: 'sendTransaction', params: [order.payload], effect: { operationId: order.id } }, TEST_FEE_LIMIT);
+        const effect = portalEffect(world.purchase(order).operation, 'payment', { payload: order.payload },
+          body => world.route(order, 'wallet-check', body));
+        const answer = await session.request({ method: 'sendTransaction', params: [order.payload], effect }, TEST_FEE_LIMIT);
         if (failure) throw failure.error;
         if (wanted && (!wanted.reached || wanted.later.length)) throw new Error(`the page did not stop after ${stopAfter}: ${JSON.stringify([wanted.later, answer])}`);
         return answer;

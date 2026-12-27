@@ -12,9 +12,11 @@ import { walletLane } from '../src/portal/agreement-create-lane.mjs';
 import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { deliveryWorld, signedHistory, SIGNED_HASH } from './helpers/create-delivery-world.mjs';
+import { testCreateAdmission } from './helpers/create-grant.mjs';
 import { TEST_FEE_LIMIT } from './helpers/fee-limits.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { testClock } from './helpers/relay-world.mjs';
+import { saveTermsHash } from './helpers/saved-terms-hash.mjs';
 import { seedHandoffPurchase } from './helpers/switch-on-world.mjs';
 import { databaseRows, tenant } from './helpers/two-tenants.mjs';
 import { linkSession } from './helpers/wallet-link.mjs';
@@ -70,7 +72,7 @@ async function setup(t) {
     },
     agreementCreate(options) {
       return createAgreementCreateRouter({ ...options, delivery: w.delivery, starts: w.starts, challenges: w.challenges,
-        relayAccess: w.relayAccess, purchases: { ...options.purchases, portalOperation: readPurchase } });
+        relayAccess: w.relayAccess, signedAdmission: testCreateAdmission({ ...w, now: w.clock.now }).admission, purchases: { ...options.purchases, portalOperation: readPurchase } });
     },
   };
   h = await startHarness({ env: { DACS_DATABASE_PATH: path, DACS_INTENT_APPROVAL: 'on', DACS_SDK_PURCHASES: 'off' },
@@ -82,6 +84,7 @@ async function setup(t) {
   const { id, token } = seedHandoffPurchase(h, { accountId: buyer.accountId, wallet: buyer.address, jobId,
     status: 'agreement_pending', terms: { network },
     state: { protocol: { stage: 'agreement-signing', planned: { plan: { agreementHash: 'agreement' } } } } });
+  saveTermsHash(w.db, id);
   const operation = h.app.services.ops.get(buyer.accountId, id);
   const chainIdentity = 'c1'.repeat(32), nonce = 1;
   const request = { ...w.request, transaction: { content: { chainIdentity, nonce } } };
@@ -111,7 +114,7 @@ function requests({ h, cookie, id, token, calls, snapshot }) {
     return { status: response.status, body: body === undefined ? text : JSON.parse(text) };
   }
 
-  return async function check(action, fields, capability) {
+  return async function check(action, fields, capability, refusal = null) {
     const header = value => value === undefined ? {} : { [CREATE_JOURNAL_HEADER]: value };
     async function refused(label, headers, body, status, expected, reads) {
       const before = await snapshot();
@@ -151,8 +154,13 @@ function requests({ h, cookie, id, token, calls, snapshot }) {
     await refused('encoded form with credentials', { cookie, 'content-type': form, ...header(capability) },
       new URLSearchParams({ ...fields, token }).toString(), 400, invalid, 0);
 
-    const before = { ...calls };
+    const before = { ...calls }, rows = refusal && await snapshot();
     const answer = await send(action, { ...same, cookie, 'content-type': json, ...header(capability) }, valid);
+    if (refusal) {
+      assert.deepEqual([answer, await snapshot()], [refusal, rows], action);
+      assert.ok(calls.purchase > before.purchase, action);
+      return answer.body;
+    }
     assert.equal(answer.status, 200, action + ' ' + answer.body.error);
     assert.ok(calls.purchase > before.purchase, action);
     if (action === 'journal') assert.ok(calls.journal > before.journal);
@@ -186,8 +194,8 @@ test('Agreement CREATE checks the handoff and journal credentials with signed-in
   assert.ok(pass.pass.seq > 0);
   assert.ok(pass.relayAccess);
 
-  const { retirement } = await check('retire', signed, capability);
-  assert.equal(retirement.state, 'pending-retirement');
+  // The pass above names a signature, so its request is not retired.
+  await check('retire', signed, capability, { status: 409, body: { error: 'signed_relay_recovery_unavailable', message: 'signed_relay_recovery_unavailable' } });
   const result = await check('result', { hash: record.hash, nonce: record.nonce, state: 'unknown' }, capability);
   assert.deepEqual(result, { recorded: true, count: 1 });
   assert.equal((await recorder.resultHistory(w.request.jobId)).length, 1);

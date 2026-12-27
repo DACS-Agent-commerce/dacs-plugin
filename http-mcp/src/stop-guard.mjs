@@ -5,11 +5,10 @@
 // Inside an effect transaction callers use `checkEffect` and commit outside via `commitObservation`.
 import { closeSync, constants, lstatSync, openSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { OperationError } from './operations.mjs';
+import { OperationError, purchaseLinkAccess } from './operations.mjs';
 import { CLOSED_PURCHASE_STATUSES } from './portal/agreement-create-delivery.mjs';
 import { hasEnded } from './sdk/unsent-agreement.mjs';
 import { transaction } from './store/database.mjs';
-import { handoffExpiry } from './wallet/relay-access.mjs';
 
 const MARKER_NAME = 'KILL.unrecorded';
 const MAX_BODY_BYTES = 64 * 1024;
@@ -37,7 +36,7 @@ export class WritesStopped extends OperationError {
 export function createStopOwner({ purchases, operations = null, accounts, now = () => Date.now() }) {
   const saved = (id, token) => {
     const operation = operations?.getByHandoff(id, token);
-    return operation?.kind === 'purchase' && handoffExpiry(operation.handoffExpiresAt) > Math.max(now(), Date.now()) ? operation : null;
+    return purchaseLinkAccess(operation, now) ? operation : null;
   };
   return ({ params: { id } }, token) => {
     try {

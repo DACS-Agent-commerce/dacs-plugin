@@ -3,12 +3,13 @@ const WAITING=['agreement-signing','agreement-anchored','committed','seller-comm
 // A notSaved view is one check's own unsaved copy: it offers nothing to sign,
 // so the page reads again instead of waiting for the buyer.
 export function purchasePhase(view){
+  if(view.linkClosed)return 'ended';
   const p=view.evidence?.protocol;
   if(FAILED.includes(view.status)||p?.stage?.endsWith('-rejected')||p?.stage==='completed')return 'ended';
   if(view.evidence?.outcomeUnknown)return 'readback';
   if(['awaiting_approval','approved'].includes(view.status))return 'approval';
   if(['payment_handoff','broadcast_reported','payment_uncertain'].includes(view.status))return 'readback';
-  if(view.status==='agreement_pending')return !p?.notSaved&&(p?.stage==='identity'||view.autoAdvance?.requiresSignature!==false)?'approval':'readback';
+  if(view.status==='agreement_pending')return !p?.notSaved&&view.agreementSignatureSaved!==true&&(p?.stage==='identity'||view.autoAdvance?.requiresSignature!==false)?'approval':'readback';
   if(view.status==='settled_verified'){
     if(!p)return 'ended';
     if(p.stage==='payment-observed')return p.nativePayment?.subsequentProtocol?.includes('native-evidence-readback-required')?'readback':'ended';
@@ -71,6 +72,20 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
     if(!asked(kind))throw new Error('This tab could not record the wallet request. Nothing was requested.');
     return true;
   }
+  async function claimApproval(check){
+    const confirm=async()=>{
+      live();
+      if(typeof check!=='function'||await check()!==true)throw new Error('Purchase status is unknown. Check the saved purchase.');
+      live();
+    };
+    if(asked('approval'))throw new Error('This approval stays readback-only.');
+    await confirm();
+    if(!claim('approval'))throw new Error('This approval stays readback-only.');
+    try{await confirm();}
+    catch(error){
+      throw Object.assign(new Error(`${error.message} This approval claim stays held. Check the saved purchase. Do not approve it again.`),{viewRead:true});
+    }
+  }
   // The page's hash only stands in for a lost report. Once the server holds a
   // pointer (this page's, or one that another page reported), or refuses the
   // page's as a conflict, reads stop supplying it.
@@ -93,13 +108,14 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
   }
   async function check(){
     if(disposed)return null;
+    if(view?.linkClosed)return view;
     if(inflight)return inflight;
     clear();
     inflight=Promise.resolve().then(()=>read(txHash)).then(next=>{
       const changed=purchaseProgress(view)!==purchaseProgress(next);
       delay=changed?500:Math.min(delay*2,8000);
       recovering=paused;retire(next);
-      if(!paused&&!stopped){observe(next);render(next);}
+      if(!stopped&&(!paused||next.linkClosed)){observe(next);render(next);}
       return next;
     }).catch(error=>{
       conflict(error);
@@ -129,12 +145,13 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
       checking(error);schedule();return true;
     },
     get recovering(){return recovering;},
+    get stopped(){return stopped;},
     // Buttons stay locked until a read succeeds. Once the automatic checks have ended, Re-check is the only way to such a read, so it alone works.
     blocks(button){return recovering&&!(stopped&&button.matches('[id="dacs-recheck"]'));},
     // Drawing a saved view again is no read, so the lock stays.
     redraw(draw){const locked=recovering;draw();if(locked){recovering=true;schedule();lock(stopped);}},
     markWrite(){return claim('payment');},
-    claim,asked,signatureAsked,live,
+    claim,claimApproval,asked,signatureAsked,live,
     get disposed(){return disposed;},
     rememberHash(hash){if(typeof hash==='string'&&/^(0x)?[0-9a-fA-F]{64}$/.test(hash))txHash=hash.toLowerCase().replace(/^0x/,'');},
     readbackOnly,

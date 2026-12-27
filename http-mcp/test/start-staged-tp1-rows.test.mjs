@@ -162,8 +162,8 @@ test('Start calls gate.beginStart before any digest or stage 2 request and opens
   const origOpen = w.gate.open;
   const gate = {
     ...w.gate,
-    beginStart(wallet) {
-      issuedFence = origBegin(wallet);
+    beginStart(wallet, check) {
+      issuedFence = origBegin(wallet, check);
       events.push('beginStart');
       return issuedFence;
     },
@@ -1109,7 +1109,7 @@ test('once a signature was made in this Start, a refusal by the server says what
       const w = makeStagedWorld(fx, { onStage: async (stage) => (stage === failStage ? { status: 409, json: { error: code, message } } : fx.answers[stage]) });
       const err = await runStart(w.runArgs()).then(() => null, (e) => e), label = `${failStage}/${code}`;
       assert.deepEqual([err?.code, err?.status, err?.outcomeUnknown], [code, 409, undefined], label);
-      assert.equal(err.message, `The server refused this step (${code})${kept ? `: ${kept}` : '.'} Your wallet already made a signature in this start, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.`, label);
+      assert.equal(err.message, `The server refused this step (${code})${kept ? `: ${kept}` : '.'} Your wallet already made a signature in this start, and it does not sign or send it again in this start. Nothing was paid. ${{ writes_suspended: 'This purchase is paused, and it goes on from its saved steps after the stop.', intent_refused: 'Open the saved purchase to see where it stands.' }[code] ?? 'End this purchase and prepare a new one.'}`, label);
       assert.doesNotMatch(err.message, /\b(?:try|start) again\b|nothing was (?:signed|offered|sent)|\bcontinue\b/i, label);
       assert.equal(w.signed.length, signed, label);
     }

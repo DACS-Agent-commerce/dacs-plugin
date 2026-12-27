@@ -1,6 +1,8 @@
 // The purchase page's Start module over the app's real routes, a real wallet session and a scripted node, beyond the plain CREATE:
 // a CREATE whose answer is lost or refused, the payment after a CREATE, and a Start with purchases off. The payment's handoff is
 // written by this file in one transaction with the app's own capability and grant; the wallet, the relay and the reads are real.
+import { purchaseCheck } from './helpers/purchase-wallet.mjs';
+import { portalEffect } from './helpers/wallet-check.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -51,7 +53,8 @@ function handOut(d, p) {
   });
   return async (session) => {
     session.setRelayAccess(relay.capability);
-    return session.request({ method: 'sendTransaction', params: [payload], effect: { operationId: id } });
+    const effect = portalEffect({ id, terms, termsHash }, 'payment', { payload }, purchaseCheck(d.publicOrigin, id, p.token));
+    return session.request({ method: 'sendTransaction', params: [payload], effect });
   };
 }
 
@@ -86,6 +89,26 @@ test('a payment is sent once after the page saved its Agreement record, and with
     assert.equal((await pay(w.session)).success, false);
     assert.deepEqual([d.signEvents.length, sent(d, 'native'), phases(d, from).filter(([phase, status]) => phase === 'broadcastTx' && status === 200).length], [signed, 0, 0]);
   });
+});
+
+test('createClaim requires the saved Agreement signature before the wallet is asked', async (t) => {
+  const d = await createDirectDriver(t), requests = [];
+  const w = await openServedPage(t, d, { onSession: session => ({ ...session, request(input, options) {
+    if (input.method !== 'readEffectHistory') requests.push(input.method);
+    return session.request(input, options);
+  } }) });
+  const p = await d.seedPurchase(), { db, services: { ops } } = d.h.app;
+  const { state } = ops.get(d.accountId, p.id);
+  assert.ok(state.protocol.signatures?.agreement);
+  delete state.protocol.signatures.agreement;
+  db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), p.id);
+  await assert.rejects(w.click(p), { code: 'invalid_state', notAsked: true });
+  const checks = d.purchaseRequests.filter(({ path }) => path.endsWith('/wallet-check'));
+  assert.deepEqual(checks.map(({ body, answer }) => [JSON.parse(body).signature.step, JSON.parse(answer).error]), [['createClaim', 'invalid_state']]);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(d.relayRequests.map(({ path }) => path), ['/portal/api/devnet-native-wallet-profile']);
+  assert.deepEqual([d.innerSignCalls.length, d.signEvents.length, d.claimRequests.length, d.journalRequests.length, d.node.broadcasts.length], [0, 0, 0, 0, 0]);
+  assert.equal(d.ports.delivery.forOperation(p.id).state, 'issued');
 });
 
 test('with purchases off a Start from an open page is refused, and the wallet is asked and signs nothing', async (t) => {

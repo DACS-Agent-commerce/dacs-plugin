@@ -137,6 +137,7 @@ async function directWorld(t, {
     : async (req) => { dialogs.push(req); events.push('dialog'); req.onShown?.(); return true; };
 
   const gate = createIntentGate({
+    checkSignature: async () => true,
     approve, checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: () => clockMs,
   });
   gate.attach(walletSession);

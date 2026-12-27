@@ -1,6 +1,7 @@
 // Role-owned setup mirroring test/dacs-offline-browser-broker.test.mjs, with the
 // opt-in harness browserAgreement journal replaced by the durable journal.
 // Real packaged SDK signatures; approvals are synthetic callbacks (not Chrome).
+import { purchaseWallet } from './purchase-wallet.mjs';
 import assert from 'node:assert/strict';
 import { startProtocolHarness, addSeller } from '../dacs-loopback-fixture.test.mjs';
 import { tool, portal, tokenFrom } from './flows.mjs';
@@ -36,12 +37,12 @@ export async function durableBrokerSetup(t, { journal, runtime, allow = true }) 
   const p = await tool(h, user, 'prepare_purchase', { listingId: seller.listing.listingId, version: 1, seller: seller.wallet.claim, idempotencyKey: `durable-broker-${counter}`, protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(p.status, 'agreement_pending', JSON.stringify(p));
   const token = tokenFrom(p.approvalUrl), id = p.operationId;
+  const { sign } = purchaseWallet(h, wallet, id, token);
   client = createOfflineAgreementBrokerClient({ id, token, api });
-  const sign = async (message) => { const answer = await wallet.request({ method: 'sign', params: [message] }); assert.equal(answer.success, true); return answer.data.signature; };
   const identity = await portal(h, `/portal/api/purchase/${id}/agreement/identity`, { token, address: wallet.getPublicAccount().address });
-  const planned = await portal(h, `/portal/api/purchase/${id}/agreement/plan`, { token, signature: await sign(identity.signRequest.message) });
+  const planned = await portal(h, `/portal/api/purchase/${id}/agreement/plan`, { token, signature: await sign(identity.signRequest.message, 'identity') });
   assert.equal(planned.error, undefined, JSON.stringify(planned));
-  const signature = await sign(planned.signRequest.agreementMessage);
+  const signature = await sign(planned.signRequest.agreementMessage, 'agreement', planned.signRequest);
   const account = h.app.services.accounts.walletOwner(wallet.getPublicAccount().address);
   return { h, chain, wallet, approvals, user, seller, token, id, account, client, calls,
     submit: () => portal(h, `/portal/api/purchase/${id}/agreement/sign`, { token, agreementSignature: signature }),

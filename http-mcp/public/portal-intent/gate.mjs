@@ -82,7 +82,7 @@ export { OPERATOR_AUTH_SIGNATURES, OPERATOR_AUTH_TOTAL };
 
 // announce(message): optional, tells other tabs a Start is opening.
 // sameWireProfile and tp1IdentityRecord: the approved testnet profile's comparator and record.
-export function createIntentGate({ approve, checkDelegation = null, sameWireProfile = null, tp1IdentityRecord = null, now = () => Date.now(), announce = null, claimSignature = null } = {}) {
+export function createIntentGate({ approve, checkDelegation = null, sameWireProfile = null, tp1IdentityRecord = null, now = () => Date.now(), announce = null, claimSignature = null, checkSignature = null } = {}) {
   if (typeof approve !== 'function') throw new TypeError('createIntentGate needs the wallet approve function');
   let session = null;
   let intent = null;
@@ -104,7 +104,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   let create = null; // { agreementHash } once the Agreement is checked
   let bundleHash = null;
   let presentedAt = null;
-  let agreementHash = null;
+  let agreementHash = null, claimedDelivery = null;
   let spentOs = 0n;
   let refusal = null;
   let sdkError = null; // the session's EmbeddedWalletError class, once fenceSdk ran
@@ -134,6 +134,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     bundleHash = null;
     presentedAt = null;
     agreementHash = null;
+    claimedDelivery = null;
     spentOs = 0n;
   }
   // Throws when a newer Start or a drop happened since `mine` was taken.
@@ -202,7 +203,16 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   }
   const laneEmpty = (tok) => Boolean(session && !session.isLocked()) && readLane(tok.lane, tok.operationId, tok.revision, tok.hash).then(() => true, () => false);
   // The step's one wallet request: its signature, or the kept one sent once more without a signature.
-  function requestStep(tok, effect) {
+  function requestStep(tok, effect, confirm) {
+    effect = Object.freeze({ ...effect, async approvalRefresh() {
+      if (!tokenAlive(tok, true) || tok.dispatched) return false;
+      try { await confirm(); } catch (error) {
+        tok.revoked = true;
+        tok.held = error;
+        return false;
+      }
+      return tokenAlive(tok, true) && !tok.dispatched;
+    } });
     tok.armed = true;
     pendingSigns.add(tok);
     if (!tok.kept) return session.request({ method: 'sign', params: [tok.message], effect });
@@ -260,6 +270,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
         current(permit.step);
         // A deadline that is not a whole number of milliseconds never compares as reached, so it refuses too.
         if (permit.expiresAt !== undefined && !(Number.isSafeInteger(permit.expiresAt) && now() < permit.expiresAt)) throw new IntentMismatch('expiry', `the time to sign ${permit.step} is over`);
+        permit.consented = true;
         used.add(permit.step);
         permit = null;
         return true;
@@ -307,6 +318,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     if (claimSignature) try { await claimSignature(arg, step); } catch { throw unknownMismatch('journal', id, `the ${step} signature was already requested under this approval, or durable storage failed`); }
   };
   async function finishSignedPass(tok, answer, checkLive) {
+    if (tok.held) throw heldDuringQuestion(tok.held);
     const id = tok.operationId, emptyAfter = async () => !tok.dispatched && answer?.error?.code !== 'eb_persist_failed' && await laneEmpty(tok);
     try { checkLive(); } catch (error) {
       if (tok.consented || !(await emptyAfter())) throw unknownMismatch(error?.field ?? 'superseded', id, 'a signature may already have been made or sent before this start ended');
@@ -317,20 +329,62 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     throw unknownMismatch(refusal?.field ?? 'wallet', id, `the wallet signing outcome could not be confirmed (${answer?.error?.code ?? 'no answer'})`);
   }
 
+  function heldDuringQuestion(error) {
+    const state = error.state ?? 'Purchase status is unknown.';
+    const hold = claimSignature ? ' The signature claim stays held.' : '';
+    return Object.assign(new Error(`${state}${hold} Check the saved purchase before doing anything else.`),
+      { code: error.code, view: error.view, viewRead: error.viewRead, outcomeUnknown: true });
+  }
+
+  // Keep the check with the Start that reviewed these bytes, including across wallet waits.
+  function signatureCheck(step, message, details) {
+    const check = holder ? holder.check : checkSignature;
+    const hold = claimSignature && step !== 'agreementCreate'
+      ? ' The signature claim stays held. Do not repeat this request. Check the saved purchase before a new Start.' : '';
+    return async (kept = false) => {
+      try {
+        if (typeof check === 'function' && await check(step, message, details) === true) return true;
+      } catch (error) {
+        if (error?.notAsked) {
+          if (kept) {
+            error.outcomeUnknown = true;
+            error.message += ' The earlier signature outcome is unknown.';
+          }
+          error.message += hold;
+          throw error;
+        }
+      }
+      throw Object.assign(new Error(`The purchase check did not confirm this step. Status is unknown.${hold || ' Check the saved purchase.'}`), { notAsked: true, ...(kept && { outcomeUnknown: true }) });
+    };
+  }
+
   // expiresAt: the last moment for this signature in epoch milliseconds, checked when the wallet asks for consent.
-  async function signDerived(step, message, mine, expiresAt, { purpose, submit } = {}) {
+  async function signDerived(step, message, mine, expiresAt, { purpose, submit, details } = {}) {
     alive(mine);
     const checked = current(step);
+    const confirm = signatureCheck(step, message, details);
     if (checked.profile !== TP1_KIND) {
       if (claimSignature) await claimSignature(checked, step);
       alive(mine);
       current(step);
+      await confirm();
+      alive(mine);
+      current(step);
+      if (expiresAt !== undefined && !(safeInt(expiresAt) && now() < expiresAt)) throw new IntentMismatch('expiry', `the time to sign ${step} is over`);
       const mineToSign = { step, message, address: checked.wallet, expiresAt };
       permit = mineToSign;
       refusal = null;
       let answer;
       try {
-        answer = await session.request({ method: 'sign', params: [message] });
+        const approval = () => generation === mine && mineToSign.consented === true && live() && now() < checked.expiresAt
+          && (expiresAt === undefined || now() < expiresAt);
+        let held;
+        const approvalRefresh = async () => {
+          if (!approval()) return false;
+          try { return await confirm(); } catch (error) { held = error; return false; }
+        };
+        answer = await session.request({ method: 'sign', params: [message], effect: { operationId: checked.purchase, approval, approvalRefresh } });
+        if (held) throw heldDuringQuestion(held);
       } finally {
         if (permit === mineToSign) permit = null;
       }
@@ -353,9 +407,11 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       assertTokenReady(tok);
       await claimOrUnknown(checked, step, checked.purchase);
       assertTokenReady(tok);
+      await confirm(tok.kept);
+      assertTokenReady(tok);
       const { isLive, guardedSubmit } = makeLiveAndSubmit(tok, submit);
       const effect = effectFor(checked, purpose, { revision, submit: guardedSubmit, live: isLive, again: tok.kept });
-      const answer = await requestStep(tok, effect);
+      const answer = await requestStep(tok, effect, confirm);
       const done = await finishSignedPass(tok, answer, () => { alive(mine); current(); });
       return { signature: done.data.signature, type: done.data.type ?? 'ed25519', address: done.data.address ?? checked.wallet, submitted: done.data.submitted };
     } finally {
@@ -529,7 +585,20 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
           if (createRequest) throw new IntentMismatch('step', 'another Agreement CREATE request is still running in this wallet');
           createRequest = scope;
           try {
-            const answer = await provider.request(args, limit === null ? options : Object.freeze({ feeCeilingOs: limit.toString() }));
+            const confirm = signatureCheck('agreementCreate', undefined, { agreementHash, ...claimedDelivery });
+            const approvalRefresh = async () => {
+              alive(scope.mine);
+              current();
+              await confirm();
+              alive(scope.mine);
+              current();
+              return !scope.stopped && !scope.issued;
+            };
+            await approvalRefresh();
+            alive(scope.mine);
+            current('agreementCreate');
+            const effect = { ...args.effect, operationId: approved.purchase, purpose: 'agreementCreate', approvalRefresh };
+            const answer = await provider.request({ ...args, effect }, limit === null ? options : Object.freeze({ feeCeilingOs: limit.toString() }));
             // The session can wrap a refused node read, confirm or signature
             // in its own failure (nodeRead and confirmed catch them); report
             // the fence's reason, as the buyer is told.
@@ -559,10 +628,10 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     get active() { return Boolean(intent); },
     get lastRefusal() { return refusal; },
     // Called before a Start's first digest: drops any earlier Start, and returns the token open, owned and finish take.
-    beginStart(wallet) {
+    beginStart(wallet, check = checkSignature) {
       end();
       opening = wallet;
-      holder = Object.freeze({ wallet, generation });
+      holder = Object.freeze({ wallet, generation, check });
       if (typeof wallet === 'string') announce?.({ type: START_ANNOUNCEMENT, wallet });
       return holder;
     },
@@ -697,9 +766,12 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
         if (ok !== true) throw Object.assign(new IntentMismatch('rejected', 'you did not approve the session request proof'), { byBuyer: ok === 'rejected' });
         await claimOrUnknown({ record: checked.record, wallet }, 'begin', checked.purchase);
         assertTokenReady(tok);
+        const confirm = signatureCheck('begin', checked.message);
+        await confirm(tok.kept);
+        assertTokenReady(tok);
         const { isLive, guardedSubmit } = makeLiveAndSubmit(tok, submit);
         const effect = effectFor({ purchase: checked.purchase }, 'delegation', { revision: rev, submit: guardedSubmit, live: isLive, again: tok.kept });
-        const answer = await requestStep(tok, effect);
+        const answer = await requestStep(tok, effect, confirm);
         const done = await finishSignedPass(tok, answer, () => { owned(fence); alive(mine); if (!session || session.isLocked() || session.getPublicAccount()?.address !== wallet) throw new IntentMismatch('wallet', 'the wallet was locked or replaced; start again'); });
         return done.data.submitted;
       } finally {
@@ -750,7 +822,9 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
         if (servedMessage !== derived.message) throw new IntentMismatch('identity', 'the served identity message differs from the checked bytes');
         presented = true;
       }
-      const signature = await signDerived('identity', derived.message, mine, recorded?.challenge.expiresAt, { purpose: 'identity-presentation', submit });
+      const signature = await signDerived('identity', derived.message, mine, recorded?.challenge.expiresAt, {
+        purpose: 'identity-presentation', submit, details: tp1 ? { ...recorded.challenge, generatedAt: challengeTime } : undefined,
+      });
       bundleHash = derived.bundleHash;
       presentedAt = derived.presentedAt;
       return signature;
@@ -799,7 +873,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       const derived = await agreementFor(checked, draft);
       // Testnet: no new signature once the delivery deadline is over. noteAgreement still reads back an Agreement signed before.
       const expiresAt = checked.profile === TP1_KIND ? draft.terms.deadline : undefined;
-      const signature = await signDerived('agreement', derived.message, mine, expiresAt, { purpose: 'agreement', submit });
+      const signature = await signDerived('agreement', derived.message, mine, expiresAt, { purpose: 'agreement', submit, details: { agreementHash: derived.agreementHash } });
       agreementHash = derived.agreementHash;
       return signature;
     },
@@ -860,8 +934,13 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       const checked = current('createClaim');
       const mine = generation;
       if (!agreementHash) throw new IntentMismatch('agreement', 'the Agreement was not checked first');
-      const { message, deliveryExpires } = createClaimMessage(checked, served, { origin, start, agreementHash, now: now() });
-      return signDerived('createClaim', message, mine, Math.min(Date.parse(served.expiresAt), deliveryExpires), { purpose: 'create-claim', submit });
+      const { message, deliveryExpires, deliveryId, requestHash } = createClaimMessage(checked, served, { origin, start, agreementHash, now: now() });
+      const signed = await signDerived('createClaim', message, mine, Math.min(Date.parse(served.expiresAt), deliveryExpires), {
+        purpose: 'create-claim', submit, details: { agreementHash, challengeId: served.challengeId, expiresAt: served.expiresAt },
+      });
+      alive(mine);
+      claimedDelivery = { deliveryId, requestHash };
+      return signed;
     },
     // Arms the one covered write for the Agreement this gate checked.
     expectAgreementCreate() {

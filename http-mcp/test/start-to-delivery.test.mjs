@@ -9,6 +9,7 @@ import { join } from 'node:path';
 
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
 const { pageWallet } = await import('./helpers/page-wallet.mjs');
+const { until } = await import('./helpers/paid-readback-world.mjs');
 const { fetchRequest, releaseWorld, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
 const { tokenFrom } = await import('./helpers/flows.mjs');
@@ -32,12 +33,15 @@ async function world(t) {
 
 // After a restart the purchase stays on hold: no payment is handed out and no lane is read for one. Once a wallet request signed
 // the payment's grant (`signed`), and while the grants cannot be read (`unreadable`), the handout is refused for that before the
-// hold is asked.
+// hold is asked. A cancelled purchase goes straight to the restart hold.
 async function assertHeldActions(w, order, { signed = false, unreadable = false } = {}) {
   const held = [409, 'recovery_held'], handoff = unreadable ? [403, 'relay_access_denied'] : signed ? [409, 'signed_relay_recovery_unavailable'] : held;
   for (const [action, expected] of [['handoff', handoff], ['native-payment/lane', held]]) {
+    const before = await w.saved();
     const { status, body } = await w.route(order, action);
     assert.deepEqual([status, body.error, body.payload ?? null], [...expected, null], action);
+    assert.equal(Object.hasOwn(body, 'payload'), false, action);
+    assert.deepEqual(await w.saved(), before, action);
   }
 }
 
@@ -300,8 +304,36 @@ test('after a restart a cancel ends a handed-out payment only when nothing was s
     assert.deepEqual(w.coordinates(order), before.coordinates, 'the saved payment stays');
     const bound = await order.steps.bind();
     assert.deepEqual([bound.status, bound.body.error], [403, 'relay_access_denied']);
-    await assertHeldActions(w, order, { signed: true });
+    await assertHeldActions(w, order);
     assert.equal((await w.prepare('next')).operation.status, 'agreement_pending', 'the wallet is free for the next purchase');
+  });
+  await t.test('a saved cancellation stays held on restart through status reads and a repeat without withdrawal proof', async (t) => {
+    const { w, order, cancel } = await cancelAfterRestart(t, { stop: { stopAfter: 'bind' } });
+    assert.deepEqual([cancel.cancelled, cancel.status], [true, 'cancelled']);
+    await w.restartApp();
+    const held = () => w.h.app.services.purchases.status(w.buyer.accountId, order.id).recoveryHeld;
+    const unchanged = async (before) => {
+      assert.equal(held(), true);
+      assert.deepEqual(await w.saved(), before);
+    };
+    const saved = await w.saved();
+    assert.equal(held(), true);
+    const { status, body } = await w.route(order, 'view');
+    assert.deepEqual([status, body.status, body.recoveryHeld, body.walletRelease], [200, 'cancelled', true, undefined]);
+    await unchanged(saved);
+    for (const name of ['get_purchase_status', 'verify_deal']) {
+      const answer = await w.buyer.user.call(name, { operationId: order.id });
+      assert.deepEqual([answer.ok, answer.value.status], [true, 'cancelled']);
+      if (name === 'get_purchase_status') assert.equal(answer.value.recoveryHeld, true);
+      await unchanged(saved);
+    }
+    assert.equal(w.h.app.db.prepare('UPDATE operations SET withdrawn_at = NULL WHERE id = ? AND withdrawn_at IS NOT NULL').run(order.id).changes, 1);
+    const incomplete = await w.saved();
+    assert.deepEqual(await w.cancelTool(order), { error: 'recovery_held' });
+    await unchanged(incomplete);
+    const decline = await w.route(order, 'decline', { page: 'agreement' });
+    assert.deepEqual([decline.status, decline.body.status, decline.body.walletRelease], [200, 'cancelled', undefined]);
+    await unchanged(incomplete);
   });
   await t.test('nothing was signed and no wallet request was made', async (t) => {
     const kept = await cancelAfterRestart(t, { async after({ w, order }) {
@@ -324,7 +356,8 @@ test('after a restart a cancel ends a handed-out payment only when nothing was s
   });
   const cases = {
     'the wallet signed and the answer was lost': { stop: {}, change({ w, answer }) { w.node.applied.delete(answer.data.hash); }, sent: true },
-    'a hash was reported': { change({ w, order }) { w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run('e'.repeat(64), order.id); } },
+    // A reported hash beside a grant that no wallet request signed makes the lane unknown.
+    'a hash was reported': { bound: true, change({ w, order }) { w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run('e'.repeat(64), order.id); } },
     'a hash was reported for a payment that its wallet bound': { stop: { stopAfter: 'bind' }, bound: true,
       change({ w, order }) { w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run('e'.repeat(64), order.id); } },
     'the relay\'s records cannot be read': { after({ w }) { w.h.app.db.exec('ALTER TABLE signed_relay_grants RENAME TO unreadable_grants'); }, unreadable: true },
@@ -357,6 +390,9 @@ test('after a restart a cancel ends a handed-out payment only when nothing was s
       w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run(hash, order.id);
     }, async after({ w, order }) {
       assert.deepEqual(await w.cancelTool(order), { error: 'recovery_held' });
+      // Let startup readback finish before showing the payment to the next cancel and the page recheck.
+      await until(() => w.h.logs.map((line) => JSON.parse(line))
+        .some(({ event, operationId }) => event === 'purchase_restart_readback' && operationId === order.id));
       w.node.applied.set(payment.hash, payment);
     } });
     const { w, p, order, answer } = kept;

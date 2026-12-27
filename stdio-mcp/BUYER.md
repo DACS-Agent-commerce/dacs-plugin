@@ -288,11 +288,13 @@ step ends the call between the reservation and the opening of the wallet.
 
 An order record that you approved may still not go out, for example because a new block
 arrived or the node did not answer. If the saved records prove that no request with it
-ever started, the order record is closed and is never sent, the purchase ends, and the
-wallet can buy again. Both reserved amounts still count toward the daily limit of the
-day they were reserved, unless the records also prove that it was never given out for
-sending. Without proof that no request started, the purchase stays as it is and holds
-the wallet. After a stop or a crash, the next start does the same check.
+ever started, the order record is marked unsent and is never sent, and the purchase ends,
+but with this client the wallet can stay blocked for new purchases. Both reserved amounts
+still count toward the daily limit of the day they were reserved, unless the records also
+prove that it was never given out for sending. Without proof that no request started, the
+purchase stays as it is and holds the wallet. After a stop or a crash, the next start
+checks the saved records again (with a stricter rule for a claimed order record whose
+confirmation is unknown or incomplete) and may still keep the wallet blocked.
 
 Funded purchases are closed, so keystore mode checks the input (`buy_input_invalid`)
 and refuses `dacs_buy` with `funded_purchase_unavailable` before asking for either

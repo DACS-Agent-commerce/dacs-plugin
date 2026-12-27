@@ -42,15 +42,23 @@ export function createInnerSigner({ profile }) {
         else { await spec.finalReads(); spec.finalNow(); }
         return invoke();
       }
-      let result;
-      await ebSign(async () => {
-        const { kind, tx } = spec;
+      const { kind, tx } = spec;
+      const checkInput = () => {
         if (kind === 'transaction') {
           const text = spec.signatureText();
           if (!text || !matches(bytes, utf8.encode(text))) throw refuse('eb_inner_bytes_mismatch');
           const allowed = spec.check(tx.content);
           if (allowed !== true) throw refuse(typeof allowed === 'string' ? allowed : 'eb_inner_content_mismatch');
         } else if (kind !== 'message' || !matches(bytes, spec.bytes)) throw refuse('eb_inner_bytes_mismatch');
+      };
+      // Check the input before committing the key step and again after the final authority reads.
+      if (spec.beforeKey) {
+        checkInput();
+        await spec.beforeKey();
+      }
+      let result;
+      await ebSign(async () => {
+        checkInput();
         result = await invoke();
         const signature = result?.signature;
         if (!(signature instanceof Uint8Array) || signature.length !== 64) throw refuse('eb_signed_bytes_invalid');

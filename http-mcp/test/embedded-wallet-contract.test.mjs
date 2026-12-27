@@ -8,6 +8,7 @@
 // On an isolated checkout without the new modules every feature check is
 // reported as TODO "BLOCKED: ..." (never pass/skip); set
 // DACS_EMBEDDED_WALLET_REQUIRE=1 in the combined run to make absence fail.
+import { localEffect } from './helpers/wallet-check.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -208,13 +209,14 @@ test('loopback transactionTransport lifecycle: real bundled SDK sends once, then
     const account = await session.create();
     const to = createEphemeralWallet().address, amount = '1000000000';
     const payload = { content: { type: 'native', from: account.address, to, amount, data: ['native', { nativeOperation: 'send', args: [to, amount] }], nonce: 1, timestamp: Date.now() }, signature: null, hash: '', status: '', blockNumber: null };
-    const res = await session.request({ method: 'sendTransaction', params: [payload] });
+    const effect = localEffect('purchase', 'payment', () => session.getPublicAccount()?.address === payload.content.from);
+    const res = await session.request({ method: 'sendTransaction', params: [payload], effect });
     assert.equal(res.success, true);
     assert.equal(approval.requests.length, 1);
     assert.deepEqual(chain.record.broadcastAttempts, [res.data.hash]);
     assert.equal(chain.nonceOf(account.address), 1);
     session.lock();
-    const locked = await session.request({ method: 'sendTransaction', params: [payload] });
+    const locked = await session.request({ method: 'sendTransaction', params: [payload], effect });
     assert.equal(locked.success, false);
     assert.equal(locked.error.code, 'locked');
     assert.deepEqual(chain.record.broadcastAttempts, [res.data.hash], 'lock must not allow another send');

@@ -1,7 +1,7 @@
 // Stop-file guards on all six staged Start routes, buyerClick signal on stage 1 (including G10 runStart),
 // failed-admission suspension preservation, and post-await late-stop barriers (F1, F9, F10, F24-F28; T1, T8, C2, C6).
 // Imports staged-start-world.mjs first to lift the purchase hold in this process and hook the private begin import.
-import { HOUR, refused, stagedWorld, until } from './helpers/staged-start-world.mjs';
+import { refused, stagedWorld, until } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -269,6 +269,12 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
     price: { amount: world.listing.pricing.price.amount, amountOs: String(BigInt(Math.round(Number(world.listing.pricing.price.amount) * 1e9))) },
   };
   world.write({ terms: JSON.stringify(fullTerms), terms_hash: sha256Hex(canonicalize(fullTerms)) });
+  const { createAccountService } = await import('../src/accounts.mjs');
+  const { createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
+  const store = { db: world.db, now: () => world.clock.at };
+  world.accounts.walletLinkGeneration = createAccountService(store).walletLinkGeneration;
+  createRecoveryRows(store).create({ operationId: world.id, accountId: world.accountId, wallet: world.wallet.address,
+    accounts: world.accounts, currentBindingDigest: () => sha256Hex(canonicalize(world.binding)) });
   await suspendPurchase('start');
 
   // Direct HTTP retry without buyerClick stays suspended.
@@ -284,7 +290,6 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
     return { status: res.status, json: res.body };
   };
   const makeGate = () => {
-    let recordId = null;
     const fence = { id: 'f1' };
     return {
       sameWireProfile,
@@ -303,8 +308,13 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
         return submit(world.signature(start.resume.message));
       },
       async open(intent) {
-        recordId = intent.record;
-        return { record: recordId, expiresAt: world.clock.at + HOUR, agreement: { deliverable: { hash: 'h' } } };
+        world.points['saved:planned'] = () => {
+          const { planned } = world.protocol();
+          planned.draft.terms.deadline = planned.draft.generatedAt + intent.agreement.deadlineAfterMs;
+          planned.plan.agreementHash = sha256Hex(canonicalize(planned.draft));
+          world.write({ protocol: { planned } });
+        };
+        return intent;
       },
       async signDelegation(_payload, { message, submit }) {
         return { submitted: await submit(world.signature(message)) };
@@ -349,7 +359,7 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
   assert.equal(completed.id, world.id);
   assert.equal(completed.delivery?.state, 'issued');
   assert.equal(suspendRow().length, 0, 'valid buyerClick cleared suspension row');
-  assert.deepEqual(recordedPosts.map((p) => p.route), ['intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign']);
+  assert.deepEqual(recordedPosts.map((p) => p.route), ['intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'wallet-check', 'intent/sign']);
   assert.equal(recordedPosts[0].body.buyerClick, true, 'stage 1 carries literal buyerClick: true');
   for (const post of recordedPosts.slice(1)) {
     assert.equal(Object.hasOwn(post.body, 'buyerClick'), false, `${post.route} must not carry buyerClick`);
@@ -861,7 +871,12 @@ test("a seller's refusal that ends the session at the plan step is answered as t
   const planned = async (end, error) => {
     const { world, suspendRow } = await stopStagedWorld(t, { routerOptions: { operations: { getByHandoff: (...args) => world.ops.getByHandoff(...args) } } });
     await world.openStage('context');
-    world.points['agreementPlan:entry'] = () => { world.write({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', ...end } }, status: 'agreement_rejected' }); throw error; };
+    world.points['agreementPlan:entry'] = () => {
+      const reason = end.local ? error.message : `${end.code}: TEST seller text`;
+      const attempt = { at: new Date(world.clock.at).toISOString(), step: 'agreement-context', outcome: 'rejected', reason };
+      world.write({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', ...end }, attempts: [attempt] }, status: 'agreement_rejected' });
+      throw error;
+    };
     const { status, body } = await world.stage('context');
     assert.deepEqual(suspendRow(), [], error.code);
     return [status, body];

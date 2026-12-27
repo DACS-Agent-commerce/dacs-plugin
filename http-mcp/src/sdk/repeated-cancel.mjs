@@ -1,11 +1,11 @@
 // Recognizes a cancel that is asked again: the purchase is saved as cancelled, and the saved record shows that a cancel ended it.
-import { PAYMENT_CANCEL_REASON } from './restart-payment-cancel.mjs';
-import { CANCEL_REASON } from './restart-readback.mjs';
+import { PAYMENT_CANCEL_REASON, REPORTED_HASH_SQL } from './restart-payment-cancel.mjs';
+import { CANCEL_REASON, RECORDED_ORDER_CANCEL_REASON } from './restart-readback.mjs';
 
 // The reasons that the purchase client saves with a cancel in which nothing was sent. An unknown one is not recognized.
 const BY_CLIENT = ['cancelled by account owner',
   'native payment cancelled before issue; chain nonce and source journal show nothing sent, and the source refuses this transfer'];
-const AFTER_RESTART = [CANCEL_REASON, PAYMENT_CANCEL_REASON];
+const AFTER_RESTART = [CANCEL_REASON, PAYMENT_CANCEL_REASON, RECORDED_ORDER_CANCEL_REASON];
 
 /** The sentence that answers a cancel of a purchase that is cancelled already. */
 export const alreadyCancelledText = (operationId) => `Already cancelled: ${operationId}.`;
@@ -17,8 +17,7 @@ export const alreadyCancelledText = (operationId) => `Already cancelled: ${opera
  */
 export function createRepeatedCancel({ db, ops }) {
   const record = db.prepare(`SELECT o.withdrawn_at AS withdrawnAt, (SELECT state FROM purchase_session_recovery WHERE operation_id = o.id) AS recovery,
-    EXISTS (SELECT 1 FROM purchase_wallet_reports WHERE operation_id = o.id AND tx_hash IS NOT NULL)
-      OR EXISTS (SELECT 1 FROM write_coordinates WHERE operation_id = o.id AND reported_tx_hash IS NOT NULL) AS hashReported FROM operations o WHERE o.id = ?`);
+    ${REPORTED_HASH_SQL} AS hashReported FROM operations o WHERE o.id = ?`);
   return function repeatedCancel({ accountId, operationId }) {
     try {
       const operation = ops.get(accountId, operationId);

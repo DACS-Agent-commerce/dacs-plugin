@@ -3,8 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import vm from 'node:vm';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -19,10 +18,13 @@ import { createChallengeService } from '../src/wallet/challenges.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.mjs';
 import { createStopGuard, createStopOwner } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
+import { createAgreementCreateDelivery } from '../src/portal/agreement-create-delivery.mjs';
 import { endAgreement, shownPurchase } from '../src/sdk/unsent-agreement.mjs';
+import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
 import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
 import { createLogger } from '../src/util/log.mjs';
+import { Node, fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
@@ -30,7 +32,6 @@ import { START_ROUTES, startBody } from './helpers/start-routes.mjs';
 import { BINDING_PATH, BUYER, HOUR, PUBLIC_ORIGIN, RPC_PATH, leasedRelease, nodeRead, openHeldTransport, readback, seedPurchase, testClock } from './helpers/relay-world.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
-const PORTAL_JS_PATH = fileURLToPath(new URL('../public/portal/portal.js', import.meta.url));
 const HASH_A = 'a'.repeat(64);
 const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
 
@@ -43,7 +44,7 @@ const GUARDED_START_ROUTES = [
   'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign',
 ];
 const PASSIVE_ROUTES = ['view', 'native-payment/readback', 'withdraw-approval'];
-const SPECIAL_ROUTES = ['report', 'auto/recheck'];
+const SPECIAL_ROUTES = ['report', 'auto/recheck', 'wallet-check'];
 
 function listenApp(app) {
   const server = http.createServer(app);
@@ -507,18 +508,31 @@ test('removing KILL leaves automatic routes suspended across restart until expli
   assert.ok(existsSync(h.config.databasePath));
 
   // Verify portal.js first-click recheck sends resume: true + resumeSuspensionId and subsequent polls send token only.
-  const source = readFileSync(PORTAL_JS_PATH, 'utf8');
-  const fnMatch = source.match(/async function recheckPurchase\([\s\S]*?\n\}/);
-  assert.ok(fnMatch, 'recheckPurchase found in portal.js');
-  const sent = [];
-  const recheckPurchase = vm.runInNewContext(`(${fnMatch[0]})`, {
-    api: async (_path, body) => {
-      sent.push(body);
-      return sent.length === 1 ? { poll: { pending: true } } : { poll: { pending: false }, id: 'p1' };
+  const document = fakeDocument(), window = new Node('window'), sent = [];
+  window.demos = { request: assert.fail };
+  const globals = {
+    Node, document, window, location: { pathname: '/portal/purchase/p1', hash: '#t=tok-1' },
+    history: { replaceState() {} }, sessionStorage: { setItem() {} }, localStorage: { getItem: () => null, removeItem() {} },
+    async fetch(path, { body }) {
+      if (path.endsWith('/profile')) return Response.json({ writes: 'off' });
+      const view = { id: 'p1', status: 'payment_uncertain', terms: { listing: {}, buyer: {}, seller: {}, price: {} },
+        evidence: { protocol: { stage: 'agreement-anchored', layers: {}, nativePayment: {} } } };
+      if (path.endsWith('/view')) return Response.json({ ...view, writesSuspended: true, sellerSuspension: { id: 'sus-1' } });
+      assert.equal(path, '/portal/api/purchase/p1/protocol/recheck');
+      sent.push(JSON.parse(body));
+      return Response.json({ ...view, poll: { pending: sent.length === 1 } });
     },
-    setTimeout: (fn) => { fn(); return 0; },
-  });
-  await recheckPurchase('p1', 'tok-1', { resume: true, resumeSuspensionId: 'sus-1' });
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (before) Object.defineProperty(globalThis, key, before); else Reflect.deleteProperty(globalThis, key); });
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  await import('../public/portal/portal.js');
+  await flush();
+  const button = document.getElementById('flow').querySelector('[id="dacs-recheck"]');
+  assert.ok(button);
+  await button.fire('click');
   assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ token: 'tok-1', resume: true, resumeSuspensionId: 'sus-1' }, { token: 'tok-1' }]);
 });
 
@@ -599,28 +613,10 @@ test('stop_suspension_commit_failure_restart: when the suspension row cannot be 
   assert.equal(stillStopped.body.error, 'writes_stopped');
 
   // A child process restarted on the same dataDir (KILL absent, marker present, DB writable) starts suspended and clears the marker.
-  const script = `
-    import assert from 'node:assert/strict';
-    import { existsSync } from 'node:fs';
-    import { join } from 'node:path';
-    import { loadConfig } from './src/config.mjs';
-    import { createApp } from './src/app.mjs';
-    import { createLogger } from './src/util/log.mjs';
-    const dataDir = process.env.TEST_DATA_DIR;
-    const config = loadConfig({ DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:9', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: dataDir });
-    const app = await createApp({ config, logger: createLogger({ level: 'error', sink: () => {} }) });
-    try {
-      const row = app.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').get(process.env.TEST_PURCHASE_ID);
-      const star = app.db.prepare("SELECT * FROM stop_suspensions WHERE operation_id = '*'").get();
-      assert.ok(row, 'existing purchase suspended at restart');
-      assert.ok(star, 'process-wide suspension recorded at restart');
-      assert.equal(existsSync(join(dataDir, 'KILL.unrecorded')), false, 'marker removed once rows are committed');
-    } finally { await app.close(); }
-  `;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+  const child = spawnSync(process.execPath, [join(HERE, 'fixtures/restart-stop-marker.mjs'), h.dataDir, purchase.id], {
     cwd: join(HERE, '..'),
-    env: { ...process.env, TEST_DATA_DIR: h.dataDir, TEST_PURCHASE_ID: purchase.id },
     encoding: 'utf8',
+    timeout: 30000,
   });
   assert.equal(child.status, 0, child.stderr || child.stdout);
 
@@ -790,8 +786,9 @@ test('every Start route refuses writes_stopped while KILL is present before runn
 });
 
 test('explicit ordinary portal routes remove a saved pause only when accepted, and keep it on refusal or mid-request stop', async (t) => {
-  let refuseWith = null, onCall = null;
+  let refuseWith = null, onCall = null, calls = 0;
   const checkRefusal = async (fn) => {
+    calls++;
     if (onCall) await onCall();
     if (refuseWith) throw refuseWith;
     return fn();
@@ -843,6 +840,9 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
 
   for (const [route, validBody, badBody] of explicitRoutes) {
     await suspend();
+    const signed = ['approve', 'agreement/plan', 'agreement/sign', 'completion/countersign'].includes(route);
+    const activity = () => [calls, world.db.prepare('SELECT total_changes() AS n').get().n];
+    const before = activity();
     if (badBody) {
       refuseWith = null;
       const bad = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, badBody, { origin: PUBLIC_ORIGIN });
@@ -855,7 +855,8 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
     ]) {
       refuseWith = err;
       const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
-      assert.deepEqual([res.status, res.body.error], [409, label], `${route} ${label}`);
+      assert.deepEqual([res.status, res.body.error], [409, signed ? 'writes_suspended' : label], `${route} ${label}`);
+      if (signed) assert.deepEqual(activity(), before, route);
       await assertStillPaused(`${route} ${label}`);
     }
 
@@ -867,20 +868,32 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
       rmSync(join(world.dataDir, 'KILL'));
     };
     const duringStop = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
-    assert.equal(duringStop.status, 200, `${route} during-stop call`);
+    if (signed) {
+      assert.deepEqual([duringStop.status, duringStop.body.error], [409, 'writes_suspended'], route);
+      assert.deepEqual(activity(), before, route);
+    } else assert.equal(duringStop.status, 200, `${route} during-stop call`);
     onCall = null;
     await assertStillPaused(`${route} mid-request stop`);
 
-    // Accepted request with no stop removes the pause row.
+    // Only a fresh click can resume the purchase.
     const ok = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
+    if (signed) {
+      assert.deepEqual([ok.status, ok.body.error], [409, 'writes_suspended'], route);
+      assert.deepEqual(activity(), before, route);
+      await assertStillPaused(route);
+      continue;
+    }
     assert.equal(ok.status, 200, `${route} accepted`);
     assert.equal(world.stopGuard.isSuspended(p.id), false, `${route} accepted removes pause row`);
   }
 });
 
-test('an approval or a handoff lifts a pause with a payment or without a refusal, and one that the client refuses leaves it', async (t) => {
-  let given = null;
-  const answer = async ({ operationId, token }) => ({ operation: world.purchases.portalOperation(operationId, token), ...given });
+test('an approval keeps a pause and a handoff lifts it only when the client accepts', async (t) => {
+  let given = null, calls = 0;
+  const answer = async ({ operationId, token }) => {
+    calls++;
+    return { operation: world.purchases.portalOperation(operationId, token), ...given };
+  };
   const world = makeMountedPortal(t, { purchasesOverride: { approve: answer, prepareHandoff: answer } });
   const server = await listenApp(world.app), p = world.seed('client-refusal', { status: 'approved' });
   t.after(() => server.close());
@@ -893,20 +906,70 @@ test('an approval or a handoff lifts a pause with a payment or without a refusal
     ]) {
       world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
       given = result;
+      const activity = () => [calls, world.db.prepare('SELECT total_changes() AS n').get().n];
+      const before = activity();
       const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...more });
+      if (route === 'approve') {
+        assert.deepEqual([res.status, res.body.error], [409, 'writes_suspended'], label);
+        assert.equal(world.stopGuard.isSuspended(p.id), true, label);
+        assert.deepEqual(activity(), before, label);
+        continue;
+      }
       assert.deepEqual([res.status, Boolean(res.body.refusal), res.body.writesSuspended], [200, 'refused' in result, stays], `${route}, ${label}`);
       assert.equal(world.stopGuard.isSuspended(p.id), stays, `${route}, ${label}`);
     }
   }
 });
 
+test('a saved plan resumes on an accepted click without signature fields', async t => {
+  let accept = false;
+  const calls = [];
+  const world = makeMountedPortal(t, { purchasesOverride: {
+    async agreementPlan(args) {
+      calls.push([args.signature, args.delegationSignature]);
+      if (!accept) throw new OperationError('wrong_wallet', 'Connect the wallet bound to this purchase.');
+      return { operation: world.purchases.portalOperation(args.operationId, args.token), request: { message: 'saved plan' } };
+    },
+  } });
+  const server = await listenApp(world.app);
+  t.after(() => server.close());
+  const p = world.seed('saved-plan', { status: 'agreement_pending', state: { protocol: { stage: 'agreement-signing', planned: { agreementMessage: 'saved plan' } } } });
+  const plan = body => postRaw(server.origin, `/portal/api/purchase/${p.id}/agreement/plan`, { token: p.token, ...body });
+  world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
+  const changes = () => world.db.prepare('SELECT total_changes() AS n').get().n;
+  const before = changes();
+  for (const field of ['signature', 'delegationSignature']) {
+    for (const value of ['sig', '', null, false, 0, [], {}]) {
+      const result = await plan({ [field]: value });
+      assert.deepEqual([result.status, result.body.error], [409, 'writes_suspended'], field);
+      assert.equal(world.stopGuard.isSuspended(p.id), true);
+      assert.deepEqual(calls, []);
+      assert.equal(changes(), before);
+    }
+  }
+  const refused = await plan({});
+  assert.deepEqual([refused.status, refused.body.error], [409, 'wrong_wallet']);
+  assert.equal(world.stopGuard.isSuspended(p.id), true);
+  assert.deepEqual(calls, [['', undefined]]);
+  accept = true;
+  const accepted = await plan({});
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(accepted.body.signRequest, { kind: 'agreement', message: 'saved plan' });
+  assert.equal(accepted.body.writesSuspended, false);
+  assert.equal(world.stopGuard.isSuspended(p.id), false);
+  assert.deepEqual(calls, [['', undefined], ['', undefined]]);
+});
+
 test('a No lifts a pause only when the purchase is saved as ended with a known outcome', async (t) => {
-  let record = null;
-  const delivery = { releaseRecord: () => record }, stored = (state) => ({ complete: true, delivery: state && { state } });
+  let record = null, walletRelease = null;
+  const delivery = { releaseRecord: args => record ?? saved.releaseRecord(args) };
+  const stored = state => ({ complete: true, delivery: { state, requestHash: HASH_A } });
   const world = makeMountedPortal(t, {
-    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, now: Date.now }), walletRelease: null }),
-    routerOptions: { shownPurchase: (args) => shownPurchase({ ...args, ops: world.ops, delivery, now: Date.now }) },
+    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, signedLane, now: Date.now }), walletRelease }),
+    routerOptions: { shownPurchase: (args) => shownPurchase({ ...args, ops: world.ops, delivery, signedLane, now: Date.now }) },
   });
+  const signedLane = createSignedLaneReader({ db: world.db });
+  const saved = createAgreementCreateDelivery({ db: world.db, signedLane, gates: {} });
   const server = await listenApp(world.app);
   t.after(() => server.close());
   const signing = { stage: 'agreement-signing' };
@@ -917,15 +980,30 @@ test('a No lifts a pause only when the purchase is saved as ended with a known o
     ['the delivery record cannot be read', 'agreement_pending', signing, { complete: false }, 'record-unreadable', 'agreement_pending', true],
     ['the payment is with the wallet', 'payment_handoff', { stage: 'agreement-anchored', agreement: {} }, stored('claimed'), undefined, 'payment_handoff', true],
     ['the payment is verified and the delivery is open', 'settled_verified', { stage: 'delivery-waiting', agreement: {} }, stored('claimed'), undefined, 'settled_verified', true],
-    ['it ran out with an unknown outcome', 'expired', { ...signing, walletAnchorClaimed: true }, stored(null), undefined, 'expired', true],
+    // The client's claim mark without a saved request is no complete record (saved-record-answers.test.mjs reads it from the database).
+    ['it ran out with an unknown outcome', 'expired', { ...signing, walletAnchorClaimed: true }, { complete: false, delivery: null }, 'record-unreadable', 'expired', true],
+    ['the expired claim is read from the delivery', 'expired', { ...signing, walletAnchorClaimed: true }, null, 'record-unreadable', 'expired', true],
   ]) {
     const p = world.seed(label, { status, state: { protocol } });
-    record = kept;
+    record = kept && { operationId: p.id, ...kept };
     world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
     const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/decline`, { token: p.token, page: 'agreement' });
+    if (!kept) {
+      assert.equal(res.body.evidence.outcomeUnknown, true);
+      assert.equal(world.stopGuard.isSuspended(p.id), true);
+      assert.equal(world.ops.get(p.accountId, p.id).status, 'expired');
+    }
     assert.deepEqual([res.status, res.body.ended?.state, world.ops.get(p.accountId, p.id).status], [200, ended, after], label);
     assert.deepEqual([world.stopGuard.isSuspended(p.id), res.body.writesSuspended], [stays, stays], label);
   }
+
+  const p = world.seed('original connection required', { status: 'agreement_pending', state: { protocol: signing } });
+  record = { operationId: p.id, ...stored('issued') };
+  walletRelease = { state: 'binding-changed', purchaseId: p.id };
+  world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
+  const result = await postRaw(server.origin, `/portal/api/purchase/${p.id}/decline`, { token: p.token, page: 'agreement' });
+  assert.deepEqual([result.status, result.body.status, result.body.walletRelease], [200, 'cancelled', walletRelease]);
+  assert.deepEqual([world.stopGuard.isSuspended(p.id), result.body.writesSuspended], [false, false]);
 });
 
 // Each explicit route with a body it accepts and the client method it calls.
@@ -983,14 +1061,20 @@ test("a seller's refusal on a step-by-step route is answered as the seller's wit
   let seeded = 0;
   const pauses = (id) => world.db.prepare('SELECT cause FROM stop_suspensions WHERE operation_id = ?').all(id).map(({ cause }) => cause);
   const ask = async (route, body, error, prepare = () => {}) => {
-    const p = world.seed(`seller-code-${seeded++}`, route === 'report' ? { status: 'payment_handoff' } : {});
+    const setup = /^(?:agreement|protocol)\//.test(route) ? { status: 'agreement_pending', state: { protocol: { stage: 'identity', attempts: [] } } } : {};
+    const p = world.seed(`seller-code-${seeded++}`, route === 'report' ? { status: 'payment_handoff' } : setup);
     prepare(p);
     thrown = () => error(p);
     const { status, body: answer } = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...body }, { origin: PUBLIC_ORIGIN });
     return { status, answer, pauses: pauses(p.id) };
   };
-  const end = ({ id }, code, more = {}) => world.db.prepare("UPDATE operations SET status = 'agreement_rejected', state = ? WHERE id = ?")
-    .run(JSON.stringify({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', code, status: 429, ...more } } }), id);
+  const end = ({ id }, code, more = {}) => {
+    const reason = more.local ? 'TEST' : `${code}: ${SELLER_TEXT}`;
+    const attempt = { at: new Date().toISOString(), step: 'agreement-context', outcome: 'rejected', reason };
+    const bootstrapEnd = { kind: 'failed-bootstrap', code, ...(more.local ? {} : { status: 429 }), ...more };
+    world.db.prepare("UPDATE operations SET status = 'agreement_rejected', state = ? WHERE id = ?")
+      .run(JSON.stringify({ protocol: { stage: 'bootstrap-failed', bootstrapEnd, attempts: [attempt] } }), id);
+  };
 
   for (const [route, , body] of calls) {
     for (const code of SELLER_CODES) {

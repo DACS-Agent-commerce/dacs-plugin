@@ -118,11 +118,16 @@ for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]
   if (pending) {
     assert.equal(w.attempt(), 'agreement-anchor: authorization-required');
     assert.deepEqual([answer.http, answer.error ?? answer.status], step === sign ? [409, 'intent_refused'] : [200, 'agreement_pending']);
-    if (step === sign) assert.equal(answer.message, 'The Agreement outcome is unknown. Do not sign again. Use “Re-check DACS steps” or, if available, cancel this purchase.');
+    if (step === sign) assert.equal(answer.message, 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase” if available. Do not sign again.');
     assert.equal((await w.fetchRequest()).error, 'claim_conflict');
     assert.equal(await nextPurchase(w), 'create');
 
+    // While the saved request is not the purchase's own, its record ends nothing and frees nothing. The whole record does.
+    const matching = w => run(w, 'UPDATE agreement_create_deliveries SET terms_hash = ? WHERE operation_id = ?', w.purchase.read().termsHash, w.purchase.id);
     const { w: cancelling } = await mismatched(t, step);
+    const heldRecord = onRecord(cancelling), held = await cancelling.post('decline', { page: 'agreement' });
+    assert.deepEqual([held.http, held.status, held.ended?.state, held.walletRelease, cancelling.ended, onRecord(cancelling)], [200, 'agreement_pending', 'record-unreadable', undefined, [], heldRecord]);
+    matching(cancelling);
     const cancelled = await cancelling.post('decline', { page: 'agreement' });
     assert.deepEqual([cancelled.http, cancelled.status, cancelled.ended?.state, cancelled.walletRelease],
       [200, 'cancelled', 'ended', { state: 'free', purchaseId: cancelling.purchase.id }]);
@@ -134,7 +139,16 @@ for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]
     assert.equal(cancelling.second.read().terms.listing.listingId, cancelling.purchase.read().terms.listing.listingId);
     assert.deepEqual([await nextPurchase(cancelling), cancelling.requests], ['nothing', 2]);
 
+    const { w: lapsing } = await mismatched(t, step);
+    const lapsedAt = Date.parse(lapsing.purchase.read().expiresAt);
+    run(lapsing, 'UPDATE operations SET handoff_expires_at = ? WHERE id = ?', new Date(lapsedAt + 3600_000).toISOString(), lapsing.purchase.id);
+    lapsing.clock.at = lapsedAt;
+    const lapsed = await lapsing.post('view');
+    assert.deepEqual([lapsed.http, lapsed.status, lapsed.evidence?.outcomeUnknown, lapsed.walletRelease, lapsing.ended, lapsing.sent()], [200, 'agreement_pending', true, undefined, [], [0, 0]]);
+    assert.equal(await startFreshPurchase(lapsing, '5'.repeat(26)), 'create');
+
     const { w: expiring } = await mismatched(t, step);
+    matching(expiring);
     const over = Date.parse(expiring.purchase.read().expiresAt), later = new Date(over + 3600_000).toISOString();
     run(expiring, 'UPDATE operations SET handoff_expires_at = ? WHERE id = ?', later, expiring.purchase.id);
     expiring.clock.at = over;
@@ -223,20 +237,35 @@ test('a seller-side suspension keeps its own answers', async t => {
   assert.equal((await sign(w)).error, 'writes_suspended');
 });
 
-test('a sign step during a seller-side suspension is left to the client', async t => {
+test('a sign step during a seller-side suspension is refused as a Start is, and the client is not asked', async t => {
   const w = await waiting(t);
   patch(w, { sellerSuspension: SUSPENSION });
   const before = [w.agreements.length, w.sellerRequests.length, w.saved().length, w.requests, w.sent()];
-  const answer = await sign(w), pending = readsClaimedCreate(w.opened.protocol);
+  const start = await w.post('intent/start', { address: w.buyer.address, buyerClick: true }), step = await sign(w);
+  assert.deepEqual([step.http, step.error, step.message, asked(w)], [start.http, 'seller_suspended', start.message, [1, 0]]);
   const after = [w.agreements.length, w.sellerRequests.length, w.saved().length, w.requests, w.sent()];
-  assert.deepEqual([before, after], [[1, 4, 1, 1, [0, 0]], [1, 6, 1, 1, [0, 0]]]);
-  assert.deepEqual([answer.http, answer.error, asked(w)], [409, pending ? 'seller_suspended' : 'intent_refused', [2, 0]]);
-  if (pending) {
-    assert.equal(answer.message, 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there. Do not sign again.');
-    assert.deepEqual([w.purchase.status(), w.requests, w.sent()], ['agreement_pending', 1, [0, 0]]);
-    assert.equal((await w.fetchRequest()).error, 'seller_suspended');
-    assert.equal(await nextPurchase(w), 'create');
-  }
+  assert.deepEqual([before, after], [[1, 4, 1, 1, [0, 0]], [1, 4, 1, 1, [0, 0]]]);
+  assert.equal(w.purchase.status(), 'agreement_pending');
+  assert.equal((await w.fetchRequest()).error, 'seller_suspended');
+  assert.equal(await nextPurchase(w), 'create');
+});
+
+test('a seller-side suspension saved while the client is asked gets its own answer, and no wallet is asked', async t => {
+  const w = await installedStart(t);
+  w.node.fail = { message: 'getAddressNonce', after: 1 };
+  await assert.rejects(w.clickStart(), { outcomeUnknown: true });
+  w.node.fail = null;
+  // The suspension is on record when the call to the client is over.
+  const { askClient } = w.delivery;
+  w.delivery.askClient = async args => { const asked = await askClient(args); patch(w, { sellerSuspension: SUSPENSION }); return asked; };
+  const before = [w.agreements.length, w.saved().length, w.requests, w.sent()], answer = await sign(w);
+  assert.deepEqual([asked(w), [w.agreements.length, w.saved().length, w.requests, w.sent()]], [[2, 0], before], 'the client was asked once more');
+  assert.deepEqual([answer.http, answer.error, w.purchase.status()], [409, 'seller_suspended', 'agreement_pending']);
+  w.delivery.releaseRecord = () => ({ complete: false });
+  const page = await w.post('view');
+  assert.equal(page.evidence.outcomeUnknown, true);
+  assert.equal(page.canDecline, undefined);
+  assert.equal(answer.message, 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there, or “No, end this purchase” if no wallet fetched the request and the button is available. Do not sign again.');
 });
 
 test('a seller-side suspension saved before signing is refused before the wallet is asked', async t => {

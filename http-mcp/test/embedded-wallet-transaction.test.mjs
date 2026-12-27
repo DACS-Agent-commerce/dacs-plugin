@@ -7,6 +7,7 @@
 // the plugin server's own chain readback. Functional offline tests: not a
 // security review, not browser, installed-wallet or live-network proof.
 // Every key is fresh and in memory; secrets are only compared with assert.ok.
+import { localEffect, portalEffect } from './helpers/wallet-check.mjs';
 import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
@@ -134,10 +135,16 @@ async function approvedPurchase({ user, wallet }, price = '2') {
   const id = url.pathname.split('/').pop();
   const token = new URLSearchParams(url.hash.slice(1)).get('t');
   const challenge = await post(h.origin, `/portal/api/purchase/${id}/challenge`, { token, address: wallet.address });
-  const signed = await wallet.session.request({ method: 'sign', params: [challenge.body.message] });
+  const view = h.app.services.purchases.portalOperation(id, token);
+  const check = body => post(h.origin, `/portal/api/purchase/${id}/wallet-check`, { token, ...body });
+  const { challengeId, message, expiresAt } = challenge.body;
+  const effect = { ...portalEffect(view, 'approval', { challengeId, message, expiresAt }, check),
+    approval: () => wallet.session.getPublicAccount()?.address === view.terms.buyer.wallet };
+  const signed = await wallet.session.request({ method: 'sign', effect, params: [message] });
   const approved = await post(h.origin, `/portal/api/purchase/${id}/approve`, { token, challengeId: challenge.body.challengeId, signature: signed.data.signature });
   assert.equal(approved.body.status, 'payment_handoff', JSON.stringify(approved.body));
-  return { id, token, seller, operationId: prepared.operationId, payload: approved.body.payload };
+  return { id, token, seller, operationId: prepared.operationId, payload: approved.body.payload,
+    effect: portalEffect(view, 'payment', { payload: approved.body.payload }, check) };
 }
 
 const executes = (from) => chain.calls.slice(from).filter((c) => c.startsWith('execute:'));
@@ -198,7 +205,7 @@ test('purchase: real SDK sign -> confirm -> one broadcast; the server settles on
   const mark = chain.calls.length;
   const asked = buyer.wallet.asked.length;
 
-  const res = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] });
+  const res = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload], effect: p.effect });
   assert.equal(res.success, true, JSON.stringify(res.error));
   assert.deepEqual(Object.keys(res.data).sort(), ['evidenceMode', 'hash', 'nonce', 'status']);
   assert.equal(res.data.status, 'broadcast_accepted');
@@ -244,7 +251,8 @@ const PAYEE = `0x${'71'.repeat(32)}`;
 const paymentFor = (address) => ({ content: { type: 'native', from: address, to: PAYEE, amount: '2000000000', nonce: chain.nonceOf(address) + 1,
   data: ['native', { nativeOperation: 'send', args: [PAYEE, '2000000000'] }], timestamp: Date.now(), transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } },
 signature: null, hash: '', status: '', blockNumber: null });
-const sendWith = (wallet, ...params) => wallet.session.request({ method: 'sendTransaction', params });
+const sendWith = (wallet, ...params) => wallet.session.request({ method: 'sendTransaction', params,
+  effect: localEffect('purchase', 'payment', () => wallet.session.getPublicAccount()?.address === params[0]?.content?.from) });
 
 test('payment: rejecting or locking during approval signs and sends nothing', async () => {
   let mode = 'reject';

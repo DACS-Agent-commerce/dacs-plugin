@@ -1,3 +1,4 @@
+import { purchaseWallet } from './purchase-wallet.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,26 +46,26 @@ export async function sourceDemoFlow(t,{delegated=false,buyerChainReadback='off'
   t.after(()=>buyerActor.close());
   const wallet=buyerActor.walletFactory({anchorJournal:{get:(k)=>client.anchorJournal.get(k),put:(k,v)=>client.anchorJournal.put(k,v),withWalletLock:(k,work)=>client.anchorJournal.withWalletLock(k,work)}});
   const buyer=await linkPackagedWallet(h,wallet),address=wallet.getPublicAccount().address;
-  const sign=async(message)=>{const r=await wallet.request({method:'sign',params:[message]});assert.equal(r.success,true);return r.data.signature;};
   const seller=await startSourceDemoSeller(h,{listingId:`source-demo-${++counter}`,buyerSigner:{claim:buyerActor.signer.claim,sign:(bytes)=>buyerActor.signer.signBytes(bytes)},authenticationRegistry,jobContexts,demDeliveryContext,nativeDemDelivery,requireDelegation:delegated,now:delegationNow});
   deliveryProviders.set(seller.wallet.claim,{context:seller.deliveryContextProvider,native:seller.nativeDeliveryProvider});
   const prepared=await tool(h,buyer,'prepare_purchase',{listingId:seller.listing.listingId,version:1,seller:seller.wallet.claim,idempotencyKey:`source-demo-${counter}-${Date.now()}`,protocol:'dacs-sr2-wallet-agreement'});
   assert.equal(prepared.status,'agreement_pending',JSON.stringify(prepared));const id=prepared.operationId,token=tokenFrom(prepared.approvalUrl);
+  const { sign, payment } = purchaseWallet(h, wallet, id, token);
   const api=(part,body={})=>post(`${h.origin}/portal/api/purchase/${id}/${part}`,{token,...body},h.origin);
   client=createOfflineAgreementBrokerClient({id,token,api:async(path,body)=>{const r=await post(`${h.origin}${path}`,body,h.origin);if(r.httpStatus!==200)throw Object.assign(Error(r.message),{code:r.error});return r;}});
   const account=h.app.services.accounts.walletOwner(address),op=()=>h.app.services.ops.get(account,id);
   return{h,wallet,buyer,buyerActor,buyerWalletAttempts,address,seller,prepared,id,token,api,op,verify:(txHash)=>tool(h,buyer,'verify_deal',{operationId:id,...(txHash?{txHash}:{})}),allowPayment:(v)=>{allowPayment=v;},restartSessions:()=>{sessions=createOperatorSellerSessions({directory:sessionDirectory,now:delegationNow});},
     sessionDirectory,sweepSessions:()=>sessions.sweep(({operationId,accountId})=>h.app.services.ops.get(accountId,operationId)),
     advanceDelegationClock:(ms)=>{delegationOffsetMs+=ms;},sellerTransport,
-    async agreement(){const identity=await api('agreement/identity',{address});const signature=await sign(identity.signRequest.message),delegationSignature=identity.signRequest.delegation?await sign(identity.signRequest.delegation.message):undefined;const planned=await api('agreement/plan',{signature,...(delegationSignature?{delegationSignature}:{})});assert.equal(planned.httpStatus,200,JSON.stringify(planned));
+    async agreement(){const identity=await api('agreement/identity',{address});const signature=await sign(identity.signRequest.message, 'identity'),delegationSignature=identity.signRequest.delegation?await sign(identity.signRequest.delegation.message, 'delegation'):undefined;const planned=await api('agreement/plan',{signature,...(delegationSignature?{delegationSignature}:{})});assert.equal(planned.httpStatus,200,JSON.stringify(planned));
       jobContexts.set(op().terms.protocol.jobId,{listingPin:planned.signRequest.summary.listing,agreementHash:planned.signRequest.agreementHash});
       const authentication=sellerTransport.authenticationFor(op());
       const peer=createSellerAgentClient({url:seller.origin,authentication});
       try { assert.deepEqual(await peer.agreementState({jobId:op().terms.protocol.jobId,buyer:buyerActor.signer.claim,seller:seller.wallet.claim,agreementHash:planned.signRequest.agreementHash}),{proposal:null,contribution:null}); }
       catch(error){throw new Error(`authenticated seller preflight failed: ${error.message}; ${JSON.stringify({requests:seller.requests,responses:seller.responses,jobContext:jobContexts.get(op().terms.protocol.jobId),buyer:buyerActor.signer.claim,operationBuyer:op().terms.buyer.wallet,seller:seller.wallet.claim})}`,{cause:error});}
-      const agreementSignature=await sign(planned.signRequest.agreementMessage);await client.authenticate({address,sign});assert.equal((await api('agreement/sign',{agreementSignature})).httpStatus,200);
+      const agreementSignature=await sign(planned.signRequest.agreementMessage, 'agreement', planned.signRequest);await client.authenticate({address,sign});assert.equal((await api('agreement/sign',{agreementSignature})).httpStatus,200);
       try{assert.equal((await client.approveOne({request:async(request)=>{const answer=await wallet.request(request);buyerWalletAttempts.push({request,answer});return answer;}})).state,'completed');}catch(error){throw new Error(`${error.message}; diagnostic=${JSON.stringify({writeProfile:wallet.getWriteProfile(),walletAttempts:buyerWalletAttempts,op:op().state.protocol,sellerRequests:seller.requests,sellerResponses:seller.responses,requests:h.requests.slice(-20),logs:h.logs.slice(-20),creates:h.chain.wire.record.broadcastAttempts,rejections:h.chain.wire.record.rejections})}`,{cause:error});}
       return tool(h,buyer,'verify_deal',{operationId:id});},
-    async approve(){const challenge=await api('challenge',{address});return{challenge,handoff:await api('approve',{challengeId:challenge.challengeId,signature:await sign(challenge.message)})};},
-    send:(payload)=>{client.useNativePaymentLane();return wallet.request({method:'sendTransaction',params:[payload]});}};
+    async approve(){const challenge=await api('challenge',{address});return{challenge,handoff:await api('approve',{challengeId:challenge.challengeId,signature:await sign(challenge.message, 'approval', challenge)})};},
+    send:(payload)=>{client.useNativePaymentLane();return wallet.request({method:'sendTransaction',params:[payload],effect:payment(payload)});}};
 }
