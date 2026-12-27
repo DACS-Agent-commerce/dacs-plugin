@@ -58,7 +58,7 @@ function completeRow({ opened: { db }, purchase, seller }) {
 /**
  * Opens the world with one purchase whose Agreement waits for the buyer's signature, and serves it on loopback. `submits` and
  * `rechecks` list the client's calls, `ended` why the server ended the purchase, `requests` counts what the client handed to the delivery store, `agreements` the Agreement
- * messages that the wallet signed, `signAnswers` what the server answered the page's sign steps. `afterSave` runs once, right after
+ * messages that the wallet signed, `agreementPrompts` the number requested before approval, `signAnswers` the server replies. `afterSave` runs once, right after
  * the delivery is saved and before the client has its answer. `beforeSellerAnswer` runs once, before the seller's next answer.
  * `beforeSign` runs once, with the Agreement signature, before the page sends its sign step. `askWaitMs` is the delivery store's
  * limit of a wait, or its own when it is left out.
@@ -136,10 +136,12 @@ export async function installedStart(t, { askWaitMs, reserve, ungranted = false 
   setState.run(seeded, purchase.id);
 
   const gate = createIntentGate({ approve: async () => true, checkDelegation: checkSellerSessionDelegation, sameWireProfile, tp1IdentityRecord: TP1_IDENTITY_RECORD, now: clock.now });
+  w.agreementPrompts = 0;
   // The wallet: it signs what the gate lets through, once per message, and hands the signature to the page's own submit.
   gate.attach({ isLocked: () => false, getPublicAccount: () => ({ address: buyer.address }), async request({ method, params: [asked], effect }) {
     if (method === 'readEffectHistory') return { success: true, data: { lane: asked.lane, identity: null, hash: null, records: [] } };
     assert.equal(method, 'sign');
+    if (effect.purpose === 'agreement') w.agreementPrompts += 1;
     if (await gate.approve({ method, address: buyer.address, message: asked }) !== true) return { success: false, error: { code: 'user_rejected' } };
     const boundary = createWorld({ operationId: effect.operationId, lane: JSON.stringify(['msg', effect.operationId, effect.purpose, sha256Hex(asked)]) }), signature = new Uint8Array(buyer.signBytes(asked));
     boundary.checks.approval = () => effect.approval();
