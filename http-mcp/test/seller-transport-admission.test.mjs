@@ -58,18 +58,25 @@ test('an active recheck needs the seller before admission and keeps the outstand
     { unchanged: true, reads: 0, sent: [], listings: [], events: ['transport'] });
 });
 
-test('the page reads an open payment on chain with the saved recovery ids and settles it once', async (t) => {
-  const p = await paidPurchase(t), { events, verify, listings } = await fresh(t, p);
+for (const session of ['fresh', 'open']) test(`the page settles one payment using the saved recovery ids when the session is ${session}`, async (t) => {
+  const p = await paidPurchase(t), { events, verify, listings, warm, db } = await fresh(t, p);
+  if (session === 'open') await warm();
+  const row = () => db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?').get(p.operationId);
+  const saved = row();
   const reads = p.node.asked.length;
   assert.equal((await verify()).verification.outcome, 'verified');
   assert.ok(p.node.asked.length > reads);
-  assert.equal((await p.state()).status, 'settled_verified');
+  assert.deepEqual(row(), saved);
+  assert.deepEqual(await p.state(), { status: 'settled_verified', hash: p.signed.hash, verified: true,
+    chainMode: 'public-chain-read', lane: 'observed', blocked: false });
   assert.deepEqual([p.node.sent, listings], [[], []]);
   assert.deepEqual(events, ['transport', 'protocolRecheck', 'ids']);
-  const settled = await fresh(t, p), rows = databaseRows(settled.db);
+  const settled = await fresh(t, p), rows = databaseRows(db);
+  if (session === 'open') await settled.warm();
   await assert.rejects(settled.verify(), error => error === settled.refusal);
-  assert.equal(databaseRows(settled.db), rows);
+  assert.equal(databaseRows(db), rows);
   assert.deepEqual(settled.events, ['transport']);
+  assert.equal(p.services().ops.history(p.operationId).filter(({ type }) => type === 'settled_verified').length, 1);
 });
 
 test('every purchase action and seller begin step checks the transport in fresh and open sessions', async (t) => {
