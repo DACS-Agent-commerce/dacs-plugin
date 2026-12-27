@@ -753,14 +753,17 @@ async function purchaseFlow(id) {
   const needBoundWallet = (t) => {
     if (address !== t.buyer.wallet) throw new Error('connect the wallet bound to this purchase');
   };
+  const purchaseTime = (view) => {
+    const received = view && viewReceivedAt.get(view);
+    if (!readableServerTime(view?.serverNow) || !Number.isFinite(received)) return NaN;
+    const elapsed = steadyNow() - received;
+    return Number.isFinite(elapsed) && elapsed >= 0 ? view.serverNow + elapsed : NaN;
+  };
+  const signatureTime = view => view.serverNow === undefined && view.terms?.protocol?.wireProfile === undefined ? Date.now() : purchaseTime(view);
   const agreementCurrent = (view) => {
     const agreement = view.evidence?.protocol?.agreement;
     if (!agreement && view.terms?.protocol?.wireProfile === undefined) return true;
-    const received = view && viewReceivedAt.get(view);
-    if (!Number.isSafeInteger(agreement?.deadline) || !readableServerTime(view?.serverNow) || !Number.isFinite(received)) return false;
-    const elapsed = steadyNow() - received;
-    const now = view.serverNow + elapsed;
-    return Number.isFinite(elapsed) && elapsed >= 0 && Number.isFinite(now) && now < agreement.deadline;
+    return Number.isSafeInteger(agreement?.deadline) && purchaseTime(view) < agreement.deadline;
   };
   const needAgreementTime = (view) => {
     if (!agreementCurrent(view)) throw Object.assign(new Error('The Agreement deadline has passed or cannot be verified. Check the purchase status.'), { code: 'approval_consumed' });
@@ -881,8 +884,8 @@ async function purchaseFlow(id) {
     const { agreementHash, agreementMessage, anchorMessage } = planned.signRequest;
     if (latest.id !== id || latest.evidence?.protocol?.stage !== 'agreement-signing' || !reviewed.termsHash || latest.termsHash !== reviewed.termsHash
       || latest.terms?.buyer?.wallet !== t.buyer.wallet || latest.terms?.listing?.contentHash !== t.listing.contentHash
-      || (latest.expiresAt !== undefined && !(Date.parse(latest.expiresAt) > Date.now()))
-      || (latest.linkExpiresAt !== undefined && !(Date.parse(latest.linkExpiresAt) > Date.now()))
+      || (latest.expiresAt !== undefined && !(Date.parse(latest.expiresAt) > signatureTime(latest)))
+      || (latest.linkExpiresAt !== undefined && !(Date.parse(latest.linkExpiresAt) > signatureTime(latest)))
       || latest.delivery || latest.linkChanged || latest.recoveryHeld || latest.linkReadbackOnly || latest.evidence?.protocol?.notSaved) {
       throw new Error('The saved purchase or wallet link changed. Signing is on hold. Check the purchase before trying again.');
     }
@@ -1569,7 +1572,7 @@ async function purchaseFlow(id) {
         if (t.domain?.mode !== 'simulated-fixture' && typeof provider.setRelayAccess !== 'function') throw new Error('The embedded wallet cannot accept payment access.');
         const { challengeId, message, expiresAt } = challenge;
         let current = true, held = null;
-        const approval = () => (current && provider === checked && address === checkedAddress && Date.parse(expiresAt) > Date.now() && agreementCurrent(view)) || 'approval_consumed';
+        const approval = () => (current && provider === checked && address === checkedAddress && Date.parse(expiresAt) > signatureTime(view) && agreementCurrent(view)) || 'approval_consumed';
         const check = async () => {
           const valid = () => {
             sameWallet();
