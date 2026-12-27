@@ -249,7 +249,7 @@ test('each saved state of an open purchase reads expired after its window only w
           assert.equal(text.split('It is not known whether').length, expected.includes(wallet) ? 2 : 1, text);
         }
       } else {
-        for (const told of [late.text, ...chat.map(({ text }) => text)]) assert.ok(told.includes('It is not known whether'), told);
+        for (const told of [late.text, ...chat.map(({ text }) => text)]) assert.equal(told.includes('It is not known whether'), !recorded, told);
       }
       assert.doesNotMatch(late.text, /shows the result once the server finds it on the chain/i);
       assert.deepEqual(late.buttons, ['Re-check DACS steps'], 'nothing to sign, approve, send or end');
