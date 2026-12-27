@@ -330,9 +330,12 @@ test('the cancellation of a payment with a returned lease compares its whole rec
   }
   undone(raw, () => {
     closeGrant(raw);
-    // The admissions of a leased grant are removed together once they are old.
     assert.ok(grantOf(raw).signed_at < Date.now() - AUTH_RETENTION_MS);
-    raw.exec('DELETE FROM signed_relay_auth');
+    undone(raw, () => {
+      raw.exec('DELETE FROM signed_relay_auth');
+      assert.throws(() => cancel(raw), UNPROVEN);
+      assert.equal(statusOf(raw), 'payment_handoff');
+    });
     cancel(raw);
     assert.equal(statusOf(raw), 'cancelled');
   });
