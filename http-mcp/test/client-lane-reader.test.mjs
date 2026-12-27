@@ -42,6 +42,21 @@ test('the server builds one lane reader', () => {
   // Journal capacity uses grant existence, confirmed_hash and capability_hash for broadcast lookup.
   // It takes no signed state from the grant: that is for the lane reader, the stored rules and the Agreement delivery.
   // The switch looks for a signature lease of the approved payment only to word the answer of a cancel that ended nothing.
-  assert.deepEqual(grantReaders, [join('portal', 'agreement-create-delivery.mjs'), join('sdk', 'switch-on.mjs'), join('store', 'database.mjs'), join('wallet', 'relay-journal-room.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
+  assert.deepEqual(grantReaders, [
+    // At its start the app asks whether any grant of the store ever got a lease, to open the saved journal. That is the signed state of no lane.
+    'app.mjs',
+    join('portal', 'agreement-create-delivery.mjs'), join('sdk', 'switch-on.mjs'),
+    // It matches a relay capability with the CREATE grant of the same key, purchase, account and wallet. That is no signed state.
+    join('sdk', 'unissued-purchase.mjs'),
+    join('store', 'database.mjs'),
+    // It writes the two times of a returned lease. The grant itself comes from the shared reader.
+    join('wallet', 'lease-return.mjs'),
+    join('wallet', 'relay-journal-room.mjs'),
+    // The shared reader: the signed state of a lane is read here, by relayRecord and savedGrant.
+    join('wallet', 'relay-record.mjs'),
+    join('wallet', 'signed-relay-admission.mjs')]);
   assert.doesNotMatch(readFileSync(join(SRC, 'wallet', 'relay-journal-room.mjs'), 'utf8'), /lane_stage/);
+  assert.doesNotMatch(readFileSync(join(SRC, 'app.mjs'), 'utf8'), /lane_stage/);
+  assert.doesNotMatch(readFileSync(join(SRC, 'sdk', 'unissued-purchase.mjs'), 'utf8'), /lane_stage|lease_hash|confirmed_hash/);
+  assert.doesNotMatch(readFileSync(join(SRC, 'wallet', 'lease-return.mjs'), 'utf8'), /\b(?:FROM|JOIN)\s+signed_relay_grants\b/i);
 });

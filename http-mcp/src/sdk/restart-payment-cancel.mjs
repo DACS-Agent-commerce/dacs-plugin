@@ -9,6 +9,7 @@ import { createCoordinateStore } from '@kynesyslabs/dacs-client';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
 import { transaction } from '../store/database.mjs';
 import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
+import { savedGrant } from '../wallet/relay-record.mjs';
 import { executedPaymentMatches, resultRecorded } from '../wallet/confirmed-payment-copy.mjs';
 import { createConfirmedHashReader, transferDigest } from '../wallet/signed-relay-admission.mjs';
 import { readNode } from './chain-reader.mjs';
@@ -190,7 +191,6 @@ async function failedProof({ source, terms, wallet, copy, saved, last, keepUsed,
 export function createRestartPaymentCancel({ db, ops, closePayment, payerNonce, openSource }) {
   const confirmedHash = createConfirmedHashReader({ db }), coordinates = createCoordinateStore({ db });
   const savedPayment = db.prepare('SELECT * FROM write_coordinates WHERE operation_id = ?');
-  const grantLease = db.prepare("SELECT lease_hash FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay' AND lane_stage = 'signed'");
 
   return async function cancelPayment({ accountId, operationId, wallet, journal, beforeClose, read, end, refuse, done }) {
     const initial = read(), { terms } = initial, saved = savedPayment.get(operationId);
@@ -262,7 +262,8 @@ export function createRestartPaymentCancel({ db, ops, closePayment, payerNonce, 
           if (highest() !== last || last > saved.expected_nonce) unknown();
           const source = await openSource(journal, entries, terms);
           if (!source) unknown();
-          const leaseHash = grantLease.get(operationId)?.lease_hash;
+          // A missing, second or incomplete grant gives no lease hash, and the proof below is then refused before it asks the node.
+          const leaseHash = savedGrant(db, operationId, 'pay')?.lease_hash;
           let result;
           try { result = await failedProof({ source, terms, wallet, copy, saved, last, keepUsed, lane, operationId, leaseHash, payloadDigest: digest }); }
           finally { await source.close(); }

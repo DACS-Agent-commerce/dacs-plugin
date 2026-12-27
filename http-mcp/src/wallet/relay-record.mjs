@@ -50,6 +50,30 @@ export function beforeHandoff(operation, events) {
   return BEFORE_HANDOFF.includes(operation?.status) && Boolean(events) && !events.some(event => event.type === 'payment_handoff');
 }
 
+const laneGrants = (db, id, kind) => db.prepare('SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind=?').all(id, kind);
+const time = value => Number.isSafeInteger(value) && value > 0;
+
+// Whether one row is complete by itself: its stage, lease, confirmation and two return times have their form and fit one another.
+function completeGrant(grant) {
+  const { lane_stage: stage, first_signed_phase: phase, signed_at: signedAt, lease_hash: lease, confirmed_hash: confirmed,
+    confirmed_canonical_hash: canonical, given_back_at: givenBack, lease_ended_at: ended } = grant;
+  return exact(grant, GRANT) && hash(grant.capability_hash) && Number.isSafeInteger(grant.expires_at) && grant.expires_at >= 0
+    && (stage === 'signed' ? phase === 'bind' && time(signedAt) : stage === 'unsigned' && [phase, signedAt, lease].every(value => value === null))
+    && (lease === null || hash(lease))
+    && (confirmed === null ? canonical === null : hash(confirmed) && hash(canonical) && lease !== null && givenBack === null)
+    && (givenBack === null ? ended === null : time(givenBack) && givenBack >= (signedAt ?? 1))
+    && (ended === null || (lease !== null && time(ended) && ended >= givenBack));
+}
+
+/**
+ * The lane's one saved grant with every column, or null for no grant, more than one and an incomplete row. It compares the row only
+ * with itself: what the purchase and the admissions say with it is the answer of `relayRecord`. Store errors throw.
+ */
+export function savedGrant(db, id, kind) {
+  const grants = laneGrants(db, id, kind);
+  return grants.length === 1 && completeGrant(grants[0]) ? grants[0] : null;
+}
+
 function checkGrant(db, operation, kind, wallet, approved, grant, at, close, returning) {
   need(exact(grant, GRANT) && hash(grant.capability_hash) && grant.account_id === operation.account_id
     && grant.issuer === (kind === 'pay' ? 'handoff' : 'claim') && sameWallet(grant.wallet, wallet)
@@ -245,7 +269,7 @@ export function relayRecord(db, id, kind, { at = Date.now(), close, returning = 
     const events = paymentHistory(db, id);
     need(events !== undefined, 'record_unreadable');
     need(events && (events.length || !terms.protocol?.profile), 'history_broken');
-    const grants = db.prepare('SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind=?').all(id, kind);
+    const grants = laneGrants(db, id, kind);
     need(grants.length <= 1, 'grant_differs');
     const [grant] = grants;
     const record = kind === 'pay' ? checkPayment(db, operation, terms, wallet, events, grant, close, returning)

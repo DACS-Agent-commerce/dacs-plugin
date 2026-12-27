@@ -7,17 +7,17 @@
 // The first time alone proves nothing: the client may still hold the lease. Only a grant that never had a lease, or one with both
 // times, counts as never used.
 import { transaction } from '../store/database.mjs';
+import { savedGrant } from './relay-record.mjs';
 
 const CLIENT_REASONS = ['in-use', 'signed', 'lane-busy', 'unreadable'];
 const isHash = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const text = value => typeof value === 'string' && value.length > 0;
 const hasOnly = (value, keys) => value !== null && typeof value === 'object' && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 
-// The lane's one grant, and whether a confirmation or a send of it is saved. Null for no grant and for more than one.
+// The lane's one grant, and whether a confirmation or a send of it is saved. Null for no grant, more than one and an incomplete one.
 function laneGrant(db, { operationId, kind }) {
-  const grants = db.prepare('SELECT * FROM signed_relay_grants WHERE operation_id=? AND kind=?').all(operationId, kind);
-  if (grants.length !== 1) return null;
-  const [grant] = grants;
+  const grant = savedGrant(db, operationId, kind);
+  if (!grant) return null;
   const used = grant.confirmed_hash !== null || grant.confirmed_canonical_hash !== null
     || Boolean(db.prepare("SELECT 1 FROM signed_relay_auth WHERE capability_hash=? AND phase NOT IN ('bind','signature') LIMIT 1").get(grant.capability_hash));
   return { ...grant, used };
