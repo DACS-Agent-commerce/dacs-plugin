@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import test from 'node:test';
-import { createAnchoredTemplate, openFromTemplate } from '../helpers/pay-world.mjs';
+import { createAnchoredTemplate, createPayWorld, openFromTemplate } from '../helpers/pay-world.mjs';
 import { doubles } from '../helpers/purchase-doubles.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
@@ -37,20 +37,94 @@ test('the second locked read sees a recheck saved during resume', async t => {
   await held(world, id);
 });
 
-test('a stop at the handoff leaves the second approval open', async t => {
-  const { world, anchored } = await open(t);
-  const agreement = doubles.agreements.get(anchored.operation.terms.protocol.jobId);
-  world.on('service.approve', async run => {
-    const { hash } = agreement;
-    agreement.hash = 'e'.repeat(64);
-    try { return await run(); } finally { agreement.hash = hash; world.stop('kill'); }
+async function paymentProcess(t, world, id) {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const child = fork(new URL('../helpers/held-payment-child.mjs', import.meta.url), [world.home, id, String(world.clock.now())],
+    { env, signal: t.signal, timeout: 80_000 });
+  const closed = new Promise(resolve => child.once('close', (code, signal) => resolve({ code, signal })));
+  t.after(async () => { child.kill(); await closed; });
+  const answer = () => new Promise((resolve, reject) => {
+    const ended = () => finish(new Error('payment process closed'));
+    function finish(error, message) {
+      t.signal.removeEventListener('abort', ended);
+      child.off('message', receive).off('error', finish).off('exit', ended);
+      if (error) reject(error);
+      else resolve(message);
+    }
+    function receive(message) { if (message?.kind !== 'dacs-test-activation') finish(null, message); }
+    child.on('message', receive).once('error', finish).once('exit', ended);
+    t.signal.addEventListener('abort', ended, { once: true });
+    if (!child.connected || t.signal.aborted) ended();
   });
-  const result = await world.pay(anchored);
-  assert.equal(result.value?.outcome.code, 'writes_stopped');
-  assert.equal((await world.saved(anchored.id)).approval2.closed, false);
-  assert.equal(world.count('guard.closeBinding'), 0);
-  await held(world, anchored.id);
-});
+  assert.equal(await answer(), 'ready');
+  return {
+    ask(action) { const result = answer(); child.send(action); return result; },
+    async interrupt() { child.send('interrupt'); return closed; },
+  };
+}
+
+for (const interruption of ['stop', 'process exit', 'busy lock', 'one failed close', 'unavailable close', 'unconfirmed close']) {
+  test(`an elapsed approved order checks the second approval after restart (${interruption})`, { timeout: 90_000 }, async t => {
+    const { world, anchored } = await open(t), { id, deadlineAt } = anchored;
+    const before = await world.saved(id);
+    const unavailable = () => { throw new Error('approval close unavailable'); };
+    if (interruption === 'process exit') {
+      const other = await paymentProcess(t, world, id);
+      assert.equal((await other.interrupt()).signal, 'SIGKILL');
+    } else {
+      const other = interruption === 'busy lock' && await paymentProcess(t, world, id);
+      const agreement = doubles.agreements.get(anchored.operation.terms.protocol.jobId);
+      let locked, lockError;
+      world.on('service.approve', async run => {
+        const { hash } = agreement;
+        agreement.hash = 'e'.repeat(64);
+        try { return await run(); } finally {
+          agreement.hash = hash;
+          if (interruption === 'stop') world.stop('kill');
+          else if (other) world.on('journal.withLock', async take => {
+            locked = await other.ask('lock');
+            try { return await take(); } catch (error) { lockError = error.code; throw error; }
+            finally { await other.ask('release'); }
+          });
+          else world.on('guard.closeBinding', unavailable);
+        }
+      });
+      const result = await world.pay(anchored);
+      if (interruption === 'stop') assert.equal(result.value?.outcome.code, 'writes_stopped');
+      if (other) assert.deepEqual([locked, lockError], ['locked', 'journal_locked']);
+      assert.equal(world.count('guard.closeBinding'), other || interruption === 'stop' ? 0 : 1);
+    }
+    await held(world, id);
+    await world.close();
+    const restarted = await createPayWorld(t, { home: world.home, startAt: deadlineAt + 1, allowAnchorHold: true });
+    const saved = await restarted.saved(id);
+    assert.deepEqual([saved.approval2.closed, saved.slots['2:approval-proof'].closed, saved.slots['2:payment']], [false, false, undefined]);
+    assert.equal(restarted.readers.operation(id).status, 'approved');
+    assert.ok(restarted.history(id).includes('commitment_recheck_refused'));
+    if (interruption === 'unavailable close' || interruption === 'unconfirmed close') {
+      restarted.on('guard.closeBinding', interruption === 'unavailable close' ? unavailable : () => ({ revision: saved.revision }));
+      const next = await restarted.buy('second-report', { newPurchase: true });
+      assert.equal(next.details?.operationId, id);
+      assert.equal(restarted.count('guard.closeBinding'), 1);
+      assert.equal(restarted.readers.operation(id).status, 'approved');
+      assert.equal((await restarted.saved(id)).approval2.closed, false);
+      await held(restarted, id);
+    } else {
+      const next = await restarted.startAnchored('second-report', { newPurchase: true });
+      assert.equal(next.startRes.code, null, next.startRes.error?.stack);
+      assert.notEqual(next.id, id);
+      const after = await restarted.saved(id);
+      assert.deepEqual([after.approval2.closed, after.slots['2:approval-proof'].closed, after.entry.payment], [true, true, 'approved']);
+      assert.equal((await restarted.buyer.resume({ purchaseId: id })).status, 'order_recorded_never_paid');
+      assert.equal(restarted.history(id).filter(type => type === 'cancelled').length, 1);
+      assert.equal(restarted.count('service.cancel'), 1);
+      const { signatures, confirms, broadcasts } = restarted.effects();
+      assert.deepEqual([signatures, confirms, broadcasts], [1, 1, 1]);
+    }
+    assert.deepEqual((await restarted.saved(id)).debits, before.debits);
+  });
+}
 
 for (const reason of ['ended', 'elapsed']) test(`the final wallet request checks the saved purchase when it has ${reason}`, async t => {
   const { world, anchored } = await open(t);
@@ -75,25 +149,8 @@ for (const reason of ['ended', 'elapsed']) test(`the final wallet request checks
 
 test('the purchase ending and a payment in a second process share the same lock', { timeout: 90_000 }, async t => {
   const { world, anchored: { id, deadlineAt } } = await open(t);
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const child = fork(new URL('../helpers/held-payment-child.mjs', import.meta.url), [world.home, id, String(world.clock.now())],
-    { env, signal: t.signal, timeout: 80_000 });
-  const closed = new Promise(resolve => child.once('close', resolve));
-  t.after(async () => { child.kill(); await closed; });
-  const answer = () => new Promise((resolve, reject) => {
-    const ended = () => finish(new Error('payment process closed'));
-    function finish(error, message) {
-      child.off('message', receive).off('error', finish).off('exit', ended);
-      if (error) reject(error);
-      else resolve(message);
-    }
-    function receive(message) { if (message?.kind !== 'dacs-test-activation') finish(null, message); }
-    child.on('message', receive).once('error', finish).once('exit', ended);
-    if (!child.connected) ended();
-  });
-  assert.equal(await answer(), 'ready');
-  const attempt = () => { const result = answer(); child.send('pay'); return result; };
+  const other = await paymentProcess(t, world, id);
+  const attempt = () => other.ask('pay');
   record(world, id);
   world.advance(deadlineAt - world.clock.now() + 1);
   let during;
