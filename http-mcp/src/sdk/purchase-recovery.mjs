@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
 import { transaction } from '../store/database.mjs';
-import { relayRecord } from '../wallet/relay-record.mjs';
+import { relayRecord, savedGrant } from '../wallet/relay-record.mjs';
 import { paymentHandedOut } from '../wallet/payment-handout-mark.mjs';
 import { sha256Hex } from '../util/ids.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
@@ -255,15 +255,16 @@ export function createRecoveryReaders({ db, accounts, releaseRecord, signedLane,
     FROM agreement_create_deliveries WHERE operation_id = ?`);
   const paymentRow = db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id = ? LIMIT 1');
   // The hint only invites a request. Cancellation checks the nonce, journal and grant under both locks.
-  const cancelGrant = db.prepare(`SELECT r.state, r.wallet, r.binding_generation FROM purchase_session_recovery r
+  const cancelRow = db.prepare(`SELECT r.state, r.wallet, r.binding_generation FROM purchase_session_recovery r
     JOIN operations o ON o.id = r.operation_id
-    JOIN signed_relay_grants g ON g.operation_id = r.operation_id AND g.account_id = r.account_id AND g.wallet = r.wallet
     WHERE r.operation_id = ? AND r.account_id = ? AND r.state IN ('active', 'recovered')
-      AND g.kind = 'pay' AND g.issuer = 'handoff' AND g.lane_stage = 'signed' AND g.first_signed_phase = 'bind'
-      AND (g.lease_hash IS NULL OR (g.given_back_at IS NOT NULL AND g.lease_ended_at IS NOT NULL))
-      AND g.confirmed_hash IS NULL AND g.confirmed_canonical_hash IS NULL
       AND NOT EXISTS (SELECT 1 FROM returned_payment_reviews WHERE operation_id = o.id)
       AND NOT (${REPORTED_HASH_SQL})`);
+  function cancelGrant(operationId, accountId) {
+    const row = cancelRow.get(operationId, accountId), grant = savedGrant(db, operationId, 'pay');
+    return grant?.lane_stage === 'signed' && grant.account_id === accountId && grant.wallet === row?.wallet && grant.issuer === 'handoff'
+      && (grant.lease_hash === null || grant.lease_ended_at !== null) && grant.confirmed_hash === null ? row : undefined;
+  }
   const events = db.prepare('SELECT seq, at, type FROM operation_events WHERE operation_id = ? ORDER BY seq LIMIT ?');
   const stages = db.prepare(`SELECT seq, kind,
     CASE WHEN json_type(body, '$.stage') = 'text' THEN json_extract(body, '$.stage') END AS stage FROM agreement_create_events
@@ -306,7 +307,7 @@ export function createRecoveryReaders({ db, accounts, releaseRecord, signedLane,
     if (!row) return { requestFetched: null, paymentHandedOut: null };
     const proof = { requestFetched: orUnknown(() => requestFetched(operationId, row)), paymentHandedOut: orUnknown(() => paymentHandedOut(operationId, row)) };
     if (checkCancel && proof.paymentHandedOut && ['payment_handoff', 'payment_uncertain'].includes(row.status) && orUnknown(() => {
-      const grant = cancelGrant.get(operationId, row.account_id);
+      const grant = cancelGrant(operationId, row.account_id);
       return grant && (grant.state === 'recovered' || (nodeChanged && grant.state === 'active'))
         && paymentRow.get(operationId) && accounts.walletOwner(grant.wallet) === row.account_id
         && accounts.walletLinkGeneration(grant.wallet) === grant.binding_generation;

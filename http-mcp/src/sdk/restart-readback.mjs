@@ -13,6 +13,7 @@ import { sha256Hex } from '../util/ids.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
+import { savedGrant } from '../wallet/relay-record.mjs';
 import { createConfirmedCopyReader, createConfirmedHashReader } from '../wallet/signed-relay-admission.mjs';
 import { createDemosChainReader, readNode } from './chain-reader.mjs';
 import { createRecoveryRows, proveRestartPayment, rowMissing, savedChainMatches } from './purchase-recovery.mjs';
@@ -794,11 +795,12 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
   const confirmedHashOf = createConfirmedHashReader({ db });
   const handoutMarks = createHandoutMarks({ db, now });
   const recoveryRow = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
-  const deliveryByOp = db.prepare(`SELECT d.*, g.confirmed_hash, g.confirmed_canonical_hash FROM agreement_create_deliveries d
-    JOIN signed_relay_grants g ON g.operation_id = d.operation_id AND g.kind = 'create' AND g.approved_hash = d.request_hash
-      AND g.lane_stage = 'signed' AND g.account_id = d.account_id AND lower(g.wallet) = lower(d.wallet)
-      AND (SELECT count(*) FROM signed_relay_grants WHERE operation_id = d.operation_id AND kind = 'create') = 1
-    WHERE d.operation_id = ?`);
+  const createRow = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
+  const deliveryByOp = { get(operationId) {
+    const row = createRow.get(operationId), grant = savedGrant(db, operationId, 'create');
+    return row && grant?.lane_stage === 'signed' && grant.approved_hash === row.request_hash && grant.account_id === row.account_id
+      && grant.wallet.toLowerCase() === row.wallet.toLowerCase() ? { ...row, confirmed_hash: grant.confirmed_hash, confirmed_canonical_hash: grant.confirmed_canonical_hash } : undefined;
+  } };
   const blockingRows = BLOCKING_ROWS.map(([sql, detail]) => [db.prepare(`${sql} LIMIT 1`), detail]);
   const opEvents = db.prepare('SELECT type, data FROM operation_events WHERE operation_id = ? ORDER BY seq');
   const failedPayment = db.prepare("SELECT reported_tx_hash, observation, verified_at FROM write_coordinates WHERE operation_id = ?");

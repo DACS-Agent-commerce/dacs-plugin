@@ -98,7 +98,11 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, o
   // A refused grant rolls the claim back with its capability. A recovery pass mints a capability with no grant.
   const claimRelay = (operation, start) => {
     const relay = mint(operation, start);
-    signedAdmission?.grantCreate({ operationId: operation.id, relay, issuer: 'claim' });
+    try { signedAdmission?.grantCreate({ operationId: operation.id, relay, issuer: 'claim' }); } catch (error) {
+      // A stop that the grant meets answers as a stop, and its pause is saved.
+      stopGuard?.checkEffect({ operationId: operation.id, route: 'agreement-create/claim' });
+      throw error;
+    }
     return relay;
   };
   // The page repeats the saved fee limit that its wallet will keep; nothing is used up when it differs.
