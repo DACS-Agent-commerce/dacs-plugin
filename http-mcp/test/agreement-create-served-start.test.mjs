@@ -50,6 +50,7 @@ test('a report without the purchase\'s journal capability is refused and records
   assert.deepEqual([without.status, (await without.json()).error], [404, 'not_found']);
   const repeated = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dacs-create-journal': (await saved(d, p.id)).journalCapability }, body });
   assert.deepEqual(await repeated.json(), { recorded: true, count: 1 });
+  assert.deepEqual([d.claimRequests.length, d.signEvents.length, d.node.broadcasts.length], [1, 1, 1]);
 });
 
 test('the session has no journal at unlock, binds each purchase\'s own one after its claim was saved, and two purchases share no path or capability', async (t) => {
@@ -86,6 +87,7 @@ test('the session has no journal at unlock, binds each purchase\'s own one after
   assert.notEqual(other.journalCapability, kept.journalCapability);
   assert.notEqual(other.relayCapabilities[0].capability, kept.relayCapabilities[0].capability);
   assert.deepEqual(await saved(d, a.id), kept);
+  assert.deepEqual([d.claimRequests.length, d.signEvents.length, d.node.broadcasts.length], [2, 1, 1]);
 });
 
 test('a journal whose lane cannot be set is unbound, and the next purchase binds', async (t) => {
@@ -104,6 +106,7 @@ test('a journal whose lane cannot be set is unbound, and the next purchase binds
   const b = await d.seedPurchase({ jobId: a.input.view.terms.protocol.jobId.replace(/.$/, (last) => (last === '0' ? '1' : '0')) });
   assert.equal((await w.click(b)).outcome, 'submitted');
   assert.deepEqual(events, ['bind', 'unbind', 'bind', 'unbind']);
+  assert.deepEqual([d.claimRequests.length, d.signEvents.length, d.node.broadcasts.length], [2, 1, 1]);
 });
 
 test('a Start that ends right before the signed record is saved saves nothing and sends nothing', async (t) => {
@@ -116,6 +119,7 @@ test('a Start that ends right before the signed record is saved saves nothing an
   assert.deepEqual([d.journalRequests.filter(({ op }) => op === 'put').length, d.node.broadcasts.length], [0, 0]);
   const [report] = d.purchaseRequests.filter(({ path }) => path.endsWith('/result'));
   assert.equal(JSON.parse(report.body).state, 'unknown');
+  assert.equal(d.claimRequests.length, 1);
 });
 
 test('a lost claim answer leaves the delivery claimed, and neither that click nor the next one claims, signs or sends again', async (t) => {
