@@ -9,7 +9,8 @@ import express from 'express';
 import { createServer } from 'node:http';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
 
-const { sha256Hex } = await import('../src/util/ids.mjs');
+const { newId, sha256Hex } = await import('../src/util/ids.mjs');
+const { PURPOSES } = await import('../src/wallet/challenges.mjs');
 const { transaction } = await import('../src/store/database.mjs');
 const { createRestartCancel } = await import('../src/sdk/restart-readback.mjs');
 const { createHandoutMarks } = await import('../src/wallet/payment-handout-mark.mjs');
@@ -281,7 +282,7 @@ test('journal requires exactly one complete eb CREATE record set', async (t) => 
 
   await t.test('second complete eb CREATE artifactHash set refuses', async () => {
     const ownEb = cleanEntries.filter(([k]) => k.startsWith(ebPrefix));
-    const signedEntry = ownEb.find(([k, v]) => v.kind === 'create' && v.state === 'signed');
+    const signedEntry = ownEb.find(([, v]) => v.kind === 'create' && v.state === 'signed');
     assert.ok(signedEntry, 'signed eb entry exists');
     const [signedKey, signedVal] = signedEntry;
     const altBytes = Buffer.from(`${Buffer.from(signedVal.bytes, 'base64').toString('utf8')} `, 'utf8');
@@ -531,8 +532,12 @@ test('the page uses the latest relay capability after the recorded order check',
 test('the recorded order view follows the saved purchase and wallet link across the journal read', async t => {
   const w = await startToDeliveryWorld(t, { settings: MANY });
   const order = await recordedOrder(w, 'view-changes');
+  const { accountId, user: { wallet } } = w.buyer, { id, op: { termsHash } } = order;
+  const binding = { operation: id, 'terms-hash': termsHash }, purpose = PURPOSES.APPROVE_PURCHASE;
+  const { challengeId, message } = w.h.app.services.challenges.issue({ purpose, address: wallet.address, accountId, binding });
+  const signature = wallet.signHex(message);
   await w.restartApp();
-  const { db, services: { switchOn: { endPurchase } } } = w.h.app;
+  const { db, services: { challenges, ops, switchOn: { endPurchase } } } = w.h.app;
   const check = endPurchase.canCancelRecorded;
   let change;
   t.mock.method(endPurchase, 'canCancelRecorded', async purchase => {
@@ -549,7 +554,11 @@ test('the recorded order view follows the saved purchase and wallet link across 
     return response.body;
   };
   assert.equal((await view(() => {})).canDecline, true);
-  const moved = await view(() => db.prepare("UPDATE operations SET status = 'approved' WHERE id = ?").run(order.id));
+  const moved = await view(() => transaction(db, () => {
+    const { address } = challenges.verifyAndConsume({ challengeId, purpose, expectedBinding: { ...binding, address: wallet.address, account: accountId }, signature, consumedBy: id });
+    db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(newId('apv'), id, challengeId, address, termsHash, signature, new Date().toISOString());
+    ops.transition(id, 'awaiting_approval', 'approved', { data: { signer: address, challengeId } });
+  }));
   const linked = await view(() => w.relinkBuyer());
   assert.deepEqual([moved.status, moved.canDecline], ['approved', undefined]);
   assert.deepEqual([linked.status, linked.linkChanged, linked.canDecline], ['approved', true, undefined]);

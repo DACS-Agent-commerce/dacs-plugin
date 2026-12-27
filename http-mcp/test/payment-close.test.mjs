@@ -257,6 +257,18 @@ const OWNER = [
   ['the startup binding changed', 'recovery_binding_changed', ({ state }) => { state.binding = HASH; }],
 ];
 
+test('a payment bind requires the saved wallet link after restart', async t => {
+  const w = await stoppedPayment(t);
+  w.reopen();
+  const { db, world: { accounts } } = w.opened, { address } = w.buyer;
+  assert.equal(accounts.walletLinkGeneration(address), w.parts().rows.get(w.id).binding_generation);
+  assert.equal(db.prepare('UPDATE wallets SET link_challenge_id=? WHERE address=?').run('later-link', address).changes, 1);
+  assert.equal(accounts.walletLinkGeneration(address), 'later-link');
+  const before = recordOf(db);
+  assert.throws(() => w.bind(), { code: 'relay_access_denied' });
+  assert.equal(recordOf(db), before);
+});
+
 test('W5 owner and link', async t => {
   const { input, open, closed } = await eligible(t);
   for (const [name, cause, change, patch] of OWNER) {
@@ -286,11 +298,16 @@ const LEASED = [
 
 test('W6 ever leased', async t => {
   const r = await relayPayment(t), { s, p, id, parts } = r, bound = await p.steps.bind(), input = await r.input();
-  // The lease was recorded and its answer never used. Later its time runs out and another request sweeps the admissions.
   assert.equal((await p.steps.signature(bound.body.binding, p.transfer)).status, 200);
   refuses(parts(), input, 'grant_leased', 'a recorded lease');
-  s.clock.at += 13 * MINUTE;
-  parts().run('DELETE FROM signed_relay_auth');
+  assert.equal((await p.steps.confirm(p.tx)).status, 200);
+  const { db, accounts, all, grant } = parts(), { expires_at, capability_hash } = grant(id);
+  const phases = () => all('SELECT phase FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid', capability_hash).map(row => row.phase);
+  assert.deepEqual(phases(), ['bind', 'signature', 'confirmTx']);
+  s.clock.at = Math.max(expires_at + 1, s.clock.at + 13 * MINUTE);
+  const now = s.clock.now, admission = admissionOver(db, { accounts, now });
+  payGrant({ db, admission, now }, await otherBuyer({ db, now, network: input.network, admission })).bind();
+  assert.deepEqual(phases(), []);
   assert.equal(createSignedLaneReader({ db: s.w.db, now: s.clock.now })({ operationId: id, kind: 'pay' }), 'signed');
   refuses(parts(), input, 'grant_leased', 'the lease outlives its admissions');
   assert.throws(() => parts().run('UPDATE signed_relay_grants SET lease_hash=NULL WHERE operation_id=?', id), /signed payment holder is fixed|FOREIGN KEY/);
