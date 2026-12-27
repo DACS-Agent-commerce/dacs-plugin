@@ -345,8 +345,9 @@ export function createPayDriver({
           if (isKept) demand(isApprovalKept(savedState(owner, purchaseId), clock.now(), guard), 'approval_write_spent');
           else {
             // The client needs seven minutes left for the challenge and handoff. The signing margin applies separately.
-            const sessionEnd = op.state.protocol.sessionDelegation?.payload?.expiresAt;
-            const signBy = Math.min(sessionEnd - PAYMENT_START_MIN_LEFT_MS, signingDeadline(op, Math.min(capped, clock.now() + FIVE_MINUTES)));
+            const approvalEnd = Math.min(Date.parse(op.terms.approvalExpiresAt), Date.parse(op.expiresAt),
+              op.state.protocol.sessionBegin?.scope?.expiresAt, op.state.protocol.sessionDelegation?.payload?.expiresAt);
+            const signBy = Math.min(approvalEnd - PAYMENT_START_MIN_LEFT_MS, signingDeadline(op, Math.min(capped, clock.now() + FIVE_MINUTES)));
             if (!(clock.now() < signBy)) throw new ShortCircuit(await endBeforeHandoff(owner, purchaseId, operationId, 'approval_expired', markLocal));
             const card = payQuestionCard(op, limitOs, signBy);
             try { guard.startPaymentClock(owner, purchaseId); } catch (error) {

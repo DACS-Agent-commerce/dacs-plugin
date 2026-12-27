@@ -66,6 +66,36 @@ test('the first payment question shows the signing cutoff and ends there before 
 
 const MINUTE = 60_000, PAYMENT_START_MIN_LEFT = 7 * MINUTE;
 
+for (const [source, setEnd] of [
+  ["the seller's begin", (op, end) => { op.state.protocol.sessionBegin.scope.expiresAt = end; }],
+  ['the approval terms', (op, end) => { op.terms.approvalExpiresAt = new Date(end).toISOString(); }],
+  ['the saved purchase', (op, end) => { op.expiresAt = new Date(end).toISOString(); }],
+]) {
+  test(`${source} sets the first payment cutoff when it ends first`, async t => {
+    const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)), {
+      answer(page, buyer) {
+        buyer.advance(signBy - buyer.clock.now());
+        return 'approve';
+      },
+    });
+    const end = world.clock.now() + 9 * MINUTE, signBy = end - PAYMENT_START_MIN_LEFT;
+    world.on('readers.operation', run => {
+      const current = structuredClone(run());
+      setEnd(current, end);
+      return current;
+    });
+    const start = world.effects(), { value } = await world.pay(anchored);
+    const [page] = world.pages;
+    await page.visit;
+    assert.equal(page.expiresAt, signBy);
+    assert.ok(page.html.includes(`Sign before ${new Date(signBy).toISOString()}`));
+    await assert.rejects(page.handle.decision, /Approval expired/);
+    assert.notEqual(page.reply, 200);
+    assert.deepEqual([value.outcome.cause, world.pages.length, world.count('service.cancel'), world.count('service.issueApprovalChallenge')], ['approval_expired', 1, 1, 0]);
+    assert.deepEqual([world.effects().signatures, world.effects().broadcasts], [start.signatures, start.broadcasts]);
+  });
+}
+
 for (const beforeEnd of [5.5 * MINUTE, 4 * MINUTE]) {
   const label = beforeEnd === 5.5 * MINUTE ? '5 minutes 30 seconds' : '4 minutes';
   test(`the first payment question ends before opening when ${label} remain before delegation end`, async t => {
