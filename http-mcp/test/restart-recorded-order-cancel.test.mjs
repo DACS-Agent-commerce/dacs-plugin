@@ -44,9 +44,10 @@ function recordApproval(w, order) {
   const { db, services: { challenges, ops } } = w.h.app;
   const { accountId, user: { wallet } } = w.buyer;
   const op = ops.get(accountId, order.id);
-  const issued = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: wallet.address, accountId, binding: { operation: order.id } });
+  const binding = { operation: order.id, 'terms-hash': op.termsHash };
+  const issued = challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: wallet.address, accountId, binding });
   const signature = wallet.signHex(issued.message);
-  challenges.verifyAndConsume({ challengeId: issued.challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: { operation: order.id }, signature, consumedBy: order.id });
+  challenges.verifyAndConsume({ challengeId: issued.challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: binding, signature, consumedBy: order.id });
   db.prepare('INSERT INTO approvals VALUES (?, ?, ?, ?, ?, ?, ?)').run(`approval-${order.id}`, order.id, issued.challengeId, wallet.address, op.termsHash, signature, new Date().toISOString());
 }
 
@@ -213,6 +214,10 @@ test('recorded cancellation requires an approval matching the purchase status, t
     ['approved', 'different signature', (db, id) => db.prepare('UPDATE approvals SET signature = ? WHERE operation_id = ?').run(HASH_B.repeat(2), id)],
     ['approved', 'challenge bound to a different purchase', (db, id) => {
       assert.equal(db.prepare(`UPDATE challenges SET binding = json_set(binding, '$.operation', 'other')
+        WHERE id = (SELECT challenge_id FROM approvals WHERE operation_id = ?)`).run(id).changes, 1);
+    }],
+    ['approved', 'challenge without a terms hash', (db, id) => {
+      assert.equal(db.prepare(`UPDATE challenges SET binding = json_remove(binding, '$."terms-hash"')
         WHERE id = (SELECT challenge_id FROM approvals WHERE operation_id = ?)`).run(id).changes, 1);
     }],
     ['approved', 'challenge bound to different terms', (db, id) => {

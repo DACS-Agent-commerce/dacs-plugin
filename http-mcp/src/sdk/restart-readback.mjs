@@ -528,7 +528,7 @@ function approvalAgrees(db, operationId, accountId, wallet, row) {
   let binding;
   try { binding = JSON.parse(challenge.binding); } catch { return false; }
   return plainObject(binding) && binding.operation === operationId && binding.address === wallet && binding.account === accountId
-    && (!Object.hasOwn(binding, 'terms-hash') || binding['terms-hash'] === row.terms_hash)
+    && Object.hasOwn(binding, 'terms-hash') && binding['terms-hash'] === row.terms_hash
     && verifyDemosSignature({ address: wallet, message: challenge.message, signature: approval.signature });
 }
 
