@@ -821,10 +821,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       if (operation.state?.protocol?.sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Use “Re-check DACS steps” to go on.');
       if (signature) {
         const request = agreement ?? approval ?? step, at = now();
+        const offerEnd = handoffExpiry(operation.expiresAt);
+        const completion = intent === undefined && completionStep(step?.step);
         if (request?.id !== id || operation.id !== id || !request.termsHash || operation.termsHash !== request.termsHash
           || !request.contentHash || operation.terms.listing?.contentHash !== request.contentHash || operation.terms.buyer.wallet !== request.wallet
           || shown.outcomeUnknown || shown.nodeChanged || shown.linkReadbackOnly || operation.status !== shown.status
-          || !(handoffExpiry(operation.expiresAt) > at && handoffExpiry(operation.handoffExpiresAt) > at)) {
+          || !(handoffExpiry(operation.handoffExpiresAt) > at)
+          || !(completion ? Number.isSafeInteger(offerEnd) : offerEnd > at)) {
           throw new OperationError('invalid_state', 'The saved purchase changed or expired.');
         }
         if (step !== undefined) {
