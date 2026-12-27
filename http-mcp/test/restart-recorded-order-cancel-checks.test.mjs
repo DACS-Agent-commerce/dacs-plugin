@@ -9,6 +9,7 @@ import { createServer } from 'node:http';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
+import { agreementRequestHash } from '@kynesyslabs/dacs-client';
 import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
@@ -329,6 +330,24 @@ for (const [name, change] of [
     assert.equal(db.prepare(change).run(order.id).changes, 1);
   }));
 }
+
+for (const hash of [null, 'g'.repeat(64)]) {
+  test(`recorded order checks a ${hash === null ? 'missing' : 'non-hex'} canonical hash before reading the journal`, t => checkSavedCreate(t, (db, order) => {
+    assert.equal(db.prepare("UPDATE signed_relay_grants SET confirmed_canonical_hash = ? WHERE operation_id = ? AND kind = 'create'")
+      .run(hash, order.id).changes, 1);
+  }));
+}
+
+test('recorded order matches the CREATE destination to the receipt independently of the storage address', t => checkSavedCreate(t, (db, order) => {
+  const { req, receipt } = order;
+  assert.equal(req.transaction.content.data[1].storageAddress, receipt.nativeAddress);
+  req.transaction.content.to = '0x' + HASH_B;
+  const hash = agreementRequestHash(req);
+  assert.equal(db.prepare('UPDATE agreement_create_deliveries SET request_bytes = ?, request_hash = ? WHERE operation_id = ?')
+    .run(Buffer.from(canonicalize(req)), hash, order.id).changes, 1);
+  assert.equal(db.prepare("UPDATE signed_relay_grants SET approved_hash = ? WHERE operation_id = ? AND kind = 'create'")
+    .run(hash, order.id).changes, 1);
+}));
 
 for (const column of ['confirmed_hash', 'confirmed_canonical_hash']) {
   test(`recorded cancellation checks the CREATE grant's ${column} against the signed transaction`, async (t) => {
