@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
 import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as client from '@kynesyslabs/dacs-client';
@@ -159,6 +160,8 @@ export async function stoppedPayment(t) {
   await purchase.submit();
   const { operation, payload, relay } = await purchase.approve();
   assert.equal(operation.status, 'payment_handoff');
+  // The lane reader uses the real time. The wallet's requests start once that has reached the test clock.
+  await wait(Math.max(0, clock.at - Date.now()));
   const { content } = payload, transfer = { nonce: content.nonce, to: content.to, amountOs: opened.coordinates.get(purchase.id).amountOs, payloadDigest: await nativePayloadDigest(content) };
   const access = () => opened.world.relayAccess.admit({ presented: relay.capability, wallet: buyer.address, phase: 'bind' });
   const lane = requests({ wallet: buyer, now, lane: () => ({ admission: opened.admission, access: access() }) });
