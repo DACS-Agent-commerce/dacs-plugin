@@ -386,23 +386,27 @@ test('the first signed admission burns the replay key and bars recovery in one t
 });
 
 test('the admission sweep retains an open claim and its request across the retention deadline', async t => {
-  for (const offset of [-1, 0, 1]) {
+  for (const confirmed of [false, true]) for (const offset of [-1, 0, 1]) {
     const w = setup(t), take = await startDelivery(w);
     const c = lane(w, take(() => issue(w, 'create')).relayAccess, 'create');
     c.ready();
+    if (confirmed) {
+      w.run("UPDATE signed_relay_grants SET confirmed_hash=?,confirmed_canonical_hash=? WHERE kind='create'", digest('confirmed'), digest('canonical'));
+      w.run("INSERT INTO signed_relay_auth VALUES (?,?,?,'confirmTx',?)", digest('confirmAuth'), c.access.capabilityHash, digest('request'), START);
+    }
     const row = w.row(), grant = c.grant();
     assert.equal(row.state, 'claimed');
     assert.ok(grant.lease_hash);
-    assert.equal(c.auth().length, 2);
+    assert.equal(c.auth().length, confirmed ? 3 : 2);
     w.clock.at += AUTH_RETENTION_MS + offset;
     const proof = w.api.preparePaymentGrant({ operationId });
     approve(w);
     const p = lane(w, issue(w, 'pay', undefined, proof));
     p.send(p.bind);
-    assert.equal(c.auth().length, offset > 0 ? 0 : 2);
+    assert.equal(c.auth().length, confirmed ? offset > 0 ? 0 : 3 : 2);
     assert.deepEqual(w.row(), row);
     assert.deepEqual(c.grant(), grant);
-    assert.equal(w.signedLane({ operationId, kind: 'create' }), 'signed');
+    assert.equal(w.signedLane({ operationId, kind: 'create' }), confirmed && offset > 0 ? 'unknown' : 'signed');
     assert.throws(() => w.db.exec('DELETE FROM agreement_create_deliveries'), /row cannot be deleted/);
   }
 });
@@ -416,8 +420,8 @@ test('the auth sweep keeps replay protection and every signed grant proof', t =>
   const idle = () => w.db.prepare('SELECT * FROM signed_relay_auth WHERE capability_hash<>?').all(p.access.capabilityHash);
   function group(id, time, size) {
     const key = digest(id);
-    w.run(`INSERT INTO signed_relay_grants SELECT ?,?,account_id,wallet,kind,approved_hash,issuer,?,'signed','bind',?,?,NULL,NULL,NULL,NULL
-      FROM signed_relay_grants WHERE capability_hash=?`, key, id, time + 100, time, digest('lease-' + id), p.access.capabilityHash);
+    w.run(`INSERT INTO signed_relay_grants SELECT ?,?,account_id,wallet,kind,approved_hash,issuer,?,'signed','bind',?,?,?,?,NULL,NULL
+      FROM signed_relay_grants WHERE capability_hash=?`, key, id, time + 100, time, digest('lease-' + id), digest('confirmed-' + id), digest('canonical-' + id), p.access.capabilityHash);
     for (let i = 0; i < size; i++) w.run('INSERT INTO signed_relay_auth VALUES (?,?,?,?,?)',
       i ? digest(id + '-' + i) : key, key, digest('request-' + id), i === 1 ? 'signature' : 'bind', time);
   }
@@ -436,6 +440,44 @@ test('the auth sweep keeps replay protection and every signed grant proof', t =>
   w.clock.at += 60000;
   p.send(p.bind);
   assert.equal(idle().length, 0);
+  assert.deepEqual(grants(), before);
+  for (let i = 4; i < 16; i++) p.send(p.bind);
+  p.refuse(p.bind);
+});
+
+test('the auth sweep keeps a whole confirmation group beyond its batch', t => {
+  const w = setup(t), proof = w.api.preparePaymentGrant({ operationId });
+  approve(w);
+  const p = lane(w, issue(w, 'pay', undefined, proof)), header = w.header();
+  p.send(p.bind, header);
+  const insertGrant = w.db.prepare(`INSERT INTO signed_relay_grants
+    (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at, lane_stage, first_signed_phase, signed_at, lease_hash, confirmed_hash, confirmed_canonical_hash)
+    VALUES (?, ?, ?, ?, 'pay', ?, 'handoff', ?, 'signed', 'bind', ?, ?, ?, ?)`);
+  const insert = w.db.prepare("INSERT INTO signed_relay_auth VALUES (?,?, 'old','bind',?)");
+  const { account_id: accountId, wallet, approved_hash: approvedHash } = p.grant();
+  const idle = [];
+  const addIdle = (name, rows, at, authId = i => digest(`${name}-${i}`)) => {
+    const capabilityHash = digest('cap-' + name);
+    insertGrant.run(capabilityHash, 'idle-' + name, accountId, wallet, approvedHash, START + 600000, at, digest('lease-' + name), digest('confirmed-' + name), digest('canonical-' + name));
+    for (let i = 0; i < rows; i++) insert.run(authId(i), capabilityHash, at);
+    idle.push(capabilityHash);
+  };
+  for (let g = 0; g < 12; g++) addIdle(`full-${g}`, 16, START - 720001);
+  addIdle('partial', 9, START - 720000);
+  addIdle('boundary', 1, START - 660000, () => 'boundary');
+  const idleAuth = () => idle.reduce((sum, cap) => sum + w.auth({ capabilityHash: cap }).length, 0);
+  const grants = () => w.db.prepare('SELECT * FROM signed_relay_grants').all(), before = grants();
+  w.clock.at += 59999;
+  p.send(p.bind);
+  assert.equal(idleAuth(), 202);
+  w.clock.at++;
+  p.send(p.bind);
+  assert.equal(idleAuth(), 10);
+  assert.ok(w.one("SELECT 1 FROM signed_relay_auth WHERE auth_hash='boundary'"));
+  p.refuse(p.bind, 'refused', header);
+  w.clock.at += 60000;
+  p.send(p.bind);
+  assert.equal(idleAuth(), 0);
   assert.deepEqual(grants(), before);
   for (let i = 4; i < 16; i++) p.send(p.bind);
   p.refuse(p.bind);
@@ -539,7 +581,7 @@ test('grant and auth rows hold only hashes and bounded metadata', async t => {
 test('construction reads the installed ceiling and refuses a missing or different one', t => {
   const { ports } = setup(t);
   assert.equal(feeCeilingOs, '18000000000');
-  assert.deepEqual(Object.keys(createSignedRelayAdmission(ports)), ['preparePaymentGrant', 'grantPayment', 'grantCreate', 'admitBinding', 'admitExecute', 'recordLease', 'currentAuthorization']);
+  assert.deepEqual(Object.keys(createSignedRelayAdmission(ports)), ['preparePaymentGrant', 'grantPayment', 'grantCreate', 'admitBinding', 'admitExecute', 'recordLease', 'giveBackLease', 'resumeLeaseReturns', 'currentAuthorization']);
   const db = { prepare: () => assert.fail('database touched') };
   const invalid = (patch, message = 'fee_ceiling_unavailable') =>
     assert.throws(() => createSignedRelayAdmission({ ...ports, db, ...patch }), { name: 'TypeError', message });

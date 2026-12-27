@@ -481,7 +481,7 @@ async function assembleApp(options, cleanup) {
           if (outcome !== 'unknown') nextReview.delete(operation.id);
           return { outcome };
         } };
-      cleanup.closeRestartSource = () => { stopReviewWatch(); return restartCheck.close(); };
+      cleanup.closeRestartSource = () => { stopReviewWatch(); return restartCheck.shutdown(); };
     }
     const createDelivery = intents ? delivery : null;
     const relayAccess = sdk?.relayAccess ?? (intents ? createRelayAccess({ db, now }) : null);

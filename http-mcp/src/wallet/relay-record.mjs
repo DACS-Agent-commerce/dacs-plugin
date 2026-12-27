@@ -70,7 +70,7 @@ function checkGrant(db, operation, kind, wallet, approved, grant, at, close) {
   if (close) need((!leased || returned) && !confirmed && grant.confirmed_canonical_hash === null, 'grant_leased');
   const aged = grant.expires_at <= at && grant.signed_at < at - AUTH_RETENTION_MS;
   // A retained lease still proves signing activity after the admissions expire. Only the one admitted broadcast outlives them.
-  const swept = aged && leased && (!rows.length || (rows.length === 1 && rows[0].phase === 'broadcastTx' && confirmed));
+  const swept = aged && leased && ((!rows.length && (kind === 'pay' || !confirmed)) || (rows.length === 1 && rows[0].phase === 'broadcastTx' && confirmed));
   // An expired unleased CREATE may retain only a suffix of its binds and signature.
   // This is still a signed lane. Retirement requires independent proof that the request is spent.
   const suffix = kind === 'create' && aged && !leased && !confirmed && grant.confirmed_canonical_hash === null;

@@ -144,7 +144,7 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
     const { operationId, accountId } = input, row = recovery.get(operationId), walletOwner = accounts.walletOwner(wallet);
     need(operation.account_id === accountId && walletOwner === accountId && sameWallet(wallet, input.payer), 'buyer_differs');
     need(['active', 'recovered'].includes(row?.state), 'recovery_row_unusable');
-    assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: accounts.walletLinkGeneration(wallet), bindingDigest: binding() });
+    assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: accounts.walletLinkGeneration(wallet), bindingDigest: binding(), closeInput: input, operation });
   }
 
   // Compare the caller's journal entry and digest with the same record that the lane reader checks.
@@ -163,16 +163,29 @@ export function createPaymentClose({ db, accounts, recovery, binding, signedLane
   }
 
   function run(input) {
-    need(exactly(input, CLOSE_KEYS) && ['close', 'finish'].includes(input.step) && ['operationId', 'accountId', 'payer', 'network', 'chainIdentity']
+    need(exactly(input, CLOSE_KEYS) && ['close', 'finish', 'failure'].includes(input.step) && ['operationId', 'accountId', 'payer', 'network', 'chainIdentity']
       .every(key => typeof input[key] === 'string' && input[key]) && isHash(input.payloadHash) && isHash(input.payloadDigest)
       && Number.isSafeInteger(input.nonceFence) && input.nonceFence >= 0, 'input_invalid');
     const { step, operationId, accountId, payloadHash } = input;
-    need(db.isTransaction === (step === 'finish'), 'transaction_misplaced');
+    need(db.isTransaction === (step !== 'close'), 'transaction_misplaced');
     return transaction(db, () => {
       const operation = purchase(operationId);
-      need(operation && ['payment_handoff', 'payment_uncertain'].includes(operation.status), 'purchase_state');
+      need(operation && (['payment_handoff', 'payment_uncertain'].includes(operation.status)
+        || (step === 'failure' && operation.status === 'broadcast_reported')), 'purchase_state');
       const terms = JSON.parse(operation.terms), { wallet } = terms.buyer;
       checkBuyer(input, operation, wallet);
+      if (step === 'failure') {
+        need(input.ownEntry === null, 'own_entry_differs');
+        need(recovery.get(operationId).state === 'recovered' && terms.network === input.network
+          && terms.domain.network === input.network && terms.domain.chainIdentity === input.chainIdentity, 'terms_differ');
+        const record = relayRecord(db, operationId, 'pay', { at: now() });
+        need(record.lane === 'signed' && record.copy && record.approved === payloadHash
+          && isHash(record.grant.lease_hash) && record.grant.expires_at > 0, 'payment_evidence');
+        const copy = createConfirmedCopyReader({ db, operationId, wallet })(record.grant.confirmed_hash);
+        need(copy && copy.content.nonce === input.nonceFence + 1 && transferDigest(record.content) === input.payloadDigest
+          && transferDigest(copy.content) === input.payloadDigest, 'payload_differs');
+        return copy;
+      }
       const grant = heldGrant(input, terms), key = grant.capability_hash, relay = capability(key);
       if (grant.expires_at === 0) {
         need(relay === undefined, 'half_closed');

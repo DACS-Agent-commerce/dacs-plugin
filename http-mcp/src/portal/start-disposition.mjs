@@ -38,9 +38,14 @@ export const contextUnknown = (p) => answered(p, p.contextAcceptance)?.answerCla
  */
 export const isSellerRefusal = (error) => error instanceof SellerRefusedError || (error instanceof OperationError && Number.isInteger(error.details?.status));
 
-/** A session end can be returned with its code alone. Match only a saved, non-local seller answer. */
+// The refusals of this server's own checks around the client's call. The seller can end its session with any of their codes.
+const ownRefusals = new WeakSet();
+/** Marks `error` as this server's own refusal, so that no saved end of the seller is read into it. */
+export const markOwnRefusal = (error) => { if (error instanceof OperationError) ownRefusals.add(error); };
+
+/** A session end can be returned with its code alone. Match only a saved, non-local seller answer, and only the client's own error. */
 export function sessionError(error, read) {
-  if (!(error instanceof OperationError) || error.details !== undefined || !error.code) return error;
+  if (!(error instanceof OperationError) || ownRefusals.has(error) || error.details !== undefined || !error.code) return error;
   let end;
   try { end = read()?.state?.protocol?.bootstrapEnd; } catch { return error; }
   return end && !end.local && end.code === error.code && Number.isInteger(end.status)

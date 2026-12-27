@@ -29,7 +29,7 @@ A cancelled purchase stays eligible for readback because payment may arrive late
 
 ## Holds
 
-A held purchase remains read-back-only, with seven exceptions. A purchase whose payment
+A held purchase remains read-back-only, with eight exceptions. A purchase whose payment
 the server verifies after the restart leaves the hold (see the last section). One whose node or settings were
 changed keeps it, and once its payment is verified the check of its delivery passes (same section). The unsent Agreement
 plan of an ended purchase is released when the server's delivery record proves
@@ -39,7 +39,11 @@ also ends an open held purchase when no wallet fetched its Agreement request.
 The buyer can also withdraw the approval of a held purchase, which only saves
 the withdrawal. From the chat (`cancel_wallet_handoff`), behind the purchase hold,
 a buyer can cancel a held purchase whose saved state is exactly what `prepare`
-leaves, or whose handed-out payment stopped before signing (see the section on the cancel after a restart).
+leaves, or whose handed-out payment stopped before signing or has a proven failure on
+the chain (see the section on the cancel after a restart).
+While buying is open, a buyer can also end a held purchase whose Agreement order record is saved and
+read back, the seller committed, and no payment was handed out, from the chat (`cancel_wallet_handoff`)
+or with No on its page (same section).
 And after a new link of the same wallet two actions pass, as without a hold
 (see the section on a new wallet link). None of these signs anything with a wallet or sends anything
 to the chain. The check of a paid purchase may ask the seller for the delivery (same section).
@@ -113,8 +117,9 @@ seller for nothing. While one of those records is missing, a check may ask for i
 
 ## Cancel after a restart
 
-The cancel ends two kinds of purchase: one that is only prepared, and one whose handed-out payment
-stopped before signing (below). For the first it reads the saved state in the transaction that cancels.
+The cancel can end four kinds of purchase: one that is only prepared, one whose order is recorded and
+the price was not paid or handed out, and one whose handed-out payment stopped before signing or
+failed on the chain (all below). For the first it reads the saved state in the transaction that cancels.
 It passes only when
 
 - the hold cause is `recovery_readback_only`, and the recovery row is there, `recovered`, with the
@@ -132,7 +137,8 @@ It passes only when
 Anything else refuses with `recovery_held`, says why and writes nothing: a later step, an input that is
 missing or unreadable, a challenge whose binding cannot be read. A signed identity or session, a claimed
 challenge and an approved purchase therefore refuse. The buyer approves only after the Agreement is on
-the chain, so an approved purchase is never cancelled this way.
+the chain, so an approved purchase is never cancelled as a prepared purchase; it can only be cancelled
+under the recorded-order rules below.
 
 The journal is a database of its own. The cancel reads it, and cancels, under the purchase's Agreement
 lock of the journal (`plugin/agreement/<purchase id>`). The client holds that lock for a whole Agreement
@@ -143,24 +149,70 @@ stays taken refuses.
 The cancel also marks the approval withdrawn and the recovery row `terminal`. Only its own answer says
 that nothing was signed. Asked again, the cancel answers that the purchase is already cancelled and
 changes nothing of it; in the running server it may still close the open mark of a payment handout or
-finish a wallet release that is due. After another restart the cancelled purchase is held again; repeating the cancel lifts
-that hold when the saved record is the one this cancel writes.
+finish a wallet release that is due. After another restart the cancelled purchase is held again. Even
+at a new node address, repeating the cancel lifts that hold when the account, wallet and link match,
+no transaction hash was reported, and the saved withdrawal, final cancellation event and terminal row show this restart cancel.
+The repeat reads these records without opening a new payment or changing the saved purchase.
 
 A purchase that an ordinary cancel ended says the same when it is asked again, with or without a new
 wallet link or a restart, and its hold stays (`src/sdk/repeated-cancel.mjs`). The status is read before
 the pause, so a paused purchase gives this answer too, and its pause stays saved. For a purchase that
-ended in another way, such as the buyer's No on the page, and once a payment hash was reported, the
-cancel refuses as before: after a restart it says that the purchase is already cancelled, and the hold
+ended in another way, such as the buyer's No on the page, the hold stays. A reported hash needs
+the saved failure proof below for a repeat to lift the restart hold.
+
+### A recorded order whose price was not paid
+
+A purchase at `awaiting_approval` or `approved` whose Agreement order record is already on the chain
+and committed by the seller is cancelled after a restart, from the chat (`cancel_wallet_handoff`) or
+with No on its page (`page: 'agreement'`), only when, under the purchase's Agreement lock and the
+wallet's native lane lock, all of this holds (`src/sdk/restart-readback.mjs`):
+
+- the hold cause is `recovery_readback_only`, the recovery row is `recovered` with the same account,
+  wallet, wallet link and startup binding, the stop file is not set, and no pause of this purchase is
+  saved;
+- the saved stage is `seller-committed`, `nativePaymentLaneIssued` is false, no payment event is
+  recorded, the `anchorReceipt` is `finalized` and `established` for this wallet, its delivery row is
+  `claimed` with matching account, wallet, terms hash and request hash, and `unissuedPurchase` passes
+  (no payment coordinates, payment grant, payment-capable relay capability, wallet report or payment
+  lane state other than unsigned);
+- the locked lane matches the purchase's native wallet lane, and the wallet journal is readable and
+  contains:
+  - exactly one complete `eb/` CREATE record set for this order (including `confirm-acknowledged` and
+    `dispatch-acknowledged`), and no signed `eb/` row of a kind other than `create` or `native`;
+  - matching `devnet/native-transfer/<hash>` and `devnet/native-wallet` rows for the order record;
+  - any `sr2/wallet/` record at the wallet's lane and any `sr2/adapter/` record matching this order
+    showing the finished CREATE (with `amount` `0` or `'0'`);
+  - no `eb/` native signed transfer or `devnet/transfer-claims/` claim without a readable whole-number
+    nonce, with a nonce equal to or higher than the order record's nonce, or naming this order (older
+    resolved transfers and claims with a numeric nonce below the order record's nonce, including to
+    the same seller and price, are allowed);
+  - no `devnet/native-` row of this wallet that is unresolved, lacks a readable whole-number nonce,
+    has a nonce equal to or higher than the order record's nonce, or names this order;
+  - no other record naming the purchase, job id or order record hash.
+
+In one database transaction the cancel withdraws any approval, closes any open handout mark, deletes
+relay capabilities, transitions the purchase to `cancelled` with `RECORDED_ORDER_CANCEL_REASON`, and
+marks the recovery row `terminal`. The order record itself stays on the chain; the wording states
+that the order was recorded and the price was not paid. Repeating the cancel from the chat or with
+`page: 'agreement'` returns the same ended answer without writing (while the recovery row is
+`terminal`, the approval is withdrawn, no hash is reported and the last event reason is
+`RECORDED_ORDER_CANCEL_REASON`).
+
+Page views and chat status calls run the same read-only proof only after the cheaper database, hold,
+stop, pause and link checks pass, and keep no answer in memory; the cancel always reads the journal
+fresh. On the page view, when the approval time of a recorded order is over and the proof holds, it
+offers the end instead of saying the outcome is unknown; without the proof, the unknown-outcome text
 stays.
 
 ### A payment that stopped before signing
 
-A purchase at `payment_handoff` or `payment_uncertain` is cancelled after a restart only when, under the
+A payment at `payment_handoff` or `payment_uncertain` can end before signing when, under the
 purchase's Agreement lock and the payer's lane lock of the wallet journal, all of this holds
 (`src/sdk/restart-payment-cancel.mjs`):
 
-- the hold cause, the recovery row, the account, the wallet link and the startup binding are as above, and
-  the stop file is not set. The purchase's own pause does not refuse this cancel and stays saved. What
+- the account, wallet and wallet link match the recovery row. The same rules for the hold cause, row
+  and startup binding apply, with the exception below for a changed node. The stop file is not set.
+  The purchase's own pause does not refuse this cancel and stays saved. What
   blocks signing and sending is the hold, and then the closed grant, also when the cancel ends halfway;
 - the chain answers the payer nonce that was saved with the payment;
 - the wallet journal is readable. It holds no claim on this nonce, also none that has ended, no retained
@@ -170,15 +222,44 @@ purchase's Agreement lock and the payer's lane lock of the wallet journal, all o
   confirmation, and every other rule of the closing action holds (`createPaymentClose` in
   `src/wallet/signed-relay-admission.mjs`). A grant that is closed already passes too.
 
-It then takes two steps, each in a transaction of its own. The first closes the grant for good and deletes
+After a change of node address or transport authority, this cancel can end a handed-out payment held
+with `recovery_binding_changed`. The recovery row can be `active` or `recovered`. If it is still
+`recovering`, restore the earlier settings and restart the server to finish recovery before cancelling.
+The saved terms must
+match their digest and name this server's network and chain. The node must prove that identity when the
+cancel starts and again after the nonce and journal reads, before the grant closes. Each check has
+ten seconds, including the time to open the connection. If the check of the node does not finish or
+startup readback closes during either check, the wallet stays held. Try cancelling
+again. If the chain differs or the node names two chains, restore the earlier settings or use a node on the same chain.
+The hold still blocks approval, handoff, signing and sending.
+
+The cancel then takes two steps, each in a transaction of its own. The first closes the grant for good and deletes
 its relay capability; from then on the database refuses a lease. The second reads all of the saved state
 again, checks the close, and cancels the purchase, which frees the wallet. When the server stops or a write
 fails in between, the payment is closed and the wallet still held, and the next cancel finishes. A lease is
 saved before the signature answer leaves the server, so a payment without one was never released for signing.
 
-Anything else refuses with `recovery_held` and frees nothing: a grant that no request signed, no grant, a
+Without a proven failure, anything else refuses with `recovery_held` and frees nothing: a grant that no request signed, no grant, a
 second grant, a lease, a hash in the history, a claim, or a record that cannot be read. `GAPS.md` lists the
 cases that stay held.
+
+### A payment that failed on the chain
+
+The buyer can cancel at `payment_handoff`, `payment_uncertain` or `broadcast_reported` under the same locks and recovery checks. A fresh failure proof can complete an unfinished report (`pending`, `not-found`, `unavailable`, `malformed`, or `included` with `sourceDisposition: 'failed'`, when it has no `txStatus`, `slotConsumed` is `false` and no alternate key is recorded) for the same saved hash; every other saved `included` reading stays held. The server checks the approval, handoff, lease, confirmed copy, both wallet records and any admissions that still exist. Own-lane signing passes `p1` to `pN` without gaps matching the saved lease hash and exact signed bytes, and an ended claim matching the saved lease hash, nonce, payee, amount and payload digest, do not block cancellation; a signing row with different bytes, a gap, a malformed pass number or a different operation id, and any active claim or other claim at that nonce, stay held. An expired leased confirmation can outlive all its admissions once the retention period has passed. The signed content must give the saved hash and match the payer, payee, amount and nonce. A reported hash must agree with the confirmation.
+
+The bound node must show the failed transaction in a confirmed block and explicitly identify the
+block that recorded its result. The payer nonce can still equal the saved fence. With the next client
+it can also be one higher if the node counted failures at that height and the same transaction is
+still failed in the same block after the nonce read. A higher number seen earlier still counts.
+An unknown result, another transaction or an incomplete record leaves the purchase held.
+While the hold cause is `recovery_binding_changed`, this end is not offered: restore the earlier settings,
+restart the server and ask again. A repeat is answered while no other hash is reported for the purchase.
+
+The client checks a copy of the journal. The server saves the failed observation before recording the
+cancelled transfer and failed transaction in the wallet journal. It keeps the lease and confirmation.
+One transaction checks the records again, records the proof, ends the purchase, withdraws the approval
+and ends recovery. A cancel after an interruption checks the proof again. Nothing is signed or sent.
+The buyer is told that the payment failed, no goods were paid for and the fee may have been spent.
 
 ## Purchases without a recovery row
 
@@ -205,8 +286,11 @@ another machine is ignored. The page and the chat give the text of the purchase'
 because the server's node or its settings were changed; a cancelled purchase without a payment gets only its own text. It keeps its hold after the payment is verified: only its delivery goes on, and every other action stays
 refused, also after another restart. The page and all three chat tools (`get_purchase_status`, `verify_deal` and a repeated
 `prepare_purchase`) explain the changed node. When the node does not prove its network, the page says for an open purchase “The server's node
-did not prove its network, so nothing was checked. Do not pay again.” For a paid purchase only the server's answer holds this text. The chat shows this result until the node proves its
-network for that purchase or the server restarts. The readback reads the chain identity,
+did not prove its network, so nothing was checked. Do not pay again.” A paid purchase stays held, and its page names the same reason after
+its own text. The page of a paid purchase and the chat show this result until the node proves its
+network for that purchase or the server restarts. When `verify_deal` has an answer of the node, it says instead that the node did not prove
+its network at its last check. A stop that is on before or during this proof is answered as the stop (`readback_only`) and says nothing
+about the network. The readback reads the chain identity,
 the status, the transaction and the block. For both the journal path and the saved-copy path,
 restart readback decides on a copy of the purchase first. It compares with the signed copy in
 the wallet journal first: the wanted hash is the hash in the payment coordinates reported

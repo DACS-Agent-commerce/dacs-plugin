@@ -658,7 +658,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   };
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
     claiming: id => claimingId === id && db.isTransaction,
-    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, isAsking, provenUnfetched, hasReadbackHash, unsignedRequest, provableClaim, readRequestProof: gates.readRequestProof ?? null, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
+    forOperation, deliveryProof, releaseRecord, awaitsFetch, endWithdrawn, askClient, isAsking, provenUnfetched, hasReadbackHash, unsignedRequest, provableClaim, readRequestProof: gates.readRequestProof ?? null, retire, checkChallenge, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

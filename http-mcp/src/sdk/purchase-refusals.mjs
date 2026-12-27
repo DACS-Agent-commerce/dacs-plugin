@@ -50,12 +50,16 @@ const restartProofText = ({ requestFetched = null, paymentHandedOut = null } = {
 };
 const NODE_CHANGED_LEAD = "This purchase is only read back, because the server's node or its settings were changed.";
 export const CHAIN_UNPROVEN_TEXT = "The server's node did not prove its network, so nothing was checked. Do not pay again.";
+/** The same beside a reading of the node, which another check gave. */
+export const CHAIN_UNPROVEN_READ_TEXT = "The server's node did not prove its network at its last check. Do not pay again.";
 /** The text of a purchase that is only read back because the server's node or its settings changed. */
 export const NODE_CHANGED_TEXT = `${NODE_CHANGED_LEAD} Do not pay again.`;
 /** Returns the text of a purchase held after a restart, stating what saved records prove and whether the server's node or its settings changed. */
-export const restartHeldText = ({ requestFetched = null, paymentHandedOut = null, nodeChanged = false } = {}) => {
-  const lead = nodeChanged ? NODE_CHANGED_LEAD : 'This purchase is on hold after a restart.';
-  return `${lead} ${restartProofText({ requestFetched, paymentHandedOut })} Do not start or pay it a second time.`;
+export const restartHeldText = ({ requestFetched = null, paymentHandedOut = null, nodeChanged = false, canCancelPayment = false } = {}) => {
+  const lead = !nodeChanged ? 'This purchase is on hold after a restart.'
+    : canCancelPayment ? "This purchase is on hold because the server's node or its settings changed." : NODE_CHANGED_LEAD;
+  const hint = canCancelPayment ? ' If the payment stopped before signing, you can ask to cancel this purchase.' : '';
+  return `${lead} ${restartProofText({ requestFetched, paymentHandedOut })} Do not start or pay it a second time.${hint}`;
 };
 /** Returns the text of a cancel refused because the purchase is paused, stating what saved records prove. */
 export const pausedCancelText = ({ requestFetched = null, paymentHandedOut = null } = {}) =>
@@ -124,8 +128,17 @@ export const withdrawnFetchedText = ({ recordMayCome, provable = false }) => `Th
 export const withdrawnUnfetchedText = ({ pathHeld, held }) => `This purchase cannot go on. No wallet fetched its request.${pathHeld ? '' : held ? ' Say No on its page: that ends it.'
   : ' Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.'}`;
 
+/** Returns the text of a purchase held after a restart whose order is recorded and the price was not paid. */
+export const recordedOrderHeldText = ({ onPage = false } = {}) =>
+  `This purchase is on hold after a restart. The order was recorded, and the price was not paid. ${onPage ? 'You can end this purchase here.' : 'You can end this purchase on its page or in ChatGPT.'}`;
+
+/** Returns the text of a purchase ended after a restart whose order was recorded and the price was not paid. */
+export const recordedOrderEndedText = (id) =>
+  `Cancelled ${id}. The order was recorded, and the price was not paid. A new purchase can be prepared.`;
+
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
-export function purchaseEndedText({ state, page, retired = false, missingClaim = false, provable = false, paymentSigned = false }) {
+export function purchaseEndedText({ state, page, retired = false, missingClaim = false, provable = false, paymentSigned = false, recordedOrder = false }) {
+  if (state === 'ended' && recordedOrder) return 'The order was recorded, and the price was not paid. This purchase has ended. A new purchase can be prepared.';
   // A wallet had the request, so this says what the chain shows and nothing about a signature.
   if (state === 'ended' && retired && missingClaim) return 'This purchase has ended and nothing was paid. Its saved claim can no longer be recorded: another transaction from that wallet used its account number.';
   if (state === 'ended' && retired) return 'This purchase has ended and nothing was paid. A wallet fetched its request, but it can no longer be recorded: another transaction from that wallet used its account number.';

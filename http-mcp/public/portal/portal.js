@@ -1285,7 +1285,7 @@ async function purchaseFlow(id) {
           ['Verified at', new Date(r.verifiedAt).toLocaleString()],
           ['Terms hash', view.termsHash],
         ]),
-        view.verification?.outcome === 'chain_unproven' && view.paymentStatus ? el('p', { role: 'status' }, view.paymentStatus) : null,
+        view.verification?.outcome === 'chain_unproven' && view.paymentStatus && !ev.protocol?.next?.includes(view.paymentStatus) ? el('p', { role: 'status' }, view.paymentStatus) : null,
         el('p', { id: 'payment-observation-limits', class: 'warn', role: 'note' }, 'This is one RPC node’s view of a transfer that matches your approved payer, payee, amount and reserved nonce slot. It is not finality, it is not a purchase-specific receipt (a DEM transfer carries no purchase commitment), and it does not start or confirm delivery of the service.'),
         renderShowcaseProgress(view.showcaseProgress, el),
         ...protocolNodes(ev.protocol, !readOnly, t.protocol?.transportBinding),
@@ -1333,7 +1333,9 @@ async function purchaseFlow(id) {
     const heldState = view.recoveryHeld === true || view.linkChanged === true;
     const nodeChangedText = "This purchase is only read back, because the server's node or its settings were changed. Do not pay again.";
     const holdText = view.recoveryHeld === true
-      ? (view.nodeChanged ? nodeChangedText : 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.')
+      ? (view.nodeChanged ? nodeChangedText
+        : paymentStage && !view.linkChanged && view.canDecline === true ? 'This purchase is on hold after a restart. The order was recorded, and the price was not paid. You can end this purchase here.'
+        : 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.')
       : view.linkChanged === true
         ? 'This purchase is on hold because the wallet link has changed. Do not pay again.'
         : null;
@@ -1494,8 +1496,8 @@ async function purchaseFlow(id) {
           ? `Your Agreement signature is saved and the order request is ready, but this purchase is paused and nothing was paid. “${simLabel('Record the DACS Agreement order')}” resumes this purchase, and your wallet then records the order.`
           : 'Your Agreement signature is saved and the order request is ready. Your wallet must now record the order; nothing was paid yet.'));
         if (agreementSignedAnswered) nodes.push(el('p', { role: 'status' }, 'Your Agreement signature is saved and the seller has answered. Nothing needs to be signed again, and nothing was paid yet.'));
-        if (agreementCreateIssued || agreementSignedAnswered || view.agreementSignatureSaved !== true) {
-          if (!(leaseNotice && leaseNotice.nonce === undefined) && !ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel(agreementCreateIssued ? 'Record the DACS Agreement order' : agreementSignedAnswered ? 'Continue the DACS Agreement order' : 'Sign the DACS Agreement'), () => start().finally(() => recoverLease().catch(() => {})), { id: 'dacs-sign-agreement' }));
+        if (!(leaseNotice && leaseNotice.nonce === undefined) && (agreementCreateIssued || agreementSignedAnswered || view.agreementSignatureSaved !== true)) {
+          if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel(agreementCreateIssued ? 'Record the DACS Agreement order' : agreementSignedAnswered ? 'Continue the DACS Agreement order' : 'Sign the DACS Agreement'), () => start().finally(() => recoverLease().catch(() => {})), { id: 'dacs-sign-agreement' }));
         }
       }
       nodes.push(recheckAction());
@@ -1505,6 +1507,9 @@ async function purchaseFlow(id) {
       nodes.push(el('p', {}, 'No resend is offered. With the wallet of this purchase connected, this page reports the payment\'s transaction hash to the server once it knows it. verify_deal only reads the saved purchase and cannot save a new hash.'));
     } else if (proven || notSent || (paymentStage && (heldState || timeOver || !readableTime))) {
       // The message replaces the payment actions and next step.
+      if (paymentStage && view.recoveryHeld === true && !view.nodeChanged && !view.linkChanged && view.canDecline === true) {
+        nodes.push(el('p', { class: 'warn', role: 'alert' }, holdText), decline());
+      }
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), checkedPayment(view, async () => {
         let challenge;

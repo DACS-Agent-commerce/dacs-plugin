@@ -10,6 +10,7 @@ const { contentHash } = await import('@kynesyslabs/dacs');
 const { createRecoveryRows, recoverAtStartup } = await import('../src/sdk/purchase-recovery.mjs');
 const { createRestartCheck, startRestartReadback } = await import('../src/sdk/restart-readback.mjs');
 const { includedAnswers, paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
+const { storeRequest, fetchRequest } = await import('./helpers/stranded-agreement.mjs');
 const { postJson, recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 
@@ -333,12 +334,32 @@ test('a resume check that sees a new wallet link after the node answers saves no
   assert.deepEqual(p.node.sent, []);
 });
 
+// The reported transfer has an approval, a handout event and the admissions of its payment grant.
+function saveReportedHandout({ w, operationId, accountId, wallet, signed }) {
+  const { db, services: { ops, coordinates } } = w.h.app;
+  const { termsHash } = ops.get(accountId, operationId);
+  const { nonceFence, expectedNonce, payloadHash } = coordinates.get(operationId);
+  const at = Date.now(), iso = new Date(at).toISOString(), grant = 'ab'.repeat(32);
+  db.prepare("INSERT INTO challenges VALUES ('approval','nonce','approve',null,'{}','approval',?,?,null,null)").run(iso, iso);
+  db.prepare("INSERT INTO approvals VALUES ('approved',?,'approval',?,?,'fixture',?)").run(operationId, wallet, termsHash, iso);
+  ops.record(operationId, 'payment_handoff', { nonceFence, expectedNonce, payloadHash });
+  db.prepare(`INSERT INTO signed_relay_grants
+    (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at, lane_stage, first_signed_phase, signed_at, lease_hash)
+    VALUES (?,?,?,?,'pay',?,'handoff',?,'signed','bind',?,?)`).run(grant, operationId, accountId, wallet, payloadHash, at + 60_000, at, signed.hash);
+  const admit = db.prepare('INSERT INTO signed_relay_auth VALUES (?,?,?,?,?)');
+  admit.run('bc'.repeat(32), grant, payloadHash, 'bind', at);
+  admit.run('cd'.repeat(32), grant, payloadHash, 'signature', at);
+}
+
 test('restart hold and paused cancel texts report only what the saved records prove, and ended or completed purchases are untouched', async (t) => {
   const { createRecoveryGate } = await import('../src/sdk/purchase-recovery.mjs');
   const { createRestartCancel } = await import('../src/sdk/restart-readback.mjs');
   const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } });
   const { db, services } = p.w.h.app;
   const readers = { readRestartProof: services.switchOn.readRestartProof };
+  assert.deepEqual(readers.readRestartProof(p.operationId), { requestFetched: false, paymentHandedOut: null });
+  saveReportedHandout(p);
+  assert.equal(services.switchOn.signedLane({ operationId: p.operationId, kind: 'pay' }), 'signed');
   assert.deepEqual(readers.readRestartProof(p.operationId), { requestFetched: false, paymentHandedOut: true });
 
   const heldMap = new Map([[p.operationId, 'recovery_readback_only']]);
@@ -359,10 +380,22 @@ test('restart hold and paused cancel texts report only what the saved records pr
   const buyer = await p.w.linkBuyer();
   const { prepared } = await p.w.openSession(buyer, { idempotencyKey: 'p9-paused-cancel' });
   const rec = recoveryRow(p.w.h, prepared.id);
+  db.exec('SAVEPOINT incomplete_delivery');
   insertDeliveryRow(db, {
     operationId: prepared.id, accountId: buyer.accountId, wallet: buyer.wallet,
     termsHash: prepared.termsHash, deliveryId: rec.delivery_id, startId: rec.start_id,
   });
+  assert.equal(readers.readRestartProof(prepared.id).requestFetched, null);
+  db.exec('ROLLBACK TO incomplete_delivery; RELEASE incomplete_delivery');
+  const order = { operationId: prepared.id, jobId: prepared.terms.protocol.jobId };
+  db.prepare("UPDATE operations SET state=json_set(state,'$.protocol.stage','agreement-signing') WHERE id=?").run(prepared.id);
+  assert.equal((await storeRequest(p.w, buyer, order)).error.code, 'outcome_unknown');
+  assert.equal(fetchRequest(p.w, buyer, order).delivery.state, 'claimed');
+  db.prepare(`INSERT INTO signed_relay_grants
+    (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at)
+    SELECT ?, operation_id, account_id, wallet, 'create', request_hash, 'claim', ? FROM agreement_create_deliveries WHERE operation_id=?`)
+    .run('de'.repeat(32), Date.now() + 60_000, prepared.id);
+  assert.equal(readers.readRestartProof(prepared.id).requestFetched, true);
   db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')").run(prepared.id, new Date().toISOString());
   await p.w.restart();
   const cancel = createRestartCancel({

@@ -3,8 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import vm from 'node:vm';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -19,11 +18,13 @@ import { createChallengeService } from '../src/wallet/challenges.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.mjs';
 import { createStopGuard, createStopOwner } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
+import { createAgreementCreateDelivery } from '../src/portal/agreement-create-delivery.mjs';
 import { endAgreement, shownPurchase } from '../src/sdk/unsent-agreement.mjs';
 import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
 import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
 import { createLogger } from '../src/util/log.mjs';
+import { Node, fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
@@ -31,7 +32,6 @@ import { START_ROUTES, startBody } from './helpers/start-routes.mjs';
 import { BINDING_PATH, BUYER, HOUR, PUBLIC_ORIGIN, RPC_PATH, leasedRelease, nodeRead, openHeldTransport, readback, seedPurchase, testClock } from './helpers/relay-world.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
-const PORTAL_JS_PATH = fileURLToPath(new URL('../public/portal/portal.js', import.meta.url));
 const HASH_A = 'a'.repeat(64);
 const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
 
@@ -508,18 +508,31 @@ test('removing KILL leaves automatic routes suspended across restart until expli
   assert.ok(existsSync(h.config.databasePath));
 
   // Verify portal.js first-click recheck sends resume: true + resumeSuspensionId and subsequent polls send token only.
-  const source = readFileSync(PORTAL_JS_PATH, 'utf8');
-  const fnMatch = source.match(/async function recheckPurchase\([\s\S]*?\n\}/);
-  assert.ok(fnMatch, 'recheckPurchase found in portal.js');
-  const sent = [];
-  const recheckPurchase = vm.runInNewContext(`(${fnMatch[0]})`, {
-    api: async (_path, body) => {
-      sent.push(body);
-      return sent.length === 1 ? { poll: { pending: true } } : { poll: { pending: false }, id: 'p1' };
+  const document = fakeDocument(), window = new Node('window'), sent = [];
+  window.demos = { request: assert.fail };
+  const globals = {
+    Node, document, window, location: { pathname: '/portal/purchase/p1', hash: '#t=tok-1' },
+    history: { replaceState() {} }, sessionStorage: { setItem() {} }, localStorage: { getItem: () => null, removeItem() {} },
+    async fetch(path, { body }) {
+      if (path.endsWith('/profile')) return Response.json({ writes: 'off' });
+      const view = { id: 'p1', status: 'payment_uncertain', terms: { listing: {}, buyer: {}, seller: {}, price: {} },
+        evidence: { protocol: { stage: 'agreement-anchored', layers: {}, nativePayment: {} } } };
+      if (path.endsWith('/view')) return Response.json({ ...view, writesSuspended: true, sellerSuspension: { id: 'sus-1' } });
+      assert.equal(path, '/portal/api/purchase/p1/protocol/recheck');
+      sent.push(JSON.parse(body));
+      return Response.json({ ...view, poll: { pending: sent.length === 1 } });
     },
-    setTimeout: (fn) => { fn(); return 0; },
-  });
-  await recheckPurchase('p1', 'tok-1', { resume: true, resumeSuspensionId: 'sus-1' });
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, key);
+    t.after(() => { if (before) Object.defineProperty(globalThis, key, before); else Reflect.deleteProperty(globalThis, key); });
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  }
+  await import('../public/portal/portal.js');
+  await flush();
+  const button = document.getElementById('flow').querySelector('[id="dacs-recheck"]');
+  assert.ok(button);
+  await button.fire('click');
   assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ token: 'tok-1', resume: true, resumeSuspensionId: 'sus-1' }, { token: 'tok-1' }]);
 });
 
@@ -600,28 +613,10 @@ test('stop_suspension_commit_failure_restart: when the suspension row cannot be 
   assert.equal(stillStopped.body.error, 'writes_stopped');
 
   // A child process restarted on the same dataDir (KILL absent, marker present, DB writable) starts suspended and clears the marker.
-  const script = `
-    import assert from 'node:assert/strict';
-    import { existsSync } from 'node:fs';
-    import { join } from 'node:path';
-    import { loadConfig } from './src/config.mjs';
-    import { createApp } from './src/app.mjs';
-    import { createLogger } from './src/util/log.mjs';
-    const dataDir = process.env.TEST_DATA_DIR;
-    const config = loadConfig({ DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:9', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: dataDir });
-    const app = await createApp({ config, logger: createLogger({ level: 'error', sink: () => {} }) });
-    try {
-      const row = app.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').get(process.env.TEST_PURCHASE_ID);
-      const star = app.db.prepare("SELECT * FROM stop_suspensions WHERE operation_id = '*'").get();
-      assert.ok(row, 'existing purchase suspended at restart');
-      assert.ok(star, 'process-wide suspension recorded at restart');
-      assert.equal(existsSync(join(dataDir, 'KILL.unrecorded')), false, 'marker removed once rows are committed');
-    } finally { await app.close(); }
-  `;
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+  const child = spawnSync(process.execPath, [join(HERE, 'fixtures/restart-stop-marker.mjs'), h.dataDir, purchase.id], {
     cwd: join(HERE, '..'),
-    env: { ...process.env, TEST_DATA_DIR: h.dataDir, TEST_PURCHASE_ID: purchase.id },
     encoding: 'utf8',
+    timeout: 30000,
   });
   assert.equal(child.status, 0, child.stderr || child.stdout);
 
@@ -903,11 +898,14 @@ test('an approval or a handoff lifts a pause with a payment or without a refusal
 
 test('a No lifts a pause only when the purchase is saved as ended with a known outcome', async (t) => {
   let record = null;
-  const delivery = { releaseRecord: ({ operationId }) => ({ ...record, operationId }) }, stored = (state) => ({ complete: true, delivery: state && { state, requestHash: HASH_A } });
+  const delivery = { releaseRecord: args => record ?? saved.releaseRecord(args) };
+  const stored = state => ({ complete: true, delivery: { state, requestHash: HASH_A } });
   const world = makeMountedPortal(t, {
-    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, signedLane: createSignedLaneReader({ db: world.db }), now: Date.now }), walletRelease: null }),
-    routerOptions: { shownPurchase: (args) => shownPurchase({ ...args, ops: world.ops, delivery, now: Date.now }) },
+    endPurchase: async (args) => ({ ended: endAgreement({ ...args, db: world.db, ops: world.ops, delivery, signedLane, now: Date.now }), walletRelease: null }),
+    routerOptions: { shownPurchase: (args) => shownPurchase({ ...args, ops: world.ops, delivery, signedLane, now: Date.now }) },
   });
+  const signedLane = createSignedLaneReader({ db: world.db });
+  const saved = createAgreementCreateDelivery({ db: world.db, signedLane, gates: {} });
   const server = await listenApp(world.app);
   t.after(() => server.close());
   const signing = { stage: 'agreement-signing' };
@@ -920,11 +918,17 @@ test('a No lifts a pause only when the purchase is saved as ended with a known o
     ['the payment is verified and the delivery is open', 'settled_verified', { stage: 'delivery-waiting', agreement: {} }, stored('claimed'), undefined, 'settled_verified', true],
     // The client's claim mark without a saved request is no complete record (saved-record-answers.test.mjs reads it from the database).
     ['it ran out with an unknown outcome', 'expired', { ...signing, walletAnchorClaimed: true }, { complete: false, delivery: null }, 'record-unreadable', 'expired', true],
+    ['the expired claim is read from the delivery', 'expired', { ...signing, walletAnchorClaimed: true }, null, 'record-unreadable', 'expired', true],
   ]) {
     const p = world.seed(label, { status, state: { protocol } });
-    record = kept;
+    record = kept && { operationId: p.id, ...kept };
     world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
     const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/decline`, { token: p.token, page: 'agreement' });
+    if (!kept) {
+      assert.equal(res.body.evidence.outcomeUnknown, true);
+      assert.equal(world.stopGuard.isSuspended(p.id), true);
+      assert.equal(world.ops.get(p.accountId, p.id).status, 'expired');
+    }
     assert.deepEqual([res.status, res.body.ended?.state, world.ops.get(p.accountId, p.id).status], [200, ended, after], label);
     assert.deepEqual([world.stopGuard.isSuspended(p.id), res.body.writesSuspended], [stays, stays], label);
   }

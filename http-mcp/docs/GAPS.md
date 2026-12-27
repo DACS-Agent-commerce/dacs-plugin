@@ -36,23 +36,34 @@ What is still missing:
   `purchase_state_schema_mismatch` and leaves it unchanged. There is no migration, in
   either direction.
 
-## Payments that a cancel after a restart does not end
+## Cancelling a payment after a restart
 
-The cancel after a restart ends a payment only when its one grant was signed by a wallet
-request and never got a lease (`purchase-recovery.md`). These stay held after a restart:
+Before signing, cancellation requires a grant signed by a wallet request that never got
+a lease (`purchase-recovery.md`). A leased payment needs proof that its own transaction
+failed on the chain. The buyer can ask for this check after startup readback finishes,
+including for a reported hash whose last reading was unfinished.
+
+The grant, saved signed copy, payer signature, wallet journal and recorded block result
+must agree. An expired leased grant with a confirmed hash can outlive all its admissions
+once the retention period has passed. Recovery saves the failure before updating the
+wallet journal and ends the purchase once. The transaction fee may have been spent.
+
+These payments stay held after a restart:
 
 - **A payment without a grant**, also one with a mark, **and a grant that no wallet
   request signed.** In the running server the buyer's cancel can end both.
 - **A payment with a claim in the wallet journal**, also when the claim has ended and no
   lease was saved. The client removes an ended claim only when it writes the next one of
   this wallet, which stays held.
-- **A payment whose wallet has sent another transaction since.** The payer nonce is then
-  no longer the saved one, and nothing here reads what used it.
+- **A payment whose wallet has sent another transaction since.** The installed client
+  also keeps a failed payment held if the payer nonce advanced by one. Recovery at that
+  number requires explicit proof from the client that this failure used it.
 - **A payment for which the client saved a cancellation of its own before the grant was
-  closed.** The closing action takes such an entry only on a closed grant.
-- **A payment that failed on the chain.** After a restart its lease, its reported hash and its
-  record in the wallet journal keep it held (`recovery_held`), so only a cancel in the server
-  that handed it out ends it.
+  closed.** Before signing, the closing action takes such an entry only on a closed grant.
+  For a recorded failure, a retry can reuse a single matching entry for this purchase.
+- **A payment with an unknown outcome.** A pending or missing result, a conflicting hash
+  on this purchase or a verified settlement of the same hash on another purchase keeps
+  the payment held.
 
 ## The close of a signed payment in the running server
 
@@ -63,8 +74,8 @@ request signed, and that nothing shows as failed, answers `payment_uncertain` an
 stays held until a restart. What is missing is in the client:
 
 - its cancel does not ask for the close when the lane reader answers `signed`;
-- its wallet source has no cancellation that depends on that close, so the cancel after a
-  restart writes no entry of its own in the wallet journal. The closed grant alone keeps
+- its wallet source has no cancellation that depends on that close, so a cancel before
+  signing after a restart writes no entry in the wallet journal. The closed grant alone keeps
   this server from asking for a signature or sending the payment;
 - it does not check the close again and record `payment_close_checked` in its own status
   transaction. The store refuses its cancellation of such a payment without that event;

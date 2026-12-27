@@ -32,6 +32,7 @@ function eventsOf(db, operationId) {
 export function createHandoutMarks({ db, now }) {
   const insert = db.prepare(`INSERT INTO operation_events (operation_id, seq, at, type, data)
     SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ? FROM operation_events WHERE operation_id = ?`);
+  const closed = db.prepare("SELECT 1 FROM operations WHERE id=? AND kind='purchase' AND (status='cancelled' OR withdrawn_at IS NOT NULL)");
   const save = (operationId, type, data = {}) => insert.run(operationId, new Date(now()).toISOString(), type, JSON.stringify(data), operationId);
   return Object.freeze({
     /**
@@ -39,7 +40,7 @@ export function createHandoutMarks({ db, now }) {
      * handout is one write transaction of the same database, so it comes wholly before this one, which then sees it, or after.
      */
     mark: operationId => transaction(db, () => {
-      if (paymentHandedOut(db, operationId)) return null;
+      if (paymentHandedOut(db, operationId) || closed.get(operationId)) return null;
       const markId = newId('mark');
       save(operationId, MARKED, { markId });
       return markId;

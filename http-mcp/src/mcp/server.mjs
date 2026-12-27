@@ -16,7 +16,7 @@ import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
 import { linkProofCode, linkToken, paymentTimeView } from '../portal/routes.mjs';
 import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
-import { CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { CHAIN_UNPROVEN_READ_TEXT, CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, CURRENT_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
@@ -445,7 +445,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
           ? { next: suspendedPurchaseText({ ...shown?.suspendedProof, held: held || Boolean(shown?.held), stopped: stopNow() }) } : null;
       return { status, ...shown, deliveryPaused, told };
     };
-    const nodeNotice = (shown, outcome) => shown.nodeChanged ? ` ${NODE_CHANGED_TEXT}${shown.chainUnproven && outcome !== 'chain_unproven' ? ` ${CHAIN_UNPROVEN_TEXT}` : ''}` : '';
+    // `verification` is what this call read. Beside an answer of the node the text does not say that nothing was checked.
+    const nodeNotice = (shown, { outcome, observation } = {}) => shown.nodeChanged ? ` ${NODE_CHANGED_TEXT}${shown.chainUnproven && outcome !== 'chain_unproven'
+      ? ` ${(observation?.status ?? 'unavailable') === 'unavailable' ? CHAIN_UNPROVEN_TEXT : CHAIN_UNPROVEN_READ_TEXT}` : ''}` : '';
     const summarize = (operation, approvalUrl, chainMode, { status, told } = shownAs(operation),
       evidence = operation.terms.protocol || config.showcaseLedger ? services.purchases.portalEvidence(operation) : null) => ({
       operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl,
@@ -563,7 +565,18 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const canAct = ctx.http.authInfo.scopes.includes(SCOPES.PURCHASES_WRITE);
       // Only status has a schema-typed history array. Cut it before the generic model copy.
       const cut = r.history.length > MODEL_COPY_ENTRIES_MAX;
-      const shown = shownAs(r.operation), history = cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history;
+      // A recorded order whose time to approve is over keeps its unknown outcome until the saved records and the wallet journal prove
+      // that the price was not paid. The records are read again after the journal.
+      const provable = view => Boolean(view.outcomeUnknown && !view.paymentUnknown && !view.clientHeld && !view.earlierVersion && !view.nodeChanged
+        && r.recoveryHeld === true && view.recordedOrderCancelable && typeof view.canCancelRecorded === 'function' && !view.suspended
+        && !services.stopGuard?.stoppedNow() && !services.stopGuard?.isSuspended(id) && !purchasePathHeld());
+      let shown = shownAs(r.operation), endedOrderProven = false;
+      if (provable(shown) && await shown.canCancelRecorded(r.operation.terms?.buyer?.wallet).catch(() => false)) {
+        shown = shownAs(r.operation);
+        endedOrderProven = provable(shown);
+        if (endedOrderProven) shown = shownAs(r.operation, { ...shown, outcomeUnknown: false });
+      }
+      const history = cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history;
       const out = {
         ...summarize(r.operation, canAct ? r.approvalUrl : null, r.coordinates?.observation?.chainMode, shown), approval: r.approval, expectedNonce: r.coordinates?.expectedNonce ?? null,
         reportedTxHash: r.coordinates?.reportedTxHash ?? null, settlement: r.coordinates?.verifiedAt ? r.coordinates.observation : null,
@@ -592,15 +605,25 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       out.next += lockedText(r.operation);
       // A purchase held after a restart may still have a payment open; the buyer must not pay it again.
       if (out.recoveryHeld && !(out.status === 'cancelled' && r.coordinates == null)) {
-        const heldNext = nodeNotice(shown).trim() || 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.';
+        const notice = nodeNotice(shown).trim();
+        const canCancelRecorded = endedOrderProven || !notice && Boolean(shown.recordedOrderCancelable && typeof shown.canCancelRecorded === 'function'
+          && !shown.outcomeUnknown && !shown.suspended
+          && !services.stopGuard?.stoppedNow() && !services.stopGuard?.isSuspended(id) && !purchasePathHeld()
+          && await shown.canCancelRecorded(r.operation.terms?.buyer?.wallet).catch(() => false));
+        const heldNext = notice
+          || (canCancelRecorded ? recordedOrderHeldText()
+            : shown.outcomeUnknown && shown.request === 'anchored' ? 'It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time.'
+            : 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.');
         if (!shown.told && !shown.outcomeUnknown && paymentStage) {
           out.next = heldNext;
           if (out.protocol) out.protocol = { ...out.protocol, next: out.next };
         } else {
-          out.next += nodeNotice(shown) || ' This purchase is on hold after a restart. A payment may still be open. Do not pay again.';
+          out.next += nodeNotice(shown) || ` ${heldNext}`;
         }
       } else if (linkChanged && paymentStage && !shown.told && !shown.outcomeUnknown) {
         out.next = 'This purchase is on hold because the wallet link has changed. Do not pay again.';
+      } else if (shown.recordedOrderEnded && out.status === 'cancelled') {
+        out.next = recordedOrderEndedText(out.operationId);
         if (out.protocol) out.protocol = { ...out.protocol, next: out.next };
       }
       return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out, shown));
@@ -622,9 +645,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       if (!shown.told && (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage)))) {
         out.next = HELD_PAYMENT_TEXT;
       }
-      const observed = out.verification.observation?.status;
-      const notice = observed && observed !== 'unavailable' ? { ...shown, chainUnproven: false } : shown;
-      out.next += lockedText(r.operation) + nodeNotice(notice, out.verification.outcome);
+      out.next += lockedText(r.operation) + nodeNotice(shown, out.verification);
       const payment = paymentStatusText({ status: out.status, outcome: out.verification.outcome, held: shown.held === true });
       const outcome = out.verification.outcome == null ? 'no change' : VERIFY_OUTCOMES.has(out.verification.outcome) ? out.verification.outcome : 'see verification.outcome';
       const verification = out.verification;
@@ -637,7 +658,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
 
     server.registerTool('cancel_wallet_handoff', {
       title: 'Cancel an unsent publication or an unpaid purchase',
-      description: 'Use this when the user wants to abandon an agent publication that has not been sent, for example after rejecting it in their wallet. When purchases are enabled, it also ends a purchase whose payment the buyer declined, and it refuses once that payment may have been signed or sent. Allowed only while the wallet nonce proves nothing from this handoff was consumed; never moves funds.',
+      description: 'Use this when the user wants to abandon an agent publication that has not been sent, for example after rejecting it in their wallet. When purchases are enabled, it can also end a purchase after a proven decline before signing or a verified failure of its own payment on the chain. An unknown outcome stays held. This tool never moves funds.',
       inputSchema: z.object({ operationId }).strict(),
       outputSchema: z.object({ operationId: z.string(), status: z.string(), cancelled: z.boolean(), walletRelease }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
