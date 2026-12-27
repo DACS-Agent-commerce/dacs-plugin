@@ -88,13 +88,14 @@ const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never p
   + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.';
 /** What a person reads when a payment ended before its signature, with proof, and none of the ending texts fits. */
 export const CLOCK_HELD_TEXT = 'This purchase is held because the payment clock is unavailable. This call paid nothing to the seller. You can call dacs_buy again with this purchaseId alone on the same server.';
+export const SHORT_WINDOW = 'payment_time_too_short';
 export const UNCONFIRMED = Object.freeze(['commitment_unverified', 'agreement_unverified']);
 const RECHECK_STAGE = new Map([['awaiting_approval', 'pre-approval'], ['approved', 'handoff'], ['payment_handoff', 'wallet-native-lane-read']]);
 export const isRecheckStage = status => RECHECK_STAGE.has(status);
-/** Only the last client recheck for the current stage can hold this order. */
+/** A time refusal says nothing about the order. Use the last order check only if its stage still applies. */
 export function recheckReason({ status }, history) {
   const stage = RECHECK_STAGE.get(status);
-  const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
+  const check = history.findLast(row => row.type === 'commitment_recheck_refused' && row.data?.reason !== SHORT_WINDOW)?.data;
   return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
 }
 

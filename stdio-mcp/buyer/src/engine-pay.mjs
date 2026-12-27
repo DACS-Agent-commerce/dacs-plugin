@@ -5,7 +5,7 @@ import { canonicalize, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CE
 import { osToDem } from '../dist/amount.js';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { approvalBinding, closeOpenApprovals, operationIsOver, paidContentMatches, previewBehind, repeatsPreview } from './approval-records.mjs';
-import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, isRecheckStage, KEPT_AMOUNT_TEXT, orderOnHold, PAYMENT_EXPIRED_TEXT, recheckReason, sayOrderHold, sayPaymentRetry, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, isRecheckStage, KEPT_AMOUNT_TEXT, orderOnHold, PAYMENT_EXPIRED_TEXT, recheckReason, sayOrderHold, sayPaymentRetry, SHORT_WINDOW, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs, stoppedDelivery } from './purchase-store.mjs';
@@ -17,7 +17,6 @@ const PAY_WRITE = Object.freeze({ approval: 2, kind: 'payment' }), PAY_SLOT = '2
 const PASSED_ON = ['journal_locked', 'purchase_wallet_blocked', 'purchase_journal_active_holder_invalid'];
 /** With this refusal the client says that the approved payment can never be handed out, although it leaves the purchase approved. */
 const NEVER_AGAIN = ['payment_terms_cancelled'];
-const SHORT_WINDOW = 'payment_time_too_short';
 const shortWindow = answer => answer?.code === SHORT_WINDOW || answer?.refused === SHORT_WINDOW;
 const unknownWindow = { code: 'buyer_operation_refused' };
 /** The client's own refusals when it reads the recorded order or the seller's commitment again and cannot confirm it. */
@@ -305,6 +304,9 @@ export function createPayDriver({
     async function checkWindow(owner, refusal, mark, event) {
       if (!shortWindow(refusal)) throw refusal;
       const saved = savedState(owner, purchaseId), { operation, history, slots } = saved;
+      if (!wholeHistory(history)) throw new ShortCircuit(holdWindow());
+      const code = unconfirmedOrder(saved);
+      if (code) throw new ShortCircuit(await holdRecheckedOrder(owner, saved, code));
       const handoff = event === 'handoff_refused';
       const local = handoff ? refusal.refused === SHORT_WINDOW && refusal.payload === null && refusal.operation?.id === purchaseId && operation.status === 'approved'
         : refusal instanceof OperationError && refusal.code === SHORT_WINDOW;
@@ -597,12 +599,7 @@ export function createPayDriver({
     try {
       return await journal.withLock(async owner => {
         const saved = savedState(owner, purchaseId), code = unconfirmedOrder(saved);
-        if (code) {
-          if (!isStopped() && saved.records[2]?.closed === false) {
-            try { await guard.closeBinding(owner, { purchaseId, approval: 2 }); } catch { /* The saved recheck itself holds the payment. */ }
-          }
-          return heldOrderView(saved.operation, code);
-        }
+        if (code) return holdRecheckedOrder(owner, saved, code);
         if (isStopped() || (!isSellerAnswer(error) && error?.code === 'writes_stopped') || isUnconfirmed(error) || saved.isOut || saved.isFinished || reconciliation.heldStep(purchaseId) === 'unmatched-reservation') {
           const view = show(), { outcome } = view;
           return outcome.class === 'held' && outcome.code === 'writes_stopped' && !outcome.cause ? withCause(view, outcome.code) : view;
@@ -626,6 +623,13 @@ export function createPayDriver({
   }
   function unconfirmedOrder({ operation, history, isAnchored, isOut, isFinished }) {
     return isAnchored && !isOut && !isFinished ? recheckReason(operation, history) : null;
+  }
+
+  async function holdRecheckedOrder(owner, { operation, records }, code) {
+    if (!isStopped() && records[2]?.closed === false) {
+      try { await guard.closeBinding(owner, { purchaseId: operation.id, approval: 2 }); } catch { /* The saved recheck itself holds the payment. */ }
+    }
+    return heldOrderView(operation, code);
   }
 
   const wholeHistory = history => history?.length && history.every((row, i) => row.seq === i + 1);
