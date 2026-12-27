@@ -12,7 +12,7 @@ const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.
 const { paidPurchase } = await import('./helpers/paid-readback-world.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { paymentOutcomeUnknownText } = await import('../src/sdk/purchase-refusals.mjs');
-const { RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
+const { recordPaymentSigning, recordSignedPayment } = await import('./fixtures/payment-record.mjs');
 
 const DECLINED = { fails: { step: 'dialog', code: 'user_rejected' } };
 const chatNext = async (w, order) => (await toolRaw(w.h, w.buyer.user, 'get_purchase_status', { operationId: order.id })).structuredContent.next;
@@ -49,17 +49,24 @@ test('the value of the client decides the mark, whatever its status text says', 
 });
 
 test('a verified or a cancelled payment has no mark with a held client, also where the asked status is an older one', async (t) => {
-  const w = await declinedPaymentWorld(t), order = await w.handedOut('first'), { services, db } = w.h.app;
-  const shown = (status) => services.switchOn.shownPurchase({ accountId: w.buyer.accountId, operationId: order.id, status }).outcomeUnknown;
+  const handedOut = async () => {
+    const w = await declinedPaymentWorld(t), { id } = await w.handedOut('first'), { services, db } = w.h.app;
+    return { id, db, shown: (status) => services.switchOn.shownPurchase({ accountId: w.buyer.accountId, operationId: id, status }).outcomeUnknown };
+  };
+  const paid = await handedOut(), ended = await handedOut();
   setAdmission('held');
-  assert.equal(shown('payment_handoff'), true);
-  db.prepare('UPDATE write_coordinates SET verified_at = ? WHERE operation_id = ?').run(new Date().toISOString(), order.id);
-  assert.equal(shown('payment_handoff'), undefined, 'verified');
-  db.prepare('UPDATE write_coordinates SET verified_at = NULL WHERE operation_id = ?').run(order.id);
-  assert.equal(shown('payment_handoff'), true);
+  assert.deepEqual([paid.shown('payment_handoff'), ended.shown('payment_handoff')], [true, true]);
+  // Only a payment that the relay let its wallet sign is verified. Its grant stays signed.
+  recordPaymentSigning(paid.db, paid.id);
+  assert.equal(paid.shown('payment_handoff'), true, 'signed');
+  const verifiedAt = (at) => paid.db.prepare('UPDATE write_coordinates SET verified_at = ? WHERE operation_id = ?').run(at, paid.id);
+  verifiedAt(new Date().toISOString());
+  assert.equal(paid.shown('payment_handoff'), undefined, 'verified');
+  verifiedAt(null);
+  assert.equal(paid.shown('payment_handoff'), true);
   for (const status of ['settled_verified', 'cancelled']) {
-    db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, order.id);
-    assert.equal(shown('payment_handoff'), undefined, status);
+    ended.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, ended.id);
+    assert.equal(ended.shown('payment_handoff'), undefined, status);
   }
 });
 
@@ -67,11 +74,7 @@ test('the chat does not say that a payment matches where it says that the outcom
   const match = { outcome: 'readback_only', observation: { status: 'included' }, termsMatch: true };
   const p = await paidPurchase(t, { client: { verifyDeal: async (read, request) => ({ ...await read(request), verification: match }) } });
   // The relay's record of this payment is known, so only the held client makes its outcome unknown.
-  const relay = p.services().switchOn.relayAccess.mint({ operationId: p.operationId, phases: RELAY_PHASES });
-  p.w.h.app.db.prepare(`INSERT INTO signed_relay_grants
-    (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, lane_stage, first_signed_phase, signed_at, expires_at)
-    VALUES (?, ?, ?, ?, 'pay', ?, 'handoff', 'signed', 'bind', ?, ?)`)
-    .run(relay.capabilityHash, p.operationId, p.accountId, p.wallet, p.signed.hash, Date.now(), Date.now() + 60_000);
+  recordSignedPayment(p.w.h.app, p);
   const verify = async () => {
     const { content: [{ text }], structuredContent } = await toolRaw(p.w.h, p.buyer.user, 'verify_deal', { operationId: p.operationId });
     return { unknown: structuredContent.next === paymentOutcomeUnknownText(p.operationId), matches: text.includes('This payment matches your purchase') };
