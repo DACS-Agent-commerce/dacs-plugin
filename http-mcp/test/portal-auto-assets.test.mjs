@@ -4,6 +4,10 @@ import http from 'node:http';
 import express from 'express';
 import {readFileSync,readdirSync} from 'node:fs';
 import {startHarness} from './helpers/harness.mjs';
+import {noncedNode} from './helpers/purchase-hold-world.mjs';
+import {publishListing,routedFetch,switchedOn} from './helpers/switch-on-world.mjs';
+import {fixtureListing} from './fixtures/listings.mjs';
+import {AGREEMENT_MODE} from '../src/sdk/purchase-hold.mjs';
 import {createPortalRouter} from '../src/portal/routes.mjs';
 import {SWITCHES,loadConfig} from '../src/config.mjs';
 import {switchView} from './helpers/env-contract-view.mjs';
@@ -38,7 +42,9 @@ test('auto-advance config defaults off, rejects typos, and matches its switch fi
 });
 
 test('switch off serves every existing portal HTML, JS and CSS byte unchanged and exposes no auto endpoint',async()=>{
-  const h=await startHarness();
+  // Use the SDK fixture for an unsigned purchase, leaving both portal page switches off.
+  const node=noncedNode();
+  const h=await startHarness({configure:switchedOn(),fetchImpl:routedFetch(node)});
   try{
     assert.deepEqual(Buffer.from(await fetch(`${h.origin}/portal/purchase/TEST`).then(r=>r.arrayBuffer())),readFileSync(new URL('index.html',publicDir)));
     for(const file of assets()){
@@ -47,12 +53,16 @@ test('switch off serves every existing portal HTML, JS and CSS byte unchanged an
     }
     assert.equal((await fetch(`${h.origin}/portal/assets/auto-portal.js`)).status,404);
     assert.equal((await fetch(`${h.origin}/portal/api/purchase/TEST/auto/recheck`,{method:'POST',headers:{'content-type':'application/json'},body:'{}'})).status,404);
-    const {linkedUser,tool,seedSellerListing,tokenFrom}=await import('./helpers/flows.mjs'),{createEphemeralWallet}=await import('./fixtures/wallet.mjs');
-    const seller=createEphemeralWallet();seedSellerListing(h,seller,{listingId:'TEST-off-auto',price:'1'});const u=await linkedUser(h);
-    const p=await tool(h,u,'prepare_purchase',{listingId:'TEST-off-auto',version:1,seller:seller.claim,idempotencyKey:'TEST-off-auto'});
+    const {linkedUser,tool,tokenFrom}=await import('./helpers/flows.mjs'),{createEphemeralWallet}=await import('./fixtures/wallet.mjs');
+    const seller=createEphemeralWallet();
+    publishListing(h,node,seller,fixtureListing(seller,{listingId:'TEST-off-auto',price:'1',publicEndpoint:'https://seller.example'}));
+    const u=await linkedUser(h);
+    const p=await tool(h,u,'prepare_purchase',{listingId:'TEST-off-auto',version:1,seller:seller.claim,idempotencyKey:'TEST-off-auto',protocol:AGREEMENT_MODE});
+    assert.equal(p.status,'agreement_pending');
     const body=JSON.stringify({token:tokenFrom(p.approvalUrl)});
     assert.equal((await fetch(`${h.origin}/portal/api/purchase/${p.operationId}/auto/recheck`,{method:'POST',headers:{'content-type':'application/json'},body})).status,404,'even a valid purchase token cannot enable the off route');
     const view=await fetch(`${h.origin}/portal/api/purchase/${p.operationId}/view`,{method:'POST',headers:{'content-type':'application/json'},body}).then(r=>r.json());assert.equal(view.autoAdvance,undefined);
+    assert.equal(view.id,p.operationId);
   }finally{await h.close();}
 });
 
