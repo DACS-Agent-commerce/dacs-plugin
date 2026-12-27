@@ -21,6 +21,7 @@ const LANE = '["pay","TEST",7]';
 const SEND_LABEL = 'Send payment from wallet';
 const APPROVE_LABEL = 'Approve exact terms';
 const RECHECK_LABEL = 'Re-check DACS steps';
+const KEPT_PAUSE = 'This payment stays on this page while the purchase is paused.';
 const PAUSED = 'Checking this payment was paused while writes were stopped.';
 const CHANGED = 'The wallet was changed before it was asked, so no wallet was asked.';
 const NEXT_SIGNATURE = 'The wallet was changed, so it was not asked for the next signature.';
@@ -242,7 +243,7 @@ for (const auto of [false, true]) {
       if (changedAgain) {
         setWallet(h, { provider: second.provider });
         await refuseOnce(h, CHANGES.at(-1)[1], { ext });
-        assert.ok(h.text().includes(CHANGED) && h.text().includes(PAUSED), h.text());
+        assert.ok(h.text().includes(CHANGED) && h.text().includes(KEPT_PAUSE) && !h.text().includes(PAUSED), h.text());
         assert.deepEqual(h.buttons(), [SEND_LABEL, RECHECK_LABEL]);
         assert.deepEqual([...second.calls, ...ext.calls, ...h.reports()], []);
       }
@@ -252,7 +253,7 @@ for (const auto of [false, true]) {
       assert.deepEqual(right.relayAccess, ['TEST-relay-cap']);
       assert.deepEqual(right.calls.map((c) => c.method), ['sendTransaction']);
       assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
-      for (const text of [shown, h.text()]) assert.ok(text.includes(PAUSED) && !text.includes(CHANGED), text);
+      for (const text of [shown, h.text()]) assert.ok(text.includes(PAUSED) && !text.includes(KEPT_PAUSE) && !text.includes(CHANGED), text);
       assert.deepEqual(h.buttons(), [RECHECK_LABEL]);
 
       // The click resumes the pause that the page read.
@@ -293,13 +294,13 @@ for (const auto of [false, true]) {
     h.state.pause = { id: 'TEST-pause' };
     setWallet(h, { provider: second.provider });
     await refuseOnce(h, CHANGES.at(-1)[1], { ext });
-    assert.deepEqual([h.buttons(), h.text().includes(PAUSED)], [[SEND_LABEL, RECHECK_LABEL], true]);
+    assert.deepEqual([h.buttons(), h.text().includes(KEPT_PAUSE), h.text().includes(PAUSED)], [[SEND_LABEL, RECHECK_LABEL], true, false]);
 
     // The purchase the click reads has another status, so the kept payment is dropped and its outcome is unknown.
     Object.assign(h.state, { pause: null, status: 'payment_uncertain' });
     setWallet(h, { provider: right.provider });
     await h.click(SEND_LABEL);
-    assert.deepEqual([h.buttons(), h.text().includes(PAUSED), h.text().includes(CHANGED)], [[RECHECK_LABEL], false, false]);
+    assert.deepEqual([h.buttons(), h.text().includes(PAUSED), h.text().includes(CHANGED), h.text().includes(KEPT_PAUSE)], [[RECHECK_LABEL], false, false, false]);
     assert.deepEqual([...second.calls, ...right.calls, ...ext.calls, ...h.reports()], []);
     if (auto) h.destroy();
   });

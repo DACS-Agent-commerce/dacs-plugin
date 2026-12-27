@@ -1698,6 +1698,7 @@ async function purchaseFlow(id) {
     if (resumable) nodes.push(...compact(
       view.writesSuspended === true && UNKNOWN_STATUSES.has(view.status) && (!(proven || notSent) || view.poll?.pending || view.checkFailed) ? el('p', {}, view.poll?.pending && (!view.poll.deadlineReached || view.resumePending)
         ? 'Checking this payment is in progress. No payment is sent again.'
+        : keptPayment ? 'This payment stays on this page while the purchase is paused. Use “Re-check DACS steps” to continue.'
         : `Checking this payment was paused${view.checkFailed ? '' : ' while writes were stopped'}. Use “Re-check DACS steps” to continue. No payment is sent again.`) : null,
       recheckAction(),
     ));
