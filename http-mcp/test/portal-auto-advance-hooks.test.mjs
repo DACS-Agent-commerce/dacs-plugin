@@ -517,7 +517,7 @@ test('after a closed-access refusal, a successful manual Re-check leaves zero ti
 test('report view keeps saved-plan continuation free of identity signatures and plan resubmission',async()=>{
   const view=agreement({stage:'agreement-signing',limits:{payment:'held'}},true);
   const h=portalHarness(view,async(path,_body,enrich)=>path.endsWith('/agreement/plan')
-    ?{ok:true,data:{signRequest:{agreementHash:'TEST-agreement',summary:{amount:'1',amountOs:'1000000000',payee:'TEST-payee',deadline:'TEST-deadline'},agreementMessage:'TEST-agreement',anchorMessage:'TEST-anchor'}}}
+    ?{ok:true,data:{...enrich(view),signRequest:{kind:'agreement',agreementHash:'TEST-agreement',summary:{amount:'1',amountOs:'1000000000',payee:'TEST-payee',deadline:'TEST-deadline'},agreementMessage:'TEST-agreement',anchorMessage:'TEST-anchor'}}}
     :{ok:true,data:enrich({status:'awaiting_approval'})},{reportView:true});
   try{
     await h.start();
@@ -526,6 +526,8 @@ test('report view keeps saved-plan continuation free of identity signatures and 
     assert.ok(!h.requests.some(r=>r.path.endsWith('/agreement/identity')));
     const plans=h.requests.filter(r=>r.path.endsWith('/agreement/plan'));
     assert.equal(plans.length,1);assert.deepEqual(plans[0].body,{token:'TEST'});
+    assert.deepEqual(h.checks.map(check=>check.agreement.agreementHash),['TEST-agreement','TEST-agreement']);
+    assert.equal(h.requests.filter(r=>r.path.endsWith('/agreement/sign')).length,1);
     const planAt=h.requests.findIndex(r=>r.path.endsWith('/agreement/plan'));
     assert.ok(h.requests[planAt-1].path.endsWith('/view'),'status is read before the saved plan');
     assert.match(h.document.getElementById('log').text,/The Agreement plan is saved/);

@@ -20,7 +20,9 @@ import {fileURLToPath} from 'node:url';
 import {applyIntentHooks} from '../../src/portal/intent-hooks.mjs';
 import {autoAdvancePortalSource} from '../../src/portal/auto-advance-assets.mjs';
 import {createPurchaseAutoAdvance,createPurchaseWalletIdle} from '../../src/portal/purchase-auto-advance.mjs';
-import {approvalMessage,matchingPayment,saveApproval} from './approved-record.mjs';
+import {purchaseApprovalChallengeText} from '@kynesyslabs/dacs-client';
+import {PURPOSES} from '../../src/wallet/challenges.mjs';
+import {matchingPayment,saveApproval} from './approved-record.mjs';
 import {Node,fakeDocument,fakeClock} from './portal-auto-dom.mjs';
 // portal.js imports these; the harness strips imports, so it supplies them.
 import {approvedPayment,approvedTerms,createApprovedPayments,matchApproved,matchTerms} from '../../public/portal/approved-payment.mjs';
@@ -64,17 +66,23 @@ export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabSto
   if(approval&&['approved','payment_handoff'].includes(initial?.status))saveApproval({storage:shared,...approved});
   const layers={transfer:'not-observed',dacsPurchase:'not-evidenced',service:'not-delivered',completedCopies:'not-exchanged',humanAcceptance:'not-recorded'};
   const approvalTerms={paymentPossibleUntil:Date.now()+60_000,...terms};
-  const enrich=view=>({...view,terms:['awaiting_approval','approved'].includes(view.status)?approvalTerms:terms,termsHash,evidence:{...view.evidence,...(view.status==='settled_verified'?{receipt:{txHash:'TEST-hash',verifiedAt:Date.now()}}:{}),...(view.evidence?.protocol?{protocol:{layers,...view.evidence.protocol}}:{})}});
+  const enrich=view=>({id,serverNow:Date.now(),...view,terms:['awaiting_approval','approved'].includes(view.status)?approvalTerms:terms,termsHash,evidence:{...view.evidence,...(view.status==='settled_verified'?{receipt:{txHash:'TEST-hash',verifiedAt:Date.now()}}:{}),...(view.evidence?.protocol?{protocol:{layers,...view.evidence.protocol}}:{})}});
   enrich.payment=options=>matchingPayment(terms,terms.buyer.wallet,options);
   const answered=async(path,body)=>{
     const response=await answer(path,body,enrich);
-    return path.endsWith('/challenge')&&response.data?.challengeId&&response.data.message===undefined?{...response,data:{...response.data,message:approvalMessage(approved)}}:response;
+    if(!path.endsWith('/challenge')||!response.ok||!response.data?.challengeId||response.data.message!==undefined)return response;
+    const now=Date.now(),data={expiresAt:new Date(now+300_000).toISOString(),...response.data};
+    data.message=purchaseApprovalChallengeText({origin:'http://127.0.0.1:8080',purpose:PURPOSES.APPROVE_PURCHASE,address,
+      binding:{operation:id,'terms-hash':termsHash,network:terms.network,'network-identity':`genesis ${terms.domain.chainIdentity}`,rail:terms.rail,
+        payee:terms.seller.payee,amount:`${terms.price.amount} DEM`,'amount-os':terms.price.amountOs,account:'TEST-account'},
+      nonce:data.challengeId,issuedAt:new Date(now).toISOString(),expiresAt:data.expiresAt});
+    return{...response,data};
   };
   // The check right before the wallet is asked: yes, or what `onCheck(count)` answers. Its bodies are in `checks`, apart from `requests`.
   const checked=async(path,body)=>{checks.push(body);const response=await onCheck?.(checks.length)??{ok:true,data:{id:decodeURIComponent(path.split('/').at(-2)),ready:true}};return{ok:response.ok,status:response.status??200,json:async()=>response.data};};
   const scripted=async(path,options)=>{if(path.endsWith('/wallet-check'))return checked(path,JSON.parse(options.body));requests.push({path,body:JSON.parse(options.body),deadline:options.signal});const response=path.endsWith('/view')?{ok:true,data:enrich(initial)}:await answered(path,JSON.parse(options.body));return{ok:response.ok,status:response.status??200,json:async()=>{if(response.brokenJson)throw new SyntaxError('TEST truncated result');return response.data;}};};
   const context=vm.createContext({Node,document,renderShowcaseProgress,createPaymentNotes,neverLeftWallet,approvedPayment,approvedTerms,createApprovedPayments,matchApproved,matchTerms,sellerTextLine,navigator:{locks},createPurchaseAutoAdvance:options=>createPurchaseAutoAdvance({...options,...clock}),createPurchaseWalletIdle:options=>createPurchaseWalletIdle({...options,...clock,document}),
-    window:win,location:{pathname:`/portal/purchase/${id}`,hash:`#t=${token}`},history:{replaceState(){}},sessionStorage:storage,localStorage:shared,URLSearchParams,URL,AbortSignal,Date,setTimeout,clearTimeout,
+    window:win,location:{pathname:`/portal/purchase/${id}`,hash:`#t=${token}`},history:{replaceState(){}},sessionStorage:storage,localStorage:shared,URLSearchParams,URL,AbortSignal,Date,performance,setTimeout,clearTimeout,
     fetch:transport??scripted});
   vm.runInContext(PURCHASED_REPORT_SCRIPT,context);
   vm.runInContext(runnable,context);

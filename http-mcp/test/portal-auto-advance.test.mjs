@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
+import {createApprovedPayments,matchApproved} from '../public/portal/approved-payment.mjs';
 import {autoAdvancePortalPage,autoAdvancePortalSource} from '../src/portal/auto-advance-assets.mjs';
 import {createPurchaseAutoAdvance,createPurchaseWalletIdle,purchasePhase} from '../src/portal/purchase-auto-advance.mjs';
 import {mountEmbeddedWallet} from '../public/portal/embedded-wallet/ui.mjs';
@@ -12,6 +14,7 @@ import {portalHarness,tabStorage} from './helpers/portal-auto-harness.mjs';
 
 const pending=(stage='agreement-anchored',status='agreement_pending')=>({status,autoAdvance:{requiresSignature:false},evidence:{protocol:{stage}}});
 const ready=()=>({status:'awaiting_approval',autoAdvance:{requiresSignature:true}});
+const reviews=h=>h.checks.map(({approval,agreement,signature})=>approval?'approval':agreement?'agreement':signature.step);
 
 test('every read-only stage advances to the next screen with capped backoff and no wallet request',async()=>{
   const cases=[pending('agreement-signing'),pending(),pending('committed','settled_verified'),pending('seller-committed','settled_verified'),pending('awaiting-claim','settled_verified'),pending('native-payment-evidence-held','settled_verified'),{...pending('payment-observed','settled_verified'),evidence:{protocol:{stage:'payment-observed',nativePayment:{subsequentProtocol:'native-evidence-readback-required'}}}},pending('payment-evidenced','settled_verified'),pending('delivery-ready','settled_verified'),pending('delivered','settled_verified'),pending('awaiting-countersignature','settled_verified'),...['payment_handoff','broadcast_reported','payment_uncertain'].map(status=>({status}))];
@@ -72,6 +75,8 @@ test('409 after signing recovers in the shipped action wrapper without repeating
   const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/challenge')?{ok:true,data:{challengeId:'TEST-challenge'}}:path.endsWith('/approve')?{ok:false,status:409,data:{error:'invalid_state',message:'TEST conflict'}}:{ok:true,data:enrich(++checks===1?{status:'approved'}:ready())});
   await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
   assert.equal(h.wallet.length,1);assert.equal(h.wallet[0].method,'sign');assert.doesNotMatch(h.document.getElementById('log').text,/TEST conflict/);
+  assert.deepEqual(reviews(h),['approval','approval']);
+  assert.equal(h.requests.filter(r=>r.path.endsWith('/approve')).length,1);
   await h.clock.advance(500);assert.equal(checks,1);assert.equal(h.wallet.length,1);assert.match(h.document.getElementById('flow').text,/Send payment from wallet/);assert.equal(h.clock.timers.size,0);h.destroy();
 });
 
@@ -200,6 +205,12 @@ test('a pending CREATE approval with an unknown outcome is never repeated throug
   await h.clock.advance(500);assert.doesNotMatch(h.document.getElementById('flow').text,/Approve Agreement CREATE/);await button.fire('click');assert.equal(calls,1);assert.equal(sessions,1);assert.deepEqual(h.wallet.map(req=>req.method),['TEST-create']);h.destroy();
 });
 
+// A successful plan saves the signing stage before returning the request.
+function savedPlan(view,enrich,request){
+  view.evidence={...view.evidence,protocol:{...view.evidence.protocol,stage:'agreement-signing'}};
+  return{ok:true,data:{...enrich(view),signRequest:{kind:'agreement',...request}}};
+}
+
 test('a signature whose POST was lost is requested once: recovery and a reload of the tab stay readback-only',async t=>{
   const lost=()=>Promise.reject(new TypeError('TEST lost POST'));
   const kinds=[
@@ -217,6 +228,7 @@ test('a signature whose POST was lost is requested once: recovery and a reload o
     const answer=async(path,_body,enrich)=>{
       if(path.endsWith(post))return lost();
       const r=reply(path);
+      if(path.endsWith('/agreement/plan')&&r)return savedPlan(initial,enrich,r);
       return r==='challenge'?{ok:true,data:{challengeId:'TEST-challenge'}}:r?{ok:true,data:{signRequest:r}}:{ok:true,data:enrich(initial)};
     };
     const signButton=h=>h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>label.test(b.text));
@@ -233,6 +245,9 @@ test('a signature whose POST was lost is requested once: recovery and a reload o
     assert.equal(reloaded.wallet.length,0,`${kind}: a reload never asks the wallet again`);assert.match(reloaded.document.getElementById('flow').text,/will not be requested again/,kind);
     assert.ok(reloaded.clock.timers.size>0,`${kind}: the reloaded tab keeps reading back`);reloaded.destroy();
     const messages=first.wallet.map(req=>req.params[0]);assert.equal(new Set(messages).size,calls,`${kind}: each wallet message is requested exactly once`);
+    assert.equal(first.requests.filter(r=>r.path.endsWith(post)).length,1,kind);
+    assert.equal(reloaded.requests.filter(r=>r.path.endsWith(post)).length,0,kind);
+    assert.deepEqual(reviews(reloaded),[]);
     assert.deepEqual(storage.keys().filter(k=>k.startsWith('dacs:auto:')).sort(),keys.map(key=>`dacs:auto:TEST:${key}`).sort(),kind);
   });
 });
@@ -244,7 +259,7 @@ test('a 202 from the plan step, then a saved plan: the same tab asks for the Agr
   const h=portalHarness(view,async(path,body,enrich)=>{
     if(path.endsWith('/agreement/identity'))return{ok:true,data:{signRequest:{message:'TEST-identity'}}};
     if(path.endsWith('/agreement/plan'))return body.signature!==undefined&&!saved?{ok:true,status:202,data:{error:'plan_in_progress',message:'TEST plan step still running'}}
-      :{ok:true,data:{signRequest:{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message',anchorMessage:'TEST-anchor'}}};
+      :savedPlan(view,enrich,{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message',anchorMessage:'TEST-anchor'});
     if(path.endsWith('/agreement/sign'))return{ok:true,data:enrich({...view,autoAdvance:{requiresSignature:false}})};
     return{ok:true,data:enrich(view)};
   },{storage});
@@ -259,6 +274,8 @@ test('a 202 from the plan step, then a saved plan: the same tab asks for the Agr
   await h.clock.advance([...h.clock.timers.values()][0].ms);
   await signButton().fire('click');
   assert.deepEqual(h.wallet.map(req=>req.params[0]),['TEST-identity','TEST-agreement-message','TEST-anchor']);
+  assert.deepEqual(reviews(h),['identity','agreement','agreement']);
+  assert.deepEqual(h.requests.filter(r=>r.path.endsWith('/agreement/plan')).map(r=>r.body),[{token:'TEST',signature:'TEST-signature'},{token:'TEST'}]);
   assert.deepEqual(storage.keys().filter(k=>k.startsWith('dacs:auto:')).sort(),['dacs:auto:TEST:agreement-plan-presentation','dacs:auto:TEST:agreement-signature']);
   h.destroy();
 });
@@ -326,7 +343,7 @@ test('in the same page a lost Agreement submission keeps its broker session: the
   const held={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity',limits:{payment:'held'}}}},recorded={...held,delivery:{state:'issued'},autoAdvance:{requiresSignature:false},evidence:{protocol:{stage:'agreement-signing',limits:{payment:'held'}}}};
   let submitted=false;
   const h=portalHarness(held,async(path,_body,enrich)=>path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}
-    :path.endsWith('/agreement/plan')?{ok:true,data:{signRequest:{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'}}}
+    :path.endsWith('/agreement/plan')?savedPlan(held,enrich,{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'})
     :path.endsWith('/agreement/sign')?(submitted=true,Promise.reject(new TypeError('TEST lost POST'))):{ok:true,data:enrich(submitted?recorded:held)});
   const baseFetch=h.context.fetch;
   h.context.fetch=async(path,options)=>path.endsWith('/view')&&submitted?baseFetch(path.replace(/\/view$/,'/auto/recheck'),options):baseFetch(path,options);
@@ -334,6 +351,7 @@ test('in the same page a lost Agreement submission keeps its broker session: the
   vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);
   await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
   assert.equal(sessions,1);assert.deepEqual(h.wallet.map(req=>req.params?.[0]),['TEST-identity','TEST-agreement-message','TEST-session']);
+  assert.deepEqual(reviews(h),['identity','agreement','brokerSession']);
   await h.clock.advance([...h.clock.timers.values()][0].ms);
   const create=h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>/Approve Agreement CREATE/.test(b.text));assert.ok(create,h.document.getElementById('flow').text);
   await create.fire('click');assert.equal(creates,1);assert.equal(sessions,1);assert.equal(h.wallet.length,4);assert.equal(h.wallet[3].method,'TEST-create');h.destroy();
@@ -464,9 +482,9 @@ test('after destroy the controller starts no check, claims nothing, ignores view
 // Continuations that resume after pagehide submit nothing.
 const native={protocol:{stage:'payment-held',nativePayment:{}}};
 const held={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity',limits:{payment:'held'}}}};
-const agreementAnswer=(path,enrich)=>path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}
-  :path.endsWith('/agreement/plan')?{ok:true,data:{signRequest:{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'}}}
-  :{ok:true,data:enrich(held)};
+const agreementAnswer=(path,enrich,view={...held})=>path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}
+  :path.endsWith('/agreement/plan')?savedPlan(view,enrich,{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'})
+  :{ok:true,data:enrich(view)};
 // The wallet answers at once, except its request number `at`, which waits for release().
 function holdWallet(h,at){
   const hold={release:null};
@@ -536,7 +554,8 @@ test('a signature that returns after pagehide is not submitted',async()=>{
 
 test('a broker session that completes after pagehide submits no Agreement',async()=>{
   let release;
-  const h=portalHarness(held,async(path,_body,enrich)=>agreementAnswer(path,enrich));
+  const view={...held};
+  const h=portalHarness(view,async(path,_body,enrich)=>agreementAnswer(path,enrich,view));
   h.context.fakeBroker={authenticate:async({sign})=>{await sign('TEST-session');await new Promise(r=>release=r);},approveOne:async()=>{throw new Error('TEST no CREATE');}};
   vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);
   await h.start();
@@ -569,8 +588,8 @@ const clickAction = (h) => h.document.getElementById('flow').querySelector('butt
 const methods = (h) => h.wallet.map((request) => request.method);
 const reportBodies = (h) => h.requests.filter((r) => r.path.endsWith('/report')).map((r) => ({ ...r.body }));
 // Answers an approval with a payment that `change` may alter.
-const approving = (change = () => {}) => async (path, _body, enrich) => {
-  if (path.endsWith('/challenge')) return { ok: true, data: { challengeId: 'TEST-challenge' } };
+const approving = (change = () => {}, challengeId = 'TEST-challenge') => async (path, _body, enrich) => {
+  if (path.endsWith('/challenge')) return { ok: true, data: { challengeId } };
   if (path.endsWith('/approve')) {
     const payload = enrich.payment();
     change(payload.content);
@@ -586,6 +605,7 @@ test('a matching payment is sent once and reported, and a different one is not, 
       await h.start();
       await clickAction(h);
       assert.deepEqual(methods(h), ['sign', 'sendTransaction'], h.document.getElementById('log').text);
+      assert.deepEqual(reviews(h), auto ? ['approval', 'approval', 'payment'] : ['approval', 'payment']);
       assert.deepEqual(reportBodies(h), [{ token: 'TEST', txHash: HASH }]);
       // The approval step saves exactly what the shared test helper saves.
       assert.equal(h.shared.getItem(RECORD), portalHarness({ status: 'approved' }, approving(), { auto, ...options }).shared.getItem(RECORD));
@@ -595,6 +615,7 @@ test('a matching payment is sent once and reported, and a different one is not, 
       await h.start();
       await clickAction(h);
       assert.deepEqual(methods(h), ['sign']);
+      assert.deepEqual(reviews(h), auto ? ['approval', 'approval', 'payment'] : ['approval', 'payment']);
       assert.ok(h.document.getElementById('log').text.endsWith(` The payment does not match the purchase you approved (amount). ${CHECK_STATUS}`), h.document.getElementById('log').text);
       assert.deepEqual([reportBodies(h), h.shared.notes(), h.storage.getItem('dacs:auto:TEST:payment')], [[], [], null]);
     });
@@ -610,9 +631,18 @@ test('every sender in the page compares, not only the buttons', async () => {
   ]) {
     const h = portalHarness({ status: 'approved' }, approving(), { auto: false, ...pinned, ...options }), payload = h.payment();
     change(payload.content);
-    const sent = vm.runInContext('walletSend', h.context)(payload, { effect: { operationId: 'TEST' } });
+    const approvals = createApprovedPayments(() => h.shared);
+    let refreshes = 0;
+    const approvalRefresh = async () => {
+      refreshes++;
+      const handoff = h.payment();
+      matchApproved(approvals.read('TEST'), payload, handoff.content.from);
+      return isDeepStrictEqual(payload, handoff);
+    };
+    const sent = vm.runInContext('walletSend', h.context)(payload, { effect: { operationId: 'TEST', approvalRefresh } });
     if (field) await assert.rejects(sent, { message: `The payment does not match the purchase you approved (${field}). ${CHECK_STATUS}` }, name);
     else assert.equal(await sent, HASH);
+    assert.equal(refreshes, field ? 0 : 1, name);
     assert.equal(h.wallet.length, field ? 0 : 1, name);
     assert.deepEqual(h.shared.notes(), field ? [] : ['dacs:payment:TEST'], name);
   }
@@ -669,10 +699,13 @@ test('an approval whose answer was lost is given again after a reload and pays o
   assert.deepEqual(methods(first), ['sign']);
   const record = shared.getItem(RECORD);
   assert.ok(record, 'saved before the approval was sent');
-  const reloaded = portalHarness(ready(), good, { auto: false, shared });
+  const reloaded = portalHarness(ready(), approving(undefined, 'TEST-next-challenge'), { auto: false, shared });
   await reloaded.start();
   await clickAction(reloaded);
   assert.deepEqual(methods(reloaded), ['sign', 'sendTransaction']);
+  assert.notEqual(first.wallet[0].params[0], reloaded.wallet[0].params[0]);
+  assert.deepEqual([first, reloaded].flatMap(h => h.requests.filter(r => r.path.endsWith('/approve')).map(r => r.body.challengeId)), ['TEST-challenge', 'TEST-next-challenge']);
+  assert.deepEqual([first, reloaded].flatMap(reportBodies), [{ token: 'TEST', txHash: HASH }]);
   assert.equal(shared.getItem(RECORD), record);
 });
 
@@ -693,6 +726,7 @@ for (const closed of [false, true]) {
     await h.start();
     await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
     assert.deepEqual(claims, [true]);
+    assert.deepEqual(reviews(h), ['approval', 'approval']);
     const approvals = h.requests.filter(r => r.path.endsWith('/approve'));
     assert.equal(approvals.length, closed ? 0 : 1);
     if (!closed) assert.equal(approvals[0].body.signature, 'TEST-signature');

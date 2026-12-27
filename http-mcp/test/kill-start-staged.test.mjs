@@ -1,7 +1,7 @@
 // Stop-file guards on all six staged Start routes, buyerClick signal on stage 1 (including G10 runStart),
 // failed-admission suspension preservation, and post-await late-stop barriers (F1, F9, F10, F24-F28; T1, T8, C2, C6).
 // Imports staged-start-world.mjs first to lift the purchase hold in this process and hook the private begin import.
-import { HOUR, refused, stagedWorld, until } from './helpers/staged-start-world.mjs';
+import { refused, stagedWorld, until } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -269,6 +269,12 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
     price: { amount: world.listing.pricing.price.amount, amountOs: String(BigInt(Math.round(Number(world.listing.pricing.price.amount) * 1e9))) },
   };
   world.write({ terms: JSON.stringify(fullTerms), terms_hash: sha256Hex(canonicalize(fullTerms)) });
+  const { createAccountService } = await import('../src/accounts.mjs');
+  const { createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
+  const store = { db: world.db, now: () => world.clock.at };
+  world.accounts.walletLinkGeneration = createAccountService(store).walletLinkGeneration;
+  createRecoveryRows(store).create({ operationId: world.id, accountId: world.accountId, wallet: world.wallet.address,
+    accounts: world.accounts, currentBindingDigest: () => sha256Hex(canonicalize(world.binding)) });
   await suspendPurchase('start');
 
   // Direct HTTP retry without buyerClick stays suspended.
@@ -284,7 +290,6 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
     return { status: res.status, json: res.body };
   };
   const makeGate = () => {
-    let recordId = null;
     const fence = { id: 'f1' };
     return {
       sameWireProfile,
@@ -303,8 +308,13 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
         return submit(world.signature(start.resume.message));
       },
       async open(intent) {
-        recordId = intent.record;
-        return { record: recordId, expiresAt: world.clock.at + HOUR, agreement: { deliverable: { hash: 'h' } } };
+        world.points['saved:planned'] = () => {
+          const { planned } = world.protocol();
+          planned.draft.terms.deadline = planned.draft.generatedAt + intent.agreement.deadlineAfterMs;
+          planned.plan.agreementHash = sha256Hex(canonicalize(planned.draft));
+          world.write({ protocol: { planned } });
+        };
+        return intent;
       },
       async signDelegation(_payload, { message, submit }) {
         return { submitted: await submit(world.signature(message)) };
