@@ -293,7 +293,7 @@ test('a paid write whose item price is over 18 DEM passes the fee guard and fees
     w.fees.networkFeeOs = BigInt(remaining);
     calls.length = 0;
     const result = await handoff(), { wallet } = purchase.read().terms.buyer, { payee } = purchase.read().terms.seller;
-    assert.deepEqual(calls, ['getTransactionFees', 'verify', 'networkIdentity', 'getAddressNonce']);
+    assert.deepEqual(calls, ['getTransactionFees', 'verify', 'networkIdentity', 'getAddressNonce', 'verify']);
     assert.equal(result.expectedNonce, 2);
     assert.equal(result.payload.signature, null);
     assert.partialDeepStrictEqual(result.payload.content, { from: wallet, to: payee, amount: '19000000000', nonce: 2 });
@@ -302,7 +302,27 @@ test('a paid write whose item price is over 18 DEM passes the fee guard and fees
     assert.equal(purchase.history('payment_handoff').length, 1);
     assert.partialDeepStrictEqual(saved(), { payload: result.payload, kind: 'dem-transfer', target: payee, amountOs: '19000000000', nonceFence: 1, expectedNonce: 2 });
     assert.deepEqual(effects(), before);
+    const again = await handoff();
+    assert.deepEqual([again.payload, again.refused], [null, 'native_payment_already_issued']);
+    assert.equal(purchase.history('payment_handoff').length, 1);
+    assert.deepEqual(calls, ['getTransactionFees', 'verify', 'networkIdentity', 'getAddressNonce', 'verify']);
+    assert.deepEqual(effects(), before);
   });
+});
+
+test('the final listing read after the nonce checks the price before handing out a payment', async t => {
+  const w = await openInstalledPurchases(t, { price: '1' }), { purchase, opened, calls } = w;
+  await purchase.submit();
+  const { price } = opened, changed = { ...price, amount: '2', amountOs: '2000000000' };
+  const effects = () => [w.page.sent.length, w.wallets.length, w.sellerRequests.length, sends(w)], before = effects();
+  // The verifier records its call before reading the price.
+  Object.defineProperty(opened, 'price', { get: () => calls.at(-2) === 'getAddressNonce' ? changed : price });
+  calls.length = 0;
+  const answer = await purchase.approve();
+  assert.deepEqual(calls, ['verify', 'networkIdentity', 'getTransactionFees', 'verify', 'networkIdentity', 'getAddressNonce', 'verify']);
+  assert.deepEqual([answer.payload, purchase.status(), opened.coordinates.get(purchase.id)], [null, 'terms_changed', null]);
+  assert.deepEqual(purchase.history('payment_handoff'), []);
+  assert.deepEqual(effects(), before);
 });
 
 test('the admitted pin keeps the paid path unmounted with the shipped switch off', async t => {
