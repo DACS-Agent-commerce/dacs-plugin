@@ -205,6 +205,28 @@ test('two concurrent cancels end the purchase once and return cancelled to both 
   assert.equal(w.recovery(order).state, 'terminal');
 });
 
+test('recorded cancellation requires an approval matching the purchase status, terms and wallet', async (t) => {
+  for (const [status, name, change] of [
+    ['approved', 'missing approval', (db, id) => db.prepare('DELETE FROM approvals WHERE operation_id = ?').run(id)],
+    ['approved', 'different terms', (db, id) => db.prepare('UPDATE approvals SET terms_hash = ? WHERE operation_id = ?').run(HASH_B, id)],
+    ['approved', 'different wallet', (db, id) => db.prepare('UPDATE approvals SET signer_address = ? WHERE operation_id = ?').run('0x' + HASH_B, id)],
+    ['approved', 'different signature', (db, id) => db.prepare('UPDATE approvals SET signature = ? WHERE operation_id = ?').run(HASH_B.repeat(2), id)],
+    ['awaiting_approval', 'early approval', (_db, _id, w, order) => recordApproval(w, order)],
+  ]) await t.test(name, async (sub) => {
+    const w = await startToDeliveryWorld(sub, { settings: ONE });
+    const order = await recordedOrder(w, 'approval-proof', status);
+    await w.restartApp();
+    assert.equal((await w.route(order, 'view')).body.canDecline, true);
+    const { db } = w.h.app;
+    change(db, order.id, w, order);
+    assert.equal((await w.route(order, 'view')).body.canDecline, undefined);
+    const before = databaseRows(db);
+    assert.equal((await cancelToolRaw(w, order)).value.error, 'recovery_held');
+    assert.equal(w.status(order), status);
+    assert.equal(databaseRows(db), before);
+  });
+});
+
 test('portal.js shows No, end this purchase for a cancelable recorded order and hides it otherwise', async (t) => {
   const w = await startToDeliveryWorld(t);
   const order = await recordedOrder(w, 'portal-ui', 'awaiting_approval');

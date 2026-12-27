@@ -1,4 +1,6 @@
 import { hasSignedRelayGrant } from '../store/database.mjs';
+import { PURPOSES } from '../wallet/challenges.mjs';
+import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
 import { hasPayGrant } from '../wallet/signed-relay-admission.mjs';
 
 const BEFORE_APPROVAL = 'agreement_pending', AFTER_COMMITMENT = ['awaiting_approval', 'approved'];
@@ -6,6 +8,21 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 
 // A CREATE that the wallet fetched is over once the seller has committed and the receipt of its read-back is saved.
 const isSettled = (status, protocol) => AFTER_COMMITMENT.includes(status) && protocol.stage === 'seller-committed' && isObject(protocol.agreement?.anchorReceipt);
+
+// The client consumes the challenge, saves approval and moves to approved in one transaction.
+function approvalAgrees(db, operationId, accountId, wallet, row) {
+  const approval = db.prepare('SELECT * FROM approvals WHERE operation_id = ?').get(operationId);
+  if (row.status !== 'approved') return !approval;
+  if (!approval?.id || approval.terms_hash !== row.terms_hash || approval.signer_address !== wallet
+    || !Number.isFinite(Date.parse(approval.approved_at))) return false;
+  const challenge = db.prepare('SELECT * FROM challenges WHERE id = ?').get(approval.challenge_id);
+  if (challenge?.purpose !== PURPOSES.APPROVE_PURCHASE || challenge.account_id !== accountId
+    || !challenge.consumed_at || challenge.consumed_by !== operationId) return false;
+  const binding = JSON.parse(challenge.binding);
+  return binding.operation === operationId && binding.address === wallet && binding.account === accountId
+    && (!Object.hasOwn(binding, 'terms-hash') || binding['terms-hash'] === row.terms_hash)
+    && verifyDemosSignature({ address: wallet, message: challenge.message, signature: approval.signature });
+}
 
 // Whether a relay capability exists for this purchase that is not tied to its own CREATE grant.
 const hasPaymentCapableCapability = (db, operationId, accountId, wallet) => Boolean(db.prepare(`SELECT 1 FROM relay_capabilities c
@@ -33,10 +50,10 @@ const paymentRecorded = ({ db, signedLane, operationId, accountId, wallet }) => 
  */
 export function unissuedPurchase({ db, coordinates, delivery, signedLane, accountId, operationId }) {
   try {
-    const row = db.prepare("SELECT status, terms, state FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'").get(operationId, accountId);
+    const row = db.prepare("SELECT status, terms, terms_hash, state FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'").get(operationId, accountId);
     const terms = row && JSON.parse(row.terms), wallet = terms?.buyer?.wallet;
     if (![BEFORE_APPROVAL, ...AFTER_COMMITMENT].includes(row?.status) || !isObject(terms) || typeof wallet !== 'string' || !wallet || coordinates.get(operationId)) return false;
-    if (paymentRecorded({ db, signedLane, operationId, accountId, wallet })) return false;
+    if (!approvalAgrees(db, operationId, accountId, wallet, row) || paymentRecorded({ db, signedLane, operationId, accountId, wallet })) return false;
     const { protocol } = JSON.parse(row.state), { complete, delivery: request } = delivery.releaseRecord({ accountId, operationId });
     if (complete !== true || !isObject(protocol)) return false;
     // The relay's grant of a CREATE is saved with the fetch of its request, so a request without a fetch has none. No later status
