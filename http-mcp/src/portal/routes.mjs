@@ -29,6 +29,7 @@ import { createStopStateRouter } from './stop-state.mjs';
 import { WritesStopped, createStopOwner } from '../stop-guard.mjs';
 import { createRateLimiter } from '../util/rate-limit.mjs';
 import { createWalletRpcRouter } from './wallet-rpc.mjs';
+import { createProbeChainReader } from '../sdk/chain-reader.mjs';
 import { paymentAccessRefused, signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
@@ -161,7 +162,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.drainPurchasePolls=(options)=>purchasePoll.drain(options);
   router.use(securityHeaders);
   router.use(createStopStateRouter({ config, stopped, logger, limiter: createRateLimiter({ limit: 600, windowMs: 60_000, now }) }));
-  router.use(WALLET_EXTENSION_PROBE_PATH, createWalletExtensionProbeRouter({ config, authServer, accounts, authenticateBearer: authenticateProbeBearer, chain, logger }));
+  const probeChain = config.walletExtensionProbe && config.authMode === 'builtin' && config.chain
+    ? createProbeChainReader({ ...config.chain, fetchImpl, chain })
+    : chain;
+  router.use(WALLET_EXTENSION_PROBE_PATH, createWalletExtensionProbeRouter({ config, authServer, accounts, authenticateBearer: authenticateProbeBearer, chain: probeChain, logger }));
   // The two switches each rewrite portal.js for purchase pages; they are refused together (config.mjs).
   if (config.intentApproval === 'on' && config.portalAutoAdvance === 'on') throw new TypeError('DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off');
   const autoPage=config.portalAutoAdvance==='on'?autoAdvancePortalPage(PAGE):PAGE;

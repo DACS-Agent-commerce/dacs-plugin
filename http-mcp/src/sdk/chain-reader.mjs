@@ -45,6 +45,40 @@ export async function readNode({ readRpc }, message, data, signal) {
   return answer.response;
 }
 
+// Node balances are integer OS or decimal DEM. Never round a JSON number.
+function probeBalanceOs(value, encoding) {
+  if (Number.isSafeInteger(value)) value = String(value);
+  if (typeof value === 'string') {
+    if (encoding === 'os-string' && /^(0|[1-9][0-9]{0,77})$/.test(value)) return BigInt(value);
+    if (encoding === 'dem-number' && /^(0|[1-9][0-9]{0,68})(\.[0-9]{1,9})?$/.test(value)) {
+      const [dem, fraction = ''] = value.split('.');
+      return BigInt(dem + fraction.padEnd(9, '0'));
+    }
+  }
+  throw new OutboundError('invalid', 'Invalid probe balance');
+}
+
+// Only the owner probe gets these three reads. Keep the SDK's pinned reads when
+// present, including their refusals, without adding methods to the app's reader.
+export function createProbeChainReader({ rpcUrl, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl, chain }) {
+  const endpoint = new URL(rpcUrl);
+  const source = {
+    readRpc: (_path, body) => fetchBoundedJson(endpoint, {
+      method: 'POST', body, fetchImpl, headers: UNSIGNED_SDK_HEADERS,
+      expectedOrigin: endpoint.origin, timeoutMs, maxBytes: 256 * 1024,
+    }),
+  };
+  return Object.freeze({
+    getAddressNonce: chain?.getAddressNonce?.bind(chain) ?? ((address) => readNode(source, 'getAddressNonce', { address })),
+    async getAddressBalance(address, { encoding }) {
+      if (chain?.getAddressBalance) return chain.getAddressBalance(address, { encoding });
+      const info = await readNode(source, 'getAddressInfo', { address });
+      return probeBalanceOs(info?.balance, encoding);
+    },
+    getNetworkInfo: chain?.getNetworkInfo?.bind(chain) ?? (() => readNode(source, 'getNetworkInfo', {})),
+  });
+}
+
 const RESULT_NOT_RECORDED = Object.freeze({ status: 'pending', reason: 'the result of the block that includes this payment is not recorded yet' });
 
 function delegatedReads(chainReads, assertCurrent, confirmedCopy, transactionStatus) {
