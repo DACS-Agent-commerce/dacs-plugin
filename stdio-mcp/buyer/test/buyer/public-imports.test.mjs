@@ -137,6 +137,7 @@ test('the buyer failure lists name only current test files, and the known list h
     ['unsent-kept.test.mjs', 'a purchase that stops after the signature of its order record is cancelled by the next start and counts for its day, and the next purchase works at once > a limit that just fits'],
     ['unsent-kept.test.mjs', 'a purchase that stops after the signature of its order record is cancelled by the next start and counts for its day, and the next purchase works at once > a limit that is one unit lower'],
     ['unsent-kept.test.mjs', 'a purchase that stops after the signature of its order record is cancelled by the next start and counts for its day, and the next purchase works at once'],
+    ['midnight-order.test.mjs', 'the order record: a change of day after the signature sends nothing'],
     ['factory-start.test.mjs', 'a new block at both tries of an order record ends that purchase in the real factory, and the next one goes through'],
     ['signer.test.mjs', 'with the testnet-tp1 activation > a node login for another request, a closed pass, no pass or any text is refused with no signature, and none is ever saved'],
     ['signer.test.mjs', 'with the testnet-tp1 activation'],

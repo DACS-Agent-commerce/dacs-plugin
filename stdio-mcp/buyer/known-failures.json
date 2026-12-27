@@ -56,6 +56,13 @@
     "expect": "2 subtests failed"
   },
   {
+    "file": "buyer/test/buyer/midnight-order.test.mjs",
+    "test": "the order record: a change of day after the signature sends nothing",
+    "class": "main-defect",
+    "reason": "P291 covers a signed order that a change of day keeps from being sent. The later checks of this case (counted steps, reserved amounts, the call by ID and the restart) do not run while it is listed.",
+    "expect": "{\"purchaseId\":\"<saved purchase>\",\"outcome\":{\"class\":\"readback-only\",\"code\":\"ended_record_unknown\",\"retry\":\"none\",\"transportInvoked\":null},\"status\":\"cancelled\",\"stage\":\"agreement-signing\",\"approvals\":{\"1\":\"approved\",\"2\":\"none\"},\"labels\":{\"network\":\"genesis d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc\",\"status\":\"Cancelled while the buyer wallet nonce proved the payment slot was not consumed, or (a payment handed to a wallet, with the nonce-slot gate on) once another transaction took the slot. A later confirmed read of the old transfer can still settle it.\"},\"next\":\"none\",\"message\":\"Purchase <saved purchase> has ended. Its order record was not sent to the network. The seller was not paid. The reserved amount still counts toward the daily limit of the day it is counted for.\",\"diagnostics\":{\"ended\":false,\"plan\":\"none\",\"reservation\":\"agreement_handoff_issued\"}}\n+ actual - expected\n\n  [\n    [\n      'after the signature'\n    ],\n+   'cancelled',\n-   'agreement_rejected',\n    false\n  ]\n"
+  },
+  {
     "file": "buyer/test/buyer/factory-start.test.mjs",
     "test": "a new block at both tries of an order record ends that purchase in the real factory, and the next one goes through",
     "class": "main-defect",
