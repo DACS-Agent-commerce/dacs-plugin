@@ -1614,6 +1614,7 @@ async function purchaseFlow(id) {
           valid();
           await confirmSignature(view, 'approval', { challengeId, message, expiresAt });
           valid();
+          return true;
         };
         const approvalRefresh = async () => {
           if (!current) return 'approval_consumed';

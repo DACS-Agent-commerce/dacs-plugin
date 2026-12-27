@@ -72,6 +72,20 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
     if(!asked(kind))throw new Error('This tab could not record the wallet request. Nothing was requested.');
     return true;
   }
+  async function claimApproval(check){
+    const confirm=async()=>{
+      live();
+      if(typeof check!=='function'||await check()!==true)throw new Error('Purchase status is unknown. Check the saved purchase.');
+      live();
+    };
+    if(asked('approval'))throw new Error('This approval stays readback-only.');
+    await confirm();
+    if(!claim('approval'))throw new Error('This approval stays readback-only.');
+    try{await confirm();}
+    catch(error){
+      throw Object.assign(new Error(`${error.message} This approval claim stays held. Check the saved purchase. Do not approve it again.`),{viewRead:true});
+    }
+  }
   // The page's hash only stands in for a lost report. Once the server holds a
   // pointer (this page's, or one that another page reported), or refuses the
   // page's as a conflict, reads stop supplying it.
@@ -137,7 +151,7 @@ export function createPurchaseAutoAdvance({read,render,notice=()=>{},end=()=>{},
     // Drawing a saved view again is no read, so the lock stays.
     redraw(draw){const locked=recovering;draw();if(locked){recovering=true;schedule();lock(stopped);}},
     markWrite(){return claim('payment');},
-    claim,asked,signatureAsked,live,
+    claim,claimApproval,asked,signatureAsked,live,
     get disposed(){return disposed;},
     rememberHash(hash){if(typeof hash==='string'&&/^(0x)?[0-9a-fA-F]{64}$/.test(hash))txHash=hash.toLowerCase().replace(/^0x/,'');},
     readbackOnly,
