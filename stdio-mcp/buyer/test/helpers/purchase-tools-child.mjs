@@ -350,12 +350,13 @@ async function purchase(t, scenario) {
   if (trace) {
     const { accountId } = inputs, idempotencyKey = firstPurchaseKey(w.request);
     const lookup = ['findByKey', accountId, 'purchase', idempotencyKey];
-    const reads = [lookup, ['purchasesOf', w.request],
+    const reads = held => [lookup, ['purchasesOf', w.request], ...held,
       ['prepare', { accountId, ...w.request, idempotencyKey, protocol: 'dacs-sr2-wallet-agreement' }],
       ['node', 'getBlockByNumber'], lookup];
     const result = [['get', accountId, id], ['history', id]];
-    // For an open approval the client reads the handoff token for the link and the adapter discards the link.
-    assert.deepEqual(repeats, { open: [...reads, ['handoffTokenFor', id], ...result], settled: [...reads, ...result] });
+    // For an open approval the adapter first reads its history, to see whether a check holds it. The client reads the handoff token
+    // for the link, and the adapter discards the link.
+    assert.deepEqual(repeats, { open: [...reads([['history', id]]), ['handoffTokenFor', id], ...result], settled: [...reads([]), ...result] });
   }
 }
 
