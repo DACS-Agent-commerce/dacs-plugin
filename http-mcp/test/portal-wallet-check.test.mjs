@@ -40,7 +40,7 @@ function open(server, { page = 'plain', shared, storage, answers = {} } = {}) {
     async click(button) { await button.fire('click'); await flush(); } };
 }
 const payment = (native, status = 'approved') => ({ native, handed: false, reports: [], check: null,
-  view: { status, evidence: { protocol: { stage: 'agreement-anchored', ...(native ? { nativePayment: {} } : {}) } } } });
+  view: { id: 'TEST', status, evidence: { protocol: { stage: 'agreement-anchored', ...(native ? { nativePayment: {} } : {}) } } } });
 
 // What the server answers to the check, and what the page says.
 const CHECKS = {
@@ -88,7 +88,7 @@ for (const page of ['plain', 'hooked', 'auto-advance']) for (const native of [tr
 test('an approval whose payment meets a pause keeps the native payment, and the same click later sends it without a second approval', async () => {
   const server = payment(true, 'awaiting_approval'), h = open(server);
   await h.start();
-  server.check = () => refusal('writes_suspended');
+  server.check = () => server.handed ? refusal('writes_suspended') : undefined;
   await h.click(h.named(APPROVE));
   assert.deepEqual([h.asked('sign'), h.asked('sendTransaction'), server.reports], [1, 0, []]);
   assert.ok(h.log().includes(`${PAUSED} “Re-check DACS steps”.`), h.log());
@@ -196,4 +196,96 @@ test('while the purchase cannot be read after a failed Agreement request, the pa
   // The button of the old drawing does nothing.
   if (h.button(SIGN)) await h.click(h.button(SIGN));
   assert.equal(h.asked('sign'), 1);
+});
+
+test('the Agreement waits for a matching passive answer and a deliberate retry', async () => {
+  for (const check of [lost, () => refusal('writes_suspended'), () => refusal('recovery_held'),
+    () => ({ ok: true, data: {} }), () => ({ ok: true, data: { id: 'other', ready: true } })]) {
+    const server = agreement(), h = open(server, { answers: { 'agreement/plan': () => ({ ok: true, data: PLAN }) } });
+    server.check = check;
+    await h.start();
+    await h.click(h.button(SIGN));
+    assert.deepEqual([h.asked('sign'), h.steps().includes('agreement/sign'), server.reports], [0, false, []]);
+    assert.match(h.log(), /paused|hold|unknown|not confirm/i);
+    assert.deepEqual(h.checks[0].agreement, { id: 'TEST', wallet: '0x' + '1'.repeat(64), termsHash: 'TEST-terms-hash',
+      contentHash: 'x', agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement' });
+    server.check = null;
+    await flush();
+    assert.equal(h.checks.length, 1);
+    await h.click(h.button(SIGN));
+    assert.deepEqual([h.asked('sign'), h.steps().filter(step => step === 'agreement/sign').length], [1, 1], h.log());
+  }
+});
+
+test('approval checks the challenge before the prompt and inside the wallet before signing', async () => {
+  for (const phase of ['prompt', 'signature']) {
+    for (const check of [lost, () => refusal('writes_stopped'), () => refusal('writes_suspended'), () => refusal('seller_suspended'),
+      () => refusal('recovery_held'), () => refusal('invalid_state'), () => ({ ok: true, data: { ready: true } })]) {
+      const server = payment(true, 'awaiting_approval'), h = open(server);
+      let prompts = 0, signatures = 0;
+      h.context.fakeProvider.request = async ({ method, effect }) => {
+        if (method !== 'sign') return { success: false };
+        prompts++;
+        if (await effect.approvalRefresh() !== true) return { success: false, error: { code: 'approval_consumed' } };
+        signatures++;
+        return 'TEST-signature';
+      };
+      server.check = () => phase === 'prompt' || prompts ? check() : undefined;
+      await h.start();
+      await h.click(h.named(APPROVE));
+      await flush();
+      assert.deepEqual([prompts, signatures, h.steps().includes('approve'), h.shared.keys(), server.reports],
+        [phase === 'prompt' ? 0 : 1, 0, false, [], []], h.log());
+      assert.equal(h.checks[0].approval.challengeId, 'TEST-challenge');
+      assert.match(h.log(), /paused|hold|unknown|expired/i);
+      assert.equal(h.document.getElementById('flow').querySelectorAll('button').filter(b => b.text === APPROVE).length, 1);
+      server.check = null;
+      await h.click(h.named(APPROVE));
+      assert.deepEqual([signatures, h.steps().filter(step => step === 'approve').length], [1, 1], h.log());
+    }
+  }
+});
+
+test('an expired or undated approval challenge stays before the wallet prompt', async () => {
+  for (const expiresAt of [new Date(0).toISOString(), undefined]) {
+    const server = payment(true, 'awaiting_approval'), h = open(server, { answers: {
+      challenge: () => ({ ok: true, data: { challengeId: 'TEST-challenge', expiresAt } }),
+    } });
+    await h.start();
+    await h.click(h.named(APPROVE));
+    assert.deepEqual([h.wallet, h.shared.keys(), h.steps().includes('approve')], [[], [], false]);
+    assert.match(h.log(), /expired/i);
+  }
+});
+
+test('only a completed signature check authorizes a prompt and a late answer has no effect', { timeout: 5000 }, async () => {
+  for (const step of ['agreement', 'approval']) {
+    for (const late of [false, true]) {
+      const server = step === 'agreement' ? agreement() : payment(true, 'awaiting_approval');
+      const h = open(server, { answers: { 'agreement/plan': () => ({ ok: true, data: PLAN }) } });
+      const entered = Promise.withResolvers(), answer = Promise.withResolvers();
+      let controller;
+      h.context.AbortSignal = { timeout(ms) {
+        assert.ok(ms > 0 && ms <= 10_000);
+        controller = new AbortController();
+        return controller.signal;
+      } };
+      server.check = () => {
+        entered.resolve();
+        return late ? answer.promise : { ok: true, status: 202, data: { id: 'TEST', ready: true } };
+      };
+      await h.start();
+      const button = () => step === 'agreement' ? h.button(SIGN) : h.named(APPROVE);
+      const click = h.click(button());
+      await Promise.race([entered.promise, click]);
+      if (late) controller?.abort();
+      await click;
+      answer.resolve({ ok: true, status: 200, data: { id: 'TEST', ready: true } });
+      await flush();
+      assert.equal(h.checks.length, 1, h.log());
+      assert.deepEqual([h.wallet, h.shared.keys(), h.steps().includes('approve'), h.steps().includes('agreement/sign')], [[], [], false, false]);
+      assert.match(h.log(), /unknown/i);
+      assert.ok(button() && !button().disabled);
+    }
+  }
 });

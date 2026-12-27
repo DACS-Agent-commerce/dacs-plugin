@@ -50,7 +50,7 @@ const edits = [
   { file: offline, find: loadLog, replace: loadLog + "\nconst audit = createLogger(); audit.warn('tool_error', { unexpected: true });" },
   { file: app, find: 'const entry = { operationId: args.operationId, cause:', replace: 'const entry = { note: 1, operationId: args.operationId, cause:' },
   { file: app, find: anchor, replace: anchor + added.join('\n') + '\n' },
-  { file: 'src/portal/routes.mjs', find: "logger.error('portal_error', { path: req.path, message: error.message });", replace: "logger.error('portal_error', { path: req.path, message: error.message, detail: req.body });" },
+  { file: 'src/portal/routes.mjs', find: "logger.error('portal_error', { path: req.route.path, message: 'portal_internal_error' });", replace: "logger.error('portal_error', { path: req.route.path, message: 'portal_internal_error', detail: req.body });" },
   { file: authz, find: providers, replace: providers.replace("'server_error'", "'server_error', 'interaction.ended'") },
   { file: switchOn, find: secondCall, replace: secondCall.replace('createPurchaseService(', 'renamedPurchaseService(') },
 ];
