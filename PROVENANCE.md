@@ -2262,7 +2262,7 @@ Files: 2241 (verbatim 319, edited 240, changed here 174, added 1508).
 | `http-mcp/test/relay-purchase-bind.test.mjs` | `00478f30146f4be7a9589d003d421d642473c46a` | added: exercise both relay lanes with saved pauses, seller suspensions and wallet link changes and check retention of a broadcast admission |
 | `http-mcp/test/relay-queued-page.test.mjs` | `1f3e4064793e71d59f770aec189432e5075c87f1` | added: checks the state retained when a page leaves while a relay step is queued. |
 | `http-mcp/test/relay-retention.test.mjs` | `901784def306067feddf5869e37c5558188d4f32` | added: checks retention of CREATE signing activity after the store reopens. |
-| `http-mcp/test/restart-chat-ended-time.test.mjs` | `64c677c76923563265deffddef0fab6f80fcc497` | added: checks chat guidance on ending a recorded order after its approval window. |
+| `http-mcp/test/restart-chat-ended-time.test.mjs` | `1a7f8b9ebd8f494ee5086b1658d065eae352173d` | added: checks chat guidance on ending a recorded order after its approval window.; then changed here: expects the payment wording for a recorded order in the restarted chat |
 | `http-mcp/test/restart-failed-payment.test.mjs` | `62510ea27a595887a0bdc51867861b5ccb733dee` | added: checks failed payment proof, retained broadcast records and cancellation after restart. then changed here: checks the signed and unknown readings on opposite sides of the admission retention deadline. |
 | `http-mcp/test/restart-failed-real-relay.test.mjs` | `d5028d873eef4c9fe46b2e417566d13ef3edfe48` | added: checks recovery of a failed payment recorded through the relay. |
 | `http-mcp/test/restart-join.test.mjs` | `86ff4fa97b0a5097075aab2e069b0cd566219464` | added: checks how a saved transaction hash and a node change affect the hold after restart. |
