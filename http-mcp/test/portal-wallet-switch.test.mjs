@@ -819,10 +819,8 @@ const JOURNALED_STEPS = [
     signed: ['TEST-identity'], held: ['agreement-plan-presentation'], signs: ['TEST-agreement', 'TEST-anchor'], journal: ['agreement-plan-presentation', 'agreement-signature'] },
   { name: 'the completed bundle', status: 'settled_verified', stage: 'awaiting-countersignature', button: 'Counter-sign completed bundle', route: '/completion/request',
     signed: [], held: [], signs: ['TEST-bundle', 'TEST-bundle-anchor'], journal: ['bundle'] },
-  // The approval is bound to the address and the network, so another wallet with the same address may sign it.
   { name: 'the purchase approval', status: 'awaiting_approval', stage: 'agreement-anchored', button: APPROVE_LABEL, route: '/challenge',
-    signed: [], held: [], signs: ['TEST-approval'], journal: ['approval'], accepts: 'another wallet has the same address',
-    says: /Nothing was signed or sent\.|Your wallet was not asked for the payment this time\./ },
+    signed: [], held: [], signs: ['TEST-approval'], journal: ['approval'] },
 ];
 
 for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while ${step.route} is answered is not asked for ${step.name}, the step is not journaled, and after switching back one click signs once`, async () => {
@@ -836,7 +834,7 @@ for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while
       if (changing && path.endsWith(step.route)) { changing = false; change(h, { first, other, ext }); }
       if (path.endsWith('/challenge')) {
         approval = approvalMessage({ id: 'TEST', ...enrich(view), address: BUYER });
-        return { ok: true, data: { challengeId: 'TEST-challenge', message: approval } };
+        return { ok: true, data: { challengeId: 'TEST-challenge', message: approval, expiresAt: new Date(Date.now() + 60_000).toISOString() } };
       }
       if (path.endsWith('/approve')) return { ok: true, data: enrich({ status: 'approved' }) };
       const signRequest = path.endsWith('/agreement/identity') ? { message: 'TEST-identity' }

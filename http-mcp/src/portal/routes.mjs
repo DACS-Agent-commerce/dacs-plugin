@@ -709,10 +709,23 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const { current, read, shown } = latest;
     return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status, shown);
   }));
-  // What the page asks right before it asks its wallet: with the `intent` of its Start for the Agreement, without one for the payment.
+  // Use issuance order even when two challenges have the same timestamp. A used challenge stays in that order.
+  function currentApproval(operation, approval, at) {
+    const row = db.prepare(`SELECT * FROM challenges WHERE account_id = ? AND purpose = ?
+      AND json_extract(binding, '$.operation') = ? ORDER BY rowid DESC LIMIT 1`)
+      .get(operation.accountId, PURPOSES.APPROVE_PURCHASE, operation.id);
+    if (!row || row.id !== approval.challengeId || row.consumed_at !== null || row.consumed_by !== null
+      || row.message !== approval.message || row.expires_at !== approval.expiresAt || !(handoffExpiry(row.expires_at) > at)) return false;
+    const binding = JSON.parse(row.binding), agreement = operation.state?.protocol?.agreement;
+    return binding.account === operation.accountId && binding.address === approval.wallet && binding['terms-hash'] === operation.termsHash
+      && handoffExpiry(operation.terms.approvalExpiresAt) > at
+      && (agreement == null || (Number.isSafeInteger(agreement.artifact?.terms?.deadline) && agreement.artifact.terms.deadline > at));
+  }
+  // What the page asks before the Agreement signature, approval or payment.
   // It reads the saved purchase and answers whether that step still waits for the wallet. It hands nothing out, saves nothing and starts nothing.
   router.post('/portal/api/purchase/:id/wallet-check', json, readApi(async (req) => {
-    const { id } = req.params, { token: given, intent, agreement } = req.body ?? {};
+    const { id } = req.params, { token: given, intent, agreement, approval } = req.body ?? {};
+    if (approval !== undefined && (intent !== undefined || agreement !== undefined)) throw new OperationError('invalid_request', 'Choose one signature step.');
     const pathOpen = () => {
       if (config.sdkPurchases === 'on') assertPurchasePathOpen();
       stopGuard?.checkEffect({ operationId: id, route: 'wallet-check', automatic: true });
@@ -725,16 +738,24 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       const operation = purchases.portalOperation(id, given);
       if (intent === undefined) pathOpen();
       if (isRecoveryHeld(operation)) throw new OperationError('recovery_held', 'This purchase is on hold after a restart.');
-      if (isLinkChanged(operation, agreement !== undefined)) throw new OperationError('recovery_held', 'This purchase is on hold because the wallet link has changed.');
+      const signature = agreement !== undefined || approval !== undefined;
+      if (isLinkChanged(operation, signature)) throw new OperationError('recovery_held', 'This purchase is on hold because the wallet link has changed.');
       if (operation.state?.protocol?.sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Use “Re-check DACS steps” to go on.');
       const shown = shownAs(operation, operation.status);
-      if (agreement !== undefined) {
-        const protocol = operation.state?.protocol, plan = protocol?.planned, at = now();
-        if (agreement?.id !== id || operation.id !== id || !agreement.termsHash || operation.termsHash !== agreement.termsHash
-          || !agreement.contentHash || operation.terms.listing?.contentHash !== agreement.contentHash || operation.terms.buyer.wallet !== agreement.wallet
-          || shown.outcomeUnknown || shown.nodeChanged || shown.linkReadbackOnly || shown.status !== 'agreement_pending' || operation.status !== shown.status
-          || !(handoffExpiry(operation.expiresAt) > at && handoffExpiry(operation.handoffExpiresAt) > at)
-          || protocol?.stage !== 'agreement-signing' || protocol.notSaved || protocol.signatures || deliveryView(id)
+      if (signature) {
+        const request = agreement ?? approval, at = now();
+        if (request?.id !== id || operation.id !== id || !request.termsHash || operation.termsHash !== request.termsHash
+          || !request.contentHash || operation.terms.listing?.contentHash !== request.contentHash || operation.terms.buyer.wallet !== request.wallet
+          || shown.outcomeUnknown || shown.nodeChanged || shown.linkReadbackOnly || operation.status !== shown.status
+          || !(handoffExpiry(operation.expiresAt) > at && handoffExpiry(operation.handoffExpiresAt) > at)) {
+          throw new OperationError('invalid_state', 'The saved purchase changed or expired.');
+        }
+        if (approval !== undefined) {
+          if (shown.status !== 'awaiting_approval' || !currentApproval(operation, approval, at)) throw new OperationError('invalid_state', 'The approval changed or expired.');
+          return { id, ready: true };
+        }
+        const protocol = operation.state?.protocol, plan = protocol?.planned;
+        if (shown.status !== 'agreement_pending' || protocol?.stage !== 'agreement-signing' || protocol.notSaved || protocol.signatures || deliveryView(id)
           || !Number.isSafeInteger(plan?.draft?.terms?.deadline) || plan.draft.terms.deadline <= at
           || (intent !== undefined ? !isDeepStrictEqual(agreement.draft, plan.draft)
             : !agreement.agreementHash || agreement.agreementHash !== plan.plan?.agreementHash || !agreement.agreementMessage

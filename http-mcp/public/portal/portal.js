@@ -474,7 +474,7 @@ async function api(path, body, signal) {
   const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
   const reportRead = showcaseReportView && /^\/portal\/api\/purchase\/[^/]+\/(view|report|protocol\/recheck|auto\/recheck)$/.test(path);
   try {
-    const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), signal, credentials: 'same-origin' });
+    const response = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}), ...(signal && { signal }), credentials: 'same-origin' });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw Object.assign(new Error([data.message || `request failed (${response.status})`, data.buyerFunding?.message].filter(Boolean).join(' ')), { code: data.error });
     // The ledger is drawn as it is, so each of its texts becomes one plain line here.
@@ -1547,6 +1547,9 @@ async function purchaseFlow(id) {
       }
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), checkedPayment(view, async () => {
+        const checked = provider, checkedAddress = address;
+        needPaymentNetwork(t);
+        needBoundWallet(t);
         let challenge;
         try {
           needAgreementTime(view);
@@ -1559,32 +1562,51 @@ async function purchaseFlow(id) {
           }
           throw error;
         }
-        // The server's re-checks passed; only a wallet on the bound network signs.
-        needPaymentNetwork(t);
+        const sameWallet = () => requireSameWallet(checked, checkedAddress, t.buyer.wallet, t);
+        sameWallet();
         let approved;
         try { approved = newApproval(t, view.termsHash, challenge.message); } catch (error) { refuse(error.message); }
-        log('Sign the exact purchase terms in your wallet.');
         if (t.domain?.mode !== 'simulated-fixture' && typeof provider.setRelayAccess !== 'function') throw new Error('The embedded wallet cannot accept payment access.');
-        let current = true;
-        const approval = () => (current && Date.parse(challenge.expiresAt) > Date.now() && agreementCurrent(view)) || 'approval_consumed';
+        const { challengeId, message, expiresAt } = challenge;
+        let current = true, held = null;
+        const approval = () => (current && provider === checked && address === checkedAddress && Date.parse(expiresAt) > Date.now() && agreementCurrent(view)) || 'approval_consumed';
+        const check = async () => {
+          const valid = () => {
+            sameWallet();
+            needAgreementTime(view);
+            if (!challengeId || approval() !== true) throw new Error('The approval expired or is unavailable. Try again to review fresh terms.');
+          };
+          valid();
+          await confirmSignature(view, 'approval', { challengeId, message, expiresAt });
+          valid();
+        };
         const approvalRefresh = async () => {
-          const fresh = await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null);
-          current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !fresh.evidence?.outcomeUnknown && !!view.termsHash && fresh.termsHash === view.termsHash && agreementCurrent(fresh);
+          if (!current) return 'approval_consumed';
+          try {
+            const fresh = await signatureRead(`/portal/api/purchase/${id}/view`, { token });
+            if (fresh.id !== id || fresh.status !== 'awaiting_approval' || fresh.evidence?.outcomeUnknown || fresh.termsHash !== view.termsHash
+              || fresh.linkChanged || fresh.recoveryHeld || fresh.linkReadbackOnly || !agreementCurrent(fresh)) throw new Error('The approval is on hold. Check the saved purchase.');
+            if (fresh.writesStopped || fresh.writesSuspended || fresh.sellerSuspension) throw new Error('This purchase is paused. Check the saved purchase.');
+            await check();
+          } catch (error) { current = false; held = error; }
           return approval();
         };
         // The wallet passes on a failed request as an error of its own, so the request's error is remembered here.
         let unanswered = null;
         const post = async (signature) => {
           needAgreementTime(view);
+          if (approval() !== true) throw held ?? new Error('The approval expired or was already used. Check the saved purchase.');
+          current = false;
           approvedPayments.save(id, approved);
           const next = await askPayment('approve', { challengeId: challenge.challengeId, signature }).catch((error) => { unanswered = error; return afterSignature(error); });
-          current = false;
           return next;
         };
-        const checked = provider, checkedAddress = address;
+        await check();
+        sameWallet();
         needAgreementTime(view);
+        log('Sign the exact purchase terms in your wallet.');
         const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post })
-          .catch((error) => { throw unanswered ? Object.assign(error, { signatureSent: true, viewRead: unanswered.viewRead }) : error; });
+          .catch((error) => { throw unanswered ? Object.assign(error, { signatureSent: true, viewRead: unanswered.viewRead }) : held ?? error; });
         const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
         log('Approval recorded.', 'ok');
         await payHanded(next, checked, checkedAddress);

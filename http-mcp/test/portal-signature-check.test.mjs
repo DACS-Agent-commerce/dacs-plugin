@@ -79,3 +79,40 @@ test('the Agreement check matches the current purchase, plan, step, deadlines an
   }
   assert.equal((await w.post({ intent: 'TEST-start', agreement: { ...binding, draft: { ...draft, other: true } } })).error, 'invalid_state');
 });
+
+test('approval reads the latest matching unused challenge and leaves it and the purchase unchanged', async t => {
+  const w = await portal(t), op = w.operation;
+  op.status = 'awaiting_approval';
+  op.state.protocol = { stage: 'agreement-anchored' };
+  const approval = { ...binding, challengeId: 'TEST-challenge', message: 'TEST-terms-message', expiresAt: future };
+  const signed = { address: wallet, operation: id, account: accountId, 'terms-hash': op.termsHash };
+  const issue = (key, saved) => w.db.prepare(`INSERT INTO challenges (id, nonce, purpose, account_id, binding, message, issued_at, expires_at)
+    VALUES (?, ?, 'approve-purchase', ?, ?, ?, ?, ?)`).run(key, key, accountId, JSON.stringify(saved), approval.message, past, future);
+  issue(approval.challengeId, signed);
+  issue('TEST-different', { ...signed, operation: 'other' });
+  const ready = { status: 200, id, ready: true };
+  const check = () => w.post({ approval });
+  assert.deepEqual(await check(), ready);
+  const rows = () => w.db.prepare('SELECT * FROM challenges').all();
+  const before = rows(), original = structuredClone(op);
+  for (const change of [{ message: 'other' }, { termsHash: 'other' }, { challengeId: 'TEST-different' }, { expiresAt: past }, { wallet: 'other' }]) {
+    assert.equal((await w.post({ approval: { ...approval, ...change } })).error, 'invalid_state');
+  }
+  w.generation = 'second';
+  assert.equal((await check()).error, 'recovery_held');
+  w.generation = 'first';
+  op.state.protocol.sellerSuspension = {};
+  assert.equal((await check()).error, 'seller_suspended');
+  delete op.state.protocol.sellerSuspension;
+  assert.deepEqual(rows(), before);
+  assert.deepEqual(op, original);
+  w.db.prepare('UPDATE challenges SET consumed_at = ? WHERE id = ?').run(past, approval.challengeId);
+  assert.equal((await check()).error, 'invalid_state');
+  w.db.prepare('UPDATE challenges SET consumed_at = NULL, expires_at = ? WHERE id = ?').run(past, approval.challengeId);
+  assert.equal((await w.post({ approval: { ...approval, expiresAt: past } })).error, 'invalid_state');
+  w.db.prepare('UPDATE challenges SET expires_at = ? WHERE id = ?').run(future, approval.challengeId);
+  assert.deepEqual(await check(), ready);
+  issue('TEST-replacement', signed);
+  assert.equal((await check()).error, 'invalid_state');
+  assert.deepEqual(await w.post({ approval: { ...approval, challengeId: 'TEST-replacement' } }), ready);
+});

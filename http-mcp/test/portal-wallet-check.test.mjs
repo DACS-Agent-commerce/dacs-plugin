@@ -40,7 +40,7 @@ function open(server, { page = 'plain', shared, storage, answers = {} } = {}) {
     async click(button) { await button.fire('click'); await flush(); } };
 }
 const payment = (native, status = 'approved') => ({ native, handed: false, reports: [], check: null,
-  view: { status, evidence: { protocol: { stage: 'agreement-anchored', ...(native ? { nativePayment: {} } : {}) } } } });
+  view: { id: 'TEST', status, evidence: { protocol: { stage: 'agreement-anchored', ...(native ? { nativePayment: {} } : {}) } } } });
 
 // What the server answers to the check, and what the page says.
 const CHECKS = {
@@ -88,7 +88,7 @@ for (const page of ['plain', 'hooked', 'auto-advance']) for (const native of [tr
 test('an approval whose payment meets a pause keeps the native payment, and the same click later sends it without a second approval', async () => {
   const server = payment(true, 'awaiting_approval'), h = open(server);
   await h.start();
-  server.check = () => refusal('writes_suspended');
+  server.check = () => server.handed ? refusal('writes_suspended') : undefined;
   await h.click(h.named(APPROVE));
   assert.deepEqual([h.asked('sign'), h.asked('sendTransaction'), server.reports], [1, 0, []]);
   assert.ok(h.log().includes(`${PAUSED} “Re-check DACS steps”.`), h.log());
@@ -214,5 +214,46 @@ test('the Agreement waits for a matching passive answer and a deliberate retry',
     assert.equal(h.checks.length, 1);
     await h.click(h.button(SIGN));
     assert.deepEqual([h.asked('sign'), h.steps().filter(step => step === 'agreement/sign').length], [1, 1], h.log());
+  }
+});
+
+test('approval checks the challenge before the prompt and inside the wallet before signing', async () => {
+  for (const phase of ['prompt', 'signature']) {
+    for (const check of [lost, () => refusal('writes_stopped'), () => refusal('writes_suspended'), () => refusal('seller_suspended'),
+      () => refusal('recovery_held'), () => refusal('invalid_state'), () => ({ ok: true, data: { ready: true } })]) {
+      const server = payment(true, 'awaiting_approval'), h = open(server);
+      let prompts = 0, signatures = 0;
+      h.context.fakeProvider.request = async ({ method, effect }) => {
+        if (method !== 'sign') return { success: false };
+        prompts++;
+        if (await effect.approvalRefresh() !== true) return { success: false, error: { code: 'approval_consumed' } };
+        signatures++;
+        return 'TEST-signature';
+      };
+      server.check = () => phase === 'prompt' || prompts ? check() : undefined;
+      await h.start();
+      await h.click(h.named(APPROVE));
+      await flush();
+      assert.deepEqual([prompts, signatures, h.steps().includes('approve'), h.shared.keys(), server.reports],
+        [phase === 'prompt' ? 0 : 1, 0, false, [], []], h.log());
+      assert.equal(h.checks[0].approval.challengeId, 'TEST-challenge');
+      assert.match(h.log(), /paused|hold|unknown|expired/i);
+      assert.equal(h.document.getElementById('flow').querySelectorAll('button').filter(b => b.text === APPROVE).length, 1);
+      server.check = null;
+      await h.click(h.named(APPROVE));
+      assert.deepEqual([signatures, h.steps().filter(step => step === 'approve').length], [1, 1], h.log());
+    }
+  }
+});
+
+test('an expired or undated approval challenge stays before the wallet prompt', async () => {
+  for (const expiresAt of [new Date(0).toISOString(), undefined]) {
+    const server = payment(true, 'awaiting_approval'), h = open(server, { answers: {
+      challenge: () => ({ ok: true, data: { challengeId: 'TEST-challenge', expiresAt } }),
+    } });
+    await h.start();
+    await h.click(h.named(APPROVE));
+    assert.deepEqual([h.wallet, h.shared.keys(), h.steps().includes('approve')], [[], [], false]);
+    assert.match(h.log(), /expired/i);
   }
 });
