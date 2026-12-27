@@ -51,6 +51,12 @@ test('revoked: catalog binding plus a seller-signed marker read from chain refus
   const unread = await setup({listing, summary}).get();
   assert.equal(unread.reason, 'listing_revocation_indeterminate'); assert.equal(unread.purchaseReason, 'directory_unavailable'); assert.equal(unread.verified, false);
 });
+test('the revocation fixture names the version of its Listing, so a later version is refused as revoked too', async () => {
+  const {listing, marker, binding} = revocationFixture({listingVersion: 2});
+  const summary = row(listing, {status: 'revoked', revocationBinding: binding});
+  const result = await setup({listing, summary, records: {[LOCATOR]: record(listing), [MARKER]: {data: marker}}}).get();
+  assert.deepEqual([result.reason, result.revocation], ['listing_revoked', 'revoked']);
+});
 test('complete rail references with different parameters are distinct, including unused advertised rails',async()=>{
   const acceptedRails=[{railId:'demos-native:DEM',railVersion:1,parameters:{resource:'a'}},{railId:'demos-native:DEM',railVersion:1,parameters:{resource:'b'}}];
   const result=await setup({listing:signedListing({acceptedRails})}).get();assert.equal(result.verified,true);assert.equal(decisions(result,'rails'),'pass');

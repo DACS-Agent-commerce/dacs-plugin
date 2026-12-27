@@ -371,14 +371,15 @@ async function readResponseBytes(response, limit) {
   };
   const reader = response.body?.getReader();
   try {
-    checkSize(Number(response.headers.get('content-length')));
+    // An encoded response declares its encoded length, which can exceed the limit when the decoded bytes do not.
+    if (!response.headers.has('content-encoding')) checkSize(Number(response.headers.get('content-length')));
     if (!reader) return Buffer.alloc(0);
     const chunks = [];
     let size = 0;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return Buffer.concat(chunks, size);
-      // Fetch delivers decoded bytes even when Content-Length counts compressed bytes.
+      // Fetch delivers decoded bytes.
       size += value.byteLength;
       checkSize(size);
       chunks.push(value);

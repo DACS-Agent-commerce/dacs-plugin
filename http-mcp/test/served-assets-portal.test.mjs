@@ -300,7 +300,8 @@ test('the frozen root and source reader validate declared paths, including symbo
   const path = portal + 'seller-session-limits.mjs';
   const file = join(dir, path);
   assert.equal(checker.writeFrozenRoot(new Map([[path, source(path)]]), dir), dir);
-  assert.equal(statSync(file).mode & 0o777, 0o444);
+  // The umask may remove read bits too, so only the write bits are checked.
+  assert.equal(statSync(file).mode & 0o222, 0);
   for (const raw of ['../item', '/item', 'a//item', 'a/%2e%2e/item', 'a%5citem']) {
     assert.throws(() => checker.writeFrozenRoot(new Map([[raw, Buffer.alloc(0)]]), temp(t)), { code: 'asset_path_escape', asset: raw });
   }

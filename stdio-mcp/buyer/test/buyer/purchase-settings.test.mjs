@@ -161,6 +161,18 @@ test('purchaseToolsConfig freezes valid active and no-mode plain data and refuse
     assert.equal(err.code, 'purchase_config_invalid');
   }
 
+  // A value that holds itself, directly or further down, and one nested deeper than the call stack.
+  const cyclicList = [PAYEE_A], cyclicPin = {chainIdentity: APPROVED_CHAIN, publicKey: {}};
+  cyclicList.push({list: cyclicList});
+  cyclicPin.publicKey.pin = cyclicPin;
+  let deep = [() => PAYEE_A];
+  for (let depth = 0; depth < 100_000; depth++) deep = [deep];
+  for (const bad of [validActiveConfig({recipientAllowlist: cyclicList}), validActiveConfig({trustedNode: cyclicPin}), validActiveConfig({recipientAllowlist: deep})]) {
+    const err = thrown(() => purchaseToolsConfig(bad));
+    assert.ok(err instanceof TypeError);
+    assert.equal(err.code, 'purchase_config_invalid');
+  }
+
   // Getters on top-level config or allowlist refuse with zero getter calls.
   let reads = 0;
   for (const field of ['walletMode', 'writesEnabled', 'approvalOrigin', 'stateDir', 'trustedNode', 'directoryOrigin']) {

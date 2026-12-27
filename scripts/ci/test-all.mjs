@@ -63,7 +63,7 @@ function rowDeadlineMs(suite) {
 export const MATRIX = [
   { suite: 'Root gate, lib and CI tests', directory: '.', prepare: 'root', commands: ['npm test'], runtimes: ['22.23.3'] },
   { suite: 'http-mcp, browser files included', directory: 'http-mcp', prepare: 'http-mcp', commands: ['npm run test:ci'], runtimes: ['22.23.3'], needsBrowser: true },
-  { suite: 'stdio typecheck and unit tests', directory: 'stdio-mcp', prepare: 'stdio', commands: ['npm run typecheck', 'npm test'], runtimes: ['20.19.0', '22.23.3'] },
+  { suite: 'stdio typecheck and unit tests', directory: 'stdio-mcp', prepare: 'stdio', commands: ['npm run typecheck', 'npm test', 'npm run test:thin-plugin'], runtimes: ['20.19.0', '22.23.3'] },
   { suite: 'Checker regression suite', pending: 'P50' },
   { suite: 'W-6 import check, both plugins', pending: 'P50' },
   { suite: 'Buyer execution suite', pending: 'P54c2d' },
