@@ -124,9 +124,15 @@ test('switch on with the owner probe and showcase on: Start hooks stay on the pu
     assert.equal(served.status, 200, name);
     assert.ok(served.body.equals(readFileSync(new URL(`../public/portal-intent/${name}`, import.meta.url))), name);
   }
+  const sharedSignature = readFileSync(new URL('../public/portal/embedded-wallet/tx-signature.mjs', import.meta.url));
+  assert.ok(statSync(new URL('../public/wallet-extension-probe/tx-signature.mjs', import.meta.url)).isFile());
   for (const name of readdirSync(new URL('../public/wallet-extension-probe/', import.meta.url))) {
     const response = await fetch(`${h.origin}/portal/wallet-extension-probe/assets/${name}`, { headers });
     assert.equal(response.status, 200, name);
+    if (name === 'tx-signature.mjs') {
+      assert.ok(Buffer.from(await response.arrayBuffer()).equals(sharedSignature), 'tx-signature.mjs: the probe serves the shared module');
+      continue;
+    }
     assert.equal(await response.text(), readFileSync(new URL(`../public/wallet-extension-probe/${name}`, import.meta.url), 'utf8'), `${name}: the separate probe stays unhooked`);
   }
   assert.equal((await fetch(`${h.origin}/portal/wallet-extension-probe`, { headers })).status, 200);

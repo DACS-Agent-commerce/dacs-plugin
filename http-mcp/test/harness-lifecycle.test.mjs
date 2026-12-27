@@ -6,25 +6,29 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startHarness } from './helpers/harness.mjs';
-import { linkedUser, tool, seedSellerListing } from './helpers/flows.mjs';
+import { linkedUser, tool } from './helpers/flows.mjs';
+import { noncedNode } from './helpers/purchase-hold-world.mjs';
+import { publishListing, routedFetch, switchedOn } from './helpers/switch-on-world.mjs';
+import { fixtureListing } from './fixtures/listings.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 
 test('harness-owned data dir survives restart() with its state, then close() removes it', async () => {
-  const h = await startHarness();
+  const node = noncedNode();
+  const h = await startHarness({ configure: switchedOn(), fetchImpl: routedFetch(node), env: { DACS_INTENT_APPROVAL: 'on' } });
   let closed = false;
   try {
     assert.ok(h.dataDir.startsWith(join(tmpdir(), 'dacs-chatgpt-test-')));
     const seller = createEphemeralWallet();
-    seedSellerListing(h, seller, { listingId: 'lifecycle-report', price: '1' });
+    publishListing(h, node, seller, fixtureListing(seller, { listingId: 'lifecycle-report', price: '1', publicEndpoint: 'https://seller.example' }));
     const buyer = await linkedUser(h);
-    const p = await tool(h, buyer, 'prepare_purchase', { listingId: 'lifecycle-report', version: 1, seller: seller.claim, idempotencyKey: `lifecycle-${Date.now()}` });
-    assert.equal(p.status, 'awaiting_approval');
+    const p = await tool(h, buyer, 'prepare_purchase', { listingId: 'lifecycle-report', version: 1, seller: seller.claim, idempotencyKey: `lifecycle-${Date.now()}`, protocol: 'dacs-sr2-wallet-agreement' });
+    assert.equal(p.status, 'agreement_pending', p.message);
     assert.ok(readdirSync(h.dataDir).some((f) => f.endsWith('.sqlite')), 'SQLite state lives in the owned data dir');
 
     await h.restart();
     assert.ok(existsSync(h.dataDir), 'restart keeps the data dir');
     const status = await tool(h, buyer, 'get_purchase_status', { operationId: p.operationId });
-    assert.equal(status.status, 'awaiting_approval', 'durable state is readable after restart');
+    assert.equal(status.status, 'agreement_pending', 'durable state is readable after restart');
 
     await h.close();
     closed = true;
