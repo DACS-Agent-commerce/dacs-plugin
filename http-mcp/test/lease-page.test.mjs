@@ -22,7 +22,7 @@ export function openEmbeddedWallet(_root, { onProviderReady, onPublicState }) {
   return { ready: Promise.resolve(), destroy() {} };
 }
 
-async function page(t, kind, initial, { history, send, status, change, during, onReport, rechecked, lost } = {}) {
+async function page(t, kind, initial, { history, send, status, change, during, onReport, rechecked, lost, refusedCheck, viewUnavailable } = {}) {
   const document = fakeDocument(), window = new Node('window'), storage = new Map(), calls = [];
   const lane = laneFor(kind);
   const localStorage = { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) };
@@ -58,7 +58,9 @@ async function page(t, kind, initial, { history, send, status, change, during, o
       if (initial === 'plan') wallet.network = 'different';
       return Response.json({ error: 'unavailable', message: 'Agreement details unavailable.' }, { status: 409 });
     }
-    if (path.endsWith('/wallet-check')) return Response.json({ id, ready: true });
+    if (path.endsWith('/wallet-check')) return refusedCheck
+      ? Response.json({ error: refusedCheck, message: 'Payment check paused.' }, { status: 409 })
+      : Response.json({ id, ready: true });
     if (path.endsWith('/handoff')) {
       view.status = 'payment_handoff';
       return Response.json({ ...view, payload: matchingPayment(view.terms, address) });
@@ -71,6 +73,7 @@ async function page(t, kind, initial, { history, send, status, change, during, o
     if (path.endsWith('/recheck')) return Response.json({ ...view, ...rechecked });
     if (path.endsWith('/profile')) return Response.json({ writes: 'off' });
     assert.ok(path.endsWith('/view'));
+    if (viewUnavailable && paths.some(step => step.endsWith('/wallet-check'))) throw new Error('view unavailable');
     return Response.json(view);
   });
   window.demos = { request: () => assert.fail('unexpected extension request') };
@@ -453,11 +456,11 @@ test('an unrecognized permission reply keeps a read-only retry', async t => {
 
 test('a cancelled payment with an unknown permission follows the server cancellation view, also after reload', async t => {
   const confirmed = await page(t, 'pay', 'unknown', { status: 'cancelled' });
-  assert.match(confirmed.flow.text, /This purchase was cancelled\..*cannot confirm the permission return here\. You can start again in ChatGPT\./);
+  assert.match(confirmed.flow.text, /This purchase was cancelled\..*cannot confirm the permission return here\. The wallet may still be held\. Do not send this request again\. Once the wallet is free, you can start again in ChatGPT\./);
   assert.doesNotMatch(confirmed.flow.text, /cannot tell yet whether permission was granted/);
   assert.equal(confirmed.retry().length, 0);
   const reloaded = await page(t, 'pay', 'unknown', { status: 'cancelled' });
-  assert.match(reloaded.flow.text, /This purchase was cancelled\..*cannot confirm the permission return here\. You can start again in ChatGPT\./);
+  assert.match(reloaded.flow.text, /This purchase was cancelled\..*cannot confirm the permission return here\. The wallet may still be held\. Do not send this request again\. Once the wallet is free, you can start again in ChatGPT\./);
   assert.equal(reloaded.retry().length, 0);
   for (const change of [{ evidence: undefined }, { id: 'other' }]) {
     const unconfirmed = await page(t, 'pay', 'unknown', { status: 'cancelled', change });
@@ -540,15 +543,16 @@ test('lost is ignored unless the reply succeeds with state unknown', async t => 
 
 test('a cancelled purchase with a lost unknown permission uses the cancelled wording without retry', async t => {
   const p = await page(t, 'pay', 'unknown', { status: 'cancelled', lost: true });
-  assert.match(p.flow.text, /This purchase was cancelled\. The wallet cannot confirm the permission return here\. You can start again in ChatGPT\./);
-  assert.doesNotMatch(p.flow.text, /Another open tab|The wallet stays held/);
+  assert.match(p.flow.text, /This purchase was cancelled\. The wallet cannot confirm the permission return here\. The wallet may still be held\. Do not send this request again\. Once the wallet is free, you can start again in ChatGPT\./);
+  assert.match(p.flow.text, /Another open tab of this purchase may still know. Look there first/);
+  assert.doesNotMatch(p.flow.text, /The wallet stays held/);
   assert.equal(p.retry().length, 0);
 });
 
 for (const state of ['held', 'unsaved']) {
   test('a cancelled purchase with permission ' + state + ' uses the cancelled wording without retry', async t => {
     const p = await page(t, 'pay', state, { status: 'cancelled' });
-    assert.match(p.flow.text, /This purchase was cancelled\. The wallet cannot confirm the permission return here\. You can start again in ChatGPT\./);
+    assert.match(p.flow.text, /This purchase was cancelled\. The wallet cannot confirm the permission return here\. The wallet may still be held\. Do not send this request again\. Once the wallet is free, you can start again in ChatGPT\./);
     assert.doesNotMatch(p.flow.text, /The wallet stays held/);
     assert.equal(p.retry().length, 0);
   });
@@ -608,3 +612,33 @@ test('Agreement recovery reports unknown when giveBackLease answers success fals
   assert.equal(answer.code, 'lease_unknown');
   assert.match(describeRecovery(answer), /cannot tell yet whether permission was granted/i);
 });
+
+test('a permission notice for a payment leaves the fetched Agreement warning intact', async t => {
+  const p = await page(t, 'pay', 'refused', { rechecked: {
+    status: 'agreement_pending', delivery: { state: 'claimed' }, evidence: { protocol: { stage: 'agreement-signing', layers: {} } },
+  } });
+  assert.match(p.flow.text, /server refused permission/i);
+  await p.button('Re-check DACS steps').fire('click');
+  await flush();
+  assert.match(p.flow.text, /A wallet already fetched the Agreement request/);
+  assert.match(p.flow.text, /may have signed the request/);
+  assert.equal(p.button('Sign the DACS Agreement'), undefined);
+});
+
+for (const refusedCheck of ['recovery_held', 'seller_suspended']) {
+  test('the kept native payment shows the action for ' + refusedCheck, async t => {
+    const p = await page(t, 'pay', refusedCheck, { send: true, refusedCheck, viewUnavailable: refusedCheck === 'seller_suspended' });
+    await p.button('Send payment from wallet').fire('click');
+    await flush();
+    assert.ok(p.paths.at(-2).endsWith('/wallet-check') && p.paths.at(-1).endsWith('/view'));
+    assert.equal(p.calls.some(([name]) => name === 'sendTransaction'), false);
+    assert.deepEqual(p.reports, []);
+    if (refusedCheck === 'recovery_held') {
+      assert.match(p.flow.text, /Do not pay again/);
+      assert.equal(p.button('Send payment from wallet'), undefined);
+    } else {
+      assert.match(p.flow.text, /after “Re-check DACS steps”/);
+      assert.equal(p.flow.querySelectorAll('button').filter(b => b.text === 'Re-check DACS steps').length, 1);
+    }
+  });
+}

@@ -1128,7 +1128,7 @@ async function purchaseFlow(id) {
   };
   const retryKept = async () => {
     const kept = keptPayment;
-    if (!kept) return;
+    if (!kept || kept.held) return;
     if (!provider || !address) throw new Error(kept.reason);
     return checkedPayment(kept.view, () => sendKept(kept))();
   };
@@ -1172,7 +1172,8 @@ async function purchaseFlow(id) {
       : code === 'recovery_held' ? 'This purchase is on hold, so your wallet was not asked for the payment. Do not pay again. Check the purchase status in ChatGPT.'
       : 'The server did not confirm that this purchase still waits for its payment, so your wallet was not asked for it; you can try again.'), { code, notAsked: true, viewRead: true });
     const saved = failure ? await answerSoon('view').catch(() => null) : null;
-    keptPayment = { view, reason: error.message, again: !native && failure !== null };
+    const held = code === 'recovery_held';
+    keptPayment = { view, reason: error.message, held, byRecheck, again: !held && !native && failure !== null };
     render(saved ?? view);
     throw error;
   };
@@ -1377,7 +1378,7 @@ async function purchaseFlow(id) {
         : state === 'key-called' ? 'The wallet may have signed. The wallet stays held. Do not send this request again.'
         : state === 'not-requested' ? `No permission was requested. Nothing was signed or sent. This purchase can't go on.${next}`
         : state === 'refused' ? `The server refused permission. Nothing was signed or sent. This purchase can't go on.${next}`
-        : cancelled(view) && ['held', 'unsaved', 'unknown'].includes(state) ? `This purchase was cancelled. The wallet cannot confirm the permission return here.${next}`
+        : cancelled(view) && ['held', 'unsaved', 'unknown'].includes(state) ? `This purchase was cancelled. The wallet cannot confirm the permission return here. The wallet may still be held. Do not send this request again. Once the wallet is free, you can start again in ChatGPT.${lost ? ' Another open tab of this purchase may still know. Look there first.' : ''}`
         : state === 'held' ? 'The wallet stays held. The server has not confirmed that the permission was given back.'
         : state === 'unsaved' ? 'The wallet could not save the permission for signing. Nothing was signed or sent. The return is unconfirmed. The wallet stays held.'
         : lost ? LOST_PERMISSION_MESSAGE
@@ -1453,7 +1454,7 @@ async function purchaseFlow(id) {
             ? view.delivery.canReleaseRetired === true
               ? `Another transaction from ${buyerWallet} uses up the account number of that request. Once that happens, check this page again.`
               : `If the request was never recorded, this version cannot free the wallet yet. Do not pay a fee to try to free it. Another transaction from ${buyerWallet} uses up the account number of that request. Once that happens, check this page again. If the request was never recorded, the check only records that it can no longer be used and the wallet stays locked.`
-          : `${['ended', 'refused', 'not-requested', 'unsaved'].includes(leaseNotice?.state) ? '' : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. `}Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
+          : `${leaseNotice?.nonce === undefined && ['ended', 'refused', 'not-requested', 'unsaved'].includes(leaseNotice?.state) ? '' : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. `}Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
         nodes.push(el('p', { class: 'warn', role: 'alert' }, `A wallet already fetched the Agreement request for this purchase.${retirementNote} Nothing new is offered to sign here. ${nextStep}`));
       } else if (agreementWaiting) {
         nodes.push(el('p', { role: 'status' }, view.writesSuspended === true
@@ -1467,6 +1468,8 @@ async function purchaseFlow(id) {
         nodes.push(el('p', { role: 'status' }, view.writesSuspended === true
           ? 'Your Agreement signature is saved and this purchase is paused. This copy was not saved because newer progress exists; use “Re-check DACS steps” to check the saved status.'
           : 'Your Agreement signature is saved. This copy was not saved because newer progress exists; use “Re-check DACS steps” to read the saved status.'));
+      } else if (noStart && typeof canApproveCreate === 'function' && canApproveCreate(view)) {
+        nodes.push(el('p', { role: 'status' }, 'The plugin restarted. Your saved order request is ready and nothing was paid. Use “Approve Agreement CREATE” to record the order or “Re-check DACS steps” to check its status.'));
       } else if (noStart && !ev.protocol?.notSaved && (agreementCreateIssued || agreementSignedAnswered || view.agreementSignatureSaved !== true)) {
         nodes.push(el('p', { role: 'status' }, `${view.agreementSignatureSaved === true ? `Your Agreement signature is saved${agreementCreateIssued ? ' and the order request is ready' : ''}, but the` : 'The'} plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. ${view.canDecline && view.writesStopped !== true ? 'Use “No, end this purchase” to end it, or “Re-check DACS steps” to check its saved status.' : 'Use “Re-check DACS steps” to check its saved status.'}`));
       } else if (agreementCreateIssued && !issuedCanAct) {
@@ -1555,9 +1558,9 @@ async function purchaseFlow(id) {
         await payHanded(next, checked, checkedAddress);
       })));
     } else if (keptPayment && !keptPayment.again) {
-      nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason), action(simLabel('Send payment from wallet'), retryKept));
-      // A pause of the seller alone is lifted by the re-check too.
-      if (view.sellerSuspension && !resumable) nodes.push(recheckAction());
+      nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason));
+      if (!keptPayment.held) nodes.push(action(simLabel('Send payment from wallet'), retryKept));
+      if ((view.sellerSuspension || keptPayment.byRecheck) && !resumable) nodes.push(recheckAction());
     } else if (view.status === 'payment_handoff' && ev.protocol?.nativePayment) {
       nodes.push(el('p', {}, 'This payment was given to the purchase page once, and this page cannot tell whether a wallet sent it. The purchase stays held, and the payment will not be given out again. Do not pay again. If your wallet shows a transaction hash, keep it. verify_deal only reads the saved purchase and cannot save a new hash.'));
     } else if (view.status === 'approved' || view.status === 'payment_handoff') {
