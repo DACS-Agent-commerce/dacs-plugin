@@ -32,7 +32,7 @@ for (const native of [true, false]) {
       for (const [key, value] of Object.entries(globals)) {
         const saved = Object.getOwnPropertyDescriptor(globalThis, key);
         Object.defineProperty(globalThis, key, { value, configurable: true });
-        t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+        t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else Reflect.deleteProperty(globalThis, key); });
       }
       localStorage.setItem('dacs:' + id, 'test');
       const terms = { domain, buyer: { wallet: address }, listing: {}, network: domain.network, rail: 'demos-native:DEM',

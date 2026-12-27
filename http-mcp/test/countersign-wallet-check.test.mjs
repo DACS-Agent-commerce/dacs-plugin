@@ -115,7 +115,7 @@ async function page(t, w, { target, change } = {}) {
     Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
     t.after(() => {
       if (original) Object.defineProperty(globalThis, name, original);
-      else delete globalThis[name];
+      else Reflect.deleteProperty(globalThis, name);
     });
   }
   const flow = document.getElementById('flow');

@@ -31,7 +31,7 @@ async function page(t, kind, initial, { history, send, status, change, during, o
   for (const [key, value] of Object.entries(globals)) {
     const saved = Object.getOwnPropertyDescriptor(globalThis, key);
     Object.defineProperty(globalThis, key, { value, configurable: true });
-    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key]; });
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else Reflect.deleteProperty(globalThis, key); });
   }
   localStorage.setItem('dacs:' + id, 'test');
   if (kind === 'pay' && !send) localStorage.setItem(noteKey, JSON.stringify({ nonce: 1, txHash: null }));
