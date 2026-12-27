@@ -80,6 +80,11 @@ function stageStartAnswer(input, { feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, del
 const run = (input, answerOpts = {}, posts = []) => {
   page.bounded = async (url, opts) => {
     posts.push(String(url));
+    if (String(url) === `/portal/api/purchase/${input.view.id}/wallet-check`) {
+      const json = { id: input.view.id, ready: true };
+      assert.equal(opts.accept(json, { status: 200 }), true);
+      return { status: 200, json };
+    }
     if (String(url).endsWith('/start')) {
       const json = stageStartAnswer(input, answerOpts);
       if (opts.accept(json, { status: 200 }) !== true) throw Object.assign(new Error('bounded_shape'), { code: 'bounded_shape' });

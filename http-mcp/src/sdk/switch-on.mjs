@@ -1316,7 +1316,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       const input = { operationId: args.operationId, accountId, wallet, effect: name };
       const marks = { plain: name === 'protocolRecheck' && args.resume === undefined && args.resumeSuspensionId === undefined, resume: name === 'protocolRecheck' && args.resume === true };
       if (!current && !ended && canOpenSession(input, marks)) {
-        const opened = await openRecord(accountId, wallet);
+        const opened = WITHDRAWABLE_ACTIONS.has(name)
+          ? await withWithdrawalGuard({ db, accountId, operationId: input.operationId, invoke: () => openRecord(accountId, wallet) })
+          : await openRecord(accountId, wallet);
         const buyer = admitBuyer(name, args);
         if (buyer.accountId !== accountId || buyer.wallet !== wallet || args.operationId !== input.operationId || lookup(accountId, wallet) !== opened) throw notFound();
         if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');

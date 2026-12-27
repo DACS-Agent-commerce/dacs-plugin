@@ -89,6 +89,7 @@ const siblings = new Map([
 ]);
 // Only the browser arm of these paired wallet imports contributes a served edge.
 const nodeAlternatives = new Map([
+  [mount + 'intent/intent.mjs', modules('lease-records')],
   [mount + 'intent/create-stage.mjs', modules('bounded-http canonical-value dispatch-history')],
 ]);
 export function importsOf(source, servedUrl, type) {
