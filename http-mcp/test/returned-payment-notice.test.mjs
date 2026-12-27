@@ -21,6 +21,7 @@ test('the page and chat share the saved review for the named purchase', async t 
   for (const view of [services, portal]) assert.equal(view.shownPurchase(shown()).paymentReview, text);
   const page = await w.recheck(order);
   assert.equal(page.verification.outcome, 'payment_to_check');
-  assert.equal(page.paymentStatus, 'A payment was found for this purchase and needs to be checked. Do not pay again.');
+  assert.equal(page.paymentReview, text);
+  assert.equal(page.paymentStatus, page.paymentReview);
   assert.equal(w.events(order, 'cancelled').length, 0);
 });

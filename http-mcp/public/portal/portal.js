@@ -1266,7 +1266,9 @@ async function purchaseFlow(id) {
     // The re-check lifts a saved pause of a native payment. The request that hands any other payment out lifts it itself.
     const byRecheck = code === 'seller_suspended' || (native && code === 'writes_suspended');
     const held = code === 'recovery_held' && (!saved || saved.recoveryHeld || saved.linkChanged || saved.linkReadbackOnly);
-    const error = !failure || code === 'wallet_changed' ? walletChanged(checkedAddress) : Object.assign(new Error(paused
+    const error = !failure || code === 'wallet_changed' ? walletChanged(checkedAddress) : Object.assign(new Error(failure.message === NO_APPROVAL
+      ? missingApprovalMessage(saved ?? view)
+      : paused
       ? `This purchase is paused, so your wallet was not asked for the payment; keep this page open: the payment stays ready here, and you can send it ${byRecheck ? 'after “Re-check DACS steps”' : 'after the pause'}.`
       : code === 'approval_consumed' ? failure.message
       : held ? 'This purchase is on hold, so your wallet was not asked for the payment. Do not pay again. Check the purchase status in ChatGPT.'
@@ -1764,9 +1766,12 @@ async function purchaseFlow(id) {
       throw error;
     }
   }
-  function missingApproval(error, view) {
+  function missingApprovalMessage(view) {
     const otherBrowser = view.evidence?.protocol?.nativePayment ? '' : ' You can also open this purchase in the browser where you approved it.';
-    error.message = `${NO_APPROVAL} ${paymentNotes.requestStatus(id, view.evidence)}${otherBrowser}`;
+    return `${NO_APPROVAL} ${paymentNotes.requestStatus(id, view.evidence)}${otherBrowser}`;
+  }
+  function missingApproval(error, view) {
+    error.message = missingApprovalMessage(view);
     throw error;
   }
   async function pay(view) {
