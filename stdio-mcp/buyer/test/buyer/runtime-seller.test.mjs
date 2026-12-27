@@ -281,20 +281,41 @@ test('a second Directory row with a missing, malformed or stale observation stop
   await assertForSale(tools);
 });
 
-test('two equal fresh Directory rows for one Listing are refused by the client, with no effect', async t => {
+/** The path of every value in `value` that is not an object, for example `['anchor', 'locator']`. */
+const pathsIn = (value, path = []) => value !== null && typeof value === 'object' ? Object.entries(value).flatMap(([key, part]) => pathsIn(part, [...path, key])) : [path];
+/** A copy of `row` with one value changed, or left out. */
+function rowWith(row, path, isLeftOut) {
+  const copy = structuredClone(row), last = path.at(-1), holder = path.slice(0, -1).reduce((part, key) => part[key], copy);
+  if (isLeftOut) delete holder[last];
+  else holder[last] = typeof holder[last] === 'number' ? holder[last] - 1 : `${holder[last].slice(0, -1)}${holder[last].endsWith('0') ? '1' : '0'}`;
+  return copy;
+}
+
+test('two equal fresh Directory rows for one Listing count as one, and rows that differ in any value or a third row are refused by the client, with no effect', async t => {
   const market = createShownListing(), w = await sellerWorld(t, { directory: market.directory, chain: market.chain, answer: () => 'deny' });
   market.attach(w);
   const { adapter, readers } = await w.factory.get(), { verifier } = await listingPortFor(w.config).ready(), check = () => settle(verifier.verify({ ...w.request, fresh: true }));
   assert.equal((await check()).value?.transactable, true, 'the client accepts one row');
-  market.show({ rows: [{}, {}] });
+  const { listings: [fresh] } = await market.directory({ pathname: '/api/dacs/listings' }).json(), paths = pathsIn(fresh);
+  // A row with another value here is a row of another Listing, version or seller.
+  const names = new Set(['listingId', 'version', 'seller.primaryClaim']), others = paths.filter(path => !names.has(path.join('.')));
+  assert.equal(paths.length - others.length, names.size);
+  for (const name of ['contentHash', 'status', 'catalogObservedAt', 'anchor.locator', 'seller.displayName', 'offering.title', 'pricing.kind']) assert.ok(others.some(path => path.join('.') === name), name);
+  const differing = [['one more value', { ...fresh, note: 'x' }], ...others.flatMap(path => [[`${path.join('.')} changed`, rowWith(fresh, path)], [`${path.join('.')} left out`, rowWith(fresh, path, true)]])];
+  const shownRows = [['a third equal row', [fresh, fresh, fresh]], ...differing.flatMap(([name, row]) => [[`${name}, after`, [fresh, row]], [`${name}, before`, [row, fresh]]])];
   w.mark();
-  const { value: { transactable, checks } } = await check();
-  assert.deepEqual([transactable, checks.map(({ name, ok, detail }) => [name, ok, detail.split(':')[0]])], [false, [['directory-row-contract', false, 'directory_row_ambiguous']]]);
+  for (const [name, rows] of shownRows) {
+    market.show({ rows });
+    const { value: { transactable, checks } } = await check();
+    assert.deepEqual([transactable, checks.map(({ name: checked, ok, detail }) => [checked, ok, detail.split(':')[0]])], [false, [['directory-row-contract', false, 'directory_row_ambiguous']]], name);
+  }
+  market.show({ rows: [{}, { title: 'Another title' }] });
   assert.equal((await settle(adapter.buy(w.request))).code, 'listing_mismatch');
   assert.deepEqual({ ...w.seen(), nodeRequests: 0, directoryRequests: 0 }, NOTHING);
   assert.deepEqual([readers.operationByKey(firstKeyOf(w.request)), amountsOf(w)], [null, []]);
-  // With one row the same purchase opens its first page, which the person declines.
-  market.show();
+  // With two equal rows the client accepts the Listing, and the same purchase opens its first page, which the person declines.
+  market.show({ rows: [{}, {}] });
+  assert.equal((await check()).value?.transactable, true, 'the client accepts two equal rows');
   const { value: shown } = await settle(adapter.buy(w.request));
   assert.deepEqual([shown?.outcome.code, w.links.length], ['approval_declined', 1]);
 });

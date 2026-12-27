@@ -26,8 +26,12 @@ export function revocationOf(listing, seller, now) {
 export function createShownListing() {
   let world, shown = {};
   const offered = () => shown.listing ?? world.listing;
-  const rows = () => (shown.rows ?? [{}]).map(changes => row(offered(), { anchor: { kind: 'storage-program', locator: world.locator }, catalogObservedAt: world.clock.now() - HOUR,
-    offering: { title: offered().offering.title }, pricing: { kind: 'fixed' }, ...changes }));
+  // One time for all rows of an answer: the clock runs, so rows with `{}` would sometimes differ by a millisecond.
+  const rows = () => {
+    const catalogObservedAt = world.clock.now() - HOUR;
+    return (shown.rows ?? [{}]).map(changes => row(offered(), { anchor: { kind: 'storage-program', locator: world.locator }, catalogObservedAt,
+      offering: { title: offered().offering.title }, pricing: { kind: 'fixed' }, ...changes }));
+  };
   function directory({ pathname }) {
     if (pathname.startsWith('/api/dacs/sellers/')) return Response.json({ identity: offered().seller.identity, reputation: {}, deals: [], listings: rows() });
     return Response.json(pathname === '/api/dacs/listings' ? { listings: rows() } : offered());
