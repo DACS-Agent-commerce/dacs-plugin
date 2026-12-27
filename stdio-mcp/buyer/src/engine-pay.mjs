@@ -429,7 +429,7 @@ export function createPayDriver({
           // `yes` is what the buyer last approved, `kept` the text of the saved preview.
           const prior = renewed.get(purchaseId);
           let permit, laneRes, yes = null, kept = null, tries = 0, changes = prior?.changes ?? 0, lastCard = prior?.lastCard ?? null, voidedYes = prior?.voided === true, isTaken = false;
-          let heightChanges = 0, withdrawn = false, heightRefused = false;
+          let heightChanges = prior?.heightChanges ?? 0, withdrawn = false, heightRefused = false;
           const cardOf = content => paymentWriteCard({ purchaseId, operationId, content, feeCeilingOs: limitOs, chargedOs });
           if (saved) {
             yes = { card: cardOf(saved.content), content: saved.content, termsHash: readers.operation(purchaseId).termsHash };
@@ -470,7 +470,7 @@ export function createPayDriver({
                 // The height refusal is about the payment that this step claimed, so its page compares with that one.
                 const previousCard = !heightRefused && lastCard && lastCard.digest !== freshCard.digest ? lastCard : yes?.card;
                 const card = yes ? renewedApprovalCard(previousCard, freshCard, heightRefused ? { heightRefused: true } : undefined) : freshCard;
-                if (yes) renewed.set(purchaseId, { changes, lastCard: card, savedDigestBefore: yes.card.digest, voided: true });
+                if (yes) renewed.set(purchaseId, { changes, heightChanges, lastCard: card, savedDigestBefore: yes.card.digest, voided: true });
                 const answer = await page.showDecisionPage({ card, expiresAt: Math.min(capped, signBy) });
                 demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : answer === 'expired' ? 'approval_expired' : 'buyer_operation_refused');
                 assertShownText(card, canonicalize(preview.content));
@@ -489,7 +489,7 @@ export function createPayDriver({
                 kept = text;
                 isTaken = true;
                 withdrawn = false;
-                if (renewed.has(purchaseId)) renewed.set(purchaseId, { changes, lastCard: yes.card, voided: false });
+                if (renewed.has(purchaseId)) renewed.set(purchaseId, { changes, heightChanges, lastCard: yes.card, voided: false });
               }
               requireLive(owner, purchaseId, signBy, isStopped);
               tries++;
