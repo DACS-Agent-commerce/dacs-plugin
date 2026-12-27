@@ -2,7 +2,7 @@
 // DOM-free: start.mjs and Node tests call runStart with injected boundedJson and sellerTextLine.
 // Six ordered POSTs (start -> begin -> delegation -> presentation -> context -> sign), each with
 // a per-route validator, bounded size/deadline, at most one signature, live-gate checks and stage5 handoff.
-import { IntentMismatch, buildIntent, canonicalJson } from './intent.mjs';
+import { IntentMismatch, buildIntent, canonicalJson, sha256Hex } from './intent.mjs';
 import { pendingClaim } from './create-stage.mjs';
 
 const MAX_BYTES = 65_536;
@@ -212,8 +212,9 @@ export async function runStart({
   }
   // The server's word right before the wallet is asked for the Agreement signature. Without its yes the wallet is not asked, and the
   // purchase stays as it is for the next click.
-  async function confirmAgreement(intent, draft) {
-    const agreement = { id, wallet: address, termsHash: started.termsHash, contentHash: started.terms.listing.contentHash, draft };
+  async function confirmAgreement(intent, draft, expiresAt) {
+    const agreement = { id, wallet: address, termsHash: started.termsHash, contentHash: started.terms.listing.contentHash,
+      agreementHash: await sha256Hex(canonicalJson(draft)), draft };
     let reply = null;
     try {
       reply = await boundedJson(`/portal/api/purchase/${encodeURIComponent(id)}/wallet-check`, {
@@ -222,7 +223,10 @@ export async function runStart({
       });
     } catch { /* No answer is no yes. */ }
     const answered = reply && acceptWalletCheck(reply.json, { status: reply.status });
-    if (answered && reply.status === 200 && reply.json.id === id) return;
+    if (answered && reply.status === 200 && reply.json.id === id) {
+      if (now() < Math.min(expiresAt, draft.terms.deadline)) return;
+      throw await withSavedView(Object.assign(new Error('The Start or Agreement expired. Your wallet was not asked to sign the Agreement. Check the saved purchase.'), { code: 'expired', notAsked: true }));
+    }
     const code = answered && isErrorStatus(reply.status) ? reply.json.error : 'wallet_check_failed';
     const text = code === 'recovery_held' ? 'This purchase is on hold. Check the linked wallet and the saved purchase before trying again.'
       : PAUSES.has(code) ? 'This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on from the saved steps after the pause.'
@@ -351,7 +355,7 @@ export async function runStart({
 
     async function signAndFinish(draft) {
       log(`Agreement checked: deliverable ${sellerTextLine(approved.agreement.deliverable.hash)}.`);
-      await confirmAgreement(recordId, draft);
+      await confirmAgreement(recordId, draft, approved.expiresAt);
       stillLive();
       const sigRes = await withStageSubmit(
         (submit) => gate.signAgreement(draft, { submit }),

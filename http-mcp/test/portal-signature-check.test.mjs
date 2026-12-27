@@ -90,7 +90,7 @@ test('a pause saved after the last check stays saved through both signature subm
 
 test('the Agreement check matches the current purchase, plan, step, deadlines and wallet link', async t => {
   const w = await portal(t), initial = w.operation;
-  for (const body of [{ agreement }, { intent: 'TEST-start', agreement: { ...binding, draft } }]) {
+  for (const body of [{ agreement }, { intent: 'TEST-start', agreement: { ...binding, agreementHash: agreement.agreementHash, draft } }]) {
     const ready = { status: 200, id, ready: true };
     assert.deepEqual(await w.post(body), ready);
     for (const change of [
@@ -98,7 +98,7 @@ test('the Agreement check matches the current purchase, plan, step, deadlines an
       op => { op.terms.buyer.wallet = 'other'; }, op => { op.expiresAt = past; }, op => { op.handoffExpiresAt = past; },
       op => { op.state.protocol.stage = 'identity'; }, op => { op.state.protocol.signatures = {}; },
       op => { op.state.protocol.planned.draft.terms.deadline = 1; }, op => { op.state.protocol.sellerSuspension = {}; },
-      op => { op.state.protocol.planned = null; }, op => { op.status = 'cancelled'; },
+      op => { op.state.protocol.planned.plan.agreementHash = 'other'; }, op => { op.state.protocol.planned = null; }, op => { op.status = 'cancelled'; },
     ]) {
       w.operation = structuredClone(initial);
       change(w.operation);
@@ -116,7 +116,7 @@ test('the Agreement check matches the current purchase, plan, step, deadlines an
   for (const change of [{ agreementHash: 'other' }, { agreementMessage: 'other' }, { anchorMessage: 'other' }]) {
     assert.equal((await w.post({ agreement: { ...agreement, ...change } })).error, 'invalid_state');
   }
-  assert.equal((await w.post({ intent: 'TEST-start', agreement: { ...binding, draft: { ...draft, other: true } } })).error, 'invalid_state');
+  assert.equal((await w.post({ intent: 'TEST-start', agreement: { ...binding, agreementHash: agreement.agreementHash, draft: { ...draft, other: true } } })).error, 'invalid_state');
 });
 
 test('approval reads the latest matching unused challenge and leaves it and the purchase unchanged', async t => {

@@ -760,8 +760,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         const protocol = operation.state?.protocol, plan = protocol?.planned;
         if (shown.status !== 'agreement_pending' || protocol?.stage !== 'agreement-signing' || protocol.notSaved || protocol.signatures || deliveryView(id)
           || !Number.isSafeInteger(plan?.draft?.terms?.deadline) || plan.draft.terms.deadline <= at
+          || !agreement.agreementHash || agreement.agreementHash !== plan.plan?.agreementHash
           || (intent !== undefined ? !isDeepStrictEqual(agreement.draft, plan.draft)
-            : !agreement.agreementHash || agreement.agreementHash !== plan.plan?.agreementHash || !agreement.agreementMessage
+            : !agreement.agreementMessage
               || agreement.agreementMessage !== plan.agreementMessage || agreement.anchorMessage !== plan.anchorMessage)) {
           throw new OperationError('invalid_state', 'The saved Agreement or purchase step changed or expired.');
         }
@@ -910,6 +911,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       recoveryRows ??= createRecoveryRows({ db, now });
       const row = recoveryRows.get(operation.id);
       if (!row) return requireCurrent;
+      if (requireCurrent && (row.account_id !== operation.accountId || row.wallet !== operation.terms.buyer.wallet)) return true;
       return accounts.walletOwner(row.wallet) !== row.account_id || accounts.walletLinkGeneration(row.wallet) !== row.binding_generation;
     } catch { return requireCurrent; }
   };
