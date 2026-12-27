@@ -577,25 +577,31 @@ export function createPayDriver({
     return isAnchored && !isOut && !isFinished ? recheckReason(operation, history) : null;
   }
 
+  const wholeHistory = history => history?.length && history.every((row, i) => row.seq === i + 1);
+
   /** Under the payment lock, the client's transition from the unpaid status is the sole ending.
    * Approval of the challenge is distinct from a claim of the transfer. A handoff keeps both debits. */
-  async function endHeldOrder(owner, id) {
+  async function endHeldOrder(owner, id, expected) {
     requireRunning();
     const saved = savedState(owner, id), { operation, history, slots, records, entry } = saved;
-    if (!history?.length || !history.every((row, i) => row.seq === i + 1)) throw orderOnHold(id);
+    if (!wholeHistory(history)) throw orderOnHold(id);
+    if (expected && (operation.status !== expected.status || operation.expiresAt !== expected.expiresAt
+      || recheckReason(operation, history) !== expected.reason)) throw orderOnHold(id);
     if (!recheckReason(operation, history)) return false;
     const { status, expiresAt, accountId } = operation, end = Date.parse(expiresAt);
+    const { payment, settlement } = operation.state.protocol;
     const beforeHandoff = status === 'awaiting_approval' ? !records[2] && !slots[PROOF_SLOT]
       : status === 'approved' && records[2]?.closed === true && slots[PROOF_SLOT]?.closed === true;
-    if (!beforeHandoff || !unconfirmedOrder(saved) || entry?.agreementAnchor !== 'done' || entry.payment !== 'approved'
+    if (!beforeHandoff || payment?.txHash || settlement?.txHash || !unconfirmedOrder(saved) || entry?.agreementAnchor !== 'done' || entry.payment !== 'approved'
       || slots[PAY_SLOT] || history.some(row => row.type === 'payment_handoff') || reconciliation.heldStep(id) === 'unmatched-reservation'
       || !Number.isSafeInteger(end) || new Date(end).toISOString() !== expiresAt || !(clock.now() >= end)) throw orderOnHold(id);
     requireRunning();
     // For an elapsed approval the client saves expiry and then refuses the cancel. Only the saved result counts.
     try { await service.cancel({ accountId, operationId: id }); } catch { /* Read back the transition. */ }
-    const after = readers.operation(id);
-    if (after?.id !== id || !['expired', 'cancelled'].includes(after.status)
-      || endingOf(after, readers.history(id))?.code !== 'order_recorded_never_paid') throw orderOnHold(id);
+    const after = readers.operation(id), events = readers.history(id);
+    if (after?.id !== id || after.status !== (status === 'approved' ? 'cancelled' : 'expired')
+      || !wholeHistory(events) || !events.slice(history.length).some(row => row.type === after.status)
+      || endingOf(after, events)?.code !== 'order_recorded_never_paid') throw orderOnHold(id);
     requireRunning();
     await closeOpenApprovals({ guard, journal }, owner, { purchaseId: id, reason: after.status });
     renewed.delete(id);
@@ -604,21 +610,30 @@ export function createPayDriver({
 
   /** The client omits elapsed approvals from its open count. Find those orders across Listings before preparing a new one. */
   async function checkHeldOrders() {
-    const { entries } = await journal.read();
+    let entries, unavailable;
+    try { ({ entries } = await journal.read()); } catch (error) {
+      // A locked snapshot can still name the order. This call cannot end it.
+      unavailable = error;
+      entries = await journal.withLock(async () => journal.liveView().entries);
+    }
     for (const [id, entry] of Object.entries(entries)) {
       if (entry.agreementAnchor !== 'done' || entry.payment !== 'approved') continue;
       try {
         const operation = readers.operation(id);
         if (!isRecheckStage(operation.status)) continue;
         const history = readers.history(id);
-        if (!history?.length || !history.every((row, i) => row.seq === i + 1)) throw orderOnHold(id);
-        if (!recheckReason(operation, history)) continue;
-        await journal.withLock(owner => endHeldOrder(owner, id));
+        if (!wholeHistory(history)) throw orderOnHold(id);
+        const reason = recheckReason(operation, history);
+        if (!reason) continue;
+        const { status, expiresAt } = operation;
+        if (unavailable || !(clock.now() >= Date.parse(expiresAt))) throw orderOnHold(id);
+        await journal.withLock(owner => endHeldOrder(owner, id, { status, expiresAt, reason }));
       } catch {
         requireRunning();
         throw orderOnHold(id);
       }
     }
+    if (unavailable) throw unavailable;
   }
 
   /** Before a new purchase, check recorded orders. For a particular unresolved handoff, ask the client under the caller's lock. */

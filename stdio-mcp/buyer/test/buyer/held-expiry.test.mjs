@@ -101,3 +101,23 @@ for (const [stage, event, status, ending] of stages) {
     await counts(world, id, 3, 1);
   });
 }
+
+for (const missing of ['locked recheck', 'journal read', 'payment evidence']) {
+  test(`an elapsed order stays named and held on inconsistent records (${missing})`, async t => {
+    const { world, id, end } = await hold(t, 'service.issueApprovalChallenge');
+    world.advance(end - world.clock.now() + 1);
+    let locked = false;
+    world.on('journal.withLock', run => { locked = true; return run(); });
+    if (missing === 'locked recheck') world.on('readers.history', run => locked ? run().filter(row => row.type !== 'commitment_recheck_refused') : run());
+    if (missing === 'journal read') world.on('journal.read', () => { throw new Error('unreadable'); });
+    if (missing === 'payment evidence') world.on('readers.operation', run => {
+      const current = run();
+      return { ...current, state: { ...current.state, protocol: { ...current.state.protocol, payment: { txHash: 'a'.repeat(64) } } } };
+    });
+    const refused = await world.buy('second-report', { newPurchase: true });
+    for (const port of ['readers.history', 'journal.withLock', 'journal.read', 'readers.operation']) world.on(port);
+    assert.equal(toolRefusal(refused.error).blockingPurchaseId, id);
+    assert.equal(world.readers.operation(id).status, 'awaiting_approval');
+    await counts(world, id, 0);
+  });
+}
