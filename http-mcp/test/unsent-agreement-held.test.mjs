@@ -72,7 +72,14 @@ test('a payment that is not proven is shown as unknown, never as not paid or fai
     }
   }
   for (const outcome of ['no_transaction_reported', 'hash_required', 'not_broadcast']) assert.ok(VERIFY_OUTCOMES.has(outcome), outcome);
+  assert.ok(VERIFY_OUTCOMES.has('payment_to_check'));
   for (const outcome of VERIFY_OUTCOMES) {
+    if (outcome === 'payment_to_check') {
+      for (const status of [...PAYMENT_OPEN_STATUSES, 'cancelled']) {
+        assert.equal(paymentStatusText({ status, outcome }), 'A payment was found for this purchase and needs to be checked. Do not pay again.');
+      }
+      continue;
+    }
     for (const status of PAYMENT_OPEN_STATUSES) assert.equal(paymentStatusText({ status, outcome }), outcome === 'verified' ? null : textFor(status), `${status} ${outcome}`);
     for (const status of ['agreement_pending', 'approved', 'settled_verified', 'payment_failed', 'payment_mismatch', 'cancelled']) assert.equal(paymentStatusText({ status, outcome }), null, `${status} ${outcome}`);
   }

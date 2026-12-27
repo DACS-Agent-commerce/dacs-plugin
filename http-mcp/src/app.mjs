@@ -65,6 +65,7 @@ import { createStopGuard } from './stop-guard.mjs';
 import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { createRelayAccess } from './wallet/relay-access.mjs';
+import { paymentStatusText } from './sdk/purchase-refusals.mjs';
 import { createReturnedPaymentReview, createSignedLaneReader } from './wallet/signed-relay-admission.mjs';
 import { JOURNAL_LIMITS, createJournalHealth } from './wallet/relay-journal-room.mjs';
 import { shownPurchase as resolveShownPurchase } from './sdk/unsent-agreement.mjs';
@@ -456,7 +457,12 @@ async function assembleApp(options, cleanup) {
           stopGuard.commitObservation({ operationId: id, route: 'restart-readback', cause: 'stopped' });
           return true;
         } });
-      const reviews = createReturnedPaymentReview({ db, chain, now });
+      const reviews = createReturnedPaymentReview({ db, chain, now, logger });
+      currentShownPurchase = args => {
+        const shown = sdk.shownPurchase(args);
+        if (!reviews.found(args.operationId)) return shown;
+        return { ...shown, paymentReview: paymentStatusText({ operationId: args.operationId, outcome: 'payment_to_check' }) };
+      };
       services.returnedPaymentsToCheck = reviews.list;
       const nextReview = new Map();
       const stopReviewWatch = ops.onTransition(({ id, accountId }) => {
@@ -504,7 +510,7 @@ async function assembleApp(options, cleanup) {
         stopSync, stopGuard, purchaseReportRecorder, restartCheck,
         authenticateProbeBearer: authenticateBearer, requestAccount, operations: ops, chain, fetchImpl, now,
         ...native, timeline: purchaseSteps, startIntents, createDelivery, journal, relayAccess, startupRefusal: sdk?.startupRefusal ?? null,
-        endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null, signedLane: sdk?.signedLane ?? null }),
+        endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk ? currentShownPurchase : null, signedLane: sdk?.signedLane ?? null }),
       agreementCreate: createDelivery
         ? Object.freeze({ delivery: createDelivery, challenges, purchases, operations: ops, accounts, relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })
         : null,
