@@ -21,8 +21,8 @@ const STOPPED = `${READY}, but writes are stopped and nothing was paid. Nothing 
 const LOCKED = `${READY}, but this purchase is paused and nothing was paid. Open the embedded wallet to resume it and record the order, or use “${RECHECK}” to check its saved status.`;
 const OTHER_WALLET = `${READY}, but this purchase is paused and nothing was paid. Connect the wallet bound to this purchase to resume it and record the order, or use “${RECHECK}” to check its saved status.`;
 const SELLER_PAUSED = `${READY}, but this purchase is paused and nothing was paid. Nothing needs to be signed again; use “${RECHECK}” to resume or check its saved status.`;
-const RESTARTED = `The plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. Use “${DECLINE}” to end it, or “${RECHECK}” to check its saved status.`;
-const RESTARTED_STOPPED = `The plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. Use “${RECHECK}” to check its saved status.`;
+const RESTARTED = `${READY}, but the plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. Use “${DECLINE}” to end it, or “${RECHECK}” to check its saved status.`;
+const RESTARTED_STOPPED = `${READY}, but the plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. Use “${RECHECK}” to check its saved status.`;
 
 /** Draws the served page of the purchase over `ask(route, body)`, with its wallet open. `run` is the page's Start. */
 async function draw({ id, terms, termsHash, address, token }, ask, run) {
