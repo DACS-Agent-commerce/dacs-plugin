@@ -124,6 +124,9 @@ test('an event and a field that a line does not declare are refused when the lin
   assert.equal(checkLine(line({ signal: 'SIGTERM' })), 'shutdown');
   assert.equal(checkLine(line({ event: 'recovery_unreadable', operationId: 'x' })), 'code');
   assert.equal(checkLine(line({ event: 'buyer_funds_read_failed', message: 'x' })), 'buyer_funds_read_failed');
+  const creation = { event: 'agreement_create_error', path: '/purchase', code: 'server_error', message: 'detail' };
+  assert.deepEqual({ ...scrubFields(creation, creation.event) }, { path: creation.path, code: creation.code });
+  assert.throws(() => checkLine(line(creation)), { message: /log-line:undeclared-member:agreement_create_error#message/ });
   assert.throws(() => checkLine(line({ event: 'other' })), { message: /log-line:no-row:other/ });
   assert.throws(() => checkLine(line({ detail: 1 })), { message: /log-line:undeclared-member:shutdown#detail/ });
   assert.throws(() => checkLine(line({ event: 'buyer_funds_read_failed', operationId: 'x' })), { message: /log-line:undeclared-member:buyer_funds_read_failed#operationId/ });
