@@ -374,7 +374,8 @@ export function createPayDriver({
           const handOver = async () => {
             if (requireLive(owner, purchaseId, signBy, isStopped).status === 'approved') return service.prepareHandoff({ operationId, token });
             await guard.expect(owner, { purchaseId, approval: 2, kind: 'approval-proof', operationId, walletRequest: { method: 'sign', address, message: challengeMessage }, material: { challengeFields: challenge } });
-            requireLive(owner, purchaseId, signBy, isStopped);
+            const approval = requireLive(owner, purchaseId, signBy, isStopped);
+            demand(approval.status === 'awaiting_approval' && clock.now() < Date.parse(approval.expiresAt), 'approval_expired');
             const signed = await wallet.request({ method: 'sign', params: [challengeMessage] });
             requireLive(owner, purchaseId, signBy, isStopped);
             demand(signed?.success === true && isHex128(signed?.data?.signature), 'bad_signature');
@@ -490,8 +491,14 @@ export function createPayDriver({
             try {
               requireLive(owner, purchaseId, signBy, isStopped);
               if (guard.finalCheck({ phase: 'sign', ahead: true }) !== undefined) refuse('purchase_composition_invalid');
+              // The journal owner excludes a concurrent ending through the wallet's own final key check.
+              const current = readers.operation(purchaseId);
+              if (current?.id !== purchaseId || current.status !== 'payment_handoff' || !(clock.now() < Date.parse(current.expiresAt))) {
+                throw new ShortCircuit(mapPurchaseView(readers.operation(purchaseId), { historyMark: sendMark, clientResult: { code: 'approval_expired' } }));
+              }
               sendAnswer = await wallet.request(request, { paidApproval: permit });
             } catch (error) {
+              if (error instanceof ShortCircuit) throw error;
               sendError = error;
               if (isStopped?.() || ['writes_stopped', 'approval_expired', 'seller_delegation_expired'].includes(error?.code)) {
                 preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: sendMark, clientResult: error }); return;
