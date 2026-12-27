@@ -14,6 +14,7 @@ import {portalHarness,tabStorage} from './helpers/portal-auto-harness.mjs';
 
 const pending=(stage='agreement-anchored',status='agreement_pending')=>({status,autoAdvance:{requiresSignature:false},evidence:{protocol:{stage}}});
 const ready=()=>({status:'awaiting_approval',autoAdvance:{requiresSignature:true}});
+const reviews=h=>h.checks.map(({approval,agreement,signature})=>approval?'approval':agreement?'agreement':signature.step);
 
 test('every read-only stage advances to the next screen with capped backoff and no wallet request',async()=>{
   const cases=[pending('agreement-signing'),pending(),pending('committed','settled_verified'),pending('seller-committed','settled_verified'),pending('awaiting-claim','settled_verified'),pending('native-payment-evidence-held','settled_verified'),{...pending('payment-observed','settled_verified'),evidence:{protocol:{stage:'payment-observed',nativePayment:{subsequentProtocol:'native-evidence-readback-required'}}}},pending('payment-evidenced','settled_verified'),pending('delivery-ready','settled_verified'),pending('delivered','settled_verified'),pending('awaiting-countersignature','settled_verified'),...['payment_handoff','broadcast_reported','payment_uncertain'].map(status=>({status}))];
@@ -74,6 +75,8 @@ test('409 after signing recovers in the shipped action wrapper without repeating
   const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/challenge')?{ok:true,data:{challengeId:'TEST-challenge'}}:path.endsWith('/approve')?{ok:false,status:409,data:{error:'invalid_state',message:'TEST conflict'}}:{ok:true,data:enrich(++checks===1?{status:'approved'}:ready())});
   await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
   assert.equal(h.wallet.length,1);assert.equal(h.wallet[0].method,'sign');assert.doesNotMatch(h.document.getElementById('log').text,/TEST conflict/);
+  assert.deepEqual(reviews(h),['approval','approval']);
+  assert.equal(h.requests.filter(r=>r.path.endsWith('/approve')).length,1);
   await h.clock.advance(500);assert.equal(checks,1);assert.equal(h.wallet.length,1);assert.match(h.document.getElementById('flow').text,/Send payment from wallet/);assert.equal(h.clock.timers.size,0);h.destroy();
 });
 
@@ -242,6 +245,9 @@ test('a signature whose POST was lost is requested once: recovery and a reload o
     assert.equal(reloaded.wallet.length,0,`${kind}: a reload never asks the wallet again`);assert.match(reloaded.document.getElementById('flow').text,/will not be requested again/,kind);
     assert.ok(reloaded.clock.timers.size>0,`${kind}: the reloaded tab keeps reading back`);reloaded.destroy();
     const messages=first.wallet.map(req=>req.params[0]);assert.equal(new Set(messages).size,calls,`${kind}: each wallet message is requested exactly once`);
+    assert.equal(first.requests.filter(r=>r.path.endsWith(post)).length,1,kind);
+    assert.equal(reloaded.requests.filter(r=>r.path.endsWith(post)).length,0,kind);
+    assert.deepEqual(reviews(reloaded),[]);
     assert.deepEqual(storage.keys().filter(k=>k.startsWith('dacs:auto:')).sort(),keys.map(key=>`dacs:auto:TEST:${key}`).sort(),kind);
   });
 });
@@ -268,6 +274,8 @@ test('a 202 from the plan step, then a saved plan: the same tab asks for the Agr
   await h.clock.advance([...h.clock.timers.values()][0].ms);
   await signButton().fire('click');
   assert.deepEqual(h.wallet.map(req=>req.params[0]),['TEST-identity','TEST-agreement-message','TEST-anchor']);
+  assert.deepEqual(reviews(h),['identity','agreement','agreement']);
+  assert.deepEqual(h.requests.filter(r=>r.path.endsWith('/agreement/plan')).map(r=>r.body),[{token:'TEST',signature:'TEST-signature'},{token:'TEST'}]);
   assert.deepEqual(storage.keys().filter(k=>k.startsWith('dacs:auto:')).sort(),['dacs:auto:TEST:agreement-plan-presentation','dacs:auto:TEST:agreement-signature']);
   h.destroy();
 });
@@ -343,6 +351,7 @@ test('in the same page a lost Agreement submission keeps its broker session: the
   vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);
   await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
   assert.equal(sessions,1);assert.deepEqual(h.wallet.map(req=>req.params?.[0]),['TEST-identity','TEST-agreement-message','TEST-session']);
+  assert.deepEqual(reviews(h),['identity','agreement','brokerSession']);
   await h.clock.advance([...h.clock.timers.values()][0].ms);
   const create=h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>/Approve Agreement CREATE/.test(b.text));assert.ok(create,h.document.getElementById('flow').text);
   await create.fire('click');assert.equal(creates,1);assert.equal(sessions,1);assert.equal(h.wallet.length,4);assert.equal(h.wallet[3].method,'TEST-create');h.destroy();
@@ -579,8 +588,8 @@ const clickAction = (h) => h.document.getElementById('flow').querySelector('butt
 const methods = (h) => h.wallet.map((request) => request.method);
 const reportBodies = (h) => h.requests.filter((r) => r.path.endsWith('/report')).map((r) => ({ ...r.body }));
 // Answers an approval with a payment that `change` may alter.
-const approving = (change = () => {}) => async (path, _body, enrich) => {
-  if (path.endsWith('/challenge')) return { ok: true, data: { challengeId: 'TEST-challenge' } };
+const approving = (change = () => {}, challengeId = 'TEST-challenge') => async (path, _body, enrich) => {
+  if (path.endsWith('/challenge')) return { ok: true, data: { challengeId } };
   if (path.endsWith('/approve')) {
     const payload = enrich.payment();
     change(payload.content);
@@ -596,6 +605,7 @@ test('a matching payment is sent once and reported, and a different one is not, 
       await h.start();
       await clickAction(h);
       assert.deepEqual(methods(h), ['sign', 'sendTransaction'], h.document.getElementById('log').text);
+      assert.deepEqual(reviews(h), auto ? ['approval', 'approval', 'payment'] : ['approval', 'payment']);
       assert.deepEqual(reportBodies(h), [{ token: 'TEST', txHash: HASH }]);
       // The approval step saves exactly what the shared test helper saves.
       assert.equal(h.shared.getItem(RECORD), portalHarness({ status: 'approved' }, approving(), { auto, ...options }).shared.getItem(RECORD));
@@ -605,6 +615,7 @@ test('a matching payment is sent once and reported, and a different one is not, 
       await h.start();
       await clickAction(h);
       assert.deepEqual(methods(h), ['sign']);
+      assert.deepEqual(reviews(h), auto ? ['approval', 'approval', 'payment'] : ['approval', 'payment']);
       assert.ok(h.document.getElementById('log').text.endsWith(` The payment does not match the purchase you approved (amount). ${CHECK_STATUS}`), h.document.getElementById('log').text);
       assert.deepEqual([reportBodies(h), h.shared.notes(), h.storage.getItem('dacs:auto:TEST:payment')], [[], [], null]);
     });
@@ -688,10 +699,13 @@ test('an approval whose answer was lost is given again after a reload and pays o
   assert.deepEqual(methods(first), ['sign']);
   const record = shared.getItem(RECORD);
   assert.ok(record, 'saved before the approval was sent');
-  const reloaded = portalHarness(ready(), good, { auto: false, shared });
+  const reloaded = portalHarness(ready(), approving(undefined, 'TEST-next-challenge'), { auto: false, shared });
   await reloaded.start();
   await clickAction(reloaded);
   assert.deepEqual(methods(reloaded), ['sign', 'sendTransaction']);
+  assert.notEqual(first.wallet[0].params[0], reloaded.wallet[0].params[0]);
+  assert.deepEqual([first, reloaded].flatMap(h => h.requests.filter(r => r.path.endsWith('/approve')).map(r => r.body.challengeId)), ['TEST-challenge', 'TEST-next-challenge']);
+  assert.deepEqual([first, reloaded].flatMap(reportBodies), [{ token: 'TEST', txHash: HASH }]);
   assert.equal(shared.getItem(RECORD), record);
 });
 
@@ -712,6 +726,7 @@ for (const closed of [false, true]) {
     await h.start();
     await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
     assert.deepEqual(claims, [true]);
+    assert.deepEqual(reviews(h), ['approval', 'approval']);
     const approvals = h.requests.filter(r => r.path.endsWith('/approve'));
     assert.equal(approvals.length, closed ? 0 : 1);
     if (!closed) assert.equal(approvals[0].body.signature, 'TEST-signature');
