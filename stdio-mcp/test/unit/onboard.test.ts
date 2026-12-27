@@ -498,6 +498,95 @@ test('onboard: a failed removal of the remembered passphrase file after a failed
   assert.equal(fs.lstatSync(ksPath).isSymbolicLink(), true, 'no keystore was published');
 });
 
+test('onboard: EROFS while recording a failed approval preserves the retained passphrase path on the page', async (t) => {
+  const h = await harness(NO_KEY, { approval: true, walletFactory: factory() });
+  t.after(() => h.approval?.stop());
+  const ksPath = join(h.config.stateDir, 'wallet.keystore.json');
+  const pfPath = join(h.config.stateDir, 'wallet.passphrase');
+  const lockPath = join(h.config.stateDir, 'alignment', 'conduct.lock');
+  const conductPath = join(h.config.stateDir, 'alignment', 'conduct.json');
+  const prepared = await h.call('demos_onboard_create_wallet');
+  assert.equal(prepared.isError, false, prepared.text);
+  const url = h.channel.last().approveUrl!;
+  const before = JSON.parse(readFileSync(conductPath, 'utf8')).receipts.length;
+  const { linkSync, unlinkSync, mkdirSync } = fs;
+  let readOnly = false;
+  const failures: string[] = [];
+  const erofs = () => Object.assign(new Error('EROFS: read-only file system'), { code: 'EROFS' });
+  t.mock.method(fs, 'linkSync', (...args: Parameters<typeof fs.linkSync>) => {
+    if (String(args[1]) === ksPath) {
+      assert.equal(existsSync(pfPath), true, 'the fake passphrase file was written before the volume became read-only');
+      readOnly = true;
+      failures.push('publish');
+      throw erofs();
+    }
+    return linkSync(...args);
+  });
+  t.mock.method(fs, 'unlinkSync', (p: Parameters<typeof fs.unlinkSync>[0]) => {
+    if (readOnly && String(p).startsWith(h.config.stateDir + '/')) {
+      if (String(p) === pfPath) failures.push('cleanup');
+      throw erofs();
+    }
+    return unlinkSync(p);
+  });
+  t.mock.method(fs, 'mkdirSync', (...args: Parameters<typeof fs.mkdirSync>) => {
+    if (readOnly && String(args[0]) === lockPath) {
+      failures.push('outcome-lock');
+      throw erofs();
+    }
+    return mkdirSync(...args);
+  });
+  syncBuiltinESMExports();
+  let res: { status: number; body: string };
+  try {
+    res = await http(url + '/approve', 'POST', { passphrase: PASS, confirm: PASS, remember: 'on' });
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(failures, ['publish', 'cleanup', 'outcome-lock']);
+  assert.equal(res.status, 200);
+  assert.match(res.body, /No wallet was created/);
+  assert.match(res.body, /could not be removed \(EROFS\)/);
+  assert.ok(res.body.includes(pfPath), 'the page names the retained fixture path');
+  assert.ok(!res.body.includes('Something went wrong'));
+  assert.ok(!res.body.includes(PASS), 'the fake passphrase is never displayed');
+  assert.ok(!res.body.includes('<li>'), 'no recovery words are displayed');
+  assert.equal(existsSync(pfPath), true);
+  assert.equal(existsSync(ksPath), false);
+  const after = JSON.parse(readFileSync(conductPath, 'utf8')).receipts.slice(before);
+  assert.ok(!after.some((r: { outcome: string }) => ['signed', 'included', 'failed'].includes(r.outcome)), 'the failed receipt could not be persisted; no success is recorded');
+  assert.equal((await http(url + '/ack', 'POST', {})).status, 410, 'a failed approval cannot be acknowledged as successful');
+});
+
+test('an interactive success still fails closed when recording its outcome throws EROFS', async (t) => {
+  const h = await harness(NO_KEY, { approval: true, walletFactory: factory() });
+  t.after(() => h.approval?.stop());
+  const lockPath = join(h.config.stateDir, 'alignment', 'conduct.lock');
+  let recording = false;
+  await h.gate.issueInteractive('fixture-success', 'Fixture approval', [], { headline: 'Fixture approval', rows: [], digest: 'fixture' }, {
+    onApprove: async () => { recording = true; return { html: '<p>fixture completed</p>' }; },
+  });
+  const url = h.channel.last().approveUrl!;
+  const { mkdirSync } = fs;
+  let failures = 0;
+  t.mock.method(fs, 'mkdirSync', (...args: Parameters<typeof fs.mkdirSync>) => {
+    if (recording && String(args[0]) === lockPath) {
+      failures++;
+      throw Object.assign(new Error('EROFS: read-only file system'), { code: 'EROFS' });
+    }
+    return mkdirSync(...args);
+  });
+  syncBuiltinESMExports();
+  let res: { status: number; body: string };
+  try { res = await http(url + '/approve', 'POST', {}); } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+  assert.equal(failures, 1);
+  assert.equal(res.status, 500);
+  assert.ok(res.body.includes('Something went wrong'));
+  assert.ok(!res.body.includes('fixture completed'), 'a missing success receipt must not be hidden');
+  assert.equal((await http(url + '/ack', 'POST', {})).status, 410);
+});
+
 for (const marker of ['STOP', 'KILL']) {
   test(`onboard: ${marker} during address lookup refuses wallet creation without files`, async () => {
     const wf = factory();

@@ -554,7 +554,12 @@ export function createServer(deps: Deps): McpServer {
           conduct.outcome(action, d.receipt, 'unknown'); // the page code may have written the keystore before it threw
           throw e;
         }
-        conduct.outcome(action, d.receipt, result.error ? 'failed' : 'signed');
+        try {
+          conduct.outcome(action, d.receipt, result.error ? 'failed' : 'signed');
+        } catch (e) {
+          if (!result.error) throw e;
+          // Keep the handler's failure visible if its failed-outcome receipt cannot be written.
+        }
         return result;
       },
       onAck: spec.onAck ? () => {requireDecision(conduct.decide(action)); spec.onAck?.();} : undefined});
