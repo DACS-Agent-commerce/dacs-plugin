@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 await import('./helpers/lift-purchase-hold.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
+const { paymentApproval, paymentWorld } = await import('./helpers/payment-approval.mjs');
 const { tokenFrom } = await import('./helpers/flows.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
 const { signedWorld } = await import('./helpers/signed-relay-world.mjs');
@@ -17,17 +18,18 @@ const MINUTE = 60_000, HOUR = 60 * MINUTE;
 
 /** One purchase whose Agreement is recorded and whose terms wait for the buyer's approval, with that approval signed. */
 async function approvable(t) {
-  const world = await declinedPaymentWorld(t), { id, approvalUrl } = await world.agreed('before-handout'), { db, services } = world.h.app;
+  const world = await paymentWorld(t, declinedPaymentWorld), { id, approvalUrl } = await world.agreed('before-handout'), { db, services } = world.h.app;
   const { accountId, user: { wallet } } = world.buyer, token = tokenFrom(approvalUrl);
-  services.ops.transition(id, 'agreement_pending', 'awaiting_approval', { data: {} });
+  const operation = services.ops.get(accountId, id), session = await paymentApproval(operation, wallet, world.captured.protocols.at(-1));
+  services.ops.transition(id, 'agreement_pending', 'awaiting_approval', { data: {}, state: { protocol: { ...operation.state.protocol, ...session } } });
   const { challengeId, message } = services.challenges.issue({ purpose: PURPOSES.APPROVE_PURCHASE, address: wallet.address, accountId, binding: approvalBinding(services.ops.get(accountId, id)) });
   const approval = { challengeId, signature: wallet.signHex(message) }, all = (sql, value = id) => db.prepare(sql).all(value).map(row => ({ ...row }));
-  return { world, id,
+  return { world, id, challengeId, expiresAt: session.sessionDelegation.payload.expiresAt,
     post: action => postJson(world.h, `/portal/api/purchase/${id}/${action}`, { token, ...(action === 'approve' && approval) }),
-    /** Ends the seller session at `at`. */
+    /** Vary only the command key's end within the signed session. */
     endAt: at => db.prepare("UPDATE operations SET state=json_set(state, '$.protocol.sessionCommandCapability.expiresAt', ?) WHERE id=?").run(at, id),
     /** Everything a hand-out saves or uses up. */
-    kept: () => ({ status: world.status({ id }), challenge: all('SELECT consumed_at FROM challenges WHERE id=?', challengeId), approvals: all('SELECT id FROM approvals WHERE operation_id=?'),
+    kept: () => ({ status: world.status({ id }), challenge: all('SELECT consumed_at, consumed_by FROM challenges WHERE id=?', challengeId), approvals: all('SELECT id, challenge_id FROM approvals WHERE operation_id=?'),
       number: all('SELECT * FROM write_coordinates WHERE operation_id=?'), grants: all("SELECT kind FROM signed_relay_grants WHERE operation_id=? AND kind='pay'"),
       events: all('SELECT seq, type FROM operation_events WHERE operation_id=? ORDER BY seq') }) };
 }
@@ -39,14 +41,18 @@ const ended = answer => {
 
 test('an approval and a hand-out after the payment time use nothing up, and the same approval counts within the time', async t => {
   const p = await approvable(t), before = p.kept();
-  assert.deepEqual([before.status, before.challenge, before.approvals, before.number], ['awaiting_approval', [{ consumed_at: null }], [], []]);
+  assert.deepEqual([before.status, before.challenge, before.approvals, before.number, before.grants], ['awaiting_approval', [{ consumed_at: null, consumed_by: null }], [], [], []]);
   p.endAt(Date.now() + PAYMENT_REPORT_MARGIN_MS - 1_000);
   ended(await p.post('approve'));
   assert.deepEqual(p.kept(), before);
-  p.endAt(Date.now() + 20 * MINUTE);
+  p.endAt(p.expiresAt);
   await p.post('approve');
   const approved = p.kept();
   assert.deepEqual([approved.status, approved.approvals.length, approved.number], ['approved', 1, []]);
+  assert.equal(approved.approvals[0].challenge_id, p.challengeId);
+  assert.equal(approved.challenge[0].consumed_by, p.id);
+  assert.ok(Number.isSafeInteger(Date.parse(approved.challenge[0].consumed_at)));
+  assert.deepEqual(approved.grants, []);
   p.endAt(Date.now() + PAYMENT_REPORT_MARGIN_MS - 1_000);
   ended(await p.post('handoff'));
   assert.deepEqual(p.kept(), approved);

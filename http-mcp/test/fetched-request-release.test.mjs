@@ -10,6 +10,7 @@ import './helpers/lift-purchase-hold.mjs';
 separateConnections();
 
 const { releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
+const { fetchWithBridgeReads } = await import('./helpers/fetched-request-reads.mjs');
 const { TRIES, chainOver, fetchedPurchase, marks, post, signedTransfer, takesRetired, wait } = await import('./helpers/spent-request.mjs');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { walletHolder } = await import('../src/sdk/unsent-agreement.mjs');
@@ -135,7 +136,7 @@ test('a server that starts again after the end frees the wallet the same way', a
 });
 
 test('a purchase that ran out before its proof reads as expired once the request is spent, and as unknown until then', async t => {
-  const { w, chain } = await world(t, { base: takesRetired }), buyer = await w.linkBuyer(), purchase = await fetchedPurchase(w, buyer);
+  const { w, chain } = await world(t, { base: takesRetired }), buyer = await w.linkBuyer(), purchase = await fetchWithBridgeReads(w, buyer, chain);
   const view = () => post(w, purchase, 'view');
   w.clock.at = purchase.expiresAt + 1000;
   const before = await view();

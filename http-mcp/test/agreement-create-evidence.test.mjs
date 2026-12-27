@@ -511,10 +511,18 @@ test('a signed wallet envelope over 64 KiB with an Agreement under 24 KiB surviv
   assert.equal(hashOf(JSON.stringify(retained.signedTransaction.content)), signed.hash);
 });
 
-function readCreate(signed, url, call) {
+function readCreate(signed, url, call, missing) {
   if (!signed) return;
   const c = signed.content;
   const { data, metadata, programName, storageAddress } = c.data[1];
+  if (missing === 'program' && url.pathname === '/storage-program/' + storageAddress) return { success: false, error: 'not found' };
+  const noTransaction = missing === 'program' || missing === 'transaction';
+  if (noTransaction) {
+    if (call.message === 'getTxByHash' && call.data.hash === signed.hash) return { result: 400, response: 'not found' };
+    if (call.message === 'getTransactionStatus' && call.data.hash === signed.hash) return { result: 200, response: { state: 'unknown' } };
+  }
+  if (missing === 'result' && call.message === 'getTransactionStatus' && call.data.hash === signed.hash) return { result: 200, response: {
+    state: 'included', blockNumber: 8, checkedThroughBlock: 8, resultCommittedInBlock: null } };
   if (url.pathname === '/storage-program/' + storageAddress) return { success: true, storageAddress, programName, owner: c.from,
     data, metadata, createdByTx: signed.hash, interactionTxs: [signed.hash] };
   if (call.extra === 'confirmTx') return { result: 200, response: { data: { valid: true, transaction: call.data, gas_operation: null, reference_block: 7 } } };
@@ -523,14 +531,24 @@ function readCreate(signed, url, call) {
   if (call.message === 'getTxByHash' && call.data.hash === signed.hash) return { result: 200, response: { ...signed, blockNumber: 8, status: 'confirmed' } };
   if (call.message === 'getNetworkInfo') return { result: 200, response: { forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } } };
   if (call.message === 'getBlockByNumber' && call.data.blockNumber === 8) return { result: 200, response: {
-    number: 8, status: 'confirmed', hash: 'b'.repeat(64), content: { timestamp: 1700000000, ordered_transactions: [signed.hash] },
+    number: 8, status: 'confirmed', hash: 'b'.repeat(64), content: { timestamp: 1700000000, ordered_transactions: noTransaction || missing === 'block' ? [] : [signed.hash] },
     validation_data: { chainIdentity: c.chainIdentity } } };
 }
 
-async function clientTransition(t, { report = false, lost = false, large = false, interrupt = false, issued = false } = {}) {
+// The bridge verifies the CREATE on chain. The transport reports only its own issuance.
+async function visibleWithoutIssuance(held, input, signed, result) {
+  assert.deepEqual([result.status, result.code], ['native-read-visible', undefined]);
+  assert.deepEqual([result.plan.stage, result.plan.transactionHash, result.receipt.transactionRef.value], ['verified', signed.hash, signed.hash]);
+  assert.deepEqual(result.artifact, input.artifact);
+  assert.equal(result.finality, 'not-established');
+  assert.equal(held.nodeRequests.some(({ body }) => JSON.parse(body)?.method === 'execute'), false);
+  await assert.rejects(held.transport.binding({ phase: 'readback', address: signed.content.from, hash: signed.hash }), { code: 'not_issued' });
+}
+
+async function clientTransition(t, { report = false, lost = false, large = false, interrupt = false, issued = false, missing } = {}) {
   let signed, bridge, input;
   const app = await evidenceApp(t), { h, ports } = app;
-  const held = await openHeldTransport({ readNode: (url, call) => readCreate(signed, url, call) ?? bridgeReads(url, call), feeCeilingOs: '1'.padEnd(30, '0'), clock: app.clock });
+  const held = await openHeldTransport({ readNode: (url, call) => readCreate(signed, url, call, missing) ?? bridgeReads(url, call), feeCeilingOs: '1'.padEnd(30, '0'), clock: app.clock });
   t.after(() => held.close());
   const calls = recordWalletCalls(ports.delivery);
   const buyer = party('buyer');
@@ -547,12 +565,10 @@ async function clientTransition(t, { report = false, lost = false, large = false
     const answer = await bridge.anchor(input, TEST_FEE_LIMIT.feeCeilingOs);
     assert.deepEqual([answer.status, answer.code], ['indeterminate', 'outcome_unknown']);
     const request = JSON.parse(Buffer.from(h.app.db.prepare('SELECT request_bytes FROM agreement_create_deliveries WHERE operation_id = ?').get(id).request_bytes).toString());
-    const node = new (signingNode(buyer, 1, 7))();
-    signed = await node.sign(request.transaction);
     // The projected journal stores canonical JSON. Sign that exact key order.
-    signed.content = JSON.parse(canonicalize(signed.content));
-    signed.hash = hashOf(JSON.stringify(signed.content));
-    signed.signature = node.signMessage(signed.hash);
+    const node = new (signingNode(buyer, 1, 7, content => JSON.parse(canonicalize(content))))();
+    signed = await node.sign(request.transaction);
+    assert.equal(hashOf(JSON.stringify(signed.content)), signed.hash);
     const lane = walletLane({ network: request.network, chainIdentity: signed.content.chainIdentity, address: buyer.address });
     return { lane, stage: 'broadcast-started', hash: signed.hash, nonce: 1, signedTransaction: signed,
       approved: { ...request, nonce: 1, transaction: answer.plan.unsignedTransaction } };
@@ -586,15 +602,32 @@ async function clientTransition(t, { report = false, lost = false, large = false
   assert.deepEqual(counts(), [1, 1, 1]);
   await protocol.recheck(operation());
   const readback = await bridge.resume(input);
-  // A verified portable receipt is retained, but a browser report cannot
-  // substitute for issuance in the independent native transport journal.
-  assert.deepEqual([readback.status, readback.code], ['indeterminate', 'not_issued']);
+  if (missing) {
+    const last = held.nodeRequests.at(-1);
+    if (missing === 'program') assert.equal(new URL(last.url).pathname, '/storage-program/' + signed.content.to);
+    else {
+      const expected = { transaction: { message: 'getTxByHash', data: { hash: signed.hash } },
+        result: { message: 'getTransactionStatus', data: { hash: signed.hash } }, block: { message: 'getBlockByNumber', data: { blockNumber: 8 } } };
+      assert.deepEqual(JSON.parse(last.body), { method: 'nodeCall', params: [expected[missing]] });
+    }
+    for (const result of [readback, await bridge.anchor(input, TEST_FEE_LIMIT.feeCeilingOs)]) {
+      assert.deepEqual([result.status, result.code, result.receipt], ['indeterminate', missing === 'block' ? 'invalid' : 'indeterminate', undefined]);
+    }
+    assert.deepEqual(await w.current(), w.pending);
+    const jobId = '2'.padStart(26, '0');
+    await assert.rejects(bridge.resume({ ...input, logicalAddress: 'dacs3:agreement:' + jobId, artifact: { ...input.artifact, jobId } }), { code: 'wallet-fenced' });
+    assert.equal(held.nodeRequests.some(({ body }) => JSON.parse(body)?.method === 'execute'), false);
+  } else await visibleWithoutIssuance(held, input, signed, readback);
   if (issued) {
     assert.equal((await issueCreate(held.transport, buyer, signed, app.clock)).writeProof.receipt.hash, signed.hash);
-    for (const again of [await bridge.resume(input), await bridge.resume(input)]) {
+    for (let read = 0; read < 2; read++) {
+      const again = await bridge.resume(input);
       assert.deepEqual([again.status, again.plan.stage, again.plan.transactionHash], ['native-read-visible', 'verified', signed.hash]);
       assert.deepEqual(again.artifact, input.artifact);
+      const intent = await held.transport.journal.get('devnet/native-transfer/' + signed.hash);
+      assert.deepEqual([intent.stage, intent.receipt.hash], ['observed', signed.hash]);
     }
+    assert.equal(held.nodeRequests.filter(({ body }) => body?.includes('"confirmTx"')).length, 1);
     assert.equal(held.nodeRequests.filter(({ body }) => body?.includes('"broadcastTx"')).length, 1);
   }
   if (report) {
@@ -603,11 +636,14 @@ async function clientTransition(t, { report = false, lost = false, large = false
   }
   assert.deepEqual(w.events().map(event => event.record), [w.first, w.accepted]);
   const current = await w.current();
-  assert.ok(current.anchorReceipt && current.observation);
-  assert.equal(current.anchorReceipt.transactionRef.value, signed.hash);
+  if (missing) assert.deepEqual(current, w.pending);
+  else {
+    assert.equal(current.observation, 'native-read-visible');
+    assert.equal(current.anchorReceipt.transactionRef.value, signed.hash);
+    assert.equal(current.stage, 'broadcast-accepted');
+  }
   assert.equal(current.lane, w.lane);
   assert.equal(operation().status, 'agreement_pending');
-  assert.equal(current.stage, 'broadcast-accepted');
   assert.ok(bytes(current) <= maximum + headroom);
   assert.deepEqual(counts(), [1, 1, 1]);
   assert.deepEqual(calls.map(c => [c.id, c.request.method]), [[w.id, 'sendTransaction']]);
@@ -615,7 +651,7 @@ async function clientTransition(t, { report = false, lost = false, large = false
   assert.deepEqual((await w.get()).record, current);
 }
 
-test("after both browser stages the installed bridge verifies and persists a native receipt, and readback still answers not_issued because the transport issued nothing",
+test("after both browser stages the bridge verifies and persists a native receipt and the transport reports not_issued",
   t => clientTransition(t, {}));
 
 test("when the handoff expires after both browser stages, readback still works and no further wallet request is made",
@@ -627,10 +663,10 @@ test('loss of the committed first put and report across expiry permits journal r
 test("a submitted wallet result and a verified receipt cannot stand in for transport issuance",
   t => clientTransition(t, { report: true }));
 
-test("a repeated wallet result after a lost answer keeps one report, and readback still answers not_issued",
+test("a repeated wallet result after a lost answer keeps one report and the transport reports not_issued",
   t => clientTransition(t, { report: true, lost: true }));
 
-test("the installed bridge reads a CREATE back as visible only after the held transport issued it, with one wallet request, one delivery and one broadcast",
+test("the installed bridge verifies the CREATE before and after transport issuance, with one wallet request, one delivery and one broadcast",
   t => clientTransition(t, { issued: true }));
 
 test("after a lost and repeated wallet result and an expired handoff, the installed bridge still reads the issued CREATE back with no second effect",
@@ -1274,7 +1310,7 @@ test('two signed Agreements on one app lane retain separate histories and the la
     assert.equal((await w.current()).stage, 'sr2-readback-pending');
     observedNonce = nonce;
     const result = await bridge.resume(input);
-    assert.deepEqual([result.status, result.code], ['indeterminate', 'not_issued']);
+    await visibleWithoutIssuance(held, input, signed, result);
     const current = await w.current();
     assert.equal(JSON.stringify(current.signedTransaction.content), original);
     assert.deepEqual(current.signedTransaction, signed);
@@ -1295,3 +1331,15 @@ test('two signed Agreements on one app lane retain separate histories and the la
     assert.equal(h.app.services.ops.get('buyer', job.id).status, 'agreement_pending');
   }
 });
+
+test('a submitted browser result with no program or transaction keeps the Agreement pending and the wallet occupied',
+  t => clientTransition(t, { report: true, missing: 'program' }));
+
+test('a storage program with no matching transaction keeps the Agreement pending and the wallet occupied',
+  t => clientTransition(t, { report: true, missing: 'transaction' }));
+
+test('an included CREATE awaits the committed block result before the wallet can be used again',
+  t => clientTransition(t, { report: true, missing: 'result' }));
+
+test('a confirmed block must list the signed CREATE before the wallet can be used again',
+  t => clientTransition(t, { report: true, missing: 'block' }));

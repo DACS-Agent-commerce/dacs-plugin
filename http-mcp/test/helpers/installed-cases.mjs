@@ -17,7 +17,7 @@ import { WORLD_NETWORK_FEE_OS } from './create-delivery-world.mjs';
 import { databaseRows } from './database-rows.mjs';
 import { openInstalledPurchases } from './installed-purchases.mjs';
 import { limitKeepingWallet } from './limit-keeping-wallet.mjs';
-import { nodeRead, openHeldTransport } from './relay-world.mjs';
+import { bridgeReads, nodeRead, openHeldTransport } from './relay-world.mjs';
 import { FIXTURE_CHAIN, NODE_ORIGIN, tp1Node } from './switch-on-world.mjs';
 
 const AGREEMENT_MODE = 'dacs-sr2-wallet-agreement', NOT_ISSUED = 'protocol_wallet_anchor_not_issued';
@@ -76,16 +76,22 @@ function changedDemosCopy(t) {
 // The code with which the loading module of the copy at `root` refuses its demosdk, from a process of its own.
 function loadingRefusal(root) {
   const entry = pathToFileURL(join(root, 'src/wallet/node-demos-loading.mjs')).href;
-  const script = `const { loadNodeDemos } = await import(${JSON.stringify(entry)}); console.log(await loadNodeDemos().then(() => 'loaded', error => error.code));`;
-  const { stdout, stderr } = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
-  return stdout.trim() || stderr;
+  const runner = fileURLToPath(new URL('./load-demos-copy.mjs', import.meta.url));
+  const { stdout, stderr, status, error } = spawnSync(process.execPath, [runner, entry], { encoding: 'utf8', timeout: 60_000 });
+  assert.ifError(error);
+  assert.equal(status, 0, stderr);
+  return stdout.trim();
 }
 
 /** The held transport opens on the installed Demos SDK, and the same loading modules refuse a changed copy of it. */
 export async function reviewedDemosSdk(t) {
-  const held = await openHeldTransport();
+  const held = await openHeldTransport({ readNode: (url, call) => call.message === 'getBlockByNumber' && call.data.blockNumber === 0
+    ? bridgeReads(url, call) : undefined });
   t.after(() => held.close());
   assert.deepEqual(await held.transport.readRpc('/', nodeRead), { result: 200, response: { chainId: 1 }, require_reply: false, extra: null });
+  assert.deepEqual(held.nodeRequests.map(({ body }) => JSON.parse(body)), [
+    { method: 'nodeCall', params: [{ message: 'getBlockByNumber', data: { blockNumber: 0 } }] }, nodeRead,
+  ]);
   const root = changedDemosCopy(t);
   assert.equal(loadingRefusal(root), 'node_wallet_sdk_unreviewed');
   // Without its review of the source the same copy is not refused for that reason, so the check above can fail.
