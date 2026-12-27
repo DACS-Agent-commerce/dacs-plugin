@@ -958,6 +958,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
     if (UNPAID.includes(readers.operation(id).status) || await isFirstOpen(id)) await journal.withLock(async owner => {
       resuming.requireRunning();
       const { approvals, useIntents } = journal.approvalView(owner), operation = readers.operation(id);
+      if (isRecorded && operation.status === 'awaiting_approval' && await payDriver.endHeldOrder(owner, id)) return;
       const end = endingOf({ ...operation, status: 'cancelled' }, historyOf(readers, id))?.code;
       const isPayStarted = !UNPAID.includes(operation.status) || approvals[id]?.[2] || useIntents[id]?.['2:payment'];
       // When the time is over, the client saves the expiry and then refuses the cancel. The saved status decides.
@@ -1006,6 +1007,7 @@ export function createBuyerAdapter({ accountId, service, readback = service, pro
       const idempotencyKey = newPurchase ? `stdio-new:${randomUUID()}` : firstPurchaseKey(request);
       const known = newPurchase ? null : readers.operationByKey(idempotencyKey), isKnown = known !== null, prepare = () => gates.prepare({ accountId, ...request, idempotencyKey });
       // No repeat finds a purchase that was started as a new one, so each call first ends the overdue ones of its Listing. A failure ends nothing.
+      if (!isKnown) await payDriver.endUnclaimed();
       const purchases = orElse(() => purchasesOf(request), []);
       resuming.requireRunning();
       for (const found of purchases) if (found.id !== known?.id) {

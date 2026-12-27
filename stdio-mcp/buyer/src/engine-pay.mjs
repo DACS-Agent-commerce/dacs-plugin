@@ -5,7 +5,7 @@ import { canonicalize, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CE
 import { osToDem } from '../dist/amount.js';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { approvalBinding, closeOpenApprovals, operationIsOver, repeatsPreview } from './approval-records.mjs';
-import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, ORDER_HOLD_LABEL, ORDER_HOLD_TEXT, PAYMENT_EXPIRED_TEXT, sayPaymentRetry, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, orderOnHold, ORDER_HOLD_LABEL, ORDER_HOLD_TEXT, PAYMENT_EXPIRED_TEXT, sayPaymentRetry, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs, stoppedDelivery } from './purchase-store.mjs';
@@ -567,20 +567,68 @@ export function createPayDriver({
     if (confirmedCancellation) await reconciliation.run(owner, { purchaseId: id }).catch(() => {});
     return view;
   }
-  /** End a purchase whose payment went to the wallet step and has no claim, as this step ends one. The client cancels it only on its own proof. */
-  const endUnclaimed = (owner, purchaseId) => {
-    const saved = savedState(owner, purchaseId);
-    if (!saved.history?.some(row => row.type === 'payment_handoff') || !['payment_handoff', 'payment_uncertain'].includes(saved.operation.status)
-      || saved.entry?.payment === 'done' || unconfirmedOrder(saved)) return { view: mapPurchaseView(saved.operation) };
-    return boundDecisionRefused(owner, purchaseId, purchaseId, 'unresolved_payment', () => historyLength(readers, purchaseId));
-  };
-
-  /** Only the last client recheck for the current unpaid stage can hold this order. */
-  function unconfirmedOrder({ operation: { status }, history, isAnchored, isOut, isFinished }) {
-    if (!isAnchored || isOut || isFinished) return null;
+  /** Only the last client recheck for the current stage can hold this order. */
+  function recheckReason({ status }, history) {
     const stage = RECHECK_STAGE.get(status);
     const check = history.findLast(row => row.type === 'commitment_recheck_refused')?.data;
     return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
+  }
+
+  function unconfirmedOrder({ operation, history, isAnchored, isOut, isFinished }) {
+    return isAnchored && !isOut && !isFinished ? recheckReason(operation, history) : null;
+  }
+
+  /** Under the payment lock, the client's transition from the unpaid status is the sole ending.
+   * Approval of the challenge is distinct from a claim of the transfer. A handoff keeps both debits. */
+  async function endHeldOrder(owner, id) {
+    requireRunning();
+    const saved = savedState(owner, id), { operation, history, slots, records, entry } = saved;
+    if (!history?.length || !history.every((row, i) => row.seq === i + 1)) throw orderOnHold(id);
+    if (!recheckReason(operation, history)) return false;
+    const { status, expiresAt, accountId } = operation, end = Date.parse(expiresAt);
+    const beforeHandoff = status === 'awaiting_approval' ? !records[2] && !slots[PROOF_SLOT]
+      : status === 'approved' && records[2]?.closed === true && slots[PROOF_SLOT]?.closed === true;
+    if (!beforeHandoff || !unconfirmedOrder(saved) || entry?.agreementAnchor !== 'done' || entry.payment !== 'approved'
+      || slots[PAY_SLOT] || history.some(row => row.type === 'payment_handoff') || reconciliation.heldStep(id) === 'unmatched-reservation'
+      || !Number.isSafeInteger(end) || new Date(end).toISOString() !== expiresAt || !(clock.now() >= end)) throw orderOnHold(id);
+    requireRunning();
+    // For an elapsed approval the client saves expiry and then refuses the cancel. Only the saved result counts.
+    try { await service.cancel({ accountId, operationId: id }); } catch { /* Read back the transition. */ }
+    const after = readers.operation(id);
+    if (after?.id !== id || !['expired', 'cancelled'].includes(after.status)
+      || endingOf(after, readers.history(id))?.code !== 'order_recorded_never_paid') throw orderOnHold(id);
+    requireRunning();
+    await closeOpenApprovals({ guard, journal }, owner, { purchaseId: id, reason: after.status });
+    renewed.delete(id);
+    return true;
+  }
+
+  /** The client omits elapsed approvals from its open count. Find those orders across Listings before preparing a new one. */
+  async function checkHeldOrders() {
+    const { entries } = await journal.read();
+    for (const [id, entry] of Object.entries(entries)) {
+      if (entry.agreementAnchor !== 'done' || entry.payment !== 'approved') continue;
+      try {
+        const operation = readers.operation(id);
+        if (!RECHECK_STAGE.has(operation.status)) continue;
+        const history = readers.history(id);
+        if (!history?.length || !history.every((row, i) => row.seq === i + 1)) throw orderOnHold(id);
+        if (!recheckReason(operation, history)) continue;
+        await journal.withLock(owner => endHeldOrder(owner, id));
+      } catch {
+        requireRunning();
+        throw orderOnHold(id);
+      }
+    }
+  }
+
+  /** Before a new purchase, check recorded orders. For a particular unresolved handoff, ask the client under the caller's lock. */
+  function endUnclaimed(owner, purchaseId) {
+    if (owner === undefined && purchaseId === undefined) return checkHeldOrders();
+    const saved = savedState(owner, purchaseId);
+    if (!saved.history?.some(row => row.type === 'payment_handoff') || !['payment_handoff', 'payment_uncertain'].includes(saved.operation.status)
+      || saved.entry?.payment === 'done' || recheckReason(saved.operation, saved.history)) return { view: mapPurchaseView(saved.operation) };
+    return boundDecisionRefused(owner, purchaseId, purchaseId, 'unresolved_payment', () => historyLength(readers, purchaseId));
   }
 
   function heldOrderView(operation, code) {
@@ -743,5 +791,5 @@ export function createPayDriver({
     if (code) return heldOrderView(saved.operation, code);
     return PROVEN_ENDINGS.includes(status) ? finishEnding(purchaseId) : goOnUnpaid(purchaseId);
   }
-  return Object.freeze({ pay, endUnclaimed, resume });
+  return Object.freeze({ pay, endHeldOrder, endUnclaimed, resume });
 }

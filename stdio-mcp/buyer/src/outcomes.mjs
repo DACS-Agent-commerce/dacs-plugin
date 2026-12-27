@@ -162,6 +162,12 @@ const slotsOf = (useIntents, id) => useIntents[id] ?? {};
 const freeFrom = endsAt => `From ${endsAt} (UTC) on, it does not block a new purchase.`;
 /** The answers that carry a text about one Start, each with exactly that text, and the refusals of the client that name an open Start. */
 const startTexts = new WeakMap(), openStarts = new WeakMap();
+/** A refusal about the local purchase which must be resolved first. */
+export function orderOnHold(id) {
+  const refusal = new OperationError('unresolved_payment', 'unresolved_payment', { operationId: id });
+  openStarts.set(refusal, { id, message: `Purchase ${id} is on hold. Check its saved status before starting another purchase.` });
+  return refusal;
+}
 /** The own text of this very answer, as a list. A copy of the answer has none, so neither a changed answer nor a seller's one has. */
 export const ownStartTexts = answer => startTexts.has(answer) ? [startTexts.get(answer)] : [];
 const telling = (answer, message) => { startTexts.set(answer, message); return answer; };
