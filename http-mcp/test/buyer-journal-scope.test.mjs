@@ -84,3 +84,58 @@ test('the admitted claim has one tie and a second registration leaves the first 
     assert.equal(boundJournalId(next.binding, journal, buyer), journal.journalId);
   } finally { first?.release(); await server.close(); }
 });
+
+test('concurrent buyers keep separate ties through wallet relinking and server close', async t => {
+  const server = await openServer(directory(t));
+  const { accounts, clientJournal: journal } = server.services;
+  const second = claimForAddress(other);
+  const tie = (session, claim) => boundJournalId(session.binding, journal, claim);
+  let replacement, b;
+  try {
+    const firstId = server.link(wallet), secondId = server.link(other);
+    const [one, two] = await Promise.all([server.prepare(firstId, wallet, 'one'), server.prepare(secondId, other, 'two')]);
+    const [a, again, otherSession] = await Promise.all([server.reopen(one.id), server.reopen(one.id), server.reopen(two.id)]);
+    b = otherSession;
+    assert.equal(server.sessions.length, 2);
+    assert.equal(a, again);
+    assert.notEqual(a.binding, b.binding);
+    assert.deepEqual([tie(a, buyer), tie(a, second), tie(b, buyer), tie(b, second)], [journal.journalId, null, null, journal.journalId]);
+    const before = server.services.ops.get(firstId, one.id);
+    await assert.rejects(b.protocol.recheck(before), { code: 'buyer_access_closed' });
+    assert.deepEqual(server.services.ops.get(firstId, one.id), before);
+
+    server.db.prepare('DELETE FROM wallets WHERE address = ?').run(wallet);
+    accounts.linkWallet({ accountId: firstId, address: wallet, challengeId: 'new-link' });
+    replacement = await server.reopen(one.id);
+    assert.notEqual(replacement.binding, a.binding);
+    assert.equal(tie(a, buyer), null);
+    assert.equal(tie(replacement, buyer), journal.journalId);
+    assert.equal(await server.reopen(two.id), b);
+    assert.equal(tie(b, second), journal.journalId);
+  } finally { await server.close(); }
+  assert.equal(tie(replacement, buyer), null);
+  assert.equal(tie(b, second), null);
+});
+
+test('the journal is tied before protocol construction and released on a stopped build', async t => {
+  let stopped;
+  const { server, id, read, snapshot } = await savedPurchase(t, { beforeProtocol({ admission: { binding }, dacsProtocol: { walletAgreement: { journal } } }) {
+    assert.equal(boundJournalId(binding, journal, buyer), journal.journalId);
+    if (!stopped) {
+      stopped = binding;
+      throw new Error('fixture construction stopped');
+    }
+  } });
+  try {
+    const before = await snapshot();
+    await assert.rejects(read(), /fixture construction stopped/);
+    const journal = server.services.clientJournal;
+    assert.equal(boundJournalId(stopped, journal, buyer), null);
+    assert.equal(server.sessions.length, 0);
+    assert.deepEqual(await snapshot(), before);
+    const [one, two] = await Promise.all([server.reopen(id), server.reopen(id)]);
+    assert.equal(one, two);
+    assert.equal(server.sessions.length, 1);
+    assert.equal(boundJournalId(one.binding, journal, buyer), journal.journalId);
+  } finally { await server.close(); }
+});
