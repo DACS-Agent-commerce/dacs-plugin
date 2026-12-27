@@ -448,9 +448,8 @@ export function createPayDriver({
               const numbered = Object.hasOwn(details, 'referenceBlock');
               if (kept !== null && previewBehind(JSON.parse(kept).content, details)) { demand(tries++ < MAX_PERMIT_TRIES, 'approval_intent_invalid'); continue; }
               const isApproved = yes !== null && !voidedYes && current.termsHash === yes.termsHash && paidContentMatches(yes.content, preview.content);
-              // A stale permit without a preview height requires a changed preview unless the claim was withdrawn for a retry.
-              if (isApproved && !numbered && tries && !withdrawn) refuse('buyer_operation_refused');
-              if (isApproved && !numbered && withdrawn && !heightRefused && tries >= MAX_PERMIT_TRIES) refuse('buyer_operation_refused');
+              // A fresh permit for the approved fee shares the same try limit, including after a withdrawal.
+              if (isApproved && (!numbered || withdrawn) && !heightRefused && tries >= MAX_PERMIT_TRIES) refuse('buyer_operation_refused');
               if (!isApproved || heightRefused || tries >= MAX_PERMIT_TRIES) {
                 demand(!saved?.claimTried, 'approval_write_spent');
                 if (yes && (!isApproved || heightRefused)) {
@@ -569,7 +568,7 @@ export function createPayDriver({
               return boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory);
             }
             if (isOpen) {
-              withdrawn = !Object.hasOwn(yes.content.content, 'referenceBlock') || refusal === 'paid_approval_height';
+              withdrawn = true;
               heightRefused = refusal === 'paid_approval_height';
             }
           }

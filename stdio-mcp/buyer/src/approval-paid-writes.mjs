@@ -14,6 +14,7 @@ const BAD_RECORD = 'approval_intent_invalid';
 const CONFLICT = 'purchase_journal_conflict';
 const ISSUED = 'approval_write_issued';
 const SPENT = 'approval_write_spent';
+const refusedBeforeKey = code => ['paid_approval_mismatch', 'paid_approval_height'].includes(code);
 const FEE_CEILING_OS = BigInt(PAID_WRITE_FEE_CEILING_OS);
 const CONTENT_HASH_PROFILE = 'SDK CF-1 signed scope (top-level signature/signatures omitted)';
 const DEM_AMOUNT = /^(0|[1-9][0-9]*)(?:\.([0-9]{1,9}))?$/;
@@ -234,7 +235,7 @@ export function createPaidWrites({
     demand(keptSlot, SPENT);
     demand(!previewBehind(JSON.parse(keptSlot.request).content.content, JSON.parse(preview.kept.request).content.content), BAD_RECORD);
     const shown = JSON.parse(preview.kept.request).content.content;
-    const isWithdrawnSame = Boolean(scope.step.paid?.isWithdrawn) && (!Object.hasOwn(shown, 'referenceBlock') || scope.step.paid.withdrawnReason === 'paid_approval_height');
+    const isWithdrawnSame = Boolean(scope.step.paid?.isWithdrawn) && (!Object.hasOwn(shown, 'referenceBlock') || refusedBeforeKey(scope.step.paid.withdrawnReason));
     return save(owner, scope, preview, intent => commit(owner, section => replaceStaleIntent(section, intent), intent.purchaseId), isTaken || isWithdrawnSame);
   }
 
@@ -332,7 +333,7 @@ export function createPaidWrites({
     // From here on no check of this claim passes, so a request that still runs cannot reach the key.
     paid.claimRevision = paid.savedRevision = null;
     const isUnsigned = () => paid.passed.length === 0 ||
-      (paid.passed.length <= 2 && paid.passed.every(phase => phase === 'sign') && ['paid_approval_mismatch', 'paid_approval_height'].includes(refusal));
+      (paid.passed.length <= 2 && paid.passed.every(phase => phase === 'sign') && refusedBeforeKey(refusal));
     if (!walletRows || !paid.recorded || !isUnsigned()) refuse('approval_write_unproven');
     return walletRows(async rows => {
       demand(rows && same(rows, paid.recorded), 'approval_write_unproven');
