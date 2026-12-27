@@ -157,7 +157,54 @@ test('shutdown drain is bounded: a hung workflow cannot hold close() open',async
   let done=false;drained.then(()=>done=true);await tick();assert.equal(done,false);
   clock.advance(1);assert.equal(await drained,false,'drain gives up at its bound');
   const settling=poll.drain({timeoutMs:5000});complete({stage:'done'});assert.equal(await settling,true);
+  assert.deepEqual([...clock.timers.values()].map(timer => timer.at), [36000], 'only the 30 second retention timer remains');
+  clock.advance(30000);
   assert.equal(clock.timers.size,0);
+});
+
+test('a closing answer expires without another poll and its timer allows shutdown', async () => {
+  const timers = new Set();
+  const poll = createPurchasePoll({
+    now: () => 0,
+    setTimer(fn, ms) {
+      const timer = { fn, ms, unref() { this.detached = true; } };
+      timers.add(timer);
+      return timer;
+    },
+    clearTimer: timer => timers.delete(timer),
+  });
+  const result = { stage: 'delivered' };
+  const read = () => poll.collect('order', (context, outcome) => outcome.value);
+  await poll.poll('order', () => result, () => null, { context: {} });
+  assert.equal(read(), result);
+  assert.equal(timers.size, 1);
+  const [expiry] = timers;
+  assert.equal(expiry.ms, 30000);
+  assert.equal(expiry.detached, true);
+  expiry.fn();
+  assert.equal(read(), null);
+});
+
+test('a joined read keeps the successful result until its own expiry', async () => {
+  const clock = fakeClock(), poll = createPurchasePoll(clock);
+  const gate = Promise.withResolvers(), context = { id: 'order' };
+  let calls = 0;
+  const start = () => { calls++; return gate.promise; };
+  const first = poll.poll('order', start, () => null);
+  const joined = poll.poll('order', start, () => null, { context });
+  gate.resolve('delivered');
+  assert.deepEqual(await joined, await first);
+  assert.equal(calls, 1);
+  const read = () => poll.collect('order', (saved, outcome) => [saved, outcome.value]);
+  assert.deepEqual(read(), [context, 'delivered']);
+  const [expiry] = clock.timers.values();
+  clock.advance(1000);
+  await poll.poll('order', () => 'completed', () => null, { context });
+  assert.equal(clock.timers.size, 1);
+  expiry.fn();
+  assert.deepEqual(read(), [context, 'completed']);
+  clock.advance(30000);
+  assert.equal(read(), null);
 });
 
 function portalRecheck(api,clock){

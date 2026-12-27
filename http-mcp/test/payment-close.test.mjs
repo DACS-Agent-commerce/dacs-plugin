@@ -1,16 +1,19 @@
 // A payment that stopped before signing: what closes it, what keeps it held, and what the store refuses whoever asks.
 import './helpers/lift-purchase-hold.mjs';
 import { holdNext, transport } from './helpers/signed-transport-calls.mjs';
-import test, { beforeEach } from 'node:test';
+import test, { after, beforeEach } from 'node:test';
+import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 
+separateConnections();
+
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
 const { openDatabase, transaction } = await import('../src/store/database.mjs');
-const { createPaymentClose } = await import('../src/wallet/signed-relay-admission.mjs');
+const { createPaymentClose, createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { admissionOver, closeInput, closeParts, copies, endCancelled, MINUTE, OTHER_ID, otherBuyer, ownEntry, payGrant, recordOf, relayPayment, stoppedPayment } = await import('./helpers/payment-close-world.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { broadcast, fee, paymentContent } = await import('./helpers/signed-relay-world.mjs');
@@ -35,17 +38,28 @@ const dropGuards = ({ db }) => {
 };
 
 // One bound payment behind the relay, with a copy of its store per changed fact: `open` before the close, `closed` after it.
+// The bind-only cases use fresh databases from the same two immutable snapshots.
+const cleanups = [], snapshots = { after: fn => cleanups.push(fn) };
+after(() => { for (const close of cleanups) close(); });
+let bindCopies;
 async function eligible(t, { signature = false } = {}) {
-  const r = await relayPayment(t), unsigned = copies(t, r.s.w.db, { now: r.s.clock.now });
-  const before = unsigned();
+  if (!signature && bindCopies) return bindCopies();
+  const r = await relayPayment(t), owner = signature ? t : snapshots, { clock } = r.s;
+  const unsigned = copies(owner, r.s.w.db, { now: clock.now });
   assert.equal((await r.p.steps.bind()).status, 200);
   if (signature) {
     const { capability_hash: key } = r.parts().grant(r.id);
     r.parts().run("INSERT INTO signed_relay_auth VALUES (?,?,?,'signature',?)", HASH, key, OTHER_HASH, r.s.clock.now());
   }
-  const input = await r.input(), open = copies(t, r.s.w.db, { now: r.s.clock.now });
+  const input = await r.input(), open = copies(owner, r.s.w.db, { now: clock.now });
   const closed = () => { const copy = open(); assert.equal(copy.closePayment(input), 'closed'); return copy; };
-  return { ...r, input, before, open, closed };
+  if (signature) return { ...r, input, before: unsigned(), open, closed };
+  const at = clock.now();
+  bindCopies = () => {
+    clock.at = at;
+    return { s: { clock }, input: { ...input }, before: unsigned(), open, closed };
+  };
+  return bindCopies();
 }
 
 test('W1 one truthful reader', async t => {
@@ -92,12 +106,13 @@ for (const stop of ['bind', 'signature']) {
     await purchase.recheck().catch(() => {});
     await blocked('after a readback');
 
-    // Another buyer leases a payment now; a third one's request 13 minutes later runs the sweep.
+    // Another buyer's leased payment has its confirmation saved now; a third one's request 13 minutes later runs the sweep.
     const { db } = w.opened, now = clock.now, { network } = input, admission = admissionOver(db, { accounts: w.parts().accounts, now });
     const leased = await otherBuyer({ db, now, network, admission }), other = payGrant({ db, admission, now }, leased);
     other.bind();
     other.signature(leased.transfer);
     other.lease('ab'.repeat(16));
+    db.prepare('UPDATE signed_relay_grants SET confirmed_hash=?, confirmed_canonical_hash=? WHERE operation_id=?').run(HASH, OTHER_HASH, leased.id);
     const admitted = operation => w.parts().all('SELECT phase FROM signed_relay_auth JOIN signed_relay_grants USING (capability_hash) WHERE operation_id=? ORDER BY signed_relay_auth.rowid', operation).map(({ phase }) => phase);
     const kept = admitted(id);
     assert.deepEqual([kept, admitted(leased.id)], [stop === 'bind' ? ['bind'] : ['bind', 'signature'], ['bind', 'signature']]);
@@ -105,7 +120,7 @@ for (const stop of ['bind', 'signature']) {
     const thirdAdmission = admissionOver(db, { accounts: w.parts().accounts, now }), third = await otherBuyer({ db, id: 'third-purchase', accountId: 'third-buyer', now, network, admission: thirdAdmission });
     payGrant({ db, admission: thirdAdmission, now }, third).bind();
     assert.deepEqual(admitted(id), kept, 'the stopped payment keeps its bind');
-    assert.deepEqual(admitted(leased.id), [], 'the old rows of the leased payment are gone');
+    assert.deepEqual(admitted(leased.id), [], 'the old rows of the confirmed payment are gone');
     await blocked('after 13 minutes');
 
     // The control: without its bind row the same payment stays held for good.
@@ -186,12 +201,15 @@ test('a close between the admission of a signature request and its lease refuses
   const { s, p, id, parts, closes } = await secondTab(t), bound = await p.steps.bind(), before = transport.calls.length;
   const phases = () => parts().all('SELECT phase FROM signed_relay_auth WHERE capability_hash=? ORDER BY rowid', parts().grant(id).capability_hash).map(({ phase }) => phase);
   const held = holdNext(), asked = p.steps.signature(bound.body.binding, p.transfer);
-  await held.reached;
-  assert.deepEqual([phases(), parts().grant(id).lease_hash], [['bind', 'signature'], null], 'the request is admitted and has no lease yet');
-  await closes();
-  const record = t.mock.method(s.w.admission, 'recordLease'), writes = t.mock.method(s.w.journal, 'put');
-  held.open();
-  assert.deepEqual(await asked, denied, 'the page gets no signature answer');
+  let record, writes;
+  try {
+    await Promise.race([held.reached, asked.then(() => assert.fail('the signature request ended before reaching the transport'))]);
+    assert.deepEqual([phases(), parts().grant(id).lease_hash], [['bind', 'signature'], null], 'the request is admitted and has no lease yet');
+    await closes();
+    record = t.mock.method(s.w.admission, 'recordLease'); writes = t.mock.method(s.w.journal, 'put');
+  } finally { held.open(); }
+  assert.deepEqual(await asked, { status: 500, body: { error: 'network_binding_unavailable',
+    message: 'native transport binding failed or its outcome is unknown; nothing is retried' } }, 'the page gets no signature answer');
   assert.equal(record.mock.callCount(), 1);
   const { leaseId } = record.mock.calls[0].arguments[0];
   assert.match(leaseId, /^[a-f0-9]{32}$/);
@@ -273,6 +291,7 @@ test('W6 ever leased', async t => {
   refuses(parts(), input, 'grant_leased', 'a recorded lease');
   s.clock.at += 13 * MINUTE;
   parts().run('DELETE FROM signed_relay_auth');
+  assert.equal(createSignedLaneReader({ db: s.w.db, now: s.clock.now })({ operationId: id, kind: 'pay' }), 'signed');
   refuses(parts(), input, 'grant_leased', 'the lease outlives its admissions');
   assert.throws(() => parts().run('UPDATE signed_relay_grants SET lease_hash=NULL WHERE operation_id=?', id), /signed payment holder is fixed|FOREIGN KEY/);
   assert.throws(() => parts().run("UPDATE signed_relay_grants SET expires_at=0 WHERE kind='pay'"), /signed payment holder cannot close/);
@@ -687,7 +706,12 @@ test('the store lets a native payment end as cancelled only with its proof', asy
   const unsigned = fresh();
   for (const sql of [confirmed(), failure()]) assert.equal(unsigned.run(sql).changes, 1, sql);
   refusedFrom(unsigned, 'a failed payment with a confirmed hash on a grant that no request signed');
-  passes(changed(confirmed(), failure()), 'a failed payment whose grant confirmed the reported transaction');
+  refusedFrom(changed(confirmed(), failure()), 'a confirmation needs its admissions');
+  const reported = changed(confirmed(), failure());
+  reported.run("UPDATE signed_relay_grants SET lease_hash=? WHERE kind='pay'", HASH);
+  for (const phase of ['signature', 'confirmTx']) reported.run(`INSERT INTO signed_relay_auth
+    SELECT ?,capability_hash,approved_hash,?,signed_at FROM signed_relay_grants WHERE kind='pay'`, sha256Hex(phase), phase);
+  passes(reported, 'a failed payment whose grant confirmed the reported transaction');
 
   // Purchases without a native payment, and other endings, are as before.
   const plain = fresh();
@@ -712,7 +736,7 @@ test('the active composition always has the close, and refuses every purchase ac
   const sdk = await composed(parts => { given.push(parts); return createPaymentClose(parts); }), [parts] = given;
   assert.deepEqual([given.length, Object.keys(parts).sort()], [1, ['accounts', 'binding', 'db', 'log', 'now', 'recovery', 'signedLane']]);
   assert.equal(parts.binding(), sdk.currentBindingDigest());
-  assert.equal(parts.signedLane(lane('unknown')), 'unsigned');
+  assert.equal(parts.signedLane(lane('unknown')), 'unknown');
   assert.ok(!JSON.stringify(Object.keys(sdk)).includes('closePayment'), 'no member of the composition offers it');
   const unavailable = { name: 'OperationError', code: 'not_configured' };
   await assert.rejects(sdk.purchases.prepare(prepareArgs(h, user)), error => error.code !== unavailable.code);

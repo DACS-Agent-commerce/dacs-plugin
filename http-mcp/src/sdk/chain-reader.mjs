@@ -35,6 +35,7 @@ const CHAIN_READS = Object.freeze(['readStorageProgram', 'getAddressBalance', 'g
   'observePurchaseTransfer', 'observeTransfer', 'getTransaction', 'findTransferAtNonce']);
 
 const HASH = /^[a-f0-9]{64}$/;
+export const NO_SIGNED_COPY_COMPARED = 'No signed copy was compared.';
 const NO_SIGNED_COPY = Object.freeze({ status: 'unavailable', reason: 'no signed copy to compare with' });
 const UNVERIFIED_COPY = Object.freeze({ status: 'unavailable', reason: 'confirmed payment readback unverified' });
 
@@ -58,7 +59,7 @@ function delegatedReads(chainReads, assertCurrent, confirmedCopy, transactionSta
   reads.observeTransfer = async (...args) => {
     const seen = await observeUncompared(...args);
     if (seen?.status !== 'included' || Object.hasOwn(seen, 'sourceDisposition')) return seen;
-    return Object.hasOwn(seen, 'reason') ? seen : { ...seen, reason: 'no signed copy was compared' };
+    return Object.hasOwn(seen, 'reason') ? seen : { ...seen, reason: NO_SIGNED_COPY_COMPARED };
   };
   // A native reader names its comparison with the signed copy in `sourceDisposition`, and leaves it out when it has no copy.
   // When a confirmed payment copy reader is provided, compare the full confirmed transaction body and finality against it.

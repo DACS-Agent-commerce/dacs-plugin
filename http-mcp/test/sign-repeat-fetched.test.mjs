@@ -4,6 +4,7 @@ import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize } from '@kynesyslabs/dacs';
+import { recordCreateSigning } from './fixtures/purchase-record.mjs';
 
 const { readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
@@ -55,8 +56,15 @@ test('a request that no wallet fetched, of a purchase with a saved suspension, i
     : 'The DACS Agreement was refused or could not be bound to these terms. Nothing was paid.';
   if (action.endsWith('re-check')) assert.deepEqual([answer.http, answer.status, answer.evidence.protocol.next], [200, status, next]);
   else assert.deepEqual([answer.error, answer.message], ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.']);
-  assert.equal((await w.fetchRequest()).delivery?.state ?? 'refused', 'refused', 'no wallet gets the request');
-  if (pending) assert.equal(await nextPurchase(w), 'create');
+  const fetch = await w.fetchRequest();
+  assert.equal(fetch.delivery?.state ?? 'refused', 'refused', 'no wallet gets the request');
+  if (pending) {
+    assert.equal(fetch.error, 'claim_conflict');
+    assert.equal(await nextPurchase(w), 'create');
+    const ended = await w.post('decline', { page: 'agreement' });
+    assert.deepEqual([ended.status, ended.walletRelease, w.sent()], ['cancelled', { state: 'free', purchaseId: w.purchase.id }, [0, 0]]);
+    assert.equal(w.purchase.history('cancelled').length, 1);
+  }
 });
 
 for (const state of ['fetched, nothing reported', 'the signed record is stored', 'broadcast, not visible', 'broadcast and visible']) {
@@ -89,6 +97,14 @@ for (const [name, ask] of [['sign step', ACTIONS['sign step']], ['re-check', w =
   });
 }
 
+// The queue uses a duplicate event to give each call to the client. A fetch needs the original single claim.
+async function fetchAfterCalls(w) {
+  assert.equal((await w.fetchRequest()).error, 'delivery_unbound');
+  assert.equal(w.db.prepare("DELETE FROM operation_events WHERE operation_id=? AND seq=9999 AND type='protocol_wallet_anchor_claimed'")
+    .run(w.purchase.id).changes, 1);
+  assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
+}
+
 test('the wallet gets the request once the last call to the purchase client is over', async t => {
   const w = await installedStart(t), calls = [Promise.withResolvers(), Promise.withResolvers()], { id: operationId } = w.purchase;
   await undecided(w);
@@ -99,7 +115,7 @@ test('the wallet gets the request once the last call to the purchase client is o
   assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'the second still runs');
   calls[1].reject(new Error('TEST the second failed'));
   await assert.rejects(running[1], { message: 'TEST the second failed' });
-  assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
+  await fetchAfterCalls(w);
 });
 
 test('calls for one purchase reach the purchase client one after the other, also after a failed one', async t => {
@@ -123,7 +139,7 @@ test('calls for one purchase reach the purchase client one after the other, also
   assert.equal((await w.fetchRequest()).error, 'claim_conflict', 'the third still runs');
   calls[2].resolve('third');
   assert.equal(await running[2], 'third');
-  assert.equal((await w.fetchRequest()).delivery.state, 'claimed');
+  await fetchAfterCalls(w);
 });
 
 for (const [name, during, refusal, prepare = undecided] of [
@@ -282,6 +298,8 @@ test('a purchase whose CREATE is settled goes on after a later CREATE of the wal
 
 test('a request that is proven spent ends its purchase', async t => {
   const w = await installedStart(t), claim = await fetched(w), request = requestOf(claim);
+  const { capabilityHash } = w.opened.world.relayAccess.admit({ presented: claim.relayAccess.capability, wallet: w.buyer.address, phase: 'bind' });
+  assert.equal(w.db.prepare("SELECT capability_hash FROM signed_relay_grants WHERE operation_id = ? AND kind = 'create'").get(w.purchase.id)?.capability_hash, capabilityHash);
   assert.deepEqual(w.delivery.retire({ operationId: w.purchase.id, hash: null, history: [], lane: laneOf(w, request), proof: null }), { state: 'pending-retirement' });
   const before = await facts(w);
   await assertReadOnly(w, before, await w.recheck({ resume: true }), 'without the proof');
@@ -323,6 +341,11 @@ test('a fetched request whose time is over is shown as unknown, and the wallet s
   assert.equal(await answer(), 'asked', 'the purchase client saves that the time is over');
   const view = await w.recheck({ resume: true });
   assert.deepEqual([view.status, view.evidence.outcomeUnknown, view.evidence.next], ['agreement_pending', true,
-    `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${w.purchase.id}.`]);
+    `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${w.purchase.id}. A wallet fetched this order request. The wallet stays reserved for this purchase at least until the order is found on the network. A check can also confirm that another transaction from this wallet used the same account number, but this version cannot free the wallet from that yet. Check again later.`]);
   assert.deepEqual([w.purchase.status(), await w.planStage(), w.saved()[0].state], ['expired', 'handoff-issued', 'claimed']);
+  // With a saved signature lease no check tries to prove the request spent, so the text names only the order itself.
+  recordCreateSigning(w.db, w.purchase.id);
+  const leased = await w.recheck({ resume: true });
+  assert.deepEqual([leased.status, leased.evidence.outcomeUnknown], ['agreement_pending', true]);
+  assert.ok(leased.evidence.next.endsWith('A wallet fetched this order request. The wallet stays reserved for this purchase at least until the order is found on the network. Check again later.'), leased.evidence.next);
 });

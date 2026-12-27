@@ -349,7 +349,7 @@ test('T8 & C2: G10 runStart sends buyerClick: true only on stage 1, clears once 
   assert.equal(completed.id, world.id);
   assert.equal(completed.delivery?.state, 'issued');
   assert.equal(suspendRow().length, 0, 'valid buyerClick cleared suspension row');
-  assert.deepEqual(recordedPosts.map((p) => p.route), ['intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign']);
+  assert.deepEqual(recordedPosts.map((p) => p.route), ['intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'wallet-check', 'intent/sign']);
   assert.equal(recordedPosts[0].body.buyerClick, true, 'stage 1 carries literal buyerClick: true');
   for (const post of recordedPosts.slice(1)) {
     assert.equal(Object.hasOwn(post.body, 'buyerClick'), false, `${post.route} must not carry buyerClick`);
@@ -861,7 +861,12 @@ test("a seller's refusal that ends the session at the plan step is answered as t
   const planned = async (end, error) => {
     const { world, suspendRow } = await stopStagedWorld(t, { routerOptions: { operations: { getByHandoff: (...args) => world.ops.getByHandoff(...args) } } });
     await world.openStage('context');
-    world.points['agreementPlan:entry'] = () => { world.write({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', ...end } }, status: 'agreement_rejected' }); throw error; };
+    world.points['agreementPlan:entry'] = () => {
+      const reason = end.local ? error.message : `${end.code}: TEST seller text`;
+      const attempt = { at: new Date(world.clock.at).toISOString(), step: 'agreement-context', outcome: 'rejected', reason };
+      world.write({ protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', ...end }, attempts: [attempt] }, status: 'agreement_rejected' });
+      throw error;
+    };
     const { status, body } = await world.stage('context');
     assert.deepEqual(suspendRow(), [], error.code);
     return [status, body];

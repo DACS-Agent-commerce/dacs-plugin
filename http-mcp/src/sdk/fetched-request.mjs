@@ -63,11 +63,17 @@ function signedContentOf(content, hash, pins) {
  * its body, read after that, is confirmed in the same block. `source` is a keyless purchase source of the request's own chain. Never rejects.
  */
 export async function proveRequestSpent({ source, request, wallet, signal }) {
+  return readProof({ source, request, wallet, signal });
+}
+
+async function readProof({ source, request, wallet, signal }, readMissing) {
   try {
     const { content: planned } = request.transaction, { nonce, to: storageAddress } = planned, { pins } = source;
-    if (pins.network !== request.network || pins.chainIdentity !== planned.chainIdentity) return null;
+    if (typeof pins.network !== 'string' || !pins.network || typeof pins.chainIdentity !== 'string' || !pins.chainIdentity
+      || pins.network !== request.network || pins.chainIdentity !== planned.chainIdentity) return null;
     // The history of the wallet, whatever kind its transactions have. It only names the one to read.
     const { status, hash } = await source.chainReader().findTransferAtNonce(wallet, nonce, { signal });
+    if (status === 'not-found' && hash === undefined && readMissing) return await readMissing();
     if (status !== 'found') return null;
     // The status is read first, so that the body below is the one after the result of its block was committed.
     const result = await readNode(source, 'getTransactionStatus', { hash }, signal);
@@ -90,28 +96,63 @@ export async function proveRequestSpent({ source, request, wallet, signal }) {
 const hasSignedCopy = (entries, { logicalAddress, transaction: { content: { to } } }) => entries.some(([, value]) => value?.approved?.logicalAddress === logicalAddress
   || [value?.signedTransaction, value?.authorizedTransaction].some(signed => signed?.content?.to === to));
 
+// Whether `proof` shows that a signed order ran out on the request's own chain: it names the order's reference block, a checked closing
+// block past the whole window and its margin, and a read of every block between them that does not hold the order.
+function ranOut(proof, order) {
+  const { referenceBlock, windowBlocks, marginBlocks, closingBlock, readFrom, readThrough, gaps, holdsOrder } = proof, end = referenceBlock + windowBlocks + marginBlocks;
+  return Object.keys(order).every(key => proof[key] === order[key])
+    && [referenceBlock, windowBlocks, marginBlocks, closingBlock.number, readFrom, readThrough, end].every(value => Number.isSafeInteger(value) && value >= 0)
+    && windowBlocks > 0 && marginBlocks > 0 && closingBlock.checked === true && closingBlock.number >= end
+    && readFrom <= referenceBlock && readThrough >= end && gaps === 0 && holdsOrder === false;
+}
+
 /**
  * Returns `readRequestProof(operationId)`, the proof above for the saved request of a purchase or null, and `retireFetched(operationId)`,
  * which resolves true once the purchase is over on that proof. The retire route asks for the first. The second runs at a No, a check and
  * a sign step of the purchase, and at every release of its wallet: a cancel in the chat, the next purchase, and the end or a view of another
  * purchase that ended unpaid. In one server one read of a purchase runs at a time, and after each the next one waits as a re-check after a
  * restart does. While `stopped()` is true nothing is read or saved. `openSource` opens a source that is closed again.
+ *
+ * A request named by `leasedRequest` requires a used account number. The optional `proveWindowOver` requires an explicit not-found
+ * answer, a closed signing permission and the delivery's verified `signedTransaction` saved for this request. The delivery decides
+ * whether to accept the resulting `{ window }`.
  */
-export function createFetchedRequestCheck({ delivery, journalOf, recorderOf, openSource, stopped, now }) {
+export function createFetchedRequestCheck({ delivery, journalOf, recorderOf, openSource, stopped, now, proveWindowOver = null }) {
   const running = new Map(), limits = new Map(), { limit, basePauseMs, maxPauseMs } = RECHECK_BOUNDS;
-  async function read({ request, wallet }) {
+  const openRequest = operationId => {
+    const unsigned = delivery.unsignedRequest(operationId);
+    return { fetched: unsigned ?? delivery.leasedRequest?.(operationId), leased: !unsigned };
+  };
+  async function readWindow(input, operationId, { row, signedTransaction }) {
+    if (!proveWindowOver || !signedTransaction || stopped() || delivery.neverLeased?.(operationId) !== true) return null;
+    const { request, wallet } = input, { content } = request.transaction, { hash, content: signed } = signedTransaction;
+    const { chainIdentity, nonce, to: storageAddress } = content, { reference_block: referenceBlock } = signed;
+    if (![operationId, wallet, storageAddress].every(value => typeof value === 'string' && value) || !Number.isSafeInteger(nonce) || nonce < 0
+      || row.operation_id !== operationId || row.wallet !== wallet || content.from !== wallet || signed.from !== wallet
+      || (Object.hasOwn(content, 'from_ed25519_address') && content.from_ed25519_address !== wallet)
+      || (Object.hasOwn(signed, 'network') && signed.network !== request.network) || signed.type !== content.type
+      || (Object.hasOwn(signed, 'from_ed25519_address') && signed.from_ed25519_address !== wallet)
+      || signed.chainIdentity !== chainIdentity || signed.nonce !== nonce || signed.to !== storageAddress || canonicalize(signed.data) !== canonicalize(content.data)
+      || typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash) || !Number.isSafeInteger(referenceBlock) || referenceBlock < 0
+      || (Object.hasOwn(content, 'reference_block') && content.reference_block !== referenceBlock)) return null;
+    const order = { operationId, network: request.network, chainIdentity, wallet, nonce, storageAddress, hash, referenceBlock };
+    const window = await proveWindowOver({ ...input, ...order });
+    return window && !stopped() && delivery.neverLeased?.(operationId) === true && ranOut(window, order) ? { window } : null;
+  }
+  async function read(operationId, fetched, leased) {
     let source;
     try {
       source = await openSource();
-      const proof = await proveRequestSpent({ source, request, wallet });
+      const { request, wallet } = fetched, input = { source, request, wallet };
+      const proof = await readProof(input, leased ? null : () => readWindow(input, operationId, fetched));
       return proof && !hasSignedCopy(await journalOf().entries(), request) && !stopped() ? proof : null;
     } catch { return null; } finally { await source?.close(); }
   }
   async function readRequestProof(operationId) {
     if (running.has(operationId)) return running.get(operationId);
-    const fetched = delivery.unsignedRequest(operationId), { tries, nextAt } = limits.get(operationId) ?? { tries: 0, nextAt: 0 };
+    const { fetched, leased } = openRequest(operationId), { tries, nextAt } = limits.get(operationId) ?? { tries: 0, nextAt: 0 };
     if (!fetched || !openSource || !journalOf() || stopped() || now() < nextAt) return null;
-    const work = read(fetched).finally(() => {
+    const work = read(operationId, fetched, leased).finally(() => {
       running.delete(operationId);
       limits.set(operationId, { tries: Math.min(tries + 1, limit), nextAt: now() + Math.min(maxPauseMs, basePauseMs * 2 ** tries) });
     });
@@ -120,7 +161,7 @@ export function createFetchedRequestCheck({ delivery, journalOf, recorderOf, ope
   }
   async function retireFetched(operationId) {
     if (delivery.forOperation(operationId)?.retirement === 'retired') return true;
-    const fetched = delivery.unsignedRequest(operationId);
+    const { fetched } = openRequest(operationId);
     if (!fetched || stopped()) return false;
     try {
       return (await retireRequest({ delivery, journal: journalOf(), recorder: recorderOf(), ...fetched, readRequestProof, mayRetire: proof => proof !== null && !stopped() })).state === 'retired';

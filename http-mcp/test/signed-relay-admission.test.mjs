@@ -15,6 +15,7 @@ import { createStartIntents } from '../src/portal/start-intent.mjs';
 import { createStopFileCheckSync } from '../src/stop-file.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { RelayAccessError, RELAY_PHASES } from '../src/wallet/relay-access.mjs';
+import { AUTH_RETENTION_MS } from '../src/wallet/relay-record.mjs';
 import { createSignedLaneReader, createSignedRelayAdmission, journalFits, PAYMENT_REPORT_MARGIN_MS } from '../src/wallet/signed-relay-admission.mjs';
 import * as checks from '../src/wallet/signed-relay-request.mjs';
 import { deliveryWorld } from './helpers/create-delivery-world.mjs';
@@ -23,7 +24,6 @@ import { startHarness } from './helpers/harness.mjs';
 import { installLoopbackOnlyGuard } from './helpers/embedded-wallet-flow-fixtures.mjs';
 import { startAnchorFixture, anchorRequest, memoryAnchorJournal, digest } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { OTHER_WALLET, TX_HASH, START, seedPurchase } from './helpers/relay-world.mjs';
-import { secondGrant } from './helpers/signed-relay-world.mjs';
 import { emptyJournalOf } from './helpers/empty-journal.mjs';
 
 installLoopbackOnlyGuard();
@@ -63,7 +63,7 @@ function setup(t, options = {}) {
   const w = deliveryWorld(options);
   t.after(w.close);
   const { db, accounts, delivery, relayAccess, clock, wallet } = w;
-  const signedLane = createSignedLaneReader({ db }), registeredNativeTransport = { forwards: 0 };
+  const signedLane = createSignedLaneReader({ db, now: clock.now }), registeredNativeTransport = { forwards: 0 };
   const ports = { db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport, journalOf: emptyJournalOf, currentBinding: () => w.binding(),
     stopped: () => w.stop(), clientNamespace, feeCeilingOs, now: clock.now };
   const one = (sql, ...args) => db.prepare(sql).get(...args);
@@ -201,11 +201,25 @@ async function purchase(t, fixture, options = {}) {
   if (!options.empty) c.append();
   const proof = w.api.preparePaymentGrant({ operationId });
   approve(w);
-  const relay = issue(w, 'pay', undefined, proof), other = options.second && secondGrant(w);
-  const queued = other && lane(w, options.secondFirst ? relay : other);
-  const p = lane(w, options.secondFirst ? other : relay);
+  const first = options.secondFirst && w.mint();
+  const p = lane(w, issue(w, 'pay', undefined, proof));
+  const other = options.second && (first || w.mint()), queued = other && lane(w, other);
+  if (queued) withPeer(w, other, 'pay', () => {
+    p.refuse(p.bind);
+    queued.refuse(queued.bind);
+  });
   p.ready();
-  return { ...p, c, queued, other: options.secondFirst ? relay : other, ...payment(w, options.fee) };
+  return { ...p, c, queued, other, ...payment(w, options.fee) };
+}
+// A second grant makes the whole lane unknown. Keep it only for the competing access checks.
+function withPeer(w, relay, kind, work) {
+  rollback(w, () => {
+    const kept = 'operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at';
+    assert.equal(w.run(`INSERT INTO signed_relay_grants (capability_hash, ${kept})
+      SELECT ?, ${kept} FROM signed_relay_grants WHERE operation_id=? AND kind=?`, relay.capabilityHash, operationId, kind).changes, 1);
+    assert.equal(w.signedLane({ operationId, kind }), 'unknown');
+    work(lane(w, relay, kind));
+  });
 }
 function revised(tx, patch) {
   return rehash({ ...tx, content: { ...tx.content, ...patch } });
@@ -216,7 +230,7 @@ function rollback(w, work) {
 }
 // Drops the store's own guards on a signed payment, so that a check is seen to refuse a changed row by itself. Only inside rollback().
 function unguard(w) {
-  for (const name of ['signed_payment_fixed', 'native_payment_cancel_proven']) w.db.exec('DROP TRIGGER ' + name);
+  for (const name of ['signed_payment_fixed', 'native_payment_cancel_proven', 'native_payment_record']) w.db.exec('DROP TRIGGER ' + name);
 }
 
 test('the lane reader and payment grant share one durable signed predicate', t => {
@@ -237,7 +251,9 @@ test('the lane reader and payment grant share one durable signed predicate', t =
     'DELETE FROM wallets', "INSERT INTO accounts SELECT 'other',auth_issuer,'other',null,created_at FROM accounts LIMIT 1; UPDATE wallets SET account_id='other'"]) {
     rollback(w, () => {
       db.exec(sql);
-      denies(() => w.api.grantPayment({ operationId, relay, proof }), sql.includes('handoff_expires_at') ? 'payment_window_ended' : 'refused');
+      const incomplete = /write_coordinates|approvals/.test(sql);
+      assert.equal(signedLane(query), incomplete ? 'unknown' : 'unsigned', sql);
+      denies(() => w.api.grantPayment({ operationId, relay, proof }), incomplete ? 'recovery_unavailable' : sql.includes('handoff_expires_at') ? 'payment_window_ended' : 'refused');
       assert.equal(w.grant(relay), undefined);
     });
   }
@@ -285,36 +301,51 @@ test('a create grant needs the claimed delivery its exact request and a live sta
   const malformed = [iso(START + 100), '0' + future, '+' + future, future + '.1', future + 'e0', ' ' + future + ' ', '9999999999999999'];
   const expired = [null, '', ' ', '-1', String(START - 1), String(START)];
   const setExpiry = value => w.run('UPDATE agreement_create_deliveries SET claim_expires_at=?', value);
-  denies(() => issue(w, 'create'), 'not_claimed');
+  denies(() => issue(w, 'create'), 'recovery_unavailable');
+  denies(() => take(() => {
+    w.run("UPDATE agreement_create_deliveries SET state='issued', claimed_at=NULL, journal_capability_hash=NULL");
+    return issue(w, 'create');
+  }), 'not_claimed');
+  denies(() => take(() => {
+    const bytes = Buffer.from(canonicalize({ ...w.request, padding: 'x'.repeat(65537) }));
+    w.run('UPDATE agreement_create_deliveries SET request_bytes=?, request_hash=?', bytes, digest(bytes));
+    return issue(w, 'create');
+  }), 'request_too_large');
+  noGrant(w);
   for (const value of [...malformed, ...expired]) rollback(w, () => {
     setExpiry(value);
     if (expired.includes(value)) assert.equal(take(() => assert.fail('unexpected mint')).delivery.state, 'expired');
-    else denies(() => take(() => issue(w, 'create')), 'expiry_unreadable');
+    else assert.throws(() => take(() => issue(w, 'create')), { code: 'delivery_unbound' });
     assert.equal(w.row().state, 'issued');
     noGrant(w);
   });
   assert.throws(() => take(() => { issue(w, 'create'); throw Error('after grant'); }), /after grant/);
   assert.equal(w.row().state, 'issued');
   noGrant(w);
-  take(() => null);
-  denies(() => transaction(w.db, () => w.api.grantCreate({ operationId, relay: w.mint(), issuer: 'handoff' })));
+  denies(() => take(() => w.api.grantCreate({ operationId, relay: w.mint(), issuer: 'handoff' })));
   noGrant(w);
   for (const value of [...malformed, ...expired]) rollback(w, () => {
-    setExpiry(value);
-    denies(() => issue(w, 'create'), expired.slice(-2).includes(value) ? 'refused' : 'expiry_unreadable');
+    denies(() => take(() => {
+      setExpiry(value);
+      return issue(w, 'create');
+    }), expired.slice(-2).includes(value) ? 'refused' : 'recovery_unavailable');
     noGrant(w);
   });
   for (const change of ["request_hash='other'", "request_bytes=x'00'", "account_id='other'", "wallet='other'",
     "start_record_id='old'", "terms_hash='other'", 'request_bytes=zeroblob(65537)']) rollback(w, () => {
-    w.db.exec('UPDATE agreement_create_deliveries SET ' + change);
-    denies(() => issue(w, 'create'), change.includes('zeroblob') ? 'request_too_large' : 'refused');
+    denies(() => take(() => {
+      w.db.exec('UPDATE agreement_create_deliveries SET ' + change);
+      return issue(w, 'create');
+    }), change.startsWith('start_record_id') ? 'refused' : 'recovery_unavailable');
     noGrant(w);
   });
-  w.gateState.stopped = true;
-  denies(() => issue(w, 'create'));
+  denies(() => take(() => {
+    w.gateState.stopped = true;
+    return issue(w, 'create');
+  }));
   noGrant(w);
   w.gateState.stopped = false;
-  const c = lane(w, issue(w, 'create'), 'create');
+  const c = lane(w, take(() => issue(w, 'create')).relayAccess, 'create');
   c.send(c.bind);
   denies(() => issue(w, 'create'), 'recovery_unavailable');
   w.clock.at += 600001;
@@ -340,8 +371,7 @@ test('the first signed admission burns the replay key and bars recovery in one t
   p.refuse(p.bind, 'refused', header);
   const c = lane(w, create, 'create');
   c.refuse(c.bind, 'refused', header);
-  const fresh = lane(w, issue(w, 'create'), 'create');
-  fresh.refuse(fresh.bind, 'refused', header);
+  withPeer(w, w.mint(), 'create', fresh => fresh.refuse(fresh.bind, 'refused', header));
   c.send(c.bind);
   c.refuse({ ...c.signature, transfer }, 'body_invalid');
   p.refuse({ ...p.bind, phase: 'signature', binding: {} }, 'body_invalid');
@@ -355,26 +385,99 @@ test('the first signed admission burns the replay key and bars recovery in one t
   denies(() => issue(next, 'create'), 'recovery_unavailable');
 });
 
+test('the admission sweep retains an open claim and its request across the retention deadline', async t => {
+  for (const confirmed of [false, true]) for (const offset of [-1, 0, 1]) {
+    const w = setup(t), take = await startDelivery(w);
+    const c = lane(w, take(() => issue(w, 'create')).relayAccess, 'create');
+    c.ready();
+    if (confirmed) {
+      w.run("UPDATE signed_relay_grants SET confirmed_hash=?,confirmed_canonical_hash=? WHERE kind='create'", digest('confirmed'), digest('canonical'));
+      w.run("INSERT INTO signed_relay_auth VALUES (?,?,?,'confirmTx',?)", digest('confirmAuth'), c.access.capabilityHash, digest('request'), START);
+    }
+    const row = w.row(), grant = c.grant();
+    assert.equal(row.state, 'claimed');
+    assert.ok(grant.lease_hash);
+    assert.equal(c.auth().length, confirmed ? 3 : 2);
+    w.clock.at += AUTH_RETENTION_MS + offset;
+    const proof = w.api.preparePaymentGrant({ operationId });
+    approve(w);
+    const p = lane(w, issue(w, 'pay', undefined, proof));
+    p.send(p.bind);
+    assert.equal(c.auth().length, confirmed ? offset > 0 ? 0 : 3 : 2);
+    assert.deepEqual(w.row(), row);
+    assert.deepEqual(c.grant(), grant);
+    assert.equal(w.signedLane({ operationId, kind: 'create' }), confirmed && offset > 0 ? 'unknown' : 'signed');
+    assert.throws(() => w.db.exec('DELETE FROM agreement_create_deliveries'), /row cannot be deleted/);
+  }
+});
+
 test('the auth sweep keeps replay protection and every signed grant proof', t => {
   const w = setup(t), proof = w.api.preparePaymentGrant({ operationId });
   approve(w);
-  const p = lane(w, issue(w, 'pay', undefined, proof)), idle = secondGrant(w), header = w.header();
+  const p = lane(w, issue(w, 'pay', undefined, proof)), header = w.header();
   p.send(p.bind, header);
+  const old = START - AUTH_RETENTION_MS - 1, boundary = digest('boundary');
+  const idle = () => w.db.prepare('SELECT * FROM signed_relay_auth WHERE capability_hash<>?').all(p.access.capabilityHash);
+  function group(id, time, size) {
+    const key = digest(id);
+    w.run(`INSERT INTO signed_relay_grants SELECT ?,?,account_id,wallet,kind,approved_hash,issuer,?,'signed','bind',?,?,?,?,NULL,NULL
+      FROM signed_relay_grants WHERE capability_hash=?`, key, id, time + 100, time, digest('lease-' + id), digest('confirmed-' + id), digest('canonical-' + id), p.access.capabilityHash);
+    for (let i = 0; i < size; i++) w.run('INSERT INTO signed_relay_auth VALUES (?,?,?,?,?)',
+      i ? digest(id + '-' + i) : key, key, digest('request-' + id), i === 1 ? 'signature' : 'bind', time);
+  }
+  for (let left = 200; left > 0; left -= 16) group('leased-' + left, old - 1, Math.min(left, 16));
+  group('waiting', old, 1);
+  group('boundary', START - AUTH_RETENTION_MS + 60000, 1);
   const grants = () => w.db.prepare('SELECT * FROM signed_relay_grants').all(), before = grants();
-  const insert = w.db.prepare("INSERT INTO signed_relay_auth VALUES (?,?, 'old','bind',?)");
-  for (let i = 0; i < 201; i++) insert.run(digest(String(i)), idle.capabilityHash, START - 720001);
-  insert.run('boundary', idle.capabilityHash, START - 660000);
   w.clock.at += 59999;
   p.send(p.bind);
-  assert.equal(w.auth(idle).length, 202);
+  assert.equal(idle().length, 202);
   w.clock.at++;
   p.send(p.bind);
-  assert.equal(w.auth(idle).length, 2);
+  assert.equal(idle().length, 2);
+  assert.ok(w.one('SELECT 1 FROM signed_relay_auth WHERE auth_hash=?', boundary));
+  p.refuse(p.bind, 'refused', header);
+  w.clock.at += 60000;
+  p.send(p.bind);
+  assert.equal(idle().length, 0);
+  assert.deepEqual(grants(), before);
+  for (let i = 4; i < 16; i++) p.send(p.bind);
+  p.refuse(p.bind);
+});
+
+test('the auth sweep keeps a whole confirmation group beyond its batch', t => {
+  const w = setup(t), proof = w.api.preparePaymentGrant({ operationId });
+  approve(w);
+  const p = lane(w, issue(w, 'pay', undefined, proof)), header = w.header();
+  p.send(p.bind, header);
+  const insertGrant = w.db.prepare(`INSERT INTO signed_relay_grants
+    (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at, lane_stage, first_signed_phase, signed_at, lease_hash, confirmed_hash, confirmed_canonical_hash)
+    VALUES (?, ?, ?, ?, 'pay', ?, 'handoff', ?, 'signed', 'bind', ?, ?, ?, ?)`);
+  const insert = w.db.prepare("INSERT INTO signed_relay_auth VALUES (?,?, 'old','bind',?)");
+  const { account_id: accountId, wallet, approved_hash: approvedHash } = p.grant();
+  const idle = [];
+  const addIdle = (name, rows, at, authId = i => digest(`${name}-${i}`)) => {
+    const capabilityHash = digest('cap-' + name);
+    insertGrant.run(capabilityHash, 'idle-' + name, accountId, wallet, approvedHash, START + 600000, at, digest('lease-' + name), digest('confirmed-' + name), digest('canonical-' + name));
+    for (let i = 0; i < rows; i++) insert.run(authId(i), capabilityHash, at);
+    idle.push(capabilityHash);
+  };
+  for (let g = 0; g < 12; g++) addIdle(`full-${g}`, 16, START - 720001);
+  addIdle('partial', 9, START - 720000);
+  addIdle('boundary', 1, START - 660000, () => 'boundary');
+  const idleAuth = () => idle.reduce((sum, cap) => sum + w.auth({ capabilityHash: cap }).length, 0);
+  const grants = () => w.db.prepare('SELECT * FROM signed_relay_grants').all(), before = grants();
+  w.clock.at += 59999;
+  p.send(p.bind);
+  assert.equal(idleAuth(), 202);
+  w.clock.at++;
+  p.send(p.bind);
+  assert.equal(idleAuth(), 10);
   assert.ok(w.one("SELECT 1 FROM signed_relay_auth WHERE auth_hash='boundary'"));
   p.refuse(p.bind, 'refused', header);
   w.clock.at += 60000;
   p.send(p.bind);
-  assert.equal(w.auth(idle).length, 0);
+  assert.equal(idleAuth(), 0);
   assert.deepEqual(grants(), before);
   for (let i = 4; i < 16; i++) p.send(p.bind);
   p.refuse(p.bind);
@@ -415,7 +518,7 @@ test('final authorization accepts only the registered transport a current bindin
   denies(p.callback(result, {}));
   denies(p.callback({ requestHash: TX_HASH }));
   denies(p.callback({ requestHash: p.auth()[0].request_hash }));
-  denies(lane(w, p.other).callback(result));
+  withPeer(w, p.other, 'pay', other => denies(other.callback(result)));
   for (const input of [{}, { access: p.access, requestHash: 'no' }, { access: {}, requestHash: TX_HASH }]) {
     assert.throws(() => w.api.currentAuthorization(input), TypeError);
   }
@@ -478,7 +581,7 @@ test('grant and auth rows hold only hashes and bounded metadata', async t => {
 test('construction reads the installed ceiling and refuses a missing or different one', t => {
   const { ports } = setup(t);
   assert.equal(feeCeilingOs, '18000000000');
-  assert.deepEqual(Object.keys(createSignedRelayAdmission(ports)), ['preparePaymentGrant', 'grantPayment', 'grantCreate', 'admitBinding', 'admitExecute', 'recordLease', 'currentAuthorization']);
+  assert.deepEqual(Object.keys(createSignedRelayAdmission(ports)), ['preparePaymentGrant', 'grantPayment', 'grantCreate', 'admitBinding', 'admitExecute', 'recordLease', 'giveBackLease', 'resumeLeaseReturns', 'currentAuthorization']);
   const db = { prepare: () => assert.fail('database touched') };
   const invalid = (patch, message = 'fee_ceiling_unavailable') =>
     assert.throws(() => createSignedRelayAdmission({ ...ports, db, ...patch }), { name: 'TypeError', message });
@@ -497,8 +600,7 @@ test('two grants minted for one lane admit only the first to sign', async t => {
     assert.equal(p.callback(result)(), true);
     assert.equal(p.queued.access.recheck(), true);
     p.queued.refuse(p.queued.bind);
-    function loser(w) {
-      const b = lane(w, p.other);
+    const loser = w => withPeer(w, p.other, 'pay', b => {
       for (const body of [b.bind, b.signature, confirm(p.tx), b.claim(p.tx.hash), broadcast(p.tx)]) b.refuse(body);
       assert.equal(b.auth().length, 0);
       assert.equal(b.grant().lane_stage, 'unsigned');
@@ -509,7 +611,7 @@ test('two grants minted for one lane admit only the first to sign', async t => {
         denies(b.callback(result));
       });
       assert.throws(() => w.run("UPDATE signed_relay_grants SET lane_stage='signed', first_signed_phase='bind' WHERE capability_hash=?", b.access.capabilityHash), /UNIQUE/);
-    }
+    });
     loser(p.w);
     loser(restart(t, p.w));
   }
@@ -520,7 +622,7 @@ test('the broadcast claim is admitted once for the retained confirmed hash and n
   for (const kind of ['create', 'pay']) {
     const path = join(directory(t), 'state');
     const p = kind === 'pay' ? await purchase(t, fixture, { path, second: true }) : await creation(t, fixture, { path });
-    const { w, tx } = p, other = p.other || issue(w, 'create');
+    const { w, tx } = p, other = p.other || w.mint();
     if (kind === 'create') p.ready();
     const claim = p.claim(tx.hash), wrong = revised(tx, { transaction_fee: fees(4) });
     // Only the process that bound the CREATE's Start has its live authority, so elsewhere it is refused before that check.
@@ -533,7 +635,7 @@ test('the broadcast claim is admitted once for the retained confirmed hash and n
     p.refuse(p.claim(TX_HASH));
     p.refuse({ ...claim, leaseId: lease() });
     p.refuse(claim, 'header_invalid', {});
-    lane(w, other, kind).refuse(claim);
+    withPeer(w, other, kind, peer => peer.refuse(claim));
     p.refuse(broadcast(tx));
     p.send(claim);
     assert.equal(p.auth().filter(a => a.phase === 'broadcast').length, 1);
@@ -764,7 +866,7 @@ test('admission uses the request module through its listed exports and maps each
   assert.equal(p.grant().confirmed_hash, tx.hash);
   assert.equal(p.auth().filter(a => a.auth_hash === signedDigest(headers)).length, 1);
   p.refuse(body, 'already_forwarded', headers);
-  lane(w, p.other).refuse(bind);
+  withPeer(w, p.other, 'pay', peer => peer.refuse(bind));
   for (const [patch, cause] of [[{ nonce: 4 }, 'request_mismatch'], [{ transaction_fee: fees(19) }, 'fee_refused']]) {
     const changed = revised(tx, patch);
     assert.deepEqual(pay(changed), bad(cause));
@@ -870,9 +972,12 @@ test('an agreement transaction of another purchase never counts', async t => {
 
 test('a payment is refused when its agreement transaction cannot be read back', async t => {
   const fixture = await accepted(t), p = await purchase(t, fixture), { w, c } = p;
-  const missing = () => over(p, p.tx, 'create_unreadable');
+  const missing = () => {
+    assert.equal(w.signedLane({ operationId, kind: 'pay' }), 'signed');
+    over(p, p.tx, 'create_unreadable');
+  };
   rollback(w, () => p.send(confirm(p.tx)));
-  for (const sql of ["DELETE FROM signed_relay_auth; DELETE FROM signed_relay_grants WHERE kind='create'",
+  for (const sql of ["DELETE FROM signed_relay_auth WHERE capability_hash IN (SELECT capability_hash FROM signed_relay_grants WHERE kind='create'); DELETE FROM signed_relay_grants WHERE kind='create'",
     "UPDATE signed_relay_grants SET confirmed_hash=null WHERE kind='create'",
     "UPDATE signed_relay_grants SET confirmed_canonical_hash=null WHERE kind='create'", 'DROP TRIGGER agreement_create_deliveries_no_delete; DELETE FROM agreement_create_deliveries']) {
     rollback(w, () => { w.db.exec(sql); missing(); });

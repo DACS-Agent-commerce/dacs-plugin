@@ -382,7 +382,9 @@ test('real server routes + runStart: expired challenge records bootstrapEnd and 
 
 test("real server routes + runStart: a seller's refusal ends the Start at once with the seller's code in this plugin's sentence, and this plugin's own answers with the same codes read as before", async (t) => {
   const CODES = ['writes_stopped', 'plan_in_progress', 'agreement_context_held', 'session_gone_reapprove', 'writes_suspended'];
-  const signedText = (code, message) => `The server refused this step (${code}): ${message}. Your wallet already made a signature in this start, and it does not sign or send it again in this start. Nothing was paid. End this purchase and prepare a new one.`;
+  const signedText = (code, message, end = 'End this purchase and prepare a new one.') => `The server refused this step (${code}): ${message}. Your wallet already made a signature in this start, and it does not sign or send it again in this start. Nothing was paid. ${end}`;
+  // This plugin's own stop and pause: the purchase goes on afterwards.
+  const pausedEnd = (code) => (code.startsWith('writes_') ? 'This purchase is paused, and it goes on from its saved steps after the stop.' : undefined);
   const run = async (action, error, times = Infinity) => {
     const w = await makeLiveWorld(t), b = w.makeBrowser();
     let asked = 0;
@@ -402,7 +404,7 @@ test("real server routes + runStart: a seller's refusal ends the Start at once w
   for (const code of CODES) {
     assert.deepEqual((await run('agreementBeginRequest', new OperationError(code, 'TEST'))).told, [code === 'session_gone_reapprove' ? gone : 'TEST', code, undefined, 409, undefined], `${code}: before a signature`);
     // A signed request that has not finished says so. The saved purchase then decides.
-    if (!['plan_in_progress', 'agreement_context_held'].includes(code)) assert.deepEqual((await run('agreementDelegation', new OperationError(code, 'TEST'))).told, [signedText(code, 'TEST'), code, undefined, 409, undefined], `${code}: after a signature`);
+    if (!['plan_in_progress', 'agreement_context_held'].includes(code)) assert.deepEqual((await run('agreementDelegation', new OperationError(code, 'TEST'))).told, [signedText(code, 'TEST', pausedEnd(code)), code, undefined, 409, undefined], `${code}: after a signature`);
   }
   const running = await run('agreementPlan', new OperationError('plan_in_progress', 'TEST'), 1);
   assert.deepEqual([running.told, running.view?.delivery.state, running.asked], [null, 'issued', 2], 'a plan that still runs is asked again');

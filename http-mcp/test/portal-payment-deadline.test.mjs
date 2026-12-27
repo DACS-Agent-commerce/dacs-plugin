@@ -57,14 +57,29 @@ function paymentView(status, native = true) {
   const projected = protocolView(operation);
   assert.equal(projected.agreement.deadline, agreement.artifact.terms.deadline);
   assert.equal(Boolean(projected.nativePayment), native);
-  return { ...purchase, status, terms: operation.terms, evidence: { protocol: projected } };
+  return { ...purchase, status, serverNow: deadline - 1, terms: { ...operation.terms, paymentPossibleUntil: deadline }, evidence: { protocol: projected } };
 }
 
-async function click(t, status, until, { view = paymentView(status), automatic = false, fresh } = {}) {
+let clickSeq = 0;
+async function click(t, status, until, { view = paymentView(status), automatic = false, fresh, clockOffset = 0, clockJump, steady = true } = {}) {
   let now = deadline - 1;
+  let mono = 1000;
   let refreshing = false;
-  const reach = step => { if (step === until) now = deadline; };
-  t.mock.method(Date, 'now', () => now);
+  const reach = step => {
+    if (step === until) {
+      now = deadline;
+      mono = 1001;
+    }
+  };
+  const dateNow = () => now + clockOffset + (clockJump ? clockJump(refreshing) : 0);
+  t.mock.method(Date, 'now', dateNow);
+  if (steady) {
+    t.mock.method(performance, 'now', () => mono);
+  } else {
+    const prevPerf = Object.getOwnPropertyDescriptor(globalThis, 'performance');
+    Object.defineProperty(globalThis, 'performance', { configurable: true, value: undefined });
+    t.after(() => prevPerf ? Object.defineProperty(globalThis, 'performance', prevPerf) : Reflect.deleteProperty(globalThis, 'performance'));
+  }
   const calls = [], relays = [], document = fakeDocument(), localStorage = tabStorage(), window = new Node('window');
   const writes = t.mock.method(localStorage, 'setItem');
   const button = status === 'approved' ? 'Send payment from wallet' : 'Approve exact terms';
@@ -106,12 +121,16 @@ async function click(t, status, until, { view = paymentView(status), automatic =
     const route = path.split('/').at(-1);
     const reply = data => ({ ok: true, json: async () => data });
     if (route === 'profile') return reply({ writes: 'off' });
-    if (route === 'view') return reply(refreshing && fresh ? fresh : view);
+    if (route === 'view') {
+      const target = refreshing && fresh ? fresh : view;
+      return reply(target.serverNow === deadline - 1 ? { ...target, serverNow: now } : target);
+    }
+    if (route === 'wallet-check') return reply({ id, ready: true });
     calls.push(route);
     reach(route);
     if (route === 'challenge') return reply({ challengeId: 'fixture', message: approvalMessage(purchase), expiresAt: new Date(terms.approvalExpiresAt).toISOString() });
     if (route === 'report') return reply({ ...view, status: 'broadcast_reported' });
-    return reply({ ...view, status: 'payment_handoff', relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
+    return reply({ ...view, ...(view.serverNow === deadline - 1 ? { serverNow: now } : {}), status: 'payment_handoff', relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
   };
   const location = { pathname: `/portal/purchase/${id}`, hash: '' };
   for (const [key, value] of Object.entries({ Node, document, window, fetch, location, localStorage, sessionStorage: tabStorage(), navigator: { locks } })) {
@@ -119,7 +138,7 @@ async function click(t, status, until, { view = paymentView(status), automatic =
     Object.defineProperty(globalThis, key, { configurable: true, value });
     t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : Reflect.deleteProperty(globalThis, key));
   }
-  const entry = automatic ? automaticEntry(t) : new URL(`../public/portal/portal.js?case=${encodeURIComponent(t.name)}`, import.meta.url).href;
+  const entry = automatic ? automaticEntry(t) : new URL(`../public/portal/portal.js?case=${encodeURIComponent(t.name)}&n=${++clickSeq}`, import.meta.url).href;
   const hooks = registerHooks({ resolve(specifier, context, next) {
     if (automatic && context.parentURL === entry) {
       if (specifier === './purchase-auto-advance.mjs') return { url: import.meta.url, shortCircuit: true };
@@ -238,3 +257,128 @@ for (const until of ['approve', 'handoff', 'relay']) {
     assert.ok(log.includes(CHECK_STATUS), log);
   });
 }
+
+for (const status of ['awaiting_approval', 'approved']) {
+  for (const [label, clockOffset] of [['one hour ahead', 60 * 60_000], ['one hour behind', -60 * 60_000]]) {
+    test(`Pay uses server time and the steady clock for ${status} with the browser clock ${label}`, async t => {
+      const expected = status === 'approved' ? ['handoff', 'lock', 'sendTransaction', 'report'] : ['challenge', 'sign', 'approve', 'lock', 'sendTransaction', 'report'];
+      const ok = await click(t, status, 'none', { clockOffset });
+      assert.deepEqual(ok.calls, expected, ok.log);
+      const expired = await click(t, status, 'click', { clockOffset });
+      assert.deepEqual(expired.calls, [], expired.log);
+      assert.match(expired.log, /Agreement deadline/);
+    });
+  }
+
+  test(`Pay refuses ${status} when serverNow is missing or unreadable`, async t => {
+    for (const bad of [undefined, null, String(deadline), 0, -1, deadline - 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const view = paymentView(status);
+      if (bad === undefined) delete view.serverNow;
+      else view.serverNow = bad;
+      const { calls, log } = await click(t, status, 'none', { view });
+      assert.deepEqual(calls, [], `${String(bad)}: ${log}`);
+      assert.match(log, /Agreement deadline/);
+    }
+  });
+
+  test(`Pay refuses ${status} when the steady clock is unavailable`, async t => {
+    const { calls, log } = await click(t, status, 'none', { steady: false });
+    assert.deepEqual(calls, [], log);
+    assert.match(log, /Agreement deadline/);
+  });
+}
+
+test('Pay ignores browser clock jumps while the page is open', async t => {
+  let jumped = false;
+  let mono = 1000;
+  let wall = deadline - 1;
+  t.mock.method(Date, 'now', () => wall);
+  t.mock.method(performance, 'now', () => mono);
+  const view = paymentView('awaiting_approval');
+  const calls = [], document = fakeDocument(), localStorage = tabStorage(), window = new Node('window');
+  window.demos = { request: () => assert.fail('unexpected extension request') };
+  window.fixture = {
+    isDacsEmbeddedWallet: true, writeProfile: () => profile, setRelayAccess() {},
+    async request({ method }) {
+      if (method === 'connect') return { data: address };
+      calls.push(method);
+      if (method === 'sign') {
+        if (!jumped) {
+          jumped = true;
+          wall = deadline + 2 * 60 * 60_000;
+        }
+        return { data: 'fixture-signature' };
+      }
+      return { data: { hash: 'a'.repeat(64) } };
+    },
+  };
+  const locks = { async request(name, _options, work) {
+    if (name === `dacs:payment:${id}`) calls.push('lock');
+    return work({});
+  } };
+  const fetch = async path => {
+    const route = path.split('/').at(-1);
+    const reply = data => ({ ok: true, json: async () => data });
+    if (route === 'profile') return reply({ writes: 'off' });
+    if (route === 'view') return reply(view);
+    if (route === 'wallet-check') return reply({ id, ready: true });
+    calls.push(route);
+    if (route === 'challenge') return reply({ challengeId: 'fixture', message: approvalMessage(purchase), expiresAt: new Date(terms.approvalExpiresAt).toISOString() });
+    if (route === 'report') return reply({ ...view, status: 'broadcast_reported' });
+    return reply({ ...view, status: 'payment_handoff', relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
+  };
+  const location = { pathname: `/portal/purchase/${id}`, hash: '' };
+  for (const [key, value] of Object.entries({ Node, document, window, fetch, location, localStorage, sessionStorage: tabStorage(), navigator: { locks } })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => previous ? Object.defineProperty(globalThis, key, previous) : Reflect.deleteProperty(globalThis, key));
+  }
+  const entry = new URL(`../public/portal/portal.js?case=${encodeURIComponent(t.name)}`, import.meta.url).href;
+  const hooks = registerHooks({ resolve(specifier, context, next) {
+    return specifier === '/portal/assets/embedded-wallet-bridge.mjs' ? { url: import.meta.url, shortCircuit: true } : next(specifier, context);
+  } });
+  t.after(() => hooks.deregister());
+  await import(entry);
+  await flush();
+  await document.getElementById('use-embedded').fire('click');
+  await document.getElementById('connect').fire('click');
+  const action = document.getElementById('flow').querySelectorAll('button').find(b => b.text === 'Approve exact terms');
+  assert.ok(action);
+  // The browser clock stays before the deadline until sign() jumps it forward while the steady clock stands still.
+  assert.equal(wall, deadline - 1);
+  await action.fire('click');
+  assert.equal(jumped, true);
+  assert.equal(wall, deadline + 2 * 60 * 60_000);
+  assert.deepEqual(calls, ['challenge', 'sign', 'approve', 'lock', 'sendTransaction', 'report'], document.getElementById('log').text);
+  // Now test jumping the browser clock far behind while the steady clock has passed the deadline: refused.
+  wall = deadline - 2 * 60 * 60_000;
+  mono = 1001;
+  const callsBehind = [];
+  const doc2 = fakeDocument(), ls2 = tabStorage(), win2 = new Node('window');
+  win2.demos = { request: () => assert.fail('unexpected extension request') };
+  win2.fixture = { isDacsEmbeddedWallet: true, writeProfile: () => profile, setRelayAccess() {}, async request({ method }) { if (method === 'connect') return { data: address }; callsBehind.push(method); return { data: 'fixture-signature' }; } };
+  const fetch2 = async path => {
+    const route = path.split('/').at(-1);
+    const reply = data => ({ ok: true, json: async () => data });
+    if (route === 'profile') return reply({ writes: 'off' });
+    if (route === 'view') { mono = 1000; return reply(paymentView('approved')); }
+    callsBehind.push(route);
+    return reply({ ...paymentView('approved'), status: 'payment_handoff', relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
+  };
+  saveApproval({ ...purchase, storage: ls2 });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: doc2 });
+  Object.defineProperty(globalThis, 'window', { configurable: true, value: win2 });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: ls2 });
+  Object.defineProperty(globalThis, 'fetch', { configurable: true, value: fetch2 });
+  await import(new URL(`../public/portal/portal.js?case=${encodeURIComponent(t.name)}-behind`, import.meta.url).href);
+  await flush();
+  await doc2.getElementById('use-embedded').fire('click');
+  await doc2.getElementById('connect').fire('click');
+  const send = doc2.getElementById('flow').querySelectorAll('button').find(b => b.text === 'Send payment from wallet');
+  assert.ok(send);
+  wall = deadline - 2 * 60 * 60_000;
+  mono = 1001;
+  await send.fire('click');
+  assert.deepEqual(callsBehind, [], doc2.getElementById('log').text);
+  assert.match(doc2.getElementById('log').text, /Agreement deadline/);
+});

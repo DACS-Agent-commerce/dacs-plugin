@@ -298,7 +298,7 @@ const SCHEMA_ALTERATIONS = {
   'schema objects without a version row': ["DELETE FROM meta WHERE key = 'schema_version'"],
 };
 
-test('an existing v4 file with a reversed partial-index predicate, different index columns, a missing foreign key or a missing index, in rollback-journal and in WAL mode, is refused purchase_state_schema_mismatch with its database and journal or -wal bytes unchanged', (t) => {
+test('an existing v5 file with a reversed partial-index predicate, different index columns, a missing foreign key or a missing index, in rollback-journal and in WAL mode, is refused purchase_state_schema_mismatch with its database and journal or -wal bytes unchanged', (t) => {
   for (const journalMode of ['rollback-journal', 'wal']) {
     for (const [alteration, statements] of Object.entries(SCHEMA_ALTERATIONS)) {
       const path = alteredFile(t, journalMode, statements);
@@ -317,8 +317,8 @@ const rewriteOperationsSql = (find, replacement) => [
   'PRAGMA writable_schema = OFF',
 ];
 
-test('an existing file whose stored version text is not exactly 4 is refused with code unsupported_state_schema_version, whatever number the text parses to', (t) => {
-  for (const stored of ['3', '4.0', ' 4', '4 ', '0x4', '04', '4e0', '']) {
+test('an existing file whose stored version text is not exactly 5 is refused with code unsupported_state_schema_version, whatever number the text parses to', (t) => {
+  for (const stored of ['3', '4', '5.0', ' 5', '5 ', '0x5', '05', '5e0', '']) {
     const path = alteredFile(t, 'rollback-journal', [`UPDATE meta SET value = '${stored}' WHERE key = 'schema_version'`]);
     const before = fileState(path);
     assert.throws(() => openDatabase(path), (error) => error.code === 'unsupported_state_schema_version', JSON.stringify(stored));
@@ -326,7 +326,7 @@ test('an existing file whose stored version text is not exactly 4 is refused wit
   }
 });
 
-test('an existing v4 file whose stored schema text differs from the reference only in whitespace is refused purchase_state_schema_mismatch', (t) => {
+test('an existing v5 file whose stored schema text differs from the reference only in whitespace is refused purchase_state_schema_mismatch', (t) => {
   for (const [label, find, replacement] of [
     ['a doubled space', "DEFAULT ''{}''", "DEFAULT  ''{}''"],
     ['a newline in place of a space', "NOT NULL DEFAULT", "NOT NULL' || char(10) || 'DEFAULT"],
@@ -336,7 +336,7 @@ test('an existing v4 file whose stored schema text differs from the reference on
   }
 });
 
-test('an existing v4 file whose PRAGMA user_version or application_id is not the reference value is refused purchase_state_schema_mismatch', (t) => {
+test('an existing v5 file whose PRAGMA user_version or application_id is not the reference value is refused purchase_state_schema_mismatch', (t) => {
   for (const pragma of ['user_version', 'application_id']) {
     const path = alteredFile(t, 'rollback-journal', [`PRAGMA ${pragma} = 7`]);
     assert.throws(() => openDatabase(path), (error) => error.code === 'purchase_state_schema_mismatch' && error.message.includes(pragma), pragma);
@@ -399,10 +399,10 @@ test('a symlinked database path is read through the -wal next to the file it poi
 
   const held = open(t);
   const { db } = open(t, linkTo(t, held.path));
-  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '4');
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5');
 });
 
-test('an existing v4 file with a trigger named like a header pragma is refused purchase_state_schema_mismatch', (t) => {
+test('an existing v5 file with a trigger named like a header pragma is refused purchase_state_schema_mismatch', (t) => {
   for (const pragma of ['user_version', 'application_id']) {
     const path = alteredFile(t, 'rollback-journal', [
       `CREATE TRIGGER "PRAGMA ${pragma}" BEFORE INSERT ON used_link_nonces BEGIN SELECT RAISE(IGNORE); END`,
@@ -465,7 +465,7 @@ test('two concurrent first opens of an empty database file create the schema onc
 
   const { db } = open(t, path);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM meta WHERE key = 'schema_version'").get().n, 1);
-  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '4');
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5');
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'operations'").get().n, 1);
 });
 
@@ -501,9 +501,9 @@ test('purchase_commit_lost_response_reuses_handoff', (t) => {
   assert.equal(restarted.db.prepare('SELECT COUNT(*) AS n FROM write_coordinates').get().n, 1);
 });
 
-test("a new data file has the recovery table and an existing version 4 file without it is refused purchase_state_schema_mismatch", t => {
+test("a new data file has the recovery table and an existing version 5 file without it is refused purchase_state_schema_mismatch", t => {
   const path = tempPath(t), db = openDatabase(path);
-  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '4');
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5');
   assert.deepEqual(db.prepare('SELECT * FROM purchase_session_recovery').all(), []);
   db.exec('DROP TABLE purchase_session_recovery');
   db.close();
@@ -513,11 +513,11 @@ test("a new data file has the recovery table and an existing version 4 file with
   assert.deepEqual(fileState(path), before);
 });
 
-test('a version 4 data file made before the withdrawal triggers is refused at startup with what to do, and stays unchanged', t => {
+test('a version 5 data file without the withdrawal triggers is refused at startup with what to do, and stays unchanged', t => {
   const path = tempPath(t), earlier = open(t, path);
   earlier.createPurchase('a purchase in the earlier file');
   earlier.db.exec('DROP TRIGGER withdrawn_before_approval; DROP TRIGGER withdrawn_before_handoff');
-  assert.equal(earlier.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '4');
+  assert.equal(earlier.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5');
   earlier.db.close();
   const state = () => [readdirSync(dirname(path)), fileState(path)], before = state();
   assert.throws(() => openDatabase(path), (error) => {

@@ -163,7 +163,7 @@ function embeddedProfileAnswer(config) {
 // Each passive buyer call uses a registered keyless view; signed calls use the registered signed transport. The public profile comes from the process binding.
 // Every call needs a relay capability (src/wallet/relay-access.mjs) in the x-dacs-relay-access header, checked before the
 // body is parsed and again just before the transport is called, after any wait behind the same purchase's earlier call.
-// Only retained readback survives expiry. The keyless route refuses lease release before selecting a view; a fixed
+// Retained readback and lease return survive expiry. The keyless route refuses lease release before selecting a view; a fixed
 // registered transport still takes it. Bind, signature, broadcast claims and execute are refused 403 unless the router has
 // signed admission and the registered
 // transport. Then each one is admitted once at its turn in the purchase's queue and sent to that transport in the same tick;
@@ -321,6 +321,22 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       }
     });
   }
+  // The readback link may have expired. The account and purchase must still agree when the return reaches the queue.
+  async function giveBack(req, res, { address, leaseHash }) {
+    if (typeof address !== 'string' || typeof leaseHash !== 'string' || !/^[a-f0-9]{64}$/.test(leaseHash)
+      || Object.keys(req.body).length !== 3) throw new RelayAccessError();
+    const check = async () => ownedBy(await provenAccount(req, res),
+      relayAccess.admit({ presented: presented(req), wallet: address, phase: 'readback' }));
+    const first = await check();
+    return inQueue(first.operationId, async () => {
+      const access = sameAccess(await check(), first);
+      if (typeof signedAdmission?.giveBackLease !== 'function') {
+        throw Object.assign(new RelayAccessError(), { causeCode: 'give_back_unavailable' });
+      }
+      return signedAdmission.giveBackLease({ access, address, leaseHash });
+    });
+  }
+
   // A signed call: the hold, the stop check, the exact Origin, the account proof and a live capability before the queue; the proof,
   // the stop check and the capability again, then admission once at the turn (it burns the authentication), then `send` in the same tick.
   // A stop throws RelayStopped; every other refusal before the send is RelayAccessError. A proof lost after it drops the answer and leaves the outcome unknown, never refused.
@@ -374,7 +390,8 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
         answer = await signedTransport.walletBinding(body, headers);
         if (signal?.aborted) throw new RelayAborted();
         own.expiresAt = Number.isSafeInteger(answer?.expiresAt) ? answer.expiresAt : now() + 30_000;
-        signedAdmission.recordLease({ access, leaseId: answer?.leaseId });
+        try { signedAdmission.recordLease({ access, leaseId: answer?.leaseId }); }
+        catch { throw new Error('signature permission outcome unknown'); }
       } catch (error) {
         // Keep the connection until the client returns the unsaved lease or its release budget ends.
         try {
@@ -422,9 +439,16 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   router.get(DEVNET_NATIVE_RPC_PATH, (_req, res) => res.json({ result: 200, response: { relay: 'dacs-native-only', profile: 'devnet-native' } }));
   router.post(DEVNET_NATIVE_BINDING_PATH, sameOrigin, capabilityShape, json, async (req, res) => {
     const body = isObject(req.body) ? req.body : {};
+    const { phase, address, hash } = body;
+    if (phase === 'give-back') {
+      try { return res.json(await giveBack(req, res, body)); }
+      catch (error) {
+        if (error?.causeCode === 'give_back_unavailable') return res.status(409).json({ error: 'give_back_unavailable' });
+        return res.status(403).json({ error: 'relay_access_denied' });
+      }
+    }
     // Lane-resolution proofs are server-only (cancel/settlement); the browser reads back {phase,address,hash}.
     if (['failedNonceFence', 'consumedByHash'].some((name) => Object.hasOwn(body, name))) return res.status(400).json({ error: 'invalid_params' });
-    const { phase, address, hash } = body;
     if (signedAdmission && SIGNED_BINDING_PHASES.has(phase)) {
       try {
         return res.json(await signedRelayed(req, res, { wallet: address, phase }, signedAdmission.admitBinding, signedBinding(body)));

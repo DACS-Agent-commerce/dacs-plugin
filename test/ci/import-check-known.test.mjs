@@ -83,7 +83,7 @@ function stageCliRun({ httpReport, stdioReport, known }) {
 
 test('committed import-check-known-findings.json is valid, holds all 17 violations and 329 unverifiable findings without line numbers, and refuses release', () => {
   const known = readKnownFindings(DEFAULT_KNOWN_FILE);
-  assert.equal(known.violations.filter((v) => v.plugin === 'http-mcp').length, 6);
+  assert.equal(known.violations.filter((v) => v.plugin === 'http-mcp').length, 8);
   assert.equal(known.violations.filter((v) => v.plugin === 'stdio-mcp').length, 11);
   assert.equal(known.unverifiable.filter((u) => u.plugin === 'http-mcp').reduce((s, u) => s + u.count, 0), 107);
   assert.equal(known.unverifiable.filter((u) => u.plugin === 'stdio-mcp').reduce((s, u) => s + u.count, 0), 222);

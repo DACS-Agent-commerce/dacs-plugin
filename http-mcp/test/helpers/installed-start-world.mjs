@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+import * as client from '@kynesyslabs/dacs-client';
 import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { boundedJson } from '../../public/portal/embedded-wallet/bounded-http.mjs';
 import { ebSign, ebTransmit } from '../../public/portal/embedded-wallet/effect-boundary.mjs';
@@ -28,7 +29,7 @@ import { anchorStands, endAgreement, endRetired, lastAnchorEvent, releaseUnsentA
 import { createStopFileCheckSync } from '../../src/stop-file.mjs';
 import { createStopGuard } from '../../src/stop-guard.mjs';
 import { createLogger } from '../../src/util/log.mjs';
-import { createSignedLaneReader } from '../../src/wallet/signed-relay-admission.mjs';
+import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
 import { fixtureLocator } from '../fixtures/listings.mjs';
 import { issueCreate, signedCreateRecord } from './create-evidence-world.mjs';
 import { WORLD_NETWORK_FEE_OS } from './create-delivery-world.mjs';
@@ -61,7 +62,7 @@ function completeRow({ opened: { db }, purchase, seller }) {
  * `beforeSign` runs once, with the Agreement signature, before the page sends its sign step. `askWaitMs` is the delivery store's
  * limit of a wait, or its own when it is left out.
  */
-export async function installedStart(t, { askWaitMs } = {}) {
+export async function installedStart(t, { askWaitMs, reserve } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'installed-start-')), killPath = join(dir, 'KILL');
   const w = { submits: [], rechecks: [], ended: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, beforeSign: null, loseSignAnswer: false, logs: [] };
   let world, delivery, anchorJournal;
@@ -71,7 +72,7 @@ export async function installedStart(t, { askWaitMs } = {}) {
     w.beforeSellerAnswer = null;
     await then?.();
   }
-  world = await openInstalledPurchases(t, { accountId: ACCOUNT, signedVet: true, savedApproval: true, walletAgreement: { readAgreementDelivery: args => delivery.releaseRecord(args) }, sellerAnswered, walletFactory(options) {
+  world = await openInstalledPurchases(t, { accountId: ACCOUNT, signedVet: true, savedApproval: true, sharedJournal: Boolean(reserve), walletAgreement: { readAgreementDelivery: args => delivery.releaseRecord(args) }, sellerAnswered, walletFactory(options) {
     ({ anchorJournal } = options);
     return { getPublicAccount: () => wallet().getPublicAccount(), getWriteProfile: () => wallet().getWriteProfile(), async request(input, given) {
       w.requests += 1;
@@ -83,29 +84,33 @@ export async function installedStart(t, { askWaitMs } = {}) {
   } });
   const { opened, purchase, buyer, clock, node } = world, { db, ops, service } = opened, { accounts, challenges, relayAccess } = opened.world, logger = createLogger({ level: 'error', sink: line => w.logs.push(line) });
   completeRow(world);
+  const ids = reserve?.(world);
   Object.defineProperty(world.stop, 'on', { get: () => existsSync(killPath), set() { throw new Error('the stop file decides'); } });
   // The routes ask with the purchase and the client with its token, as in the server's own facade.
   const purchases = Object.freeze({ ...service, portalEvidence: operation => service.portalEvidence(operation.id, purchase.token),
     agreementSubmit(args) { w.submits.push(args); return service.agreementSubmit(args); },
     protocolRecheck(args) { w.rechecks.push(args); return service.protocolRecheck(args); } });
   // As in the server: ends a purchase whose request no wallet fetched, and then the client frees its wallet.
-  const end = args => endAgreement({ ...args, db, ops, delivery, now: clock.now });
+  const signedLane = createSignedLaneReader({ db, now: ids ? clock.now : Date.now }), end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now: clock.now });
   async function endPurchase({ accountId, operationId, why }) {
     const ended = end({ accountId, operationId, why });
     if (ended.state === 'ended') w.ended.push(why);
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId))
-      ? await releaseUnsentAgreement({ act: (name, args) => service[name](args), end, delivery, ops, accountId, wallet: buyer.address, now: clock.now, pathHeld: () => false, stopped: () => world.stop.on }) : null };
+      ? await releaseUnsentAgreement({ act: (name, args) => service[name](args), end, delivery, signedLane, ops, accountId, wallet: buyer.address, now: clock.now, pathHeld: () => false, stopped: () => world.stop.on }) : null };
   }
-  const starts = createStartIntents({ purchases, accounts, now: clock.now, endWithdrawn: id => delivery.endWithdrawn(id), paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
+  const starts = createStartIntents({ purchases, accounts, now: clock.now, reservedStartId: ids && (() => ids.startId), endWithdrawn: id => delivery.endWithdrawn(id), paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
     readPurchase: (id, token) => ops.getByHandoff(id, token), admittedBindingFor: async operation => Object.freeze({ state: 'admitted', wallet: operation.terms.buyer.wallet }) });
   const stopSync = createStopFileCheckSync({ dataDir: dir, logger }), stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: dir, now: clock.now, logger });
   stopGuard.start();
-  const signedLane = createSignedLaneReader({ db });
   delivery = createAgreementCreateDelivery({ db, starts, signedLane, now: clock.now, askWaitMs, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false, endPurchase,
-    endRetired: ended => endRetired({ ...ended, ops, signedLane, now: clock.now }) } });
+    deliveryIdFor: ids && (() => ids.deliveryId), followStart: ids?.followStart, endRetired: ended => endRetired({ ...ended, ops, signedLane, now: clock.now }) } });
+  const signedAdmission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: world.held.transport, journalOf: () => opened.journal,
+    currentBinding: () => ({ current: true, binding: world.held.admission.binding }), stopped: stopGuard.stoppedNow, clientNamespace: client, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, now: clock.now });
   const shared = { purchases, accounts, challenges, relayAccess, stopGuard, logger, now: clock.now };
   const evidence = createAgreementCreateEvidenceRouter({ delivery, journal: opened.journal, readPurchase: (id, token) => ops.getByHandoff(id, token), accounts, stopGuard, logger, now: clock.now });
-  const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts, endPurchase,
+  const server = http.createServer(express().use(evidence).use(createAgreementCreateRouter({ ...shared, delivery, starts, signedAdmission })).use(createPortalRouter({ ...shared, db, stopSync, createDelivery: delivery, journal: opened.journal, startIntents: starts, endPurchase,
+    ...(ids && { signedAdmission, signedTransport: world.held.transport, operations: ops, requestAccount: async () => ACCOUNT,
+      nativeProfile: {}, nativeTransportFor: async () => { throw new Error('unexpected passive request'); } }),
     config: { publicOrigin: PUBLIC_ORIGIN, intentApproval: 'on', portalAutoAdvance: 'off' }, timeline: { record() {} },
     shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops, delivery, accountId, operationId, status, now: clock.now }) })));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -139,7 +144,7 @@ export async function installedStart(t, { askWaitMs } = {}) {
       : { success: false, error: { code: 'dispatch_not_acknowledged' } };
   } });
 
-  return Object.assign(w, { ...world, db, ops, starts, delivery, stopGuard, post,
+  return Object.assign(w, { ...world, db, ops, starts, delivery, stopGuard, post, origin,
     stopFile: { create: () => writeFileSync(killPath, ''), remove: () => rmSync(killPath) },
     /** A click on Start, with every step of the page after it. With `loseSignAnswer` the page never gets the answer of its signed step. */
     clickStart: () => runStart({ id: purchase.id, token: purchase.token, address: buyer.address, gate, origin, sdk: true, sellerTextLine, now: clock.now, wait: async () => {}, stage5: async ({ view }) => view,
@@ -178,11 +183,11 @@ export async function installedStart(t, { askWaitMs } = {}) {
       return (await opened.journal.entries()).find(([key, plan]) => key.startsWith('sr2/adapter/') && plan.artifact.jobId === purchase.jobId)?.[1].stage ?? null;
     },
     /** The wallet's one CREATE of a fetched `request`: signed, recorded in the wallet's journal and sent through the held transport. */
-    async sendCreate(request) {
-      const { lane, ...record } = await signedCreateRecord(buyer, JSON.parse(Buffer.from(request, 'base64')), CREATE_FEE_OS);
+    async sendCreate(request, submit = issueCreate, sign = signedCreateRecord) {
+      const { lane, ...record } = await sign(buyer, JSON.parse(Buffer.from(request, 'base64')), CREATE_FEE_OS);
       clock.at += 1000;
       await anchorJournal.withWalletLock(lane, () => anchorJournal.put(lane, record));
-      await issueCreate(world.held.transport, buyer, record.signedTransaction, clock);
+      await submit(world.held.transport, buyer, record.signedTransaction, clock);
       await anchorJournal.withWalletLock(lane, () => anchorJournal.put(lane, { ...record, stage: 'broadcast-accepted' }));
     },
     /** The page's re-check: polls until the server's work has settled. */

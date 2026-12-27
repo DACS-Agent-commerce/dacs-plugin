@@ -1,3 +1,4 @@
+/* global purchaseAuto */
 // Trusted signing portal client. Provider discovery and request shapes follow
 // the Community DACS Directory wallet contract (useDemosWallet.ts @074f040):
 // window.__demosProviderCaptured / window.demos / "demosAnnounceProvider"
@@ -19,6 +20,7 @@ import { sellerIdentityPanel } from './seller-identity.mjs';
 import { checkSellerSessionDelegation, describeSellerSessionDelegation } from './seller-session-delegation.mjs';
 import { renderPurchasedReport } from './purchased-report.mjs';
 import { sellerTextLine } from './seller-text.mjs';
+import { LOST_PERMISSION_MESSAGE } from './embedded-wallet/lease-records.mjs';
 
 const showcaseReportView = document.body.dataset.showcaseReportView === '1';
 
@@ -100,13 +102,14 @@ function envelopeError(res) {
 }
 
 // What the open purchase page does once a wallet is connected.
-let onConnected = null;
+let onConnected = null, onWalletChange = null, clearLeaseNotice = null;
 async function connect() {
   const res = await provider.request({ method: 'connect' });
   envelopeError(res);
   let value = typeof res?.data === 'string' ? res.data : res?.data?.address ?? res?.address;
   if (typeof value !== 'string') throw new Error('wallet did not return an address');
   if (!value.startsWith('0x')) value = `0x${value}`;
+  if (address !== value.toLowerCase()) clearLeaseNotice?.();
   address = value.toLowerCase();
   walletState('connected', walletSource === 'embedded' ? `Connected: ${address} (experimental embedded wallet)` : `Connected: ${address}`);
   await onConnected?.();
@@ -157,6 +160,7 @@ async function findWallet() {
 // and its local provider object; the recovery phrase and password stay inside
 // the wallet UI. window.demos and an installed extension are left untouched.
 function forgetConnection() {
+  clearLeaseNotice?.();
   provider = null;
   address = null;
   $('connect').disabled = true;
@@ -167,14 +171,17 @@ function onEmbeddedState(state) {
   // Locked (or not yet unlocked): no provider, no connected address.
   forgetConnection();
   walletState('embedded_locked', 'Experimental embedded wallet selected. Create, import or unlock it below, then connect.');
+  onWalletChange?.();
 }
 
 function onEmbeddedProvider(embeddedProvider) {
   if (walletSource !== 'embedded') return;
+  clearLeaseNotice?.();
   provider = embeddedProvider;
   address = null;
   walletState('awaiting_wallet', 'Experimental embedded wallet unlocked. Connect to continue.');
   enableConnect();
+  onWalletChange?.();
 }
 
 // Each optional publication block in a source binding, with its exact fields.
@@ -248,6 +255,7 @@ async function useEmbeddedWallet() {
   if ($('embedded-choice').hidden) return;
   walletSource = 'embedded';
   forgetConnection();
+  onWalletChange?.();
   $('embedded-choice').hidden = true;
   $('embedded-panel').hidden = false;
   walletState('embedded_loading', 'Loading the experimental embedded wallet…');
@@ -281,6 +289,7 @@ async function useExtensionWallet() {
   embeddedTestnetHeld = false;
   walletSource = 'extension';
   forgetConnection();
+  onWalletChange?.();
   $('embedded-panel').hidden = true;
   $('embedded-choice').hidden = false;
   await findWallet();
@@ -358,7 +367,7 @@ const UNKNOWN_OUTCOME = {
 const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
 // A wallet that was locked, signed something else, timed out waiting or could not save never proves that nothing was sent.
 const NEVER_PROVES = /^(?:locked|payload_mismatch|tp1_fence_timeout)$|^eb_/;
-const senderFor = (proof) => (tx, options) => walletSend(tx, { ...options, proof });
+const senderFor = (proof, evidence) => (tx, options) => walletSend(tx, { ...options, proof, evidence });
 async function emptyHistory(wallet, lane) {
   try {
     const res = await wallet.request({ method: 'readEffectHistory', params: [{ lane }] });
@@ -390,7 +399,7 @@ function refuse(reason, code) {
   throw Object.assign(new Error(`${reason} ${CHECK_STATUS}${firstBrowser}`), code ? { code } : {});
 }
 
-async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {}) {
+async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk, evidence } = {}) {
   const checked = provider, checkedAddress = address;
   let approved = null;
   if (kind === 'payment') {
@@ -412,6 +421,7 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
     };
     if (proof) proof.asked = true;
     const res = await checked.request(request);
+    if (proof && noted && res?.success === false && res.data?.lease) proof.lease = { state: res.data.lease, nonce };
     // An answer with another nonce names another transfer that the wallet keeps, so its hash is not noted.
     const named = res?.data?.nonce ?? null, own = named === nonce, other = named !== null && !own;
     // The embedded wallet's broadcast may have reached the node: never retried.
@@ -439,13 +449,17 @@ async function walletSend(tx, { kind = 'payment', effect, proof, beforeAsk } = {
     if (noted) paymentNotes.write(id, { nonce, txHash });
     return txHash;
   };
-  if (noted) return paymentNotes.once(id, nonce, send, check);
+  if (noted) return paymentNotes.once(id, nonce, send, check, evidence);
   paymentNotes.refuseNoted(id);
   check();
   return send();
 }
 
 // ---------------- server API ----------------
+const viewReceivedAt = new WeakMap();
+const steadyNow = () => (typeof globalThis.performance?.now === 'function' ? performance.now() : NaN);
+const readableServerTime = (value) => Number.isSafeInteger(value) && value > 0;
+const copyViewClock = (from, to) => { if (from && viewReceivedAt.has(from)) viewReceivedAt.set(to, viewReceivedAt.get(from)); return to; };
 async function api(path, body) {
   const purchaseRead = /^\/portal\/api\/purchase\/[^/]+\/view$/.test(path);
   const reportRead = showcaseReportView && /^\/portal\/api\/purchase\/[^/]+\/(view|report|protocol\/recheck|auto\/recheck)$/.test(path);
@@ -459,6 +473,10 @@ async function api(path, body) {
     if (purchaseRead && (typeof data?.status !== 'string' || !data.status)) throw new Error('The response carried no purchase status.');
     if (reportRead && !data.evidence) throw new Error('the response carried no purchase status');
     if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), data.evidence?.protocol);
+    if (data && typeof data === 'object' && readableServerTime(data.serverNow)) {
+      const at = steadyNow();
+      if (Number.isFinite(at)) viewReceivedAt.set(data, at);
+    }
     return data;
   } catch (error) {
     if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), null, `Fresh purchase status read failed: ${error.message}`);
@@ -728,7 +746,11 @@ async function purchaseFlow(id) {
   const agreementCurrent = (view) => {
     const agreement = view.evidence?.protocol?.agreement;
     if (!agreement && view.terms?.protocol?.wireProfile === undefined) return true;
-    return Number.isSafeInteger(agreement?.deadline) && Date.now() < agreement.deadline;
+    const received = view && viewReceivedAt.get(view);
+    if (!Number.isSafeInteger(agreement?.deadline) || !readableServerTime(view?.serverNow) || !Number.isFinite(received)) return false;
+    const elapsed = steadyNow() - received;
+    const now = view.serverNow + elapsed;
+    return Number.isFinite(elapsed) && elapsed >= 0 && Number.isFinite(now) && now < agreement.deadline;
   };
   const needAgreementTime = (view) => {
     if (!agreementCurrent(view)) throw Object.assign(new Error('The Agreement deadline has passed or cannot be verified. Check the purchase status.'), { code: 'approval_consumed' });
@@ -771,13 +793,13 @@ async function purchaseFlow(id) {
   async function savedPlan() {
     const view = await api(`/portal/api/purchase/${id}/view`, { token });
     const p = view.evidence?.protocol, pending = view.status === 'agreement_pending' && !view.evidence?.outcomeUnknown;
-    if (pending && p?.stage === 'agreement-signing' && !p.notSaved) {
-      log('The Agreement plan is saved; continuing from it. Nothing before the Agreement is signed again.');
-      return api(`/portal/api/purchase/${id}/agreement/plan`, { token });
-    }
-    if (!pending) {
+    if (!pending || view.agreementSignatureSaved === true) {
       render(view);
       return false;
+    }
+    if (p?.stage === 'agreement-signing' && !p.notSaved) {
+      log('The Agreement plan is saved; continuing from it. Nothing before the Agreement is signed again.');
+      return api(`/portal/api/purchase/${id}/agreement/plan`, { token });
     }
     return null;
   }
@@ -804,6 +826,7 @@ async function purchaseFlow(id) {
       return planned;
     } catch (error) {
       const saved = await savedPlan().catch(() => null);
+      if (saved === false) return false;
       if (saved) return saved;
       // Only a 202 or an answer that never arrived can leave the step
       // running; a refusal the server gave (it carries a code) is final.
@@ -822,6 +845,16 @@ async function purchaseFlow(id) {
     needStepByStep(t);
     if (planned === false) return;
     planned ??= await planAgreement(t, sameWallet);
+    if (planned === false) return;
+    const latest = await api(`/portal/api/purchase/${id}/view`, { token });
+    if (latest.agreementSignatureSaved === true || latest.status !== 'agreement_pending' || latest.evidence?.outcomeUnknown) {
+      render(latest);
+      return;
+    }
+    if (latest.writesSuspended === true || latest.writesStopped === true || latest.sellerSuspension) {
+      render(latest);
+      throw new Error(`This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on ${latest.sellerSuspension ? 'after “Re-check DACS steps”' : 'after the pause'}.`);
+    }
     const s = planned.signRequest.summary;
     log(`Agreement ${planned.signRequest.agreementHash}: ${s.amount} (${s.amountOs} OS) to ${s.payee}, deadline ${s.deadline}.`);
     log('Sign the Agreement in your wallet (no funds move).');
@@ -839,7 +872,7 @@ async function purchaseFlow(id) {
         await offlineAgreementBroker.authenticate({ address, sign: brokerSign(sameWallet) });
       } else log('The explicitly injected packaged wallet must approve the exact simulated storage CREATE and its network debit. Payment remains held.');
     }
-    let next = await api(`/portal/api/purchase/${id}/agreement/sign`, { token, agreementSignature, anchorSignature });
+    let next = await api(`/portal/api/purchase/${id}/agreement/sign`, { token, agreementSignature, anchorSignature }).catch(afterSignature);
     if (offlineAgreementBroker && !planned.signRequest.anchorMessage && next.evidence?.protocol?.stage === 'agreement-signing') {
       log('Review and deliberately approve the exact Agreement CREATE and complete simulated debit in the packaged wallet.');
       await offlineAgreementBroker.approveOne(brokerWallet(sameWallet));
@@ -869,7 +902,7 @@ async function purchaseFlow(id) {
     log('Sign the anchor authorization for your bundle copy (SIMULATED fixture write; no funds move).');
     sameWallet();
     const anchorSignature = await walletSign(request.signRequest.anchorMessage);
-    const next = await api(`/portal/api/purchase/${id}/completion/countersign`, { token, bundleSignature, anchorSignature });
+    const next = await api(`/portal/api/purchase/${id}/completion/countersign`, { token, bundleSignature, anchorSignature }).catch(afterSignature);
     log(`DACS step: ${next.evidence?.protocol?.stage ?? next.status}.`, next.evidence?.protocol?.stage === 'completed' ? 'ok' : '');
     render(next);
   }
@@ -880,9 +913,12 @@ async function purchaseFlow(id) {
   const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout', 'seller_refused']);
   // The payment may already be out, in another tab or an earlier page.
   const GIVEN_OUT_REFUSALS = new Set(['signed_relay_recovery_unavailable', 'native_payment_already_issued']);
-  // These refusals carry no view, so the saved state is drawn.
+  // A signature went out and its request failed. The purchase may hold it already, so the page reads the saved state once before it offers anything.
+  const afterSignature = (error) => { throw Object.assign(error, { signatureSent: true }); };
+  // These refusals carry no view, so the saved state is drawn. A Start brings the view that it read itself (`viewRead`).
   const refreshOn = (codes) => async (error) => {
-    if (!codes.has(error?.code)) return;
+    if (error?.viewRead || !(error?.signatureSent || codes.has(error?.code))) return;
+    error.viewRead = true;
     try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the refusal. */ }
   };
   // After a stop, a saved pause or a suspension the next click resumes. A payment that may be out is not offered again.
@@ -898,14 +934,14 @@ async function purchaseFlow(id) {
   function clearPendingCheck() {
     if (!lastView?.writesSuspended) return;
     if (lastView.poll?.pending || (lastView.evidence?.protocol?.nativePayment && UNKNOWN_STATUSES.has(lastView.status))) {
-      render({ ...lastView, poll: undefined, checkFailed: true });
+      render(copyViewClock(lastView, { ...lastView, poll: undefined, checkFailed: true }));
     }
   }
   async function recheckUntilSettled() {
     const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId));
     explicitRecheck = false;
     // The click's pause stays saved until its check finishes. Keep the next click available if a poll fails.
-    const pendingView = resume && writesSuspended ? view => ({ ...view, writesSuspended: true, resumePending: true }) : view => view;
+    const pendingView = resume ? view => (view.writesSuspended || writesSuspended ? copyViewClock(view, { ...view, writesSuspended: true, resumePending: Boolean(view.poll?.pending) }) : view) : view => view;
     let shown = '';
     const view = await recheckPurchase(id, token, { resume, resumeSuspensionId: lastSuspensionId, onPending: (pending) => {
       const next = JSON.stringify({ ...pending, poll: undefined });
@@ -918,7 +954,9 @@ async function purchaseFlow(id) {
       // Drawn before the text is logged: this view has the button, also where the pending one had none.
       const pending = pendingView(view);
       render(pending);
-      log(`Still checking the DACS steps. The server keeps checking.${recheckShown ? ' Use “Re-check DACS steps” to look again.' : ''}`, 'warn');
+      const status = pending.writesSuspended && !pending.resumePending ? 'The check reached its time limit.' : 'Still checking the DACS steps. The server keeps checking.';
+      const next = pending.writesSuspended && !pending.resumePending ? 'to continue' : 'to look again';
+      log(`${status}${recheckShown ? ` Use “Re-check DACS steps” ${next}.` : ''}`, 'warn');
       return pending;
     }
     return view;
@@ -926,7 +964,7 @@ async function purchaseFlow(id) {
   const recheckAction = () => {
     recheckShown = true;
     return el('div', {}, action('Re-check DACS steps', async () => {
-      explicitRecheck = true;
+      explicitRecheck = !lastView?.linkReadbackOnly;
       try { render(await recheckUntilSettled()); } catch (error) {
         clearPendingCheck();
         endProof(error);
@@ -935,8 +973,68 @@ async function purchaseFlow(id) {
       } finally { explicitRecheck = false; }
       await giveKnownHash();
     }, { cls: 'secondary', id: 'dacs-recheck' }),
-    el('p', { id: 'dacs-recheck-note', class: 'muted' }, 'Pressing “Re-check DACS steps” may continue an order that was already started. It does not send a payment, and your wallet asks you before it signs anything.'));
+    el('p', { id: 'dacs-recheck-note', class: 'muted' }, lastView?.linkReadbackOnly
+      ? 'Rechecking does not ask your wallet to sign or send a payment.'
+      : 'Pressing “Re-check DACS steps” may continue an order that was already started. It does not send a payment, and your wallet asks you before it signs anything.'));
   };
+  // Check only the transaction named by this purchase. A saved return never asks the wallet to sign.
+  let leaseNotice = null;
+  clearLeaseNotice = () => {
+    if (!leaseNotice) return;
+    leaseNotice = null;
+    render(lastView);
+  };
+  const leaseLane = nonce => JSON.stringify(nonce === undefined ? ['create', id] : ['pay', id, nonce]);
+  const cancelled = view => view?.id === id && view.status === 'cancelled' && view.evidence && !view.evidence.outcomeUnknown;
+  async function checkLease(nonce, readOnly = false, explainMissing = false) {
+    const checked = provider, buyer = lastView?.terms?.buyer?.wallet;
+    if (!buyer || address !== buyer || walletSource !== 'embedded' || !notesPayments()) return;
+    const current = () => {
+      if (checked !== provider || buyer !== address || walletSource !== 'embedded') return false;
+      try { needPaymentNetwork(lastView.terms); return true; }
+      catch { clearLeaseNotice(); log(OTHER_NETWORK, 'warn'); return false; }
+    };
+    if (!current()) return;
+    const lane = leaseLane(nonce);
+    const work = async () => {
+      const note = paymentNotes.read(id);
+      if (nonce !== undefined && (note?.nonce !== nonce || note.txHash)) return;
+      const params = [{ lane }];
+      let state = 'unknown', lost = false;
+      try {
+        const history = await checked.request({ method: 'readEffectHistory', params });
+        const data = history?.success === true && history.data;
+        if (data?.lane === lane && Array.isArray(data.records)) {
+          if (data.records.length !== 1 || data.records[0]?.kind !== 'signing-started' || data.hash !== null) return;
+          if (!current()) return;
+          if (cancelled(lastView)) {
+            params[0].cancelledPurchase = id;
+            readOnly = true;
+          }
+          const reply = await checked.request({ method: readOnly ? 'readLease' : 'giveBackLease', params });
+          if (reply?.success === true && ['missing', 'held', 'ended', 'key-called', 'not-requested', 'refused', 'unsaved'].includes(reply.data?.state)) state = reply.data.state;
+          lost = state === 'unknown' && reply?.success === true && reply.data?.lost === true;
+        }
+      } catch { /* An unreadable history or decision leaves the wallet held. */ }
+      if (!current()) return;
+      if (state === 'missing') {
+        if (explainMissing) log(`This wallet has no record of the permission. Do not ${nonce !== undefined ? 'pay' : 'send'} again. You can ask to cancel this purchase in ChatGPT.`, 'warn');
+        return;
+      }
+      leaseNotice = { nonce, state, ...(lost ? { lost: true } : {}) };
+      if (state === 'ended' && nonce !== undefined) paymentNotes.clear(id);
+      render(lastView);
+    };
+    if (nonce === undefined) await work();
+    else await paymentNotes.alone(id, work);
+  }
+  async function recoverLease() {
+    if (!lastView || walletSource !== 'embedded' || !provider?.writeProfile?.()?.pinVersion) return;
+    const note = paymentNotes.read(id);
+    if (note && note.nonce !== null && !note.txHash) await checkLease(note.nonce, true);
+    else if (lastView.status === 'agreement_pending' || cancelled(lastView)) await checkLease(undefined, true);
+  }
+
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent. Only the wallet and network
   // of this purchase are asked: another wallet's record says nothing about this payment.
   async function checkPayment(nonce) {
@@ -949,6 +1047,7 @@ async function purchaseFlow(id) {
     const kinds = res?.data?.records?.map((record) => record.kind);
     let noRecord = false;
     if (!kinds) throw new Error('This wallet keeps no payment record. Connect the embedded wallet that was asked to pay.');
+    if (kinds.length === 1 && kinds[0] === 'signing-started' && res.data.hash === null) return checkLease(nonce, true, true);
     if (neverLeftWallet(kinds)) {
       paymentNotes.clear(id);
       log('The wallet record shows that this payment never left the wallet.');
@@ -973,7 +1072,7 @@ async function purchaseFlow(id) {
   let givenHash = null;
   const bareHash = (hash) => findHash(hash)?.toLowerCase().replace(/^0x/, '') ?? null;
   async function sendReport(body) {
-    // The server takes a hash that comes with the wallet's error as a note about that error, so the payment's own hash still goes out alone.
+    // Only a standalone hash counts as the browser's separate payment report.
     const answered = () => { if (body.txHash && !body.walletError) givenHash = bareHash(body.txHash); };
     let reported;
     // The report of a stopped server takes a hash only in its bare form.
@@ -1015,24 +1114,68 @@ async function purchaseFlow(id) {
   const UNSENT_OUTCOMES = new Set(['no_transaction_reported', 'not_broadcast', 'hash_required']);
   const UNKNOWN_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
   let unsent = null, lastView = null, keptPayment = null;
+  const checkedPayment = (view, work) => async () => {
+    needWallet({ writes: 'payment' });
+    try {
+      const noted = notesPayments();
+      paymentNotes.refuseNoted(id, noted);
+      if (noted) return await paymentNotes.requireNotes(id, view.status, work);
+      return await work();
+    } catch (error) {
+      if (error.code === 'payment_noted' && lastView) render(lastView);
+      throw error;
+    }
+  };
   const retryKept = async () => {
     const kept = keptPayment;
-    if (!kept) return;
+    if (!kept || kept.held) return;
     if (!provider || !address) throw new Error(kept.reason);
-    needWallet({ writes: 'payment' });
-    if (notesPayments()) await paymentNotes.requireNotes(id);
-    if (paymentNotes.read(id)) { keptPayment = null; render(kept.view); paymentNotes.refuseNoted(id); }
+    return checkedPayment(kept.view, () => sendKept(kept))();
+  };
+  // An answer that a waiting payment needs. After 10 seconds without one the page goes on, and a later one counts for nothing.
+  const answerSoon = (step) => {
+    let timer;
+    const late = new Promise((_, refuse) => { timer = setTimeout(() => refuse(new Error('The server did not answer in time, so your wallet was not asked for the payment; you can try again.')), 10_000); });
+    return Promise.race([api(`/portal/api/purchase/${id}/${step}`, { token }), late]).finally(() => clearTimeout(timer));
+  };
+  const sendKept = async (kept) => {
+    if (keptPayment !== kept) return;
     // The purchase may have ended elsewhere: render drops the kept payment unless the server still waits for it.
-    const now = await api(`/portal/api/purchase/${id}/view`, { token });
+    const now = await answerSoon('view');
     render(now);
     if (keptPayment !== kept) return;
     try { const record = approvedRecord(); matchTerms(record, kept.view.terms); matchApproved(record, kept.view.payload, address); }
-    catch (error) { if (error.message === NO_APPROVAL) refuse(NO_APPROVAL); throw new Error(kept.reason); }
+    catch (error) { if (error.message === NO_APPROVAL) missingApproval(error, now); throw new Error(kept.reason); }
     // The old reason stops being true once the wallet is asked. A new refusal keeps the payment again.
     keptPayment = null;
     render(now);
     // Only the payment and its relay access come from the answer that handed it out; the rest is what was just read.
-    await payHanded({ ...now, payload: kept.view.payload, relayAccess: kept.view.relayAccess });
+    await payHanded(copyViewClock(now, { ...now, payload: kept.view.payload, relayAccess: kept.view.relayAccess }));
+  };
+  // The server's word right before the wallet is asked for a payment. Without its yes the wallet is not asked and nothing is noted or
+  // reported. A native payment, which the server gives out once, is kept for the next click; for any other one (`again`) that click asks the server again.
+  const confirmPayment = async (view) => {
+    const checked = provider, checkedAddress = address, native = Boolean(view.evidence?.protocol?.nativePayment);
+    let failure = null;
+    // Kept before the server is asked, so that no answer leaves the page without the payment.
+    keptPayment = { view, reason: 'The server has not confirmed yet that this purchase still waits for its payment, so your wallet was not asked for it.', again: !native };
+    try {
+      const answer = await answerSoon('wallet-check');
+      if (answer?.ready !== true || answer.id !== id) failure = new Error('no confirmation');
+    } catch (error) { failure = error; }
+    if (!failure && provider === checked && address === checkedAddress) { keptPayment = null; return; }
+    const code = failure?.code ?? 'wallet_check_failed', paused = code === 'seller_suspended' || (code !== 'seller_refused' && STOP_REFUSALS.has(code));
+    // The re-check lifts a saved pause of a native payment. The request that hands any other payment out lifts it itself.
+    const byRecheck = code === 'seller_suspended' || (native && code === 'writes_suspended');
+    const error = !failure ? walletChanged(checkedAddress) : Object.assign(new Error(paused
+      ? `This purchase is paused, so your wallet was not asked for the payment; keep this page open: the payment stays ready here, and you can send it ${byRecheck ? 'after “Re-check DACS steps”' : 'after the pause'}.`
+      : code === 'recovery_held' ? 'This purchase is on hold, so your wallet was not asked for the payment. Do not pay again. Check the purchase status in ChatGPT.'
+      : 'The server did not confirm that this purchase still waits for its payment, so your wallet was not asked for it; you can try again.'), { code, notAsked: true, viewRead: true });
+    const saved = failure ? await answerSoon('view').catch(() => null) : null;
+    const held = code === 'recovery_held';
+    keptPayment = { view, reason: error.message, held, byRecheck, again: !held && !native && failure !== null };
+    render(saved ?? view);
+    throw error;
   };
   // When the wallet changed during the request that hands an approved payment out, it is kept for the right one. pay() refuses any other payment.
   const payHanded = async (next, checked = provider, checkedAddress = address) => {
@@ -1054,11 +1197,11 @@ async function purchaseFlow(id) {
     unsent = { ended: true };
     render(lastView);
   };
-  const unsentText = (status) => {
+  const unsentText = (status, readOnly) => {
     const fact = 'Nothing was sent. Nothing was paid.';
     const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
     const message = status === 'cancelled' ? `This purchase was cancelled. ${fact}`
-      : `${unsent.walletBusy ? 'Your wallet was busy, so it was not asked to sign this payment. ' : ''}${fact}${terms} You can ask to cancel this purchase.`;
+      : `${unsent.walletBusy ? 'Your wallet was busy, so it was not asked to sign this payment. ' : ''}${fact}${terms}${readOnly ? '' : ' You can ask to cancel this purchase.'}`;
     return `${message} Keep your order number: ${id}.`;
   };
   const termsRows = (view) => {
@@ -1079,22 +1222,47 @@ async function purchaseFlow(id) {
     ];
   };
   const render = (view) => {
+    const recheckingApproval = view === lastView && view.status === 'approved';
     recheckShown = false;
     lastSuspensionId = view.sellerSuspension?.id ?? null;
     writesSuspended = view.writesSuspended === true;
     if (view.sellerIdentity) lastSellerIdentity = view.sellerIdentity;
-    else if (lastSellerIdentity) view = { ...view, sellerIdentity: lastSellerIdentity };
+    else if (lastSellerIdentity) view = copyViewClock(view, { ...view, sellerIdentity: lastSellerIdentity });
     if (ENDED.has(view.status)) { approvedPayments.remove(id); keptPayment = null; }
     const ev = view.evidence ?? {};
     if (typeof unsent === 'object') {
+      const justCancelled = lastView && !cancelled(lastView) && cancelled(view);
       lastView = view;
+      if (justCancelled) recoverLease().catch(() => {});
       const outcome = view.verification?.outcome;
       if (unsent && !unsent.ended && (paymentNotes.read(id) || ev.reportedTxHash || ev.outcomeUnknown || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && !UNSENT_OUTCOMES.has(outcome)))) unsent = { ended: true };
       else if (unsent && !unsent.ended && view.status === 'cancelled') unsent.status = 'cancelled';
     }
     const t = view.terms;
-    const linkReminder = view.linkExpiresAt ? el('p', { class: 'warn' },
-      `This link works until ${new Date(view.linkExpiresAt).toLocaleString()}. Save or print your report before then: after that this page no longer opens.`) : null;
+    const readOnly = view.linkReadbackOnly || view.linkClosed;
+    const paid = view.status === 'settled_verified';
+    const stage = ev.protocol?.stage;
+    const pending = UNKNOWN_STATUSES.has(view.status) || (paid && stage && !['delivered', 'awaiting-countersignature', 'completed'].includes(stage)
+      && !/-(rejected|failed)$/.test(stage) && (stage !== 'delivery-ready' || ev.protocol.delivery?.report));
+    const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
+    // The server's saved facts prove it. What this page saw itself, a payment note, a reported hash or an unknown outcome comes first.
+    const notSent = view.paymentNotSent === true && !(typeof unsent === 'object' && unsent) && !paymentNotes.read(id) && !ev.reportedTxHash && !ev.outcomeUnknown;
+    const linkReminder = view.linkClosed ? el('p', { class: 'warn' }, 'This link has closed. Save or print this result now.')
+      : view.linkReadbackOnly ? el('p', { class: 'warn' },
+        'You cannot approve anything new with this link. ',
+        paid && (writesSuspended || view.sellerSuspension) ? 'Payment verified. The pending delivery is paused. This link can only read the saved status.'
+          : paid ? 'Payment verified. Use “Re-check DACS steps” to check the pending delivery. Save your report when it appears.'
+          : 'Use “Re-check DACS steps” to check the payment.',
+        !paid && !proven && !notSent && !ev.reportedTxHash && ['payment_handoff', 'payment_uncertain'].includes(view.status)
+          ? ' With the matching wallet and network connected, this browser can report a payment automatically from a saved transaction hash.' : '')
+      : view.linkExpiresAt ? el('p', { class: 'warn' }, pending
+        ? `Approvals end on ${new Date(view.linkExpiresAt).toLocaleString()}. You may still be able to check a pending payment or delivery after that. Save your report when it appears.`
+        : `This link works until ${new Date(view.linkExpiresAt).toLocaleString()}. Save or print your report before then: after that this page no longer opens.`) : null;
+    if (view.paymentReview) return flow(...compact(
+      el('h2', {}, 'Payment review'),
+      el('p', { class: 'warn', role: 'alert' }, view.paymentReview),
+      linkReminder, simulatedBanner(ev.simulated), details(termsRows(view)),
+    ));
     const report = showcaseReportView ? el('section', { id: 'purchased-report', class: 'purchased-report' }) : null;
     if (report) renderPurchasedReport(report, ev.protocol);
     if (view.status === 'settled_verified' && ev.receipt) {
@@ -1123,15 +1291,15 @@ async function purchaseFlow(id) {
           ['Verified at', new Date(r.verifiedAt).toLocaleString()],
           ['Terms hash', view.termsHash],
         ]),
-        view.verification?.outcome === 'chain_unproven' && view.paymentStatus ? el('p', { role: 'status' }, view.paymentStatus) : null,
+        view.verification?.outcome === 'chain_unproven' && view.paymentStatus && !ev.protocol?.next?.includes(view.paymentStatus) ? el('p', { role: 'status' }, view.paymentStatus) : null,
         el('p', { id: 'payment-observation-limits', class: 'warn', role: 'note' }, 'This is one RPC node’s view of a transfer that matches your approved payer, payee, amount and reserved nonce slot. It is not finality, it is not a purchase-specific receipt (a DEM transfer carries no purchase commitment), and it does not start or confirm delivery of the service.'),
         renderShowcaseProgress(view.showcaseProgress, el),
-        ...protocolNodes(ev.protocol, true, t.protocol?.transportBinding),
+        ...protocolNodes(ev.protocol, !readOnly, t.protocol?.transportBinding),
         report,
         // A notSaved view is one check that lost to newer saved progress, and a
         // saved counter-signature is only read back: re-check, never sign again.
-        ev.protocol?.stage === 'awaiting-countersignature' && !ev.protocol.notSaved && !ev.protocol.bundle?.counterSigned ? action(simLabel('Counter-sign completed bundle'), () => countersign(t), { id: 'dacs-countersign' }) : null,
-        view.poll?.deadlineReached || (ev.protocol && (ev.protocol.notSaved || ev.protocol.bundle?.counterSigned || !['completed', 'awaiting-countersignature'].includes(ev.protocol.stage))) ? recheckAction() : null,
+        readOnly ? null : ev.protocol?.stage === 'awaiting-countersignature' && !ev.protocol.notSaved && !ev.protocol.bundle?.counterSigned ? action(simLabel('Counter-sign completed bundle'), () => countersign(t), { id: 'dacs-countersign' }) : null,
+        view.linkClosed ? null : view.linkReadbackOnly || view.poll?.deadlineReached || (ev.protocol && (ev.protocol.notSaved || ev.protocol.bundle?.counterSigned || !['completed', 'awaiting-countersignature'].includes(ev.protocol.stage))) ? recheckAction() : null,
       ));
       return;
     }
@@ -1140,16 +1308,57 @@ async function purchaseFlow(id) {
     // names the "Approve DEM testnet purchase" step it stands in for, because
     // existing tests outside core find these pages by those phrases.
     let heading;
-    const asked = ev.outcomeUnknown ? null : view.status; // With an unknown outcome the buyer is asked for no step.
+    const asked = readOnly || ev.outcomeUnknown ? null : view.status; // With an unknown outcome the buyer is asked for no step.
     const agreementOnly = ev.protocol?.limits?.payment === 'held';
     const claimed = view.status === 'agreement_pending' && view.delivery?.state === 'claimed';
-    const canSignAgreement = !ev.protocol?.notSaved && !claimed && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage));
-    if (asked === 'agreement_pending') heading = canSignAgreement ? sim('Review and sign the DACS Agreement') : sim('DACS Agreement status');
+    const agreementSignedSigning = asked === 'agreement_pending' && !claimed && ev.protocol?.stage === 'agreement-signing' && view.agreementSignatureSaved === true;
+    const agreementCreateIssued = agreementSignedSigning && !ev.protocol?.notSaved && view.delivery?.state === 'issued';
+    const agreementWaiting = agreementSignedSigning && !ev.protocol?.notSaved && view.delivery === null && view.agreementWaitingForSeller === true;
+    const agreementWaitUnknown = agreementSignedSigning && !ev.protocol?.notSaved && !agreementCreateIssued && !agreementWaiting
+      && (view.delivery !== null || typeof view.agreementWaitingForSeller !== 'boolean');
+    const agreementSignedAnswered = agreementSignedSigning && !ev.protocol?.notSaved && !agreementCreateIssued && !agreementWaiting && !agreementWaitUnknown;
+    // The server takes no new Start of this purchase since its restart.
+    const noStart = asked === 'agreement_pending' && view.startPossible === false;
+    const startContinue = null;
+    const canContinueSigned = Boolean(startContinue?.can) && !noStart;
+    // Here a saved order request goes on with a Start alone: the re-check only reads it.
+    const startOnly = Boolean(startContinue) && !view.autoAdvance && !view.sellerSuspension;
+    const createAsked = typeof purchaseAuto !== 'undefined' && Boolean(purchaseAuto?.asked('create'));
+    // A Start resumes a purchase that this server paused, so its button stays. A pause of the seller is lifted by the re-check only.
+    const issuedCanAct = view.writesStopped !== true && (view.autoAdvance ? view.writesSuspended !== true && Boolean(offlineAgreementBroker) && !createAsked : canContinueSigned && !view.sellerSuspension);
+    const canSignAgreement = !noStart && !(leaseNotice && leaseNotice.nonce === undefined) && !ev.protocol?.notSaved && !claimed && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage));
+    if (asked === 'agreement_pending') heading = agreementWaiting ? sim("Waiting for the seller's answer")
+      : agreementCreateIssued && issuedCanAct ? sim('Agreement signed — record your order')
+      : agreementSignedAnswered && canContinueSigned && !view.sellerSuspension && view.writesSuspended !== true && view.writesStopped !== true ? sim('Agreement signed — continue your order')
+      : agreementWaitUnknown || agreementSignedSigning || view.agreementSignatureSaved === true ? sim('DACS Agreement status')
+      : canSignAgreement ? sim('Review and sign the DACS Agreement')
+      : sim('DACS Agreement status');
     else if (simulatedProfile) heading = asked === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
     else heading = asked === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
-    const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
-    // The server's saved facts prove it. What this page saw itself, a payment note, a reported hash or an unknown outcome comes first.
-    const notSent = view.paymentNotSent === true && !(typeof unsent === 'object' && unsent) && !paymentNotes.read(id) && !ev.reportedTxHash && !ev.outcomeUnknown;
+    const paymentStage = asked === 'awaiting_approval' || asked === 'approved';
+    const heldState = view.recoveryHeld === true || view.linkChanged === true;
+    const nodeChangedText = "This purchase is only read back, because the server's node or its settings were changed. Do not pay again.";
+    const holdText = view.recoveryHeld === true
+      ? (view.nodeChanged ? nodeChangedText
+        : paymentStage && !view.linkChanged && view.canDecline === true ? 'This purchase is on hold after a restart. The order was recorded, and the price was not paid. You can end this purchase here.'
+        : 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.')
+      : view.linkChanged === true
+        ? 'This purchase is on hold because the wallet link has changed. Do not pay again.'
+        : null;
+    const readableTime = Number.isSafeInteger(t.paymentPossibleUntil) && t.paymentPossibleUntil > 0 && Number.isFinite(new Date(t.paymentPossibleUntil).getTime());
+    const serverNow = Number.isSafeInteger(view.serverNow) && view.serverNow > 0 ? view.serverNow : Date.now();
+    const timeOver = paymentStage && readableTime && serverNow >= t.paymentPossibleUntil;
+    const newPurchase = view.writesSuspended === true || view.writesStopped === true ? '' : ' Cancel this purchase in ChatGPT and prepare a new one if you still want to buy.';
+    const paymentTime = !paymentStage || notSent || paymentNotes.read(id) ? []
+      : holdText ? [['Payment time', holdText]]
+      : ev.reportedTxHash || view.paymentStatus ? []
+      : timeOver ? [['Payment time', `The payment time is over.${newPurchase}`]]
+      : readableTime ? [['Payment possible until', fmtTime(t.paymentPossibleUntil) + (ev.protocol?.agreement ? '' : ' at the latest. The Agreement may set an earlier deadline.')]]
+      : [['Payment time', `The payment time cannot be read.${newPurchase}`]];
+    const nodeChangedShown = Boolean(paymentTime.length && view.recoveryHeld === true && view.nodeChanged);
+    const protocolForNodes = nodeChangedShown && typeof ev.protocol?.next === 'string' && ev.protocol.next.includes(nodeChangedText)
+      ? { ...ev.protocol, next: ev.protocol.next.replace(nodeChangedText, '').replace(/\s{2,}/g, ' ').trim() }
+      : ev.protocol;
     const nodes = [
       el('h2', {}, heading),
       linkReminder,
@@ -1157,23 +1366,57 @@ async function purchaseFlow(id) {
       simulatedProfile && asked === 'awaiting_approval'
         ? el('p', { class: 'muted' }, 'This simulated step stands in for “Approve DEM testnet purchase” on a real server: the seller, chain and payment here are local fixtures, and no real DEM moves.')
         : null,
-      details([...termsRows(view), ...(asked === 'awaiting_approval' ? [['Approve before', new Date(t.approvalExpiresAt).toLocaleString()]] : [])]),
+      details([...termsRows(view), ...paymentTime]),
       renderShowcaseProgress(view.showcaseProgress, el),
-      ...protocolNodes(ev.protocol, !proven && !notSent && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
+      ...protocolNodes(protocolForNodes, !proven && !notSent && !(paymentStage && view.writesSuspended !== true && (heldState || timeOver || !readableTime)) && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
       report,
     ];
     // Before payment, or once the server has read it back, a note says nothing new.
     const noteless = ['agreement_pending', 'broadcast_reported', 'settled_verified', 'payment_failed', 'payment_mismatch'];
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
-    if (keptPayment && (note || ev.reportedTxHash || ev.outcomeUnknown || !['approved', 'payment_handoff'].includes(view.status))) keptPayment = null;
+    if (keptPayment && (view.linkReadbackOnly || note || ev.reportedTxHash || ev.outcomeUnknown || !['approved', 'payment_handoff'].includes(view.status))) keptPayment = null;
+    if (leaseNotice && !ev.reportedTxHash && !ev.outcomeUnknown && (leaseNotice.nonce === undefined
+      ? view.status === 'agreement_pending' : !note?.txHash && (!note || note.nonce === leaseNotice.nonce) && ['payment_handoff', 'payment_uncertain', 'cancelled'].includes(view.status))) {
+      const { state, nonce, lost } = leaseNotice;
+      const next = view.status === 'cancelled' ? ' You can start again in ChatGPT.' : nonce !== undefined || view.canDecline ? ' You can ask to cancel this purchase.' : '';
+      const message = state === 'ended' ? `The unused permission was given back. Nothing was signed or sent.${next}`
+        : state === 'key-called' ? 'The wallet may have signed. The wallet stays held. Do not send this request again.'
+        : state === 'not-requested' ? `No permission was requested. Nothing was signed or sent. This purchase can't go on.${next}`
+        : state === 'refused' ? `The server refused permission. Nothing was signed or sent. This purchase can't go on.${next}`
+        : cancelled(view) && ['held', 'unsaved', 'unknown'].includes(state) ? `This purchase was cancelled. The wallet cannot confirm the permission return here. The wallet may still be held. Do not send this request again. Once the wallet is free, you can start again in ChatGPT.${lost ? ' Another open tab of this purchase may still know. Look there first.' : ''}`
+        : state === 'held' ? 'The wallet stays held. The server has not confirmed that the permission was given back.'
+        : state === 'unsaved' ? 'The wallet could not save the permission for signing. Nothing was signed or sent. The return is unconfirmed. The wallet stays held.'
+        : lost ? LOST_PERMISSION_MESSAGE
+        : 'The wallet cannot tell yet whether permission was granted. The wallet stays held. Do not send again.';
+      nodes.push(el('p', { class: 'warn', role: 'alert' }, message));
+      if (!cancelled(view) && !lost && ['held', 'unsaved', 'unknown'].includes(state)) nodes.push(action('Ask again', () => checkLease(nonce, state === 'unknown', true)));
+      if (nonce !== undefined) {
+        if (view.paymentStatus) nodes.push(el('p', { role: 'status' }, view.paymentStatus));
+        return flow(...compact(...nodes, recheckAction()));
+      }
+    }
     const noteAt = nodes.length;
-    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status) : `Nothing was paid. The payment was not sent, and this page will not send it. You can ask to cancel this purchase. Keep your order number: ${id}.`));
+    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status, readOnly) : `Nothing was paid. The payment was not sent, and this page will not send it.${readOnly ? '' : ' You can ask to cancel this purchase.'} Keep your order number: ${id}.`));
     // A native payment in an unknown status offers the manual re-check click, also when paused by a stop. One that no wallet was
     // asked for, or that is proven not sent, is not unknown and offers it only while paused.
-    const resumable = !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
+    const resumable = !readOnly && !ev.outcomeUnknown && !!ev.protocol?.nativePayment && (UNKNOWN_STATUSES.has(view.status) || (recheckingApproval && note)) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
     let stale = false;
     const decline = () => action('No, end this purchase', async () => !stale && render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' });
-    if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
+    if (view.linkClosed) {
+      nodes.push(el('p', { role: 'status' }, `Final status: ${view.status}.`));
+      if (ev.reportedTxHash || ev.paymentMode || ev.blockNumber != null || ev.includedAt) nodes.push(details([
+        ...(ev.reportedTxHash ? [['Reported transaction', ev.reportedTxHash]] : []),
+        ...(ev.blockNumber != null ? [['Block', ev.blockNumber]] : []),
+        ...(ev.includedAt ? [['Included at', new Date(ev.includedAt).toLocaleString()]] : []),
+        ...(ev.paymentMode ? [['Payment evidence', modeText(ev.paymentMode)]] : []),
+      ]));
+      if (ev.next) nodes.push(el('p', {}, ev.next));
+    } else if (view.linkReadbackOnly) {
+      if (!paid && !proven && !notSent) nodes.push(el('p', { class: 'warn' }, 'Payment status is unknown. Do not pay again.'));
+      if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ...(ev.paymentMode ? [['Payment evidence', modeText(ev.paymentMode)]] : [])]));
+      if (ev.outcomeUnknown && ev.next) nodes.push(el('p', {}, ev.next));
+      if (!recheckShown) nodes.push(recheckAction());
+    } else if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
     if (view.status === 'expired' && writesSuspended && typeof view.canDecline === 'boolean') {
       const notice = ev.next ?? (view.walletHeld ? 'This paused purchase has expired. This purchase still holds your wallet.' : 'This paused purchase has expired.');
       const actionText = view.canDecline
@@ -1188,9 +1431,10 @@ async function purchaseFlow(id) {
       nodes.push(el('p', { class: 'muted' }, agreementOnly ? 'Payment remains held. Agreement storage approval includes only the exact simulated CREATE and the network debit displayed by the packaged wallet.' : 'Total debit when you pay later: the amount above plus the network fee your wallet shows before sending; the wallet refuses a different debit.'));
       const start = async () => {
         if (stale) return;
-        await signAgreement(t);
-        // A completed Start without a fresh view leaves only the status check usable.
-        if (lastView !== view) return;
+        let unread = null;
+        try { await signAgreement(t); } catch (error) { if (!error?.signatureSent) throw error; unread = error; }
+        // A completed Start, or a signature sent without an answer, leaves only the status check usable while there is no fresh view.
+        if (lastView !== view) { if (unread) throw unread; return; }
         stale = true;
         for (const buttonId of ['dacs-sign-agreement', 'dacs-decline']) {
           const button = $('flow').querySelector(`[id="${buttonId}"]`);
@@ -1200,6 +1444,7 @@ async function purchaseFlow(id) {
             button.disabled = true;
           }
         }
+        if (unread) throw unread;
       };
       if (claimed) {
         const buyerWallet = t.buyer?.wallet ? `wallet ${t.buyer.wallet}` : 'the buyer wallet';
@@ -1208,22 +1453,73 @@ async function purchaseFlow(id) {
           : view.delivery.retirement === 'pending-retirement'
             ? ' A withdrawal check for that request is still waiting.'
             : '';
-        const nextStep = view.delivery.retirement === 'retired' ? 'Check this page again.' : view.delivery.canProveUnused === true
-          ? `Another transaction from ${buyerWallet} uses up the account number of that request; after it, check this page again.`
-          : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
+        const nextStep = view.delivery.retirement === 'retired'
+          ? view.delivery.canReleaseRetired === false ? 'Check this page again to see the recorded status. The wallet stays locked.' : 'Check this page again.'
+          : view.delivery.canProveUnused === true
+            ? view.delivery.canReleaseRetired === true
+              ? `Another transaction from ${buyerWallet} uses up the account number of that request. Once that happens, check this page again.`
+              : `If the request was never recorded, this version cannot free the wallet yet. Do not pay a fee to try to free it. Another transaction from ${buyerWallet} uses up the account number of that request. Once that happens, check this page again. If the request was never recorded, the check only records that it can no longer be used and the wallet stays locked.`
+          : `${leaseNotice?.nonce === undefined && ['ended', 'refused', 'not-requested', 'unsaved'].includes(leaseNotice?.state) ? '' : `${t.buyer?.wallet ? `Wallet ${t.buyer.wallet}` : 'The buyer wallet'} may have signed the request. `}Check this page again, and send no other transaction from ${buyerWallet} meanwhile.`;
         nodes.push(el('p', { class: 'warn', role: 'alert' }, `A wallet already fetched the Agreement request for this purchase.${retirementNote} Nothing new is offered to sign here. ${nextStep}`));
-      } else if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), start, { id: 'dacs-sign-agreement' }));
+      } else if (agreementWaiting) {
+        nodes.push(el('p', { role: 'status' }, view.writesSuspended === true
+          ? 'Your Agreement signature is saved, this purchase is paused, and nothing was paid; use “Re-check DACS steps” to resume or check its saved status.'
+          : view.autoAdvance && typeof purchaseAuto !== 'undefined' && purchaseAuto && !purchaseAuto.stopped
+            ? 'Your Agreement signature is saved, the seller has not answered yet, and nothing was paid. This page checks automatically; you can also use “Re-check DACS steps”.'
+            : 'Your Agreement signature is saved, the seller has not answered yet, and nothing was paid; use “Re-check DACS steps” to check again.'));
+      } else if (agreementWaitUnknown) {
+        nodes.push(el('p', { role: 'status' }, 'Your Agreement signature is saved, and nothing was paid. The current step status is unavailable; use “Re-check DACS steps” to check again.'));
+      } else if (agreementSignedSigning && ev.protocol?.notSaved) {
+        nodes.push(el('p', { role: 'status' }, view.writesSuspended === true
+          ? 'Your Agreement signature is saved and this purchase is paused. This copy was not saved because newer progress exists; use “Re-check DACS steps” to check the saved status.'
+          : 'Your Agreement signature is saved. This copy was not saved because newer progress exists; use “Re-check DACS steps” to read the saved status.'));
+      } else if (noStart && typeof canApproveCreate === 'function' && canApproveCreate(view)) {
+        nodes.push(el('p', { role: 'status' }, 'The plugin restarted. Your saved order request is ready and nothing was paid. Use “Approve Agreement CREATE” to record the order or “Re-check DACS steps” to check its status.'));
+      } else if (noStart && !ev.protocol?.notSaved && (agreementCreateIssued || agreementSignedAnswered || view.agreementSignatureSaved !== true)) {
+        nodes.push(el('p', { role: 'status' }, `${view.agreementSignatureSaved === true ? `Your Agreement signature is saved${agreementCreateIssued ? ' and the order request is ready' : ''}, but the` : 'The'} plugin was restarted during this purchase, so it cannot be started again here, and nothing was paid. ${view.canDecline && view.writesStopped !== true ? 'Use “No, end this purchase” to end it, or “Re-check DACS steps” to check its saved status.' : 'Use “Re-check DACS steps” to check its saved status.'}`));
+      } else if (agreementCreateIssued && !issuedCanAct) {
+        nodes.push(el('p', { role: 'status' }, (view.writesSuspended === true || view.sellerSuspension) && !startOnly
+          ? `Your Agreement signature is saved and the order request is ready, but this purchase is paused and nothing was paid. Nothing needs to be signed again; use “Re-check DACS steps” to ${view.sellerSuspension ? 'resume or ' : ''}check its saved status.`
+          : view.writesStopped === true
+            ? 'Your Agreement signature is saved and the order request is ready, but writes are stopped and nothing was paid. Nothing needs to be signed again; use “Re-check DACS steps” to check its saved status.'
+            : createAsked
+              ? 'Your Agreement signature is saved and the order request is ready. This tab already asked your wallet to record the order, and nothing needs to be signed again; use “Re-check DACS steps” to check its saved status.'
+              : startOnly && view.writesSuspended === true && (!startContinue.open || startContinue.other)
+                ? `Your Agreement signature is saved and the order request is ready, but this purchase is paused and nothing was paid. ${startContinue.open ? 'Connect the wallet bound to this purchase' : 'Open the embedded wallet'} to resume it and record the order, or use “Re-check DACS steps” to check its saved status.`
+              : startOnly && startContinue.other
+                ? 'Your Agreement signature is saved and the order request is ready. Nothing needs to be signed again, and nothing was paid; connect the wallet bound to this purchase to record the order, or use “Re-check DACS steps” to check its saved status.'
+              : startContinue && !view.autoAdvance && !startContinue.open
+                ? 'Your Agreement signature is saved and the order request is ready. Nothing needs to be signed again, and nothing was paid; open the embedded wallet to record the order, or use “Re-check DACS steps” to check its saved status.'
+                : 'Your Agreement signature is saved and the order request is ready. Nothing needs to be signed again, and nothing was paid. This page cannot record the order; use “Re-check DACS steps” to check its saved status.'));
+      } else if (agreementSignedAnswered && (!canContinueSigned || view.sellerSuspension || view.writesSuspended === true || view.writesStopped === true)) {
+        nodes.push(el('p', { role: 'status' }, view.writesSuspended === true || view.sellerSuspension
+          ? 'Your Agreement signature is saved and the seller has answered, but this purchase is paused and nothing was paid. Nothing needs to be signed again; use “Re-check DACS steps” to resume or check its saved status.'
+          : view.writesStopped === true
+            ? 'Your Agreement signature is saved and the seller has answered, but writes are stopped and nothing was paid. Nothing needs to be signed again; use “Re-check DACS steps” to check its saved status.'
+            : startContinue && !startContinue.open
+              ? 'Your Agreement signature is saved and the seller has answered. Nothing needs to be signed again, and nothing was paid; open the embedded wallet to continue this order, or use “Re-check DACS steps” to check this purchase again.'
+              : 'Your Agreement signature is saved and the seller has answered. Nothing needs to be signed again, and nothing was paid; use “Re-check DACS steps” to check this purchase again.'));
+      } else {
+        if (agreementCreateIssued) nodes.push(el('p', { role: 'status' }, view.writesSuspended === true
+          ? `Your Agreement signature is saved and the order request is ready, but this purchase is paused and nothing was paid. “${simLabel('Record the DACS Agreement order')}” resumes this purchase, and your wallet then records the order.`
+          : 'Your Agreement signature is saved and the order request is ready. Your wallet must now record the order; nothing was paid yet.'));
+        if (agreementSignedAnswered) nodes.push(el('p', { role: 'status' }, 'Your Agreement signature is saved and the seller has answered. Nothing needs to be signed again, and nothing was paid yet.'));
+        if (!(leaseNotice && leaseNotice.nonce === undefined) && (agreementCreateIssued || agreementSignedAnswered || view.agreementSignatureSaved !== true)) {
+          if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel(agreementCreateIssued ? 'Record the DACS Agreement order' : agreementSignedAnswered ? 'Continue the DACS Agreement order' : 'Sign the DACS Agreement'), () => start().finally(() => recoverLease().catch(() => {})), { id: 'dacs-sign-agreement' }));
+        }
+      }
       nodes.push(recheckAction());
       // Until the Agreement is planned this is the start page's No, afterwards the Agreement page's.
-      if (view.canDecline && (!claimed || view.delivery.retirement === 'retired')) nodes.push(decline());
+      if (view.canDecline && (!claimed || view.delivery.retirement === 'retired' || (leaseNotice && leaseNotice.nonce === undefined))) nodes.push(decline());
     } else if (note && view.status !== 'payment_uncertain') {
       nodes.push(el('p', {}, 'No resend is offered. With the wallet of this purchase connected, this page reports the payment\'s transaction hash to the server once it knows it. verify_deal only reads the saved purchase and cannot save a new hash.'));
-    } else if (proven || notSent) {
+    } else if (proven || notSent || (paymentStage && (heldState || timeOver || !readableTime))) {
       // The message replaces the payment actions and next step.
+      if (paymentStage && view.recoveryHeld === true && !view.nodeChanged && !view.linkChanged && view.canDecline === true) {
+        nodes.push(el('p', { class: 'warn', role: 'alert' }, holdText), decline());
+      }
     } else if (view.status === 'awaiting_approval') {
-      nodes.push(action(simLabel('Approve exact terms'), async () => {
-        needWallet({ writes: 'payment' });
-        if (notesPayments()) await paymentNotes.requireNotes(id);
+      nodes.push(action(simLabel('Approve exact terms'), checkedPayment(view, async () => {
         let challenge;
         try {
           needAgreementTime(view);
@@ -1249,54 +1545,59 @@ async function purchaseFlow(id) {
           current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !fresh.evidence?.outcomeUnknown && !!view.termsHash && fresh.termsHash === view.termsHash && agreementCurrent(fresh);
           return approval();
         };
+        // The wallet passes on a failed request as an error of its own, so the request's error is remembered here.
+        let unanswered = null;
         const post = async (signature) => {
           needAgreementTime(view);
           approvedPayments.save(id, approved);
-          const next = await askPayment('approve', { challengeId: challenge.challengeId, signature });
+          const next = await askPayment('approve', { challengeId: challenge.challengeId, signature }).catch((error) => { unanswered = error; return afterSignature(error); });
           current = false;
           return next;
         };
         const checked = provider, checkedAddress = address;
         needAgreementTime(view);
-        const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post });
+        const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post })
+          .catch((error) => { throw unanswered ? Object.assign(error, { signatureSent: true, viewRead: unanswered.viewRead }) : error; });
         const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
         log('Approval recorded.', 'ok');
         await payHanded(next, checked, checkedAddress);
-      }));
-    } else if (keptPayment) {
-      nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason), action(simLabel('Send payment from wallet'), retryKept));
+      })));
+    } else if (keptPayment && !keptPayment.again) {
+      nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason));
+      if (!keptPayment.held) nodes.push(action(simLabel('Send payment from wallet'), retryKept));
+      if ((view.sellerSuspension || keptPayment.byRecheck) && !resumable) nodes.push(recheckAction());
     } else if (view.status === 'payment_handoff' && ev.protocol?.nativePayment) {
       nodes.push(el('p', {}, 'This payment was given to the purchase page once, and this page cannot tell whether a wallet sent it. The purchase stays held, and the payment will not be given out again. Do not pay again. If your wallet shows a transaction hash, keep it. verify_deal only reads the saved purchase and cannot save a new hash.'));
     } else if (view.status === 'approved' || view.status === 'payment_handoff') {
-      nodes.push(action(simLabel('Send payment from wallet'), async () => {
-        needWallet({ writes: 'payment' });
-        if (notesPayments()) await paymentNotes.requireNotes(id);
+      nodes.push(action(simLabel('Send payment from wallet'), checkedPayment(view, async () => {
         // A handoff gives a native payment out only once, so the approval and the wallet's network are checked before it.
         try { approvedRecord(); } catch (error) { refuse(error.message); }
         const checked = provider, checkedAddress = address;
         needAgreementTime(view);
         const next = await askPayment('handoff');
         await payHanded(next, checked, checkedAddress);
-      }));
+      })));
+      if (view.sellerSuspension && !resumable) nodes.push(recheckAction());
     } else {
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ['Payment evidence', modeText(ev.paymentMode)]]));
       nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
     if (resumable) nodes.push(...compact(
-      view.writesSuspended === true ? el('p', {}, view.poll?.pending && (!view.poll.deadlineReached || view.resumePending)
+      view.writesSuspended === true && UNKNOWN_STATUSES.has(view.status) && !keptPayment && (!(proven || notSent) || view.poll?.pending || view.checkFailed) ? el('p', {}, view.poll?.pending && (!view.poll.deadlineReached || view.resumePending)
         ? 'Checking this payment is in progress. No payment is sent again.'
         : `Checking this payment was paused${view.checkFailed ? '' : ' while writes were stopped'}. Use “Re-check DACS steps” to continue. No payment is sent again.`) : null,
       recheckAction(),
     ));
-    else if (view.poll?.deadlineReached && !recheckShown) nodes.push(recheckAction());
-    const statusText = view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
+    else if (!view.linkClosed && view.poll?.deadlineReached && !recheckShown) nodes.push(recheckAction());
+    const statusText = readOnly && view.verification?.outcome !== 'chain_unproven' ? null
+      : view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
     const waitSeconds = (ms) => { const s = Math.max(1, Math.ceil(ms / 1000)); return s === 1 ? '1 second' : `${s} seconds`; };
     const nextCheckText = Number.isFinite(view.verification?.retryAfterMs) && view.verification.retryAfterMs > 0
       ? `${view.verification.outcome === 'recheck_limit' ? 'Re-check limit reached; ' : view.verification.outcome === 'recheck_paused' ? 'Re-check is paused; ' : ''}next check is available in ${waitSeconds(view.verification.retryAfterMs)}.`
       : null;
     for (const text of [view.ended?.text, proven || notSent ? null : statusText, nextCheckText]) if (text) nodes.push(el('p', { role: 'status' }, text));
-    if (note) nodes.splice(noteAt, 0, ...paymentWarning(note));
+    if (note && !readOnly) nodes.splice(noteAt, 0, ...paymentWarning(note));
     flow(...compact(...nodes));
   };
   // Reports a wallet error and returns the last view the server answered, or `view` when no report of an unknown
@@ -1332,6 +1633,11 @@ async function purchaseFlow(id) {
       throw error;
     }
   }
+  function missingApproval(error, view) {
+    const otherBrowser = view.evidence?.protocol?.nativePayment ? '' : ' You can also open this purchase in the browser where you approved it.';
+    error.message = `${NO_APPROVAL} ${paymentNotes.requestStatus(id, view.evidence)}${otherBrowser}`;
+    throw error;
+  }
   async function pay(view) {
     if (!view.payload) {
       render(view);
@@ -1340,6 +1646,7 @@ async function purchaseFlow(id) {
       log(`No transaction to send (status ${view.status}).`);
       return;
     }
+    await confirmPayment(view);
     // Right before the wallet is asked, the wallet's network and the exact handoff are compared with the approval. A
     // refusal is not a wallet error: nothing is reported or noted.
     try {
@@ -1349,18 +1656,28 @@ async function purchaseFlow(id) {
       matchApproved(record, view.payload, address);
     } catch (error) {
       try { render(view); } catch { /* An answer without terms cannot be drawn. The refusal is still shown. */ }
+      if (error.message === NO_APPROVAL) missingApproval(error, view);
       refuse(error.message, error.code);
     }
     log('Confirm the transfer in your wallet.');
     unsent = null;
     const proof = view.evidence?.protocol?.nativePayment ? { blocked: !!view.evidence.reportedTxHash } : null;
-    const walletSend = senderFor(proof);
+    const walletSend = senderFor(proof, view.evidence), asked = provider, askedAddress = address;
     let txHash = null;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
       txHash = await walletSend(view.payload, { effect: { operationId: id }, beforeAsk() { needAgreementTime(view); } });
     } catch (error) {
       const reported = await reportWalletError(view, error);
+      if (proof?.lease) {
+        // The notice speaks of the wallet that was asked.
+        if (provider === asked && address === askedAddress) leaseNotice = proof.lease;
+        if (proof.lease.state === 'ended') await paymentNotes.alone(id, () => {
+          if (proof.pending?.()) paymentNotes.clear(id);
+        });
+        render(reported);
+        return;
+      }
       if (error.code === 'wallet_changed' && error.notAsked && !proof?.asked && !paymentNotes.read(id)) {
         keptPayment = { view, reason: error.message };
         render(reported);
@@ -1404,7 +1721,10 @@ async function purchaseFlow(id) {
     if (((unsent && !unsent.ended) || keptPayment) && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);
   });
   render(await api(`/portal/api/purchase/${id}/view`, { token }));
-  onConnected = async () => { if (hashToGive()) await locked(giveKnownHash)(); };
+  onConnected = async () => {
+    if (hashToGive()) await locked(giveKnownHash)();
+    else if (walletSource === 'embedded' && provider?.writeProfile?.()?.pinVersion) await locked(recoverLease)();
+  };
   await onConnected();
 }
 

@@ -35,7 +35,7 @@ test('portal purchaseView exposes nodeChanged and says the same readback-only se
   assert.equal(view.nodeChanged, true);
   assert.equal(view.evidence.protocol.next, `${deliveryOpenText(p.operationId)} ${NODE_CHANGED_SENTENCE}`);
   // The text offers the check of the delivery, and that click passes.
-  assert.match(view.evidence.protocol.next, /Check again on this page to go on with the delivery\./);
+  assert.match(view.evidence.protocol.next, /Check again on this page to read the delivery status\. A check may resume delivery only while this server can still report your payment to the seller\. If that access has ended, the seller must finish the delivery\./);
   const click = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token });
   assert.deepEqual([click.status, p.deliveries.length], [200, 2], JSON.stringify(click.body));
 

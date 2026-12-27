@@ -48,16 +48,36 @@ signed relay (else `signed_relay_recovery_unavailable`), a live recovery Start, 
 journal capability and complete bounded history proving no possible earlier dispatch
 or unknown confirmation (while the constant purchase hold is set, `pass` refuses
 before these checks with `purchase_path_held`). A retained
-browser dispatch or broadcast record refuses the pass with `broadcast_unproven` until the
-server also retains its own withheld record for that hash and attempt; a presented
-history never clears it. A granted pass returns a fresh relay capability with no signed
+browser dispatch or broadcast record comes only after a signature lease, so its lane refuses
+the pass with `signed_relay_recovery_unavailable`; neither a withheld record of the server
+nor a presented history clears it. A granted pass returns a fresh relay capability with no signed
 relay grant, revokes older ones and records the signed-byte hash
 and history digest. It returns no bytes and permits no new claim or signature.
 
 The app database and client's wallet journal have separate transactions. A lost claim
 answer leaves the purchase readback-only; no capability or delivery is reissued.
 If the client committed its handoff before the delivery was stored, resume remains
-readback-only and a claim challenge reports `delivery_missing`. Start a new purchase.
+readback-only and a claim challenge reports `delivery_missing`. The wallet stays held
+until either the client reads back its recorded Agreement or the server saves the chain
+proof that another transaction from the wallet used the request's account number and its
+order address is empty; the release then reports `claim-not-freed` because the installed
+client does not accept `retired` for that proof yet, so the wallet stays reserved until
+the client is updated.
+A purchase with no request is complete only when its saved account and wallet agree,
+its events are consecutive and neither the client's `walletAnchorClaimed` mark nor its
+`protocol_wallet_anchor_claimed` event, a CREATE grant or a delivery event is present, or
+when that claim holds the complete saved retirement proof and its purchase ended unpaid.
+An issued request also has no claim time or journal capability. A fetched request
+has one grant for its saved bytes. The grant's signing time, lease and confirmed
+hashes must agree with the admissions in order. A record that cannot establish
+the outcome permits no release, new signature or send. Check it again by readback.
+A fetched request without a grant is held the same way. Only a saved retirement with
+its whole proof ends it.
+
+When readback cannot establish the outcome, keep the wallet held and ask the operator
+to compare the original purchase events, delivery, relay admissions and wallet journal
+with the verified chain record. Keep the original files together for review. A missing
+record alone never authorizes a retry or a manual release.
 The host supplies mounting and the admission, binding and stop inputs.
 
 ## Journal and results
@@ -84,7 +104,10 @@ requires its original `wallet-journal.sqlite` on startup.
 
 ## Upgrade
 
-Schema version 4 requires the two delivery tables with the delivery's fee limit,
+Schema version 5 requires the two times of a signed relay grant (`given_back_at` and
+`lease_ended_at`) with the triggers that fix their order and refuse every later use of the
+grant, and the trigger that compares a payment's whole record before a cancellation
+(`native_payment_record`). As version 4 did, it also requires the two delivery tables with the delivery's fee limit,
 `purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, the
 triggers that keep a withdrawn purchase from an approval (`withdrawn_before_approval`),
 a payment handoff (`withdrawn_before_handoff`), a delivery insert (`withdrawn_before_delivery`), or
@@ -98,25 +121,33 @@ The app refuses a different schema at startup with
 `unsupported_state_schema_version`. The app reads committed state in place.
 It preserves the database and WAL bytes. SQLite may create or update the shared
 `-shm` index, and the server sets private file permissions before inspection.
+Startup names the stored version when it can display it.
 
-Keep the whole data directory, including `wallet-journal.sqlite`. Keep the app
-database and its side files even when `DACS_DATABASE_PATH` points elsewhere.
-Startup names the stored version when it can display it. For a newer or
-unreadable version, the store may hold an open purchase. Use the version
-that made it to check.
+For an earlier version the message says how many unfinished purchases the file holds:
+those that are not final, those that are paid but not completed, and those whose Agreement
+CREATE is still in doubt by the records that decide whether the server frees a wallet. A
+stored wallet result is no outcome, a `retired` counts only with its whole proof, and a
+saved claim without its delivery row is in doubt. An expired purchase with a saved
+Agreement or anchor claim still counts as unfinished. A paid protocol purchase can still
+need work after a delivery rejection. With protocol terms, a bundle rejection or a
+completed stage with buyer copy readback counts as finished. If the purchases cannot be
+read, or a later version made the file, the message says so; treat the file as holding an
+unfinished one.
 
-For an older store, startup directs you to finish open or uncertain purchases
-with the version that made the store. An expired purchase with a saved
-Agreement or anchor claim still counts as open. A paid protocol purchase
-can still need work after a delivery rejection. With protocol terms, a
-bundle rejection or a completed stage with buyer copy readback counts as
-finished.
+What to do:
 
-First settle every open payment and Agreement CREATE with the old build, because
-the new directory does not know what the wallets already sent. Even with no
-open purchases, this version cannot open the older store. Start it with a new
-data directory and a fresh database. Unset or update `DACS_DATABASE_PATH` and
-copy only `participant-enrollment.json` into the new directory.
+1. Keep the old directory whole, with its database and `wallet-journal.sqlite` together,
+   and the app database with its side files when `DACS_DATABASE_PATH` points elsewhere.
+   The journal records what each wallet has already signed and sent. Without it an open
+   purchase can be neither checked nor finished.
+2. Start the old build with that directory and finish every open payment, delivery and
+   Agreement CREATE, because the new directory does not know what the wallets already sent.
+   If one cannot be finished, keep the old folder and the old version for it, and do not
+   buy with that wallet in the new one.
+3. Stop the old build. Even with no unfinished purchase,
+   this version cannot open the older store. Start it with a new
+   data directory and a fresh database. Unset or update `DACS_DATABASE_PATH`, and copy only
+   `participant-enrollment.json` to the new directory.
 
 ## Retirement
 
@@ -154,15 +185,18 @@ signature, at these moments:
 
 - the buyer says No on the purchase's page or checks it again;
 - the buyer cancels it in the chat, and the server then releases the wallet;
-- a sign step of its Agreement is sent again, on its page or by a Start;
+- a sign step of its Agreement is sent again, on its page or by a Start; for a claim with
+  no saved request row, that check also compares the client's retained plan against the
+  chain and records the retirement proof if spent (while a chat read only reads back);
 - the same wallet prepares its next purchase;
 - another purchase of the same wallet ended unpaid and its wallet is released, also by a
   view of its page. A release goes through the wallet's purchases, newest first, and tries
   the fetched requests that it reaches. Otherwise a view of a page tries nothing.
 
 It reads its own records first and tries nothing while one names a signature: a relay
-lease that was given, a signed lane that can still get one, a stored browser stage, pass
-or wallet result, or a started retirement. Signed bytes in the wallet journal keep the
+lease that was given (unless both times of its unused return are saved), a signed lane
+that can still get one, a stored browser stage, pass or wallet result, or a started
+retirement. Signed bytes in the wallet journal keep the
 request pending too; they are read after the chain. Each server runs one try of a purchase
 at a time, and its pause before the next one grows from two seconds to one minute. Two
 servers can try at the same moment, and a restart clears the pause; the end is still saved
@@ -175,8 +209,8 @@ and its relay lane allow a try. Otherwise they say that the wallet stays locked,
 release answers `stays-locked` instead of `may-have-been-sent`. A wallet result or signed
 bytes that only the client journal holds are read later, during the try.
 
-The response gives `retirement.state`. Retirement is refused with `readback_only`
-when a `result` event is saved, and with `signed_relay_recovery_unavailable` when
+The response gives `retirement.state`. Retirement is refused with
+`signed_relay_recovery_unavailable` when a `result` event is saved, or when
 the signed relay lane is `signed` or cannot be read, also with purchases off. One signed
 lane is closed all the same: the relay admitted only its bind and gave no signature lease,
 the purchase is withdrawn, closed or out of time, so that no lease can follow, the hash is null, the
@@ -191,4 +225,5 @@ A retry after `retired` returns that state without another chain read or result 
 even after a late result report.
 The client reads a delivery with a whole `retired` as `retired`, and is asked to free the
 wallet. A client that doesn't know that state keeps its wallet fence: the release is then
-`fetched-not-freed`, and a new CREATE on that wallet is still refused.
+`fetched-not-freed` (or `claim-not-freed` for a claim with no saved request row), and a
+new CREATE on that wallet is still refused.

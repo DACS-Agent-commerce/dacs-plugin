@@ -55,7 +55,7 @@ export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'tes
 /** The purchase `id` as the operation store returns it, or undefined. */
 export function loadPurchase(db, id) {
   const row = db.prepare('SELECT * FROM operations WHERE id = ?').get(id);
-  return row && { id: row.id, accountId: row.account_id, status: row.status, terms: JSON.parse(row.terms), termsHash: row.terms_hash,
+  return row && { id: row.id, kind: row.kind, accountId: row.account_id, status: row.status, createdAt: row.created_at, handoffExpiresAt: row.handoff_expires_at, terms: JSON.parse(row.terms), termsHash: row.terms_hash,
     state: JSON.parse(row.state), expiresAt: row.expires_at };
 }
 
@@ -96,7 +96,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
 export async function serveDelivery(t, world) {
   const app = express();
   app.use(createAgreementCreateRouter({ ...world, config: { publicOrigin: PUBLIC_ORIGIN }, now: world.clock.now }));
-  app.use(createPortalRouter({ ...world, createDelivery: world.delivery, config: { publicOrigin: PUBLIC_ORIGIN }, now: world.clock.now, timeline: { record() {} } }));
+  app.use(createPortalRouter({ ...world, ...(world.signedTransport ? {} : { signedAdmission: null }), createDelivery: world.delivery, config: { publicOrigin: PUBLIC_ORIGIN }, now: world.clock.now, timeline: { record() {} } }));
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));

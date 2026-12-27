@@ -8,11 +8,14 @@ const { gatedRelay } = await import('./helpers/gated-relay.mjs');
 const started = { lane: '["pay","purchase"]', kinds: ['signing-started'] };
 const busy = (extra = {}) => Object.assign(new EmbeddedWalletError('relay_busy', ''), { fromRelay: true, atSignature: true, leaseGranted: false }, extra);
 
-test('a busy signature request with no lease names the cancellation for this step', () => {
-  for (const kind of ['pay', 'create']) {
+test('a busy signature request with no lease names the next step for its kind of request', () => {
+  for (const [kind, next] of [
+    ['pay', /Nothing was signed or paid in this step\. Cancel this purchase in ChatGPT\./],
+    ['create', /Nothing was signed or paid in this step\. Check the purchase page again\./],
+  ]) {
     const answer = boundaryAnswer(busy(), { ...started, lane: JSON.stringify([kind, 'purchase']) });
     assert.deepEqual([answer.state, answer.code], ['withheld', 'relay_busy']);
-    assert.match(answer.message, /Nothing was signed or paid in this step\. Cancel this purchase in ChatGPT\./);
+    assert.match(answer.message, next);
   }
 });
 

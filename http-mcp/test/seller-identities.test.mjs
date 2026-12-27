@@ -395,6 +395,8 @@ test('ten slow sellers are read concurrently within one search deadline', async 
 test('actual portal render retains its last panel when subsequent responses omit it', async () => {
   const identity = await reader(async()=>envelope({github:['seller']})).read(claim);
   const source = readFileSync(new URL('../public/portal/portal.js', import.meta.url), 'utf8');
+  const clockStart = source.indexOf('const viewReceivedAt = new WeakMap();');
+  const clock = source.slice(clockStart, source.indexOf('async function api(', clockStart));
   const start = source.indexOf('  let lastSellerIdentity;');
   const body = source.slice(start, source.indexOf('  async function pay(view)', start));
   const terms = { listing: {listingId:'one',version:1}, seller: {claim}, price:{}, buyer:{}, approvalExpiresAt:'2026-10-08T00:00:00Z' };
@@ -405,7 +407,7 @@ test('actual portal render retains its last panel when subsequent responses omit
   // ENDED: the statuses that remove a saved approval, none here.
   const context = { paymentNotes:{read:()=>null}, id:'TEST', ENDED:new Set(), el, sellerNamePanel, sellerIdentityPanel, renderShowcaseProgress, showcaseReportView:false, simulatedProfile:false, modeText:String, simulatedBanner:()=>null, details:(r)=>{rows.push(r);return null;}, protocolNodes:()=>[], action:()=>null, compact:(...n)=>n.filter(Boolean), flow:()=>{}, simLabel:String,
     initial:{status:'awaiting_approval',terms,sellerIdentity:identity}, later:{status:'approved',terms}, receipt:{status:'settled_verified',terms,evidence:{receipt:{verifiedAt:'2026-10-08T00:00:00Z'}}} };
-  vm.runInNewContext(`${body}; render(initial); render(later); render(receipt);`, context);
+  vm.runInNewContext(`${clock}\n${body}; render(initial); render(later); render(receipt);`, context);
   for (const list of rows) {
     const row = list.find(([key])=>key==='Seller');
     assert.ok(row, 'seller row stays visible');

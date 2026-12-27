@@ -109,7 +109,7 @@ export async function signedWorld(t, { signed = true, wallet, stopFile = false, 
     await closeAll();
     let signedLane;
     const delivery = deliveryWorld({ path: join(dir, 'app.sqlite'), clock, seed, signedLane: input => signedLane(input), ...(wallet && { wallet }) });
-    signedLane = createSignedLaneReader({ db: delivery.db }); wallet = delivery.wallet;
+    signedLane = createSignedLaneReader({ db: delivery.db, now: clock.now }); wallet = delivery.wallet;
     const until = new Date(clock.now() + HOUR).toISOString();
     if (seed) delivery.db.prepare("UPDATE operations SET handoff_expires_at=?, expires_at=? WHERE id='purchase'").run(until, until);
     const owner = createNodeTransportOwner({ endpoint: 'https://node.test/', transportAuthority: 'signed-relay-test', fetchImpl: node.fetch }), local = owner.currentLocal();

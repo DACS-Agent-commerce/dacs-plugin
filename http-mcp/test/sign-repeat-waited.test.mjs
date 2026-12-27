@@ -89,7 +89,11 @@ test('a withdrawal during the wait ends the purchase before the client is asked'
   for (const name of ['re-check', 'step-by-step sign']) await t.test(name, async t => {
     const w = await installedStart(t);
     await undecided(w);
-    const calls = asked(w), view = await waited(w, WAYS[name], withdraw);
+    // Only a record with its one claim can end, so the second event goes before the withdrawal is asked.
+    const calls = asked(w), view = await waited(w, WAYS[name], async w => {
+      assert.equal(w.db.prepare("DELETE FROM operation_events WHERE operation_id = ? AND seq = 9999 AND type = 'protocol_wallet_anchor_claimed'").run(w.purchase.id).changes, 1);
+      await withdraw(w);
+    });
     assert.deepEqual([view.http, view.status, w.ended, await w.planStage(), asked(w)], [200, 'cancelled', ['withdrawn'], 'denied-unsigned', calls]);
   });
 });

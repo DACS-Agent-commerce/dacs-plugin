@@ -53,7 +53,7 @@ test('a live session reader asks the node itself for getIdentities, reads observ
   node.tx.content.timestamp += 1;
   const processObserved = await p.w.h.app.services.chain.observeTransfer(p.signed.hash);
   assert.equal(processObserved.status, 'included', 'the process reader answers the changed body');
-  assert.equal(processObserved.reason, 'no signed copy was compared');
+  assert.equal(processObserved.reason, 'No signed copy was compared.');
   await assert.rejects(chain.observeTransfer(p.signed.hash), { code: 'readback_unverified' });
   assert.deepEqual(node.sent, [], 'no confirm or broadcast sent');
 
@@ -89,7 +89,7 @@ test('a plain session read distinguishes inclusion from a signed copy comparison
   const seen = await chain.observeTransfer(p.signed.hash);
   assert.equal(seen.status, 'included');
   assert.equal(seen.txHash, p.signed.hash);
-  assert.equal(seen.reason, 'This read reports no comparison with a signed copy.');
+  assert.equal(seen.reason, 'No signed copy was compared.');
   assert.equal(Object.hasOwn(seen, 'sourceDisposition'), false);
   assert.deepEqual(await chain.observePurchaseTransfer(p.signed.hash), { status: 'unavailable', reason: 'no signed copy to compare with' });
   assert.deepEqual(p.node.sent, []);

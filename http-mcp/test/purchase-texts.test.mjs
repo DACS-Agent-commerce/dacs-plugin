@@ -1,4 +1,5 @@
 // Display and wording checks for purchase status, refusals and account lists.
+import { numberUsed, supportsRetired } from './helpers/fetched-guidance.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness } from './helpers/harness.mjs';
@@ -102,7 +103,7 @@ test('cancel_wallet_handoff and get_purchase_status history show the unknown sta
   const auth = makeAuth();
   const cancelUnknown = await server._registeredTools.cancel_wallet_handoff.handler({ operationId: unknownOp.id }, auth);
   assert.equal(cancelUnknown.structuredContent.status, 'agreement_pending');
-  assert.equal(cancelUnknown.content[0].text, `Not cancelled: ${outcomeUnknownText(unknownOp.id)}`);
+  assert.equal(cancelUnknown.content[0].text, `Not cancelled: ${outcomeUnknownText(unknownOp.id, true, { request: 'unreadable', chat: true })}`);
   assert.doesNotMatch(cancelUnknown.content[0].text, /expired/i);
 
   const cancelExpired = await server._registeredTools.cancel_wallet_handoff.handler({ operationId: expiredOp.id }, auth);
@@ -205,7 +206,10 @@ test('get_purchase_status omits the open-payment hold sentence only when cancell
 test('a withdrawal after the fetch names each way out only where it is open', () => {
   const locked = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
   const record = ' If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.';
-  const number = ' Any other transaction from this wallet uses up the account number of that request; after it, check this page again.';
+  const number = ` ${numberUsed} this page again.`;
+  const both = withdrawnFetchedText({ recordMayCome: true, provable: true });
+  assert.match(both, /If its order record is on the chain, .*If the request was never recorded,/);
+  assert.equal(both.includes('A check only records that the request can no longer be used and leaves the wallet locked.'), !supportsRetired);
   assert.equal(withdrawnFetchedText({ recordMayCome: false }), locked);
   assert.equal(withdrawnFetchedText({ recordMayCome: true }), locked + record);
   assert.equal(withdrawnFetchedText({ recordMayCome: false, provable: true }), locked + number);
