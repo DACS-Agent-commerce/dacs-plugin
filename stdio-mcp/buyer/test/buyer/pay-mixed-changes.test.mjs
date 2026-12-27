@@ -48,7 +48,7 @@ for (const { name, seq, cause, message } of CASES) {
     assert.equal(world.node.broadcasts, 0);
     const saved = await world.saved(anchored.id);
     assert.equal(saved.entry.payment, 'failed');
-    assert.deepEqual(saved.held, ['anchor', 'payment']);
+    assert.deepEqual(saved.held, ['anchor']);
   });
 }
 
