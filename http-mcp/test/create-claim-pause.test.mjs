@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
+import { createAgreementCreateEvidenceRouter } from '../src/portal/agreement-create-evidence.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { ChallengeError } from '../src/wallet/challenges.mjs';
 import { purchasePause } from './helpers/purchase-pause.mjs';
@@ -89,4 +90,23 @@ test('a stop at verified claim admission saves the pause outside the delivery tr
   assert.deepEqual(await w.post('accepted'), [200, undefined]);
   assert.equal(w.events.filter(event => event === 'issued').length, 1);
   assert.deepEqual(w.rows(), []);
+});
+
+test('order and evidence errors log the route template and fixed code', async t => {
+  const events = [], logger = { error(...args) { events.push(args); } };
+  const fail = () => { throw new Error('TEST detail'); };
+  const delivery = { gate: fail, admitJournal: fail }, app = express();
+  app.use(createAgreementCreateRouter({ delivery, logger }));
+  app.use(createAgreementCreateEvidenceRouter({ delivery, logger, stopGuard: purchasePause(t).guard }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await new Promise((resolve, reject) => server.once('listening', resolve).once('error', reject));
+  for (const [step, request] of [['claim', { challengeId: 'TEST', signature: 'TEST', feeCeilingOs: '1' }], ['retire', { hash: null, history: [] }]]) {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/portal/api/purchase/order/agreement-create/${step}`, {
+      method: 'POST', body: canonicalize({ token: 'TEST', ...request }),
+    });
+    assert.equal(response.status, 500);
+    assert.equal((await response.json()).error, 'server_error');
+    assert.deepEqual(events.splice(0), [['agreement_create_error', { code: 'server_error', path: `/portal/api/purchase/:id/agreement-create/${step}` }]]);
+  }
 });
