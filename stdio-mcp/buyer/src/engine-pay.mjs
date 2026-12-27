@@ -5,7 +5,7 @@ import { canonicalize, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CE
 import { osToDem } from '../dist/amount.js';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { approvalBinding, closeOpenApprovals, operationIsOver, repeatsPreview } from './approval-records.mjs';
-import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, orderOnHold, ORDER_HOLD_LABEL, ORDER_HOLD_TEXT, PAYMENT_EXPIRED_TEXT, sayPaymentRetry, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT, orderOnHold, PAYMENT_EXPIRED_TEXT, sayOrderHold, sayPaymentRetry, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs, stoppedDelivery } from './purchase-store.mjs';
@@ -640,8 +640,7 @@ export function createPayDriver({
 
   function heldOrderView(operation, code) {
     if (isStopped()) return mapPurchaseView(operation, { historyMark: historyLength(readers, operation.id), isHeldBack: true });
-    const view = mapPurchaseView(operation, { clientResult: { code, message: ORDER_HOLD_TEXT } });
-    return Object.freeze({ ...view, labels: Object.freeze({ ...view.labels, status: ORDER_HOLD_LABEL }) });
+    return sayOrderHold(mapPurchaseView(operation, { clientResult: { code } }), operation.expiresAt);
   }
 
   /** What is saved about a purchase, read under the owner. `isOut` says that its payment may have left, also when that cannot be read. */

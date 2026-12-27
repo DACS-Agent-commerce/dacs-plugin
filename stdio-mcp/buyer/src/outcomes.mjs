@@ -90,7 +90,12 @@ const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never p
 export const CLOCK_HELD_TEXT = 'This purchase is held because the payment clock is unavailable. This call paid nothing to the seller. You can call dacs_buy again with this purchaseId alone on the same server.';
 export const UNCONFIRMED = Object.freeze(['commitment_unverified', 'agreement_unverified']);
 export const ORDER_HOLD_LABEL = 'The recorded order is on hold.';
-export const ORDER_HOLD_TEXT = 'The recorded order could not be confirmed and nothing was paid to the seller, so after this purchase expires, repeat the same Listing request without starting a new purchase and ask for help if it stays open.';
+export function sayOrderHold(view, expiresAt) {
+  const end = Date.parse(expiresAt);
+  const window = Number.isSafeInteger(end) && new Date(end).toISOString() === expiresAt ? `From ${expiresAt} (UTC), it` : 'It';
+  const message = `The recorded order is unconfirmed. ${window} can end only with proof that payment is impossible.`;
+  return telling(Object.freeze({ ...view, message, labels: Object.freeze({ ...view.labels, status: ORDER_HOLD_LABEL }) }), message);
+}
 const PAYMENT_RETRY_TEXT = 'The payment was not signed. Nothing was paid to the seller. Call dacs_buy again now with this purchaseId alone.';
 export function sayPaymentRetry(view) {
   const outcome = Object.freeze({ ...view.outcome, retry: 'resume' });
@@ -136,12 +141,15 @@ export const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the
 export const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** Every fixed text about an amount that stays reserved, for one purchase ID and outcome code. The sentences of a Start are in `startOwnTexts`. */
 export const keptTexts = (id, code, source) => [KEPT, ...[...endingTexts(id), UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT,
-  UNCONFIRMED.includes(code) && source?.outcome?.class === 'unknown' && ['awaiting_approval', 'approved', 'payment_handoff'].includes(source.status) && ORDER_HOLD_TEXT,
   code === 'unavailable' && CLOCK_HELD_TEXT, isPaymentRetry(source?.outcome) && PAYMENT_RETRY_TEXT, fixedRefusalText(code, source)].flatMap(text => text ? [text, `${text} ${KEPT}`] : [])];
 /** Whether a message names the reserved amount itself: the fixed text of a held purchase, and an ending text of a payment page that was not approved. */
 const namesAmount = message => message === plainRefusal(HELD_UNMATCHED) || message.endsWith(` ${KEPT_AMOUNT_TEXT}`);
 /** A view whose message says last that an amount stays reserved, once. */
-export const withKept = view => carryRefusalProof(Object.freeze({ ...view, message: !view.message ? KEPT : namesAmount(view.message) ? view.message : `${view.message} ${KEPT}` }), view);
+export function withKept(view) {
+  const message = !view.message ? KEPT : namesAmount(view.message) ? view.message : `${view.message} ${KEPT}`;
+  const shown = carryRefusalProof(Object.freeze({ ...view, message }), view);
+  return startTexts.has(view) ? telling(shown, message) : shown;
+}
 /** The same view while `isReserved`. The amount of a paid purchase is spent and not reserved. */
 export const nameKept = (view, isReserved) => isReserved && view.status !== 'settled_verified' ? withKept(view) : view;
 /** How a cancelled or expired purchase ended, `{code, text}`, or null without proof that no payment was signed or sent. */
