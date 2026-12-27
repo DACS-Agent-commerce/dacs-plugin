@@ -118,7 +118,7 @@ for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]
   if (pending) {
     assert.equal(w.attempt(), 'agreement-anchor: authorization-required');
     assert.deepEqual([answer.http, answer.error ?? answer.status], step === sign ? [409, 'intent_refused'] : [200, 'agreement_pending']);
-    if (step === sign) assert.equal(answer.message, 'The Agreement outcome is unknown. Use “Re-check DACS steps” to check the saved purchase. Do not sign again.');
+    if (step === sign) assert.equal(answer.message, 'The Agreement outcome is unknown. Do not sign again. Use “Re-check DACS steps” or, if available, cancel this purchase.');
     assert.equal((await w.fetchRequest()).error, 'claim_conflict');
     assert.equal(await nextPurchase(w), 'create');
 

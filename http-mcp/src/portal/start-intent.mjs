@@ -459,7 +459,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const { row, plan: reached } = step.read();
       step.guard();
       if (saved(row).sellerSuspension) throw new OperationError('seller_suspended', 'The seller steps of this purchase are paused. Open the saved purchase and use “Re-check DACS steps” there. Do not sign again.');
-      if (authorizationRefused(saved(row))) throw new OperationError('intent_refused', 'The Agreement outcome is unknown. Use “Re-check DACS steps” to check the saved purchase. Do not sign again.');
+      if (authorizationRefused(saved(row))) throw new OperationError('intent_refused', 'The Agreement outcome is unknown. Do not sign again. Use “Re-check DACS steps” or, if available, cancel this purchase.');
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));
