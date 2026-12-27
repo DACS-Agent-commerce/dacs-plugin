@@ -22,7 +22,7 @@ const unreadableRecord = (id, provable) => `It cannot be read whether purchase $
 const RELEASES = Object.freeze({
   'may-have-been-sent': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again. ${NUMBER_USED} that purchase again on its page.`,
   'stays-locked': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again.`,
-  'fetched-not-freed': id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`,
+  'fetched-not-freed': id => `A wallet fetched the request of purchase ${id}. That request can no longer be recorded, but the wallet could not be freed from it now, so this wallet stays locked. Do not send it again. Asking again later may free it if the saved records and chain confirm that.`,
   'claim-not-freed': id => `The saved claim of purchase ${id} can no longer be recorded, but this version of the server cannot free the wallet from it yet, so this wallet stays locked.`,
   'record-unreadable': id => unreadableRecord(id),
   'cannot-be-proven': id => `It cannot be proven that purchase ${id} was never handed out. This wallet stays locked. The owner can still move the DEM with a wallet app.`,
