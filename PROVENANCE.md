@@ -2311,4 +2311,4 @@ Files: 2244 (verbatim 319, edited 240, changed here 174, added 1511).
 | `http-mcp/test/portal-completion-time.test.mjs` | `c7b453010497995e1e0a2bf7100f2673cdc0d9e2` | added: exercises the completion page and portal router on both sides of the offer and link deadlines and checks the automatic entry edits; then changed here: remove the test global with Reflect.deleteProperty |
 | `http-mcp/test/fixtures/payment-record.mjs` | `18a9c425e65061a86ae1fb7cc694b3acfa9d3521` | added: saves the whole record of one payment for tests: approval, handout, pay grant and admissions |
 | `http-mcp/test/helpers/saved-terms-hash.mjs` | `010e97e9cb3f92062ed48daafa1055b75cc95d19` | added: saves the hash of a seeded purchase's own terms |
-| `http-mcp/test/saved-grant-reader.test.mjs` | `69f93924abc1928c164434f4be20bece3b241f33` | added: check the lease return and the restart cancel in each state of the grants table |
+| `http-mcp/test/saved-grant-reader.test.mjs` | `14c8664e53bc28db8ac5c162df7cf0d503752aac` | added: check the lease return and the restart cancel in each state of the grants table |

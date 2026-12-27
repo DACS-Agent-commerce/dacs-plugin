@@ -7,7 +7,7 @@ import { openDatabase } from '../src/store/database.mjs';
 import { createRestartPaymentCancel } from '../src/sdk/restart-payment-cancel.mjs';
 import { createLeaseReturn, leaseNeverUsed } from '../src/wallet/lease-return.mjs';
 import * as record from '../src/wallet/relay-record.mjs';
-import { ID, KEY, PAYEE, WALLET, saveAdmissions, saveEvents, saveGrant, savePurchase } from './helpers/cancel-record-cases.mjs';
+import { ID, PAYEE, WALLET, saveAdmissions, saveEvents, saveGrant, savePurchase } from './helpers/cancel-record-cases.mjs';
 
 const ASK = { accountId: 'acct-relay', operationId: ID, kind: 'pay' }, LEASE = 'a'.repeat(64), HASH = 'c'.repeat(64), CHAIN = 'e'.repeat(64);
 const SIGNED = { lane_stage: 'signed', first_signed_phase: 'bind', signed_at: 1 }, LEASED = { ...SIGNED, lease_hash: LEASE };
