@@ -325,6 +325,12 @@ for (const page of ['plain', 'auto-advance']) {
         assert.doesNotMatch(h.text(), /may have been sent/);
         wallet.writeProfile = () => PINNED;
         server.view.sellerSuspension = null;
+        if (reason === 'recovery_held') {
+          assert.equal(h.named(SEND), undefined);
+          await h.click(h.named('Re-check DACS steps'));
+          assert.deepEqual([h.wallet, h.shared.notes(), h.storage.getItem('dacs:auto:TEST:payment'), server.reports], [[], [], null, []]);
+          assert.ok(h.named(SEND), h.text());
+        }
         await h.click(h.named(SEND));
         assert.deepEqual([signatures, h.asked('sendTransaction'), h.steps().filter(step => step === 'handoff').length], [1, 1, 1], h.log());
         assert.equal(h.named(SEND), undefined);
