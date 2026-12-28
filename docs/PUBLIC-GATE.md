@@ -19,7 +19,11 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
 
 - **Reading.** Paths come from a NUL-separated listing. Blob size, total bytes and object count are limited in
   `public-gate.config.json`; passing a limit makes the target unscannable and names the limit. Every git call has a byte
-  cap and a deadline. A symlink is its link text; a submodule and a path that is not valid UTF-8 are unscannable.
+  cap and a deadline. A symlink is its link text; a submodule and a path that is not valid UTF-8 are unscannable. In a partial
+  clone, git is told not to fetch a missing object from the remote (`GIT_NO_LAZY_FETCH`), so the run is refused (exit 2).
+  Git versions differ in the refusal: a failed tree listing gives `git-refused`; a listing with an unreadable blob size gives
+  `malformed-listing`. The setting needs upstream git 2.45 or later, or an older release with that change backported; any
+  other git ignores it and may download the object, so run the gate in a full clone there.
 - **Blobs.** A blob with a NUL byte or invalid UTF-8 is unscannable when its extension is in `textExtensions`; any other
   binary blob is unscannable unless `binaryDispositions` holds its exact path and SHA-256 with a reason. Binary blobs still
   get every rule, decoded as UTF-8 with U+FFFD for invalid bytes; UTF-16 text is not decoded.

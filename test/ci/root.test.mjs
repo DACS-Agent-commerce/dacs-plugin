@@ -321,6 +321,7 @@ syncBuiltinESMExports();
     }
     const gitSeen = entries.find(({ step }) => step === 'git')?.env;
     assert.equal(gitSeen?.GIT_NO_REPLACE_OBJECTS, '1');
+    assert.equal(gitSeen?.GIT_NO_LAZY_FETCH, '1');
     assert.equal(gitSeen?.GIT_TERMINAL_PROMPT, '0');
     assert.equal(gitSeen?.LC_ALL, 'C');
   });
