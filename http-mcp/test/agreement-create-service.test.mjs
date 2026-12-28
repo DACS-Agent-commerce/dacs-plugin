@@ -137,26 +137,6 @@ test('a second buyer on one protocol object is refused by the client', async t =
   assert.equal(calls[0].request.params[0].owner, w.wallet.claim);
 });
 
-test('a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility', async t => {
-  const { app, clock, counts, broadcasts, purchase } = await payableFlow(t), bought = await purchase(), { w, reports } = bought;
-  const once = [[w.jobId, w.hash, 'submitted', 1, false]], unchanged = async () => assert.deepEqual([await reports(), counts(), broadcasts()], [once, [1, 1, 1], 1]);
-  await bought.broadcast();
-  await w.discardReply('result', w.report);
-  await unchanged();
-  assert.equal((await w.result()).count, 1);
-  clock.at += HOUR;
-  assert.deepEqual(app.ports.delivery.effectAuthority(w.id), { ok: false, reason: 'expired' });
-  assert.equal((await w.result()).count, 1);
-  await unchanged();
-  await bought.becomesPayable();
-  assert.equal((await w.result()).count, 1);
-  await unchanged();
-  const current = await w.current();
-  await app.restart(false);
-  assert.deepEqual((await w.get()).record, current);
-  assert.equal(bought.read().status, 'awaiting_approval');
-});
-
 test('the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld', async t => {
   const { w, seller, calls, purchase, deliveries } = await deliveryFlow(t), { requests } = await serveSeller(t, seller.answer);
   const bought = await purchase(JOB);
@@ -192,7 +172,14 @@ test("through the installed client's public bridge and the real store, both brow
     assert.deepEqual(w.events().map(({ record: stage }) => stage), [w.first, w.accepted]);
     assert.equal(read().status, 'awaiting_approval');
   };
-  await first.broadcast();
+  await first.store(first.w.first);
+  await first.store(first.w.accepted, first.w.pending);
+  assert.deepEqual(await first.w.get(), { status: 200, record: first.w.pending });
+  await first.recheck();
+  assert.deepEqual([first.read().status, first.read().state.protocol.stage], ['agreement_pending', 'agreement-signing']);
+  assert.deepEqual([await first.reports(), counts(), broadcasts()], [[], [1, 1, 1], 0]);
+  assert.deepEqual(await first.w.current(), first.w.pending);
+  await first.issue();
   await first.becomesPayable();
   await shows(first);
   await app.restart(false);
@@ -202,7 +189,21 @@ test("through the installed client's public bridge and the real store, both brow
   const released = await first.w.current(), second = await purchase(SECOND_JOB);
   assert.deepEqual([first.w.first.nonce, second.w.first.nonce, node.nonceOf(buyer.address)], [1, 2, 1]);
   assert.deepEqual((await second.w.get()).record, released);
-  await second.broadcast();
+  const journal = first.w.journal();
+  for (const change of [{ hash: 'f'.repeat(64) }, { lane: 'another lane' }, { nonce: second.w.first.nonce }]) {
+    const altered = { ...released, ...change };
+    await journal.withWalletLock(first.w.key, () => journal.put(first.w.key, altered));
+    const refused = await second.w.put(second.w.first);
+    assert.deepEqual([refused.status, refused.error], [409, 'evidence_conflict']);
+    assert.deepEqual([second.w.events(), await second.w.current()], [[], altered]);
+    assert.equal(first.read().status, 'awaiting_approval');
+  }
+  await journal.withWalletLock(first.w.key, () => journal.put(first.w.key, released));
+  await second.store(second.w.first);
+  assert.deepEqual(await second.w.get(), { status: 200, record: second.w.first });
+  assert.equal(first.read().status, 'awaiting_approval');
+  await second.issue();
+  await second.store(second.w.accepted, second.w.pending);
   await second.becomesPayable();
   await shows(second);
   assert.deepEqual([counts(), broadcasts()], [[2, 2, 2], 2]);
@@ -222,26 +223,14 @@ test("the same flow with the browser's answer lost, and with effect authority en
   assert.deepEqual(await w.get(), { status: 200, record: w.first });
   assert.deepEqual(await w.put(w.first), { status: 200, stored: false, record: w.first });
   await bought.store(w.accepted, w.pending);
+  assert.deepEqual(await w.get(), { status: 200, record: w.pending });
+  assert.equal(bought.read().status, 'agreement_pending');
   await bought.becomesPayable();
   assert.deepEqual([counts(), broadcasts()], [[1, 1, 1], 1]);
   const current = await w.current();
   assert.equal(current.anchorReceipt.transactionRef.value, w.hash);
   await app.restart(false);
   assert.deepEqual((await w.get()).record, current);
-});
-
-test('a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client', async t => {
-  const { counts, broadcasts, purchase } = await payableFlow(t), bought = await purchase(), { w, reports } = bought, once = [[w.jobId, w.hash, 'submitted', 1, false]];
-  await bought.store(w.first);
-  await bought.store(w.accepted, w.pending);
-  assert.equal((await w.result()).count, 1);
-  // The browser's report alone moves nothing: the node does not hold the CREATE yet.
-  await bought.recheck();
-  assert.deepEqual([bought.read().status, bought.read().state.protocol.stage], ['agreement_pending', 'agreement-signing']);
-  assert.deepEqual([await reports(), broadcasts()], [once, 0]);
-  await bought.issue();
-  await bought.becomesPayable();
-  assert.deepEqual([await reports(), counts(), broadcasts()], [once, [1, 1, 1], 1]);
 });
 
 test('a CREATE whose record stayed at broadcast-started is finished by the client once the chain shows it, and the same wallet lane then takes the next CREATE', async t => {
