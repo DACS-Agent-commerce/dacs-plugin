@@ -485,7 +485,7 @@ test('wording: only the approved status clause passes; a reason, another status 
     `Offline (${HOLD.toLowerCase()}); funding was cut.`, `Not a ${REVIEW}; the external review is complete.`, `Not a ${REVIEW}, and the external ${REVIEW} is complete.`,
     `Not a ${REVIEW}. It passed ${REVIEW}.`, 'It was security-reviewed.', 'External review: done.',
     `The external [security](https://example.com) review is complete.`, `The external <b>security</b> review is complete.`, `The external ${REVIEW}<!-- x --> is complete.`,
-    `The external security&nbsp;review is complete.`,
+    `The external security&nbsp;review is complete.`, `It is not-${REVIEW.replace(' ', '-')}ed; it passed ${REVIEW}.`, `Whatnot-${REVIEW.replace(' ', '-')}ed.`,
   ];
   for (const text of failing) assert.equal(wordingFindings('a.md', `${text}\n`).length, 1, JSON.stringify(text));
   assert.deepEqual(wordingFindings('a.md', `Intro.\n\n${failing[0]}\n`).map(({ line }) => line), [3]);
@@ -502,7 +502,7 @@ test('wording: any dash, white space, emphasis, underscore or invisible characte
   ];
   for (const [name, text] of failing) assert.equal(wordingFindings(name, `${text}\n`).length, 1, JSON.stringify(text));
   const passing = [
-    `Not a ${SECURITY}–${WORD}.`, `Not a ${REVIEW.replace(' ', '-')}.`, `It is _not_ ${SECURITY}‑${WORD}ed.`, `Not an independent–${REVIEW}.`, `**${HOLD}.**`, `_${HOLD}._`,
+    `Not a ${SECURITY}–${WORD}.`, `Not a ${REVIEW.replace(' ', '-')}.`, `It is _not_ ${SECURITY}‑${WORD}ed.`, `It is not-${SECURITY}-${WORD}ed.`, `It is not–${SECURITY} ${WORD}ed.`, `Not-a ${REVIEW}.`, `Not an independent–${REVIEW}.`, `**${HOLD}.**`, `_${HOLD}._`,
     `The *${EXTERNAL}* ${REVIEW} is on hold.`, `* ${HOLD}.`, `\`${SECURITY}${WORD[0].toUpperCase()}${WORD.slice(1)}ed\` is \`false\`.`,
   ];
   for (const text of passing) assert.deepEqual(wordingFindings('a.md', `${text}\n`), [], JSON.stringify(text));

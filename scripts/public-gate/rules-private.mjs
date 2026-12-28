@@ -29,7 +29,7 @@ const ROOT_QUERY_MAX_BYTES = 1 << 20;
  * The three git queries share the one `limits.gitDeadlineMs`: each gets the time the earlier ones left.
  * A query git refuses (not a repository, no work tree) adds nothing: git then refuses the run with its own cause. The
  * worktree list is the exception: once git has found the repository, a refused list (git older than 2.36 does not know
- * `-z`) throws GateInputError(git-refused), as the other worktrees cannot be known.
+ * `-z`) throws GateInputError(worktree-list-refused), as the other worktrees cannot be known.
  */
 export function repositoryRoots(repo, limits) {
   const roots = new Set([repo]);
@@ -42,7 +42,7 @@ export function repositoryRoots(repo, limits) {
     if (run.error?.code === 'ETIMEDOUT') throw new GateInputError('timeout', 'git did not finish before its deadline');
     if (run.error?.code === 'ENOBUFS') throw new GateInputError('output-limit', `git ${args[0]} produced more than ${ROOT_QUERY_MAX_BYTES} bytes`);
     const answered = !run.error && run.status === 0;
-    if (!answered && requiredInRepository && foundRepository) throw new GateInputError('git-refused', `git ${args[0]} did not list the worktrees (git 2.36 or later is needed)`);
+    if (!answered && requiredInRepository && foundRepository) throw new GateInputError('worktree-list-refused', `git ${args[0]} did not list the worktrees (git 2.36 or later is needed)`);
     if (answered) for (const found of paths(run.stdout)) roots.add(path.resolve(repo, found));
     foundRepository ||= answered;
   }

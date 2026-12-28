@@ -201,7 +201,7 @@ const APPROVED_CLAUSE = 'the external security review is on hold';
 /** The gap between the words of a status phrase: white space or any dash, one or more (an empty gap would flag a camelCase field name). */
 const GAP = String.raw`[\s\p{Pd}]+`;
 /** A negative disclaimer; white space and any dash are equal. */
-const DISCLAIMER = new RegExp(String.raw`\bnot (?:(?:a|an${GAP}independent|independent)${GAP}security${GAP}review|security${GAP}reviewed)\b`, 'giu');
+const DISCLAIMER = new RegExp(String.raw`\bnot${GAP}(?:(?:a|an${GAP}independent|independent)${GAP}security${GAP}review|security${GAP}reviewed)\b`, 'giu');
 const APPROVED_SPAN = new RegExp(APPROVED_CLAUSE, 'gi');
 const STATUS_TRIGGER = new RegExp(`(?:security|external)${GAP}review`, 'iu');
 /** Sentence ends, semicolons and parentheses split a paragraph into clauses; the delimiter is kept. */
