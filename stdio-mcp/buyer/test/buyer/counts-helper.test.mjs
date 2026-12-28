@@ -16,7 +16,7 @@ import {stepFeeCeilings} from '../../src/fee-ceilings.mjs';
 import {trustedNode} from '../helpers/enrollment-proof-fixture.mjs';
 import {createPageDriver} from '../helpers/page-driver.mjs';
 import {withSignedCreate} from '../helpers/saved-create.mjs';
-import {readBuyerTestCounts, readBuyerTestEvents} from '../helpers/test-counts.mjs';
+import {countNodeRequest, readBuyerTestCounts, readBuyerTestEvents} from '../helpers/test-counts.mjs';
 import {DIRECTORY_ORIGIN as DIRECTORY, NODE_URL as NODE, preloadOptions, scenarioOf} from './entry-fixture-loader.mjs';
 import {bundle, CLAIM, LOCATOR, MARKER, NOW, OTHER_CLAIM, OTHER_PRIV, PUB, record, revocationFixture, row, setup, signedListing} from './fixtures/listing.mjs';
 
@@ -368,6 +368,12 @@ test('without the signature hook, or with its registration taken off, a verified
   }
 });
 
+test('a node request with an unknown stage is refused before it is counted', () => {
+  for (const stage of ['other', 'toString', '', null, 0]) {
+    assert.throws(() => countNodeRequest({authenticated: true, stage}), {message: 'unknown stage of a node request'});
+  }
+});
+
 test('the public key of the test node follows from its label', () => {
   const seed = createHash('sha256').update('dacs-plugin/enrollment-proof-test-only/v1', 'utf8').digest();
   const key = createPrivateKey({format: 'der', type: 'pkcs8', key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), seed])});
@@ -389,6 +395,9 @@ test('each hook loads only in a test process, takes no counts file twice and is 
     await assert.rejects(start(preload), /test counts refused/);
     assert.deepEqual([JSON.parse(written), readFileSync(countsPath)], [ZERO, written]);
     rmSync(countsPath);
+    await assert.rejects(start(preload), /test counts refused/, 'a request list without its counts file is refused too');
+    assert.equal(existsSync(countsPath), false);
+    rmSync(`${countsPath}.events`);
   }
   for (const cwd of [buyer, join(buyer, '..')]) {
     const [{files}] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline'], {cwd, encoding: 'utf8', timeout: 60_000}));

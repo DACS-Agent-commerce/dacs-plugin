@@ -174,6 +174,50 @@ test('state E: the R-row groups and the T27w row removed after state C are accep
   w.accepted('E', [...delivery, ...transitions, extra]);
 });
 
+test('registered replay rows leave the registry only on an exact pass of their own file', t => {
+  // Recreate the intermediate state B with four delivery rows still present.
+  // setup restores the frozen rows even after the live registry moves on.
+  const prior = [...delivery.slice(3, 7), ...browserGroup1];
+  const pending = delivery.filter(row => !prior.includes(row));
+  assert.equal(pending.length, 4);
+  const original = setup(t);
+  original.remove(...prior);
+  original.accepted('B', prior);
+
+  for (const keep of pending) {
+    const w = setup(t);
+    w.remove(...prior, ...pending.filter(row => row !== keep), ...transitions, w.wallet);
+    w.save();
+    const result = auditDeferredPasses(w.paths);
+    assert.equal(result.state, null);
+    assert.ok(result.problems.includes('Delivery and handoff tests remain'), keep.test);
+  }
+
+  const w = setup(t);
+  const replay = [...transitions, w.wallet];
+  const candidate = [...prior, ...pending, ...replay];
+  w.remove(...candidate);
+  w.accepted('E', candidate);
+  for (const row of replay) {
+    const line = w.lines.get(row.file);
+    assert.equal(line.exit, 0);
+    for (const change of [{ pass: 2 }, { skip: 1 }, { todo: 1 }, { cancel: 1 }, { fail: 1 }]) {
+      line.events[row.test] = { ...pass, ...change };
+      w.refused(row);
+    }
+    delete line.events[row.test];
+    w.refused(row);
+    line.events[row.test] = { ...pass };
+    line.exit = 1;
+    w.refused(row);
+    line.exit = 0;
+    w.lines.delete(row.file);
+    w.refused(row);
+    w.lines.set(row.file, line);
+  }
+  w.accepted('E', candidate);
+});
+
 function checkEvidence(w, row, expected, state, removed) {
   const line = w.lines.get(row.file);
   const { events, exit } = line;

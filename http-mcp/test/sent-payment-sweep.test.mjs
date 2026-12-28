@@ -4,6 +4,7 @@ import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sha256Hex } from '@kynesyslabs/dacs';
+import { failureProof, saveFailureCheck } from './helpers/payment-failure-proof.mjs';
 
 const { openDatabase } = await import('../src/store/database.mjs');
 const { AUTH_RETENTION_MS, relayRecord } = await import('../src/wallet/relay-record.mjs');
@@ -25,12 +26,14 @@ test('a sent payment keeps its broadcast across the sweep, reads as signed and c
   for (let index = 0; index < 201; index += 1) { grant(`swept-${index}`, 'create', old - 1); admit(`swept-${index}`, 'broadcastTx', old - 1); }
   grant(id, 'pay');
   for (const phase of SENT) admit(id, phase);
-  db.prepare('UPDATE write_coordinates SET reported_tx_hash=?,observation=? WHERE operation_id=?').run(hash, JSON.stringify({ txHash: hash, txStatus: 'failed' }), id);
+  const proof = failureProof(hash);
+  db.prepare('UPDATE write_coordinates SET reported_tx_hash=?,observation=? WHERE operation_id=?').run(hash, JSON.stringify(proof), id);
 
   const change = (sql, lane, ends) => {
     db.exec('SAVEPOINT original');
     if (sql) db.exec(sql);
     assert.equal(relayRecord(db, id, 'pay', { at }).lane, lane, sql);
+    saveFailureCheck(db, id, new Date(at).toISOString(), proof);
     const cancel = () => db.prepare("UPDATE operations SET status='cancelled' WHERE id=?").run(id).changes;
     if (ends) assert.equal(cancel(), 1); else assert.throws(cancel, /native_payment_cancel_unproven/, sql);
     db.exec('ROLLBACK TO original; RELEASE original');

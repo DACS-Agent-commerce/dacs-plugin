@@ -64,7 +64,7 @@ const UNREPORTED = 'c.reported_tx_hash IS NULL AND c.observation IS NULL AND c.v
 // the proof that it never got a grant, or its own pay grant and one of three proofs. Either no wallet request signed, or the
 // signed grant, whose lease was never given or is returned, is closed and its close was checked in this same transaction, or the
 // reported transaction was read back as failed and is the one that the signed grant confirmed: `confirmed_hash` is saved once, for
-// the transaction that was checked for this payment.
+// the transaction that was checked for this payment. The failure check must still be the latest event.
 const SAVED_PAYMENT = `c.operation_id = OLD.id AND c.kind = 'dem-transfer'
          AND lower(c.from_address) = lower(json_extract(OLD.terms, '$.buyer.wallet'))
          AND lower(c.target) = lower(json_extract(OLD.terms, '$.seller.payee'))
@@ -78,7 +78,8 @@ const CANCEL_PROVEN = `(EXISTS (SELECT 1 FROM write_coordinates c WHERE ${SAVED_
                OR (g.lane_stage = 'signed' AND g.expires_at = 0 AND ${latestEventIs('payment_close_checked')}
                  AND NOT EXISTS (SELECT 1 FROM relay_capabilities WHERE capability_hash = g.capability_hash))))
            OR (json_extract(c.observation, '$.txHash') = c.reported_tx_hash AND json_extract(c.observation, '$.txStatus') = 'failed'
-             AND c.verified_at IS NULL AND g.lane_stage = 'signed' AND g.confirmed_hash = c.reported_tx_hash))))`;
+             AND c.verified_at IS NULL AND g.lane_stage = 'signed' AND g.confirmed_hash = c.reported_tx_hash
+             AND ${latestEventIs('payment_failure_checked')}))))`;
 
 // What the relay writes into a grant when it issues it and when a wallet request uses it.
 const GRANT_FIELDS = ['capability_hash', 'operation_id', 'account_id', 'wallet', 'kind', 'approved_hash', 'issuer', 'lane_stage', 'first_signed_phase', 'signed_at',

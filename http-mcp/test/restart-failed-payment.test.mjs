@@ -15,6 +15,7 @@ import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durabl
 import { saveConfirmedPaymentCopy } from '../src/wallet/confirmed-payment-copy.mjs';
 import { openDatabase, transaction } from '../src/store/database.mjs';
 import { AGREEMENT_PROFILE } from '../src/sdk/purchase-hold.mjs';
+import { clientLaneReader } from '../src/sdk/switch-on.mjs';
 import { createRestartCancel, createRestartCheck, startRestartReadback } from '../src/sdk/restart-readback.mjs';
 import { paymentIsOut } from '../src/sdk/restart-payment-cancel.mjs';
 import { PURPOSES } from '../src/wallet/challenges.mjs';
@@ -105,7 +106,10 @@ async function payment(t, { restart = true, reported = true, invalidSignature = 
   async function running() {
     const transport = await openCreateSource(journal), held = { transport, admission, journal };
     t.after(() => transport.close());
-    const protocol = composedProtocol(world, held, undefined, journal, { ...serviceParts(world, held), payable: payableParts(held) });
+    // The active service records its failure check only when its protocol has the host's close action.
+    const payable = payableParts(held);
+    Object.assign(payable.dacsProtocol, { signedLane: clientLaneReader(saved.signedLane), closePayment: saved.closePayment });
+    const protocol = composedProtocol(world, held, undefined, journal, { ...serviceParts(world, held), payable });
     const purchases = client.createPurchaseService({ db, admission, protocol, now, feeCeilingOs, ops: saved.ops, coordinates, purposes: PURPOSES,
       store: client.createSqlitePurchaseStore(), chain: { ...transport.chainReader(), ...chain }, config: {} });
     return () => purchases.cancel(request);

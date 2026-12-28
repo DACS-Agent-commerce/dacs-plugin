@@ -5,7 +5,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import path from 'node:path';
 import { test } from 'node:test';
 import { readShard, shareOf } from '../../http-mcp/scripts/run-test-files.mjs';
-import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
+import { candidateArchiveName, checkSdkInput } from '../../scripts/ci/sdk-input.mjs';
 import { REDIRECT_DEADLINE_MS, delayedRedirect, malformedLocators, redirectCases } from '../lib/buyer-archive-cases.mjs';
 import { createFetchPlan, makeBuyerArchiveBundle, makeTgz, withOneByteChanged } from '../lib/buyer-fetch-double.mjs';
 import { REPO_ROOT, git, makeTempDir, makeTempRoot, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
@@ -1409,8 +1409,8 @@ function registerBuyerArchiveTests() {
     }
   });
 
-  test('an archive that is missing, changed by one byte, cut short, over the size limit, late, at an unsafe address, behind an unsafe redirect or without its approved wire record stops the whole install', async (t) => {
-    // Missing (404), valid archive with right package.json and other content (sha512 mismatch), cut short, endless stream over 256 MiB
+  test('an archive that is missing, changed by one byte, cut short, over the size limit, late, at an unsafe address, behind an unsafe redirect or without its approved wire record stops the whole install', async () => {
+    // Missing (404), valid archive with right package.json and other content (sha512 mismatch), cut short
     const base = makeDownloadFixture();
     const coreUrl = base.record.packages.find((line) => line.name === CORE).locator;
     const coreFile = base.bundle.find((item) => item.name === CORE).file;
@@ -1426,14 +1426,19 @@ function registerBuyerArchiveTests() {
       ['demosdk missing', { [base.demoUrl]: { kind: 'status', status: 404 } }, `${quoted(DEMOSDK)}: download failed with status 404`],
       ['changed valid archive', { [coreUrl]: { kind: 'file', file: changedValidFile } }, `${quoted(CORE)}: downloaded archive sha512 mismatch`],
       ['cut short', { [coreUrl]: { kind: 'truncated', file: coreFile } }, `${quoted(CORE)}: archive download truncated`],
-      ['over the size limit', { [coreUrl]: { kind: 'stream', endless: true } }, `${quoted(CORE)}: archive exceeds ${MAX_ARCHIVE_BYTES} bytes`],
     ]) {
       for (const job of BUYER_JOBS) {
-        const started = performance.now();
-        const run = await runBuyerWithPlan(job, base.checkout, base.record, { ...base.plan, ...override });
-        assertFailed(run, 2, expectedLine, `${job} ${label}`);
-        if (override[coreUrl]?.kind === 'stream') t.diagnostic(`${job} archive size check took ${Math.round(performance.now() - started)} ms`);
+        assertFailed(await runBuyerWithPlan(job, base.checkout, base.record, { ...base.plan, ...override }), 2, expectedLine, `${job} ${label}`);
       }
+    }
+
+    // Size limit: an endless stream. The copied verifier gets a 1 MiB limit, so the real fetch deadline cannot come first on a slow machine.
+    const large = makeDownloadFixture();
+    replaceOnce(large.checkout, 'scripts/ci/sdk-input.mjs', 'export const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;', 'export const MAX_ARCHIVE_BYTES = 1024 * 1024;');
+    const largeUrl = large.record.packages.find((line) => line.name === CORE).locator;
+    for (const job of BUYER_JOBS) {
+      const run = await runBuyerWithPlan(job, large.checkout, large.record, { ...large.plan, [largeUrl]: { kind: 'stream', endless: true } });
+      assertFailed(run, 2, `${quoted(CORE)}: archive exceeds ${1024 * 1024} bytes`, `${job} over the size limit`);
     }
 
     // Shared deadline: hanging archive and slow redirect chain

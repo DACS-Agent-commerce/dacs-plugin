@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { backup } from 'node:sqlite';
 import { inspect } from 'node:util';
 import { installSellerConnectorHooks } from './helpers/seller-connector-scope.mjs';
 
@@ -12,8 +13,8 @@ const connector = await installSellerConnectorHooks();
 await import('./helpers/lift-purchase-hold.mjs');
 
 const { canonicalize } = await import('@kynesyslabs/dacs');
-const { TESTNET_PROFILE_TP1 } = await import('@kynesyslabs/dacs/wire');
-const { OFFLINE_AGREEMENT_MODE } = await import('@kynesyslabs/dacs-client');
+const { DACS_SELLER_SESSION_PATHS, TESTNET_PROFILE_TP1 } = await import('@kynesyslabs/dacs/wire');
+const { createDelegatedPurchaseApprovalReader, OFFLINE_AGREEMENT_MODE } = await import('@kynesyslabs/dacs-client');
 const { PURCHASE_LIMITS } = await import('../src/config.mjs');
 const { SESSION_BEGIN_ACTIONS } = await import('../src/sdk/activation-seams.mjs');
 const { purchasePathHeld } = await import('../src/sdk/purchase-hold.mjs');
@@ -229,6 +230,55 @@ test('the begin step of a purchase Start', async (t) => {
       assert.deepEqual([page.status, page.body.error, h.app.services.switchOn.starts.current(own.id)], [409, error, null], 'and the page gets no new Start');
     }
     assert.deepEqual([saves(), asked(before), await everything()], [kept, NOTHING, saved]);
+  });
+
+  await t.test('committed withdrawal blocks new delegated requests before their first byte', async () => {
+    const own = await order(), binding = world.captured.serviceOptions.at(-1).admission.binding;
+    const signature = await own.sign((await own.request()).message);
+    const live = await order(), liveBinding = world.captured.serviceOptions.at(-1).admission.binding;
+    await live.request();
+    const requested = own.saved();
+    const begin = { ...requested, body: { requestId: requested.requestId, scope: requested.scope,
+      challengeScope: requested.challengeScope, buyerProof: { payload: requested.proofPayload, signature } } };
+    const withdrawn = await postJson(h, `/portal/api/purchase/${own.id}/withdraw-approval`, { token: own.token });
+    assert.deepEqual([withdrawn.status, withdrawn.body.withdrawn], [200, true]);
+    const before = asked();
+    await assert.rejects(own.accept(signature), { code: 'approval_withdrawn' });
+    assert.deepEqual([own.saved(), asked(before)], [begin, NOTHING]);
+    const purchase = () => h.app.services.ops.get(own.accountId, own.id);
+    assert.equal(purchase().state.protocol.sellerRequests, undefined);
+    await world.restart();
+    const opened = world.captured.serviceOptions.length, saved = await everything();
+    await assert.rejects(own.accept(signature), { code: 'recovery_held' });
+    assert.deepEqual([world.captured.serviceOptions.length, asked(before), await everything()], [opened, NOTHING, saved]);
+
+    const reader = (db, order, binding) => createDelegatedPurchaseApprovalReader({ db, accountId: order.accountId, purchaseId: order.id, binding });
+    const blocked = { current: false, code: 'approval_withdrawn' };
+    assert.deepEqual(reader(h.app.db, own, binding).readBeginState(own.id), blocked);
+    assert.deepEqual(reader(h.app.db, live, liveBinding).readBeginState(live.id), { current: true });
+
+    // Exercise the client's synchronous check on an independent copy of the reopened store.
+    const { createSellerRequestRecords } = await import(new URL('./dacs/protocol-purchases.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
+    const { openDatabase, transaction } = await import('../src/store/database.mjs');
+    const { createOperationStore } = await import('../src/operations.mjs');
+    const path = join(h.dataDir, 'approval-copy.sqlite');
+    await backup(h.app.db, path);
+    const db = openDatabase(path);
+    try {
+      const ops = createOperationStore({ db, handoffSecret: Buffer.alloc(32) });
+      function check(order, binding) {
+        let row = ops.get(order.accountId, order.id);
+        const holder = { get: () => row, set: value => { row = value; } };
+        const { readBeginState } = reader(db, order, binding);
+        createSellerRequestRecords({ db, ops, transaction, holder, now: Date.now, readBeginState }).assertNotStopped(DACS_SELLER_SESSION_PATHS.begin);
+      }
+      assert.throws(() => check(own, binding), { code: 'approval_withdrawn' });
+      check(live, liveBinding);
+      assert.equal(db.prepare('UPDATE operations SET withdrawn_at = NULL WHERE id = ? AND withdrawn_at IS NOT NULL').run(own.id).changes, 1);
+      check(own, binding);
+    } finally { db.close(); }
+    assert.deepEqual(reader(h.app.db, own, binding).readBeginState(own.id), blocked);
+    assert.deepEqual([own.saved(), asked(before), await everything()], [begin, NOTHING, saved]);
   });
 
   await t.test('neither begin step is a member of the purchase service or a route', async () => {
