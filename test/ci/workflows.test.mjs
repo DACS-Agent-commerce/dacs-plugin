@@ -48,8 +48,8 @@ const stepIndex = (steps, marker) => {
 
 /** The steps of the workflow `text` that use `action`. Fails when the split into steps misses one, so that no check over them passes unseen. */
 function stepsUsing(text, action, file) {
-  const uses = [...text.matchAll(/^\s*(?:- +)?uses: +(\S+)@/gm)].filter((match) => match[1] === action).length;
-  const steps = stepsOf(text).filter((step) => new RegExp(`^(?: {8})?uses: ${action}@`, 'm').test(step));
+  const uses = [...text.matchAll(/^\s*(?:- +)?uses:[ \t]+(\S+)@/gm)].filter((match) => match[1] === action).length;
+  const steps = stepsOf(text).filter((step) => step.includes(`${action}@`));
   assert.equal(steps.length, uses, `${file}: found ${steps.length} of its ${uses} ${action} steps`);
   return steps;
 }
@@ -58,8 +58,9 @@ test('every action is pinned by SHA, contents are read-only, checkouts keep no c
   const all = workflows();
   assert.ok(all.some(({ file }) => file === GATE_WORKFLOW));
   for (const { file, text } of all) {
-    const uses = [...text.matchAll(/^\s*(?:- +)?uses: +(.+)$/gm)].map((match) => match[1]);
+    const uses = [...text.matchAll(/^\s*(?:- +)?uses:[ \t]+(.+)$/gm)].map((match) => match[1]);
     assert.ok(uses.length > 0, `${file} uses an action`);
+    assert.equal([...text.matchAll(/\buses:/g)].length, uses.length, `${file}: an action reference is not on a line of its own`);
     for (const reference of uses) assert.match(reference, PINNED_ACTION, `${file}: ${reference}`);
     assert.match(text, /^permissions:\n {2}contents: read\n/m, file);
     assert.doesNotMatch(text, /:\s*write\b/, `${file} grants write access`);
@@ -101,7 +102,13 @@ test('the Node release check reads every matrix and whole lines, and refuses a w
   assert.throws(check(workflow([exact], [`          # ${fromMatrix.trim()}`, '          node-version: 22'])), /node-version is not an exact release/);
   assert.throws(check(workflow(["        node-version: ['22']"], [fromMatrix])), /the node-version matrix is not exact releases/);
   assert.throws(check(workflow([exact], [fromMatrix]).replaceAll(/^ {6}- /gm, '        - ')), /found 0 of its 1 actions\/setup-node steps/);
-  assert.throws(check(workflow([exact], [fromMatrix]).replace('- uses: ', '-  uses: ')), /found 0 of its 1 actions\/setup-node steps/);
+  for (const key of ['-  uses:  ', '- uses:\t']) {
+    const spaced = (version) => check(workflow([exact], [version]).replace('- uses: ', key));
+    assert.doesNotThrow(spaced(fromMatrix));
+    assert.throws(spaced('          node-version: 22'), /node-version is not an exact release/);
+  }
+  const flowStyle = ['    steps:', '      - { uses: actions/setup-node@0, with: { node-version: 22 } }', ''].join('\n');
+  assert.throws(check(flowStyle), /found 1 of its 0 actions\/setup-node steps/);
 });
 
 test('the gate job is named public-gate, runs on every pull request and push with no path filter and full history, installs root dependencies and gitleaks through the bounded installer, runs generic scope and npm test, and uploads the report under a fixed name even on failure', () => {
