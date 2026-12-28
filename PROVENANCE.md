@@ -2313,7 +2313,7 @@ Files: 2256 (verbatim 317, edited 240, changed here 176, added 1523).
 | `http-mcp/test/helpers/saved-terms-hash.mjs` | `010e97e9cb3f92062ed48daafa1055b75cc95d19` | added: saves the hash of a seeded purchase's own terms |
 | `http-mcp/test/saved-grant-reader.test.mjs` | `14c8664e53bc28db8ac5c162df7cf0d503752aac` | added: check the lease return and the restart cancel in each state of the grants table |
 | `http-mcp/test/helpers/github-signals-purchase.mjs` | `23496d7c3325806102e471985c827615760179a5` | added: test fixture for unsigned SDK preparation with a scripted node and loopback seller identity reads |
-| `http-mcp/test/payment-close-client.test.mjs` | `2fe911b626cf91df32e00aba5e069f70d5f2f624` | added: require the latest failed payment check and cover client cancellation order, interrupted closes and refusal |
+| `http-mcp/test/payment-close-client.test.mjs` | `370b52f36ed5b94f548b5cfc54888aa19b273b6f` | added: require the latest failed payment check and cover client cancellation order, interrupted closes and refusal |
 | `http-mcp/test/payment-failure-check.test.mjs` | `6d80fad9ee37339c86f0fc92e1be46cb25c15fdc` | added: require the latest failed payment check and cover client cancellation order, interrupted closes and refusal |
 | `http-mcp/test/agreement-create-dispatch.test.mjs` | `54ea3df63c1cb4c74a5492aa52be0ecfb4be2e23` | added: keep buyer protocols with their service and check purchase approval, replay, payment and dependency contracts |
 | `http-mcp/test/agreement-create-results.test.mjs` | `b54f5a4682743f27088aeb1592100f3791950072` | added: keep buyer protocols with their service and check purchase approval, replay, payment and dependency contracts |

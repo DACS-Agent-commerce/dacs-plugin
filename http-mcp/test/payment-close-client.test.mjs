@@ -81,13 +81,13 @@ test('buyer cancellation closes the signed grant before saving the transfer and 
 test('a refused close leaves the signed grant and its source entry unchanged', async t => {
   const { w, p, order, watch, steps, transfers, grant, noSend } = await payment(t, 'close');
   await p.pay(order, { stopAfter: 'bind' });
-  const before = grant(), status = w.status(order);
-  assert.equal(w.laneOf(order), 'signed');
+  const before = grant();
+  assert.deepEqual([w.status(order), w.laneOf(order)], ['payment_handoff', 'signed']);
   watch();
   const answer = await w.cancelTool(order);
   assert.deepEqual(steps, [['close', false]]);
-  assert.deepEqual([answer.cancelled, w.status(order), grant(), await transfers()], [false, status, before, []]);
-  assert.match(answer.text, /This payment is still unresolved\. The wallet remains held\./);
+  assert.deepEqual([answer.cancelled, w.status(order), grant(), await transfers()], [false, 'payment_uncertain', before, []]);
+  assert.match(answer.text, /is read back only \(get_purchase_status, verify_deal\).*nothing is ever resent\./);
   await assert.rejects(w.prepare('next'), unresolved(order));
   noSend();
 });
