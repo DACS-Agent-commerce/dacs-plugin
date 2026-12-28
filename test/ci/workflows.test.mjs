@@ -46,16 +46,25 @@ const stepIndex = (steps, marker) => {
   return found[0];
 };
 
+/** The steps of the workflow `text` that use `action`. Fails when the split into steps misses one, so that no check over them passes unseen. */
+function stepsUsing(text, action, file) {
+  const uses = [...text.matchAll(/^\s*(?:- +)?uses:[ \t]+(\S+)@/gm)].filter((match) => match[1] === action).length;
+  const steps = stepsOf(text).filter((step) => step.includes(`${action}@`));
+  assert.equal(steps.length, uses, `${file}: found ${steps.length} of its ${uses} ${action} steps`);
+  return steps;
+}
+
 test('every action is pinned by SHA, contents are read-only, checkouts keep no credentials, no job reads a secret and none uses pull_request_target', () => {
   const all = workflows();
   assert.ok(all.some(({ file }) => file === GATE_WORKFLOW));
   for (const { file, text } of all) {
-    const uses = [...text.matchAll(/^\s*(?:- )?uses: (.+)$/gm)].map((match) => match[1]);
+    const uses = [...text.matchAll(/^\s*(?:- +)?uses:[ \t]+(.+)$/gm)].map((match) => match[1]);
     assert.ok(uses.length > 0, `${file} uses an action`);
+    assert.equal([...text.matchAll(/\buses:/g)].length, uses.length, `${file}: an action reference is not on a line of its own`);
     for (const reference of uses) assert.match(reference, PINNED_ACTION, `${file}: ${reference}`);
     assert.match(text, /^permissions:\n {2}contents: read\n/m, file);
     assert.doesNotMatch(text, /:\s*write\b/, `${file} grants write access`);
-    for (const step of stepsOf(text).filter((candidate) => candidate.includes('actions/checkout@'))) {
+    for (const step of stepsUsing(text, 'actions/checkout', file)) {
       assert.match(step, /^ {10}persist-credentials: false$/m, `${file}: a checkout keeps credentials`);
     }
     assert.doesNotMatch(text, /\bsecrets\b/, `${file} reads a secret`);
@@ -63,19 +72,43 @@ test('every action is pinned by SHA, contents are read-only, checkouts keep no c
   }
 });
 
-test('every setup-node step installs an exact Node release, so a new release cannot change a run', () => {
-  for (const { file, text } of workflows()) {
-    const setupNodes = stepsOf(text).filter((step) => step.includes('actions/setup-node@'));
-    const matrixLine = text.match(/^ {8}node-version: \[(.+)\]$/m);
-    const matrixExact = matrixLine !== null && matrixLine[1].split(', ').every((entry) => /^'\d+\.\d+\.\d+'$/.test(entry));
-    for (const step of setupNodes) {
-      if (step.includes('node-version: ${{ matrix.node-version }}')) {
-        assert.ok(matrixExact, `${file}: the node-version matrix is not exact releases`);
-      } else {
-        assert.match(step, /^ {10}node-version: "\d+\.\d+\.\d+"$/m, `${file}: node-version is not an exact release`);
-      }
+/** Fails when a `setup-node` step of the workflow `text` can install anything but an exact Node release. */
+function assertExactNodeReleases(text, file) {
+  const matrixLines = [...text.matchAll(/^ {8}node-version:(.*)$/gm)].map((match) => match[1].trim());
+  assert.ok(matrixLines.length <= 1, `${file}: more than one node-version matrix`);
+  if (matrixLines.length > 0) assert.doesNotMatch(text, /^ {8}include:/m, `${file}: a matrix include can add a Node release`);
+  for (const step of stepsUsing(text, 'actions/setup-node', file)) {
+    if (/^ {10}node-version: \$\{\{ matrix\.node-version \}\}$/m.test(step)) {
+      assert.match(matrixLines[0] ?? '', /^\[(?:'\d+\.\d+\.\d+'|"\d+\.\d+\.\d+")(?:, (?:'\d+\.\d+\.\d+'|"\d+\.\d+\.\d+"))*\]$/, `${file}: the node-version matrix is not exact releases`);
+    } else {
+      assert.match(step, /^ {10}node-version: "\d+\.\d+\.\d+"$/m, `${file}: node-version is not an exact release`);
     }
   }
+}
+
+test('every setup-node step installs an exact Node release, so a new release cannot change a run', () => {
+  for (const { file, text } of workflows()) assertExactNodeReleases(text, file);
+});
+
+test('the Node release check reads every matrix and whole lines, and refuses a workflow whose steps it cannot find', () => {
+  const workflow = (matrix, version) => ['jobs:', '  test:', '    strategy:', '      matrix:', ...matrix, '    steps:',
+    '      - uses: actions/setup-node@0', '        with:', ...version, ''].join('\n');
+  const fromMatrix = '          node-version: ${{ matrix.node-version }}';
+  const exact = "        node-version: ['20.19.0', '22.23.3']";
+  const check = (text) => () => assertExactNodeReleases(text, 'fixture.yml');
+  for (const matrix of [exact, exact.replaceAll("'", '"')]) assert.doesNotThrow(check(workflow([matrix], [fromMatrix])));
+  assert.throws(check(workflow([exact, '        include:', "          - node-version: '22'"], [fromMatrix])), /a matrix include can add a Node release/);
+  assert.throws(check(workflow([exact, "        node-version: ['22']"], [fromMatrix])), /more than one node-version matrix/);
+  assert.throws(check(workflow([exact], [`          # ${fromMatrix.trim()}`, '          node-version: 22'])), /node-version is not an exact release/);
+  assert.throws(check(workflow(["        node-version: ['22']"], [fromMatrix])), /the node-version matrix is not exact releases/);
+  assert.throws(check(workflow([exact], [fromMatrix]).replaceAll(/^ {6}- /gm, '        - ')), /found 0 of its 1 actions\/setup-node steps/);
+  for (const key of ['-  uses:  ', '- uses:\t']) {
+    const spaced = (version) => check(workflow([exact], [version]).replace('- uses: ', key));
+    assert.doesNotThrow(spaced(fromMatrix));
+    assert.throws(spaced('          node-version: 22'), /node-version is not an exact release/);
+  }
+  const flowStyle = ['    steps:', '      - { uses: actions/setup-node@0, with: { node-version: 22 } }', ''].join('\n');
+  assert.throws(check(flowStyle), /found 1 of its 0 actions\/setup-node steps/);
 });
 
 test('the gate job is named public-gate, runs on every pull request and push with no path filter and full history, installs root dependencies and gitleaks through the bounded installer, runs generic scope and npm test, and uploads the report under a fixed name even on failure', () => {

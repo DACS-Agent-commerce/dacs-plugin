@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { createWorld } from '../../http-mcp/test/helpers/effect-boundary-doubles.mjs';
-import { REPO_ROOT } from '../lib/gate-fixtures.mjs';
+import { makeTempDir, REPO_ROOT } from '../lib/gate-fixtures.mjs';
 
 const ALLOWLIST = [
   'http-mcp/public/portal/embedded-wallet/effect-boundary.mjs',
@@ -72,10 +72,30 @@ function assertUnwired(files) {
   assert.deepEqual(wired, [], `${GUARD_MESSAGE}\n${wired.join('\n')}`);
 }
 
+/** The `files` under `root` with their text, without those that are not on disk: git lists a deleted file until the deletion is staged. */
+function readTracked(root, files) {
+  return files.flatMap((file) => {
+    try {
+      return [{ file, source: readFileSync(path.join(root, file), 'utf8') }];
+    } catch (error) {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    }
+  });
+}
+
 test('effect modules stay unwired in the tracked tree', () => {
   const files = execFileSync('git', ['-C', REPO_ROOT, 'ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
   for (const file of [...ADAPTER_IMPORTS.keys(), ...PINNED_CLIENT_LINES.keys()]) assert.ok(files.includes(file), file);
-  assertUnwired(files.map((file) => ({ file, source: readFileSync(path.join(REPO_ROOT, file), 'utf8') })));
+  assertUnwired(readTracked(REPO_ROOT, files));
+});
+
+test('a listed file that is not on disk is skipped, the others are still checked and any other read error fails', () => {
+  const root = makeTempDir('unwired');
+  writeFileSync(path.join(root, 'wired.mjs'), "import './effect-boundary.mjs';\n");
+  assert.deepEqual(readTracked(root, ['deleted.mjs']), []);
+  assert.throws(() => assertUnwired(readTracked(root, ['deleted.mjs', 'wired.mjs'])), /wired\.mjs/);
+  assert.throws(() => readTracked(root, ['.']), { code: 'EISDIR' });
 });
 
 for (const tail of ['sign', 'send']) {
