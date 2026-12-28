@@ -42,7 +42,7 @@ test('a start judges a claimed order record by the records of its address and of
   await unlockKilled(seed);
   const elsewhere = content => { content.to = '0x' + 'e'.repeat(64); content.data[1].metadata.logicalAddress += '-other'; };
   for (const [name, isFree, states, more] of [
-    ['signed only', true, ['p1:signed']],
+    ['signed only', false, ['p1:signed']],
     ['held after the signature', true, ['p1:signed', 'p1:signed-held']],
     ['a confirmation withheld before its request', true, [...STARTED, 'p1:confirm-withheld']],
     ['a started confirmation without an end', false, STARTED],
@@ -50,8 +50,8 @@ test('a start judges a claimed order record by the records of its address and of
     ['a second pass after a withheld one', false, [...STARTED, 'p1:confirm-withheld', 'p2:signed', 'p2:confirm-started']],
     ['another address at the same nonce', false, STARTED, { change: elsewhere }],
     ['the same address at another nonce', false, STARTED, { change: content => { content.nonce += 1; } }],
-    ['another address at another nonce', true, ACKNOWLEDGED, { change: content => { elsewhere(content); content.nonce += 1; } }],
-    ['a payment that was sent for another purchase', true, ACKNOWLEDGED, { kind: 'native', change: content => { content.data = ['native', {}]; content.nonce -= 1; } }],
+    ['another address at another nonce', false, ACKNOWLEDGED, { change: content => { elsewhere(content); content.nonce += 1; } }],
+    ['a payment that was sent for another purchase', false, ACKNOWLEDGED, { kind: 'native', change: content => { content.data = ['native', {}]; content.nonce -= 1; } }],
     ['bytes that nobody can read', false, STARTED, { bytes: 'bm90IGEgd3JpdGU=' }],
     ['a request without its signed bytes', false, ['p1:confirm-started']],
   ]) await t.test(name, async t => {
@@ -63,18 +63,13 @@ test('a start judges a claimed order record by the records of its address and of
   });
 });
 
-test('a closed order record that was never sent does not hold the claimed one of the next purchase at the same nonce', async t => {
-  const seed = newHome(t), cut = await startChild(t, { home: seed, ...REAL, fault: 'signed', killAt: { name: 'saves.updateApprovals', call: 1, when: 'after' } }).ended;
+test('a restart ends the signed order after the closing mark', async t => {
+  const seed = newHome(t), cut = await startChild(t, { home: seed, ...REAL, fault: 'connection', killAt: { name: 'saves.updateApprovals', call: 1, when: 'after' } }).ended;
   assert.equal(cut.signal, 'SIGKILL', cut.log);
   await unlockKilled(seed);
   const cutDoc = JSON.parse(readFileSync(`${seed}/wallet.purchases.json`, 'utf8')), firstId = Object.keys(cutDoc.useIntents)[0];
   const firstOpen = { approvals: cutDoc.approvals[firstId], useIntents: cutDoc.useIntents[firstId] };
   assert.deepEqual([firstOpen.approvals[1].closed, firstOpen.useIntents['1:anchor-create'].closed, firstOpen.useIntents['1:anchor-create'].writeState], [false, false, 'unsent']);
-  const finished = await startChild(t, { home: seed, startAt: START + HOUR / 120, ...REAL, openOnly: true }).ended;
-  assert.deepEqual([finished.code, finished.result?.stands], [0, released('agreement_rejected')], finished.log);
-  const { signal, log } = await startChild(t, { home: seed, startAt: START + HOUR / 120, ...REAL, buy: { listingId: OTHER_LISTING, more: { newPurchase: true } }, killAt: { name: 'guard.claimPreparedWrite', when: 'after' } }).ended;
-  assert.equal(signal, 'SIGKILL', log);
-  await unlockKilled(seed);
   const nonceOf = async (world, id) => JSON.parse((await world.saved(id)).slots['1:anchor-create'].originalRequest).params[0].transaction.content.nonce;
   const editJournal = (home, change) => {
     const file = `${home}/wallet.purchases.json`, doc = JSON.parse(readFileSync(file, 'utf8'));
@@ -82,12 +77,12 @@ test('a closed order record that was never sent does not hold the claimed one of
     writeFileSync(file, JSON.stringify(doc));
   };
   for (const [name, isFree, prepare, change, checkFirst] of [
-    ['the journal has it as closed and unsent', true, () => ({}), () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, released('agreement_rejected')))],
+    ['the journal has it as closed and unsent', true, () => ({}), () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, released()))],
     ['but its request was answered', false, () => ({}), async world => { const answered = { ...(await orderRecords(world))[0], state: 'confirm-acknowledged' }; delete answered.bytes; await appendRecord(world, answered); }],
     ['the journal has it as closed and issued', false, home => {
       editJournal(home, doc => { doc.useIntents[firstId]['1:anchor-create'].writeState = 'issued'; });
       return {};
-    }, () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, { ...released('agreement_rejected'), writeState: 'issued', held: BOTH, heldStep: 'anchor-readback-unavailable' }))],
+    }, () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, { ...released(), writeState: 'issued', held: BOTH, heldStep: 'anchor-readback-unavailable' }))],
     ['the journal has it as open and unsent', false, home => {
       editJournal(home, doc => {
         doc.approvals[firstId] = firstOpen.approvals;
@@ -95,13 +90,24 @@ test('a closed order record that was never sent does not hold the claimed one of
       });
       // Keep the first purchase's own release from closing it before the claimed one is judged.
       return { hooks: { 'service.retireUnsentAgreementPlan': (run, request) => { if (request?.operationId === firstId) throw coded('store_unavailable'); return run(); } } };
-    }, () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, { ...released('agreement_rejected'), isClosed: false, held: BOTH, heldStep: 'anchor-readback-unavailable' }))],
+    }, () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, { ...released(), isClosed: false, held: BOTH, heldStep: 'anchor-readback-unavailable' }))],
   ]) await t.test(name, async t => {
-    const home = copyHome(t, seed), more = prepare(home);
+    const home = copyHome(t, seed);
+    const writer = await reopen(t, home, { skipReconcileRun: true });
+    await fileRecords(writer, firstId, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
+    await writer.close();
+    const finished = await startChild(t, { home: home, startAt: START + HOUR / 120, ...REAL, openOnly: true }).ended;
+    assert.deepEqual([finished.code, finished.result?.stands], [0, released()], finished.log);
+
+    const { signal, log } = await startChild(t, { home: home, startAt: START + HOUR / 120, ...REAL, buy: { listingId: OTHER_LISTING, more: { newPurchase: true } }, killAt: { name: 'guard.claimPreparedWrite', when: 'after' } }).ended;
+    assert.equal(signal, 'SIGKILL', log);
+    await unlockKilled(home);
+    const more = prepare(home);
     const world = await reopen(t, home, { skipReconcileRun: true, ...more }), { id } = world.newest(), records = await orderRecords(world);
     assert.notEqual(id, firstId);
-    assert.deepEqual(records.map(({ state }) => state), ['signed', 'confirm-started', 'confirm-unknown']);
+    assert.deepEqual(records.map(({ state }) => state), ['signed', 'confirm-started', 'confirm-withheld']);
     assert.equal(await nonceOf(world, id), JSON.parse(Buffer.from(records[0].bytes, 'base64').toString('utf8')).content.nonce);
+    await fileRecords(world, id, ['p2:signed', 'p2:signed-held']);
     await change(world);
     await world.journal.withLock(owner => world.reconciliation.run(owner));
     assert.deepEqual([await standing(world, id), sentOf(world.effects())], [isFree ? released() : stillHeld(HELD_CLAIM), NOTHING]);
@@ -110,19 +116,72 @@ test('a closed order record that was never sent does not hold the claimed one of
   });
 });
 
-test('a closed order record that was never sent holds its purchase again once the history shows an answer to its request', async t => {
-  const home = newHome(t), { world, id } = await runStart(t, { home, ...REAL, before: FAULTS.signed }), closed = released('agreement_rejected');
+test('an unanswered confirmation retains the signed order and both amounts', async t => {
+  const home = newHome(t), failures = [];
+  const { world, id, saved, effects } = await runStart(t, { home, ...REAL, before(given) {
+    FAULTS.signed(given);
+    given.on('service.retireUnsentAgreementPlan', async run => {
+      try { return await run(); }
+      catch (error) { failures.push(error.code); throw error; }
+    });
+  } });
+  assert.deepEqual((await orderRecords(world)).map(({ state }) => state), ['signed', 'confirm-started', 'confirm-unknown']);
+  assert.deepEqual(sentOf(effects), { ...NOTHING, signatures: 1 });
+  assert.deepEqual(failures, ['agreement_handoff_issued']);
+  const held = { ...stillHeld({ status: 'cancelled', writeState: 'unsent' }), ends: 1 };
+  assert.deepEqual(await standing(world, id), held);
+  await assertBlocksNext(world, id);
+  await world.close();
+  const next = await reopen(t, home);
+  assert.deepEqual(await standing(next, id), { ...held, heldStep: 'anchor-readback-unavailable' });
+  assert.deepEqual((await next.saved(id)).debits, saved.debits);
+  await assertBlocksNext(next, id);
+  assert.deepEqual(sentOf(next.effects()), NOTHING);
+});
+
+test('a withheld confirmation closes its own order before another purchase at the same nonce', async t => {
+  const home = newHome(t), stopped = await runStart(t, { home, ...REAL, before(given) {
+    given.on('guard.claimPreparedWrite', async run => { const result = await run(); given.stop('kill'); return result; });
+  } });
+  const { id } = stopped, closed = released();
+  await fileRecords(stopped.world, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
+  await stopped.world.close();
+  const world = await reopen(t, home), records = await orderRecords(world);
+  assert.deepEqual(records.map(({ state }) => state), ['signed', 'confirm-started', 'confirm-withheld']);
   assert.deepEqual(await standing(world, id), closed);
-  const records = await orderRecords(world), { bytes, ...signed } = records[0];
-  assert.deepEqual(records.map(({ state }) => state), ['signed', 'confirm-started', 'confirm-unknown']);
+  const { bytes, ...signed } = records[0];
   // The next purchase has the same nonce and is sent.
   await assertBuysNext(world, id);
   await world.close();
-  const free = await reopen(t, home), sent = (await orderRecords(free)).findLast(({ state }) => state === 'signed'), nonceOf = record => JSON.parse(Buffer.from(record, 'base64').toString('utf8')).content.nonce;
+  const free = await reopen(t, home), orders = (await orderRecords(free)).filter(({ state }) => state === 'signed');
+  assert.equal(orders.length, 3);
+  assert.equal(new Set(orders.map(row => row.artifactHash)).size, 2);
+  const passes = orders.filter(row => row.operationId !== signed.operationId);
+  assert.equal(passes.length, 2);
+  assert.notEqual(passes[0].passId, passes[1].passId);
+  assert.equal(passes[0].bytes, passes[1].bytes);
+  const first = orders.find(row => row.operationId === signed.operationId), sent = orders.find(row => row.operationId !== signed.operationId);
+  assert.ok(first?.operationId && sent?.operationId);
+  assert.deepEqual(first, records[0]);
+  const nonceOf = record => JSON.parse(Buffer.from(record, 'base64').toString('utf8')).content.nonce;
   assert.deepEqual([nonceOf(sent.bytes), sent.bytes === bytes], [nonceOf(bytes), false]);
-  assert.deepEqual(await standing(free, id), closed);
-  await appendRecord(free, { ...signed, state: 'confirm-acknowledged' });
+  assert.deepEqual(await standing(free, id), { ...closed, heldStep: 'anchor-readback-unavailable' });
   await free.close();
+});
+
+test('a later answer on the same pass holds the closed purchase', async t => {
+  const home = newHome(t), { world, id } = await runStart(t, { home, ...REAL, before(given) {
+    given.on('guard.claimPreparedWrite', async run => { const result = await run(); given.stop('kill'); return result; });
+  } });
+  await fileRecords(world, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
+  await world.close();
+  const prior = await reopen(t, home), [{ bytes, ...signed }] = await orderRecords(prior);
+  assert.ok(bytes);
+  assert.deepEqual(await standing(prior, id), released());
+  await appendRecord(prior, { ...signed, state: 'confirm-acknowledged' });
+  await prior.close();
   const held = await reopen(t, home);
-  assert.deepEqual(await standing(held, id), { ...closed, heldStep: 'anchor-readback-unavailable' });
+  assert.deepEqual(await standing(held, id), { ...released(), heldStep: 'anchor-readback-unavailable' });
+  await assertBlocksNext(held, id);
+  assert.deepEqual(sentOf(held.effects()), NOTHING);
 });

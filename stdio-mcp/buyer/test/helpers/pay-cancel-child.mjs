@@ -8,6 +8,8 @@ import { createPayWorld } from './pay-world.mjs';
 const world = await createPayWorld({ mock, after() {} }, { home: process.argv[2] });
 const order = await world.startAnchored(), { id } = order;
 assert.equal(order.startRes.code, null, order.startRes.message);
+assert.ok(order.operation.state?.protocol?.sellerReceipt, JSON.stringify([order.operation.status, order.startRes.value?.outcome, world.history(id)]));
+assert.equal(order.operation.state.protocol.sellerReceipt.agreementHash, order.operation.state.protocol.agreement.hash);
 const payments = () => {
   const { signatures, confirms, broadcasts } = world.effects();
   return [signatures, confirms, broadcasts];

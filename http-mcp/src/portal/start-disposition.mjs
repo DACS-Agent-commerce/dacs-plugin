@@ -1,26 +1,151 @@
 // Where a purchase stands in its seller session, read from its saved protocol state alone. Nothing here signs, sends or writes.
 import { isDeepStrictEqual } from 'node:util';
-import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+import { canonicalize, contentHash, fixedPriceAgreementSignedBytes, isFixedPriceAgreementProposalEnvelope, sha256Hex } from '@kynesyslabs/dacs';
+import { DACS_SELLER_HTTP_PATHS, DACS_SELLER_SESSION_PATHS } from '@kynesyslabs/dacs/wire';
 import { SellerRefusedError } from '@kynesyslabs/dacs-client';
+import { decodeSignature } from '../wallet/demos-signature.mjs';
 import { OperationError } from '../operations.mjs';
 import { sellerRefusalCode } from '../util/allowlisted-cause.mjs';
 
 const SAVED_STEPS = ['sessionBegin', 'sessionDelegation', 'delegationMessage', 'challenge', 'identity', 'buyerBundle', 'sessionCommandCapability', 'contextChallenge', 'contextAcceptance', 'planned', 'signatures'];
-const text = (value) => typeof value === 'string' && value !== '';
+const text = (value) => typeof value === 'string' && value.trim() !== '';
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const answered = (p, step) => { const entry = p.delegatedCommandHandoffs?.[step?.requestId]; return entry?.stage === 'answered' ? entry : null; };
 
 const signedDraft = (planned, signatures) => object(planned?.draft) && text(signatures?.agreement);
+const { proposals: PROPOSALS, state: STATE, commitmentSignature: COMMITMENT_SIGNATURE } = DACS_SELLER_HTTP_PATHS;
+const signingRoutes = new Set([PROPOSALS, STATE, COMMITMENT_SIGNATURE]);
+const laterSteps = ['proposalResult', 'agreementBinding', 'walletAnchor', 'walletAnchorClaimed', 'walletAnchorReceipt',
+  'walletAnchorDelivery', 'agreement', 'commitment', 'claim', 'transfer', 'paymentEvidence', 'nativeEvidence'];
 export const AGREEMENT_SIGNATURE_UNKNOWN = 'The Agreement signature status is unknown. This purchase stays on hold. Check the saved purchase. Do not sign again.';
 
-/** The seller's answer is a saved step. Elapsed request time alone does not establish one. */
-export function agreementProgress(p, { status, outcomeUnknown, stage = p?.stage, delivery = null }) {
-  const signed = signedDraft(p?.planned, p?.signatures);
-  const signing = status === 'agreement_pending' && !outcomeUnknown && stage === 'agreement-signing';
+// The SDK validates the plan hash, the draft and the actual bytes the wallet would sign.
+function validSigningPlan(p, jobId) {
+  const { draft, plan, agreementMessage } = p.planned ?? {};
+  try {
+    return Number.isSafeInteger(p.revision) && p.revision > 0 && text(jobId) && draft?.jobId === jobId
+      && (!p.sessionBegin || (p.sessionBegin.scope?.jobId === jobId && text(p.sessionBegin.requestId) && text(p.sessionBegin.claim)
+        && text(p.contextAcceptance?.requestId) && (p.contextChallenge?.requestId === undefined || text(p.contextChallenge.requestId))))
+      && text(plan?.agreementHash) && isDeepStrictEqual(plan.draft, draft) && text(agreementMessage)
+      && Buffer.from(fixedPriceAgreementSignedBytes(plan)).toString() === agreementMessage;
+  } catch { return false; }
+}
+
+// The client saves the command before its handoff. Only a first, unanswered admission can have stopped between those writes.
+function matchesCommand(p, record, id, handoff, command) {
+  const { bodyHash, ...material } = command, { body, scope, capability, delegation } = material;
+  const { jobId, buyer, seller } = p.sessionBegin.scope, { agreementHash } = p.planned.plan;
+  const { payload, signature } = p.sessionDelegation;
+  if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || id !== command.requestId || !signingRoutes.has(body.route) || body.jobId !== jobId
+    || !text(p.signatures?.agreement) || !text(capability) || capability !== p.sessionCommandCapability.token
+    || !isDeepStrictEqual(delegation, { payload, signature }) || bodyHash !== sha256Hex(canonicalize(material))
+    || ![null, agreementHash].includes(scope.agreementHash)
+    || !isDeepStrictEqual(scope, { ...p.sessionBegin.scope, route: body.route, agreementHash: scope.agreementHash })) return false;
+  if (handoff === undefined) return record.attempts === 1 && record.clearAttempts === 0 && record.lastClass === 'unknown'
+    && Number.isSafeInteger(record.sentAt) && !Object.hasOwn(record, 'answer') && !record.undecided
+    && record.bodyB64 === Buffer.from(canonicalize(command)).toString('base64url');
+  return handoff.route === body.route && handoff.bodyB64 === record.bodyB64 && handoff.bodyHash === bodyHash
+    && handoff.jobId === jobId && handoff.buyer === buyer && handoff.seller === seller
+    && handoff.capabilityRef === sha256Hex(capability) && ['pending', 'answered'].includes(handoff.stage);
+}
+
+// Read the original request, including the proposal inside a delegated command. A corrupt record is not an absent one.
+function matchesRequest(p, record, id, handoff) {
+  try {
+    const bytes = Buffer.from(record.bodyB64, 'base64url'), body = JSON.parse(bytes.toString());
+    if (!Number.isSafeInteger(record.attempts) || record.attempts < 1 || !Number.isSafeInteger(record.clearAttempts)
+      || record.clearAttempts < 0 || record.clearAttempts > record.attempts || !text(record.attemptId) || record.bodyB64 !== bytes.toString('base64url') || record.bodyHash !== sha256Hex(bytes)
+      || record.path !== (id ? DACS_SELLER_SESSION_PATHS.commands : PROPOSALS)) return false;
+    if (id && !matchesCommand(p, record, id, handoff, body)) return false;
+    const { proposal, transportIdentity } = id ? body.body.payload : body;
+    if (id && body.body.route === STATE) {
+      // The first read precedes publication. Bind its proposal hash to the signature already on file.
+      const { plan } = p.planned, party = body.scope.buyer, value = decodeSignature(p.signatures.agreement).toString('base64url');
+      const contribution = { contributionVersion: '1', planHash: plan.planHash, role: 'buyer', party, signature: { party, algorithm: 'ed25519', value } };
+      const buyerContribution = { ...contribution, contributionHash: sha256Hex(canonicalize(contribution)) };
+      return isDeepStrictEqual(body.body.payload, { transportIdentity: p.agreementTransportIdentity })
+        && transportIdentity.seller === body.scope.seller && isFixedPriceAgreementProposalEnvelope({
+          proposal: { proposalVersion: '1', plan, buyerContribution, proposalHash: transportIdentity.proposalHash }, transportIdentity });
+    }
+    if (id && body.body.route === COMMITMENT_SIGNATURE) {
+      const { jobId, agreement, signedProjectionText } = body.body.payload, { agreementHash } = p.planned.plan;
+      return jobId === body.scope.jobId && body.scope.agreementHash === agreementHash && text(signedProjectionText)
+        && p.agreementBinding?.agreementHash === agreementHash && contentHash(agreement) === agreementHash;
+    }
+    if (proposal.plan === undefined) return !id && !transportIdentity && !p.agreementTransportIdentity
+      && text(proposal.agreementHash) && proposal.agreementHash === p.planned.plan.agreementHash;
+    return isFixedPriceAgreementProposalEnvelope({ proposal, transportIdentity })
+      && isDeepStrictEqual(proposal.plan, p.planned.plan) && isDeepStrictEqual(transportIdentity, p.agreementTransportIdentity)
+      && proposal.buyerContribution.signature.value === decodeSignature(p.signatures.agreement).toString('base64url');
+  } catch { return false; }
+}
+
+function proposalRequests(p) {
+  const { sellerRequests: requests = {}, delegatedCommandHandoffs: handoffs = {} } = p;
+  if (!object(requests) || !object(handoffs)) return false;
+  let found = false;
+  for (const [id, entry] of Object.entries(handoffs)) {
+    if (!text(id) || !object(entry) || !text(entry.route)) return false;
+    if (!signingRoutes.has(entry.route)) continue;
+    if (!matchesRequest(p, requests['session:' + id], id, entry)) return false;
+    found = true;
+  }
+  for (const [key, record] of Object.entries(requests)) {
+    if (!text(key) || !object(record) || !text(record.attemptId) || !text(record.path)
+      || (key.startsWith('session:') && !text(key.slice(8)))) return false;
+    if (key === PROPOSALS) {
+      if (!matchesRequest(p, record)) return false;
+      found = true;
+    } else if (record.path === PROPOSALS) return false;
+    else if (record.stage === 'agreement-signing') {
+      const id = key.slice(8);
+      if (!key.startsWith('session:') || (Object.hasOwn(handoffs, id)
+        ? !signingRoutes.has(handoffs[id].route) : !matchesRequest(p, record, id))) return false;
+      found = true;
+    }
+  }
+  return found ? 'requested' : 'absent';
+}
+
+/** Only an intact unsigned plan can open a wallet. A saved signature is progress even before a seller request exists. */
+export function agreementProgress(p = {}, { status, outcomeUnknown, stage = p.stage, revision = p.revision ?? 0,
+  jobId = p.planned?.draft?.jobId, delivery = null, history }) {
+  const pending = status === 'agreement_pending' && !outcomeUnknown;
+  const signing = pending && stage === 'agreement-signing';
+  const signed = signedDraft(p.planned, p.signatures);
+  const later = delivery !== null || laterSteps.some(key => Object.hasOwn(p, key) && !(signed && key === 'walletAnchor' && p[key] === null));
+  const requests = pending ? proposalRequests(p) : 'absent';
+  const identity = stage === 'identity' && !Object.hasOwn(p, 'planned') && !Object.hasOwn(p, 'signatures');
+  const clear = !later && requests === 'absent' && !Object.hasOwn(p, 'agreementTransportIdentity');
+  const validPlan = pending && validSigningPlan(p, jobId);
+  const unsigned = signing && validPlan && clear && !Object.hasOwn(p, 'signatures');
+  // A later event still counts if the corresponding state field was lost.
+  let recorded = false;
+  if (pending && !signed && history) {
+    try { recorded = history().some(event => ['protocol_agreement_signed', 'protocol_wallet_anchor_claimed'].includes(event.type)); }
+    catch { recorded = true; }
+  }
+  const conflict = recorded || stage !== p.stage || revision !== (p.revision ?? 0) || !requests || (p.notSaved && !signed) || p.bootstrapEnd
+    || (delivery !== null && !['waiting', 'fetched', 'retired'].includes(delivery)
+      && !(text(delivery?.id) && ['issued', 'claimed', 'retired'].includes(delivery.state)))
+    || (signing && Object.hasOwn(p, 'claim'))
+    || (p.planned?.plan && !text(p.planned.plan.agreementHash))
+    || (signed && !validPlan)
+    || (Object.hasOwn(p, 'walletAnchorClaimed') && p.walletAnchorClaimed !== true)
+    || (Object.hasOwn(p, 'agreementTransportIdentity') && (!text(p.agreementTransportIdentity?.agreementHash)
+      || p.agreementTransportIdentity.agreementHash !== p.planned?.plan?.agreementHash))
+    || (p.walletAnchor?.receiptContentHash !== undefined && p.walletAnchor.receiptContentHash !== p.planned?.plan?.agreementHash)
+    || (p.planned?.draft?.jobId !== undefined && (!text(jobId) || jobId !== p.planned.draft.jobId));
+  const unknown = pending && (conflict || !(unsigned || (identity && clear) || (signed && stage !== 'identity')));
+  const waiting = signing && !unknown && signed && !later;
   return {
-    agreementSignatureSaved: signed,
-    agreementSignatureUnknown: signing && !signed && (p?.signatures != null || delivery !== null || Boolean(p?.proposalResult || p?.walletAnchor || p?.walletAnchorClaimed)),
-    agreementWaitingForSeller: signing && signed && !p.proposalResult && !p.walletAnchor && !p.walletAnchorClaimed && delivery === null,
+    agreementSignatureSaved: signed && !unknown,
+    agreementSignatureUnknown: Boolean(unknown),
+    agreementWaitingForSeller: waiting,
+    advice: unknown ? AGREEMENT_SIGNATURE_UNKNOWN
+      : waiting ? 'Your Agreement signature is saved. The seller has not answered yet. Nothing was paid. Check the saved purchase again. Do not sign again.'
+      : pending && signed ? 'Your Agreement signature is saved. Check the saved order status on the purchase page. Do not sign again.' : null,
+    ...(unsigned && !unknown ? { agreementSigningRevision: revision } : {}),
   };
 }
 
@@ -119,14 +244,16 @@ export function sessionError(error, read, before) {
  * saved refusal of the seller, else OperationError: session_gone_reapprove when `sessionGone`, and bootstrap_disposition_invalid
  * for steps that do not fit together.
  */
-export function startPlan(p, { delivery = null, sessionGone = false } = {}) {
+export function startPlan(p, { delivery = null, sessionGone = false, history } = {}) {
   const fits = (met) => { if (!met) throw new OperationError('bootstrap_disposition_invalid', 'the saved steps of this purchase do not fit together, so it cannot go on'); };
-  const { bootstrapEnd: end, sessionBegin: begin, sessionDelegation: delegation, identity, challenge, buyerBundle, contextAcceptance: context, planned, signatures } = p;
+  const { bootstrapEnd: end, sessionBegin: begin, sessionDelegation: delegation, identity, challenge, buyerBundle, contextAcceptance: context, planned } = p;
   if (end != null) {
     fits(text(end.code) && ['failed-bootstrap', 'vet-non-pass'].includes(end.kind));
     return { kind: 'failed', code: sellerRefusalCode(end) ?? 'seller_refused', freshPurchase: end.kind === 'failed-bootstrap' };
   }
-  if (signatures && delivery?.state === 'claimed') return { kind: 'create-recovery', delivery };
+  const progress = agreementProgress(p, { status: 'agreement_pending', delivery, history, jobId: begin?.scope?.jobId });
+  if (progress.agreementSignatureUnknown) throw new OperationError('bootstrap_disposition_invalid', AGREEMENT_SIGNATURE_UNKNOWN);
+  if (progress.agreementSignatureSaved && delivery?.state === 'claimed') return { kind: 'create-recovery', delivery };
   if (sessionGone) throw new OperationError('session_gone_reapprove', 'the seller session key of this purchase changed, so the earlier approval does not cover it; prepare the purchase again');
   const definite = [p.contextChallenge, context].map((step) => answered(p, step)).find((entry) => entry?.answerClass === 'definite' && entry.refusal);
   const refusal = begin?.refusal ?? delegation?.bootstrapRefusal ?? delegation?.identityRefusal ?? definite?.refusal;
@@ -145,7 +272,8 @@ export function startPlan(p, { delivery = null, sessionGone = false } = {}) {
   fits((!accepted || accepted.sessionNonce === sessionNonce) && (!context || accepted));
   const draft = planned?.draft, vet = (role) => draft.parties.find((party) => party?.role === role)?.vetRecordRef;
   fits(!planned || (context?.resolved && draft?.generatedAt === generatedAt && Array.isArray(draft.parties) && object(vet('buyer') ?? null) && object(vet('seller') ?? null)));
-  fits((!signatures || signedDraft(planned, signatures)) && (!delivery || signatures));
+  fits((!p.signatures || signedDraft(planned, p.signatures)) && (!delivery || p.signatures));
+  fits(!planned || (text(planned.plan?.agreementHash) && (progress.agreementSignatureSaved || progress.agreementSigningRevision !== undefined)));
 
   if (!delegation || !p.delegationMessage) return { kind: 'begin', message: begin.buyerProofMessage, scope: begin.scope, needsProof: !begin.body && !begin.claim };
   if (!delegation.signature) return null;
@@ -153,5 +281,5 @@ export function startPlan(p, { delivery = null, sessionGone = false } = {}) {
   const at = { identity: { bundle }, challenge: { sessionNonce }, challengeScope: { generatedAt } };
   if (!planned) return { kind: 'pending', next: accepted ? 'context' : 'presentation', ...at };
   Object.assign(at, { context: { vetRefs: { buyer: vet('buyer'), seller: vet('seller') } }, agreement: { draft } });
-  return signatures ? { kind: 'signed', ...at, delivery } : { kind: 'accepted', ...at };
+  return progress.agreementSignatureSaved ? { kind: 'signed', ...at, delivery } : { kind: 'accepted', ...at };
 }

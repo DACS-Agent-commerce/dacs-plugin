@@ -16,7 +16,7 @@ import {createApprovalTerminal} from '../../src/approval-terminal.mjs';
 const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 'kill-run', 'pty-prompt', 'terminal-live', 'signal-run', 'pty-signal', 'hold-lock'].includes(process.argv[2]);
 const test = isChild ? () => {} : nodeTest;
 // The fixture comes first: its loader hooks have to be there before anything loads the client.
-const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
+const {ceiling, client, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
 const {createPurchaseViewMapper} = isChild ? {} : await import('../../src/buyer-adapter.mjs'), {limitRefusal, outcomeOf} = isChild ? {} : await import('../../src/outcomes.mjs');
 const {createColdStatus} = isChild ? {} : await import('../../src/cold-status.mjs');
 const {stepFeeCeilings} = isChild ? {} : await import('../../src/fee-ceilings.mjs');
@@ -542,6 +542,43 @@ test('a request that was started for a cancelled write never frees its amount', 
     noCall(await command(w, id), name, {says: UNCLEAR});
     assert.deepEqual([w.charged(id, 'payment'), w.record(id, 'payment').settlements], [PRICE + ceiling, []], name);
   }
+});
+
+test('repair confirms the same verified order record twice and records its settlement once', async t => {
+  const w = await world(t), id = await w.buy('order', {anchor: SENT, bindAnchor: false});
+  const operation = w.readers.operation(id), {signedProjection} = operation.state.protocol.agreement;
+  await w.locked(owner => w.lanes.bindReservedWrite(owner, {...w.binding(id, 'anchor'), reservedWriteId: client.readAnchorReservedWriteId(operation)}));
+  const evidence = {txHash: signedProjection.hash, nonce: signedProjection.content.nonce, chainIdentity: operation.terms.domain.chainIdentity};
+  const proof = {status: 'verified', operationId: id, stage: 'anchor', evidence}, sent = {...w.transport};
+  w.answer = () => proof;
+  await loseSettlement(w);
+  const [{settlementId, state}] = w.intents(id), retained = parts(0n, ceiling, STORAGE);
+  assert.equal(state, 'open');
+  for (const answer of [null, {...proof, stage: 'payment'}, {...proof, operationId: purchaseId('other')},
+    ...[{txHash: '0'.repeat(64)}, {nonce: evidence.nonce + 1}, {chainIdentity: 'different'}].map(change => ({...proof, evidence: {...evidence, ...change}}))]) {
+    w.answer = () => answer;
+    noCall(await command(w, id), 'order proof required', {says: UNCLEAR});
+  }
+  const original = w.ports.operation, changed = structuredClone(operation), txHash = '1'.repeat(64);
+  changed.state.protocol.agreement.anchorReceipt.transactionRef.value = txHash;
+  w.answer = () => proof;
+  noCall(await command(w, id, {lines: [NAME, () => {
+    w.ports.operation = () => changed;
+    w.answer = () => ({...proof, evidence: {...evidence, txHash}});
+    return id;
+  }]}), 'a different receipt at confirmation', {asked: 2, says: CHANGED});
+  w.ports.operation = original;
+  w.answer = () => proof;
+  const run = await command(w, id);
+  assert.equal(run.answer, 'resolved', run.shown);
+  assert.deepEqual(run.accepted, [proof, proof]);
+  assert.match(run.atPrompt[0].shown, /Part: Order record\n/);
+  assert.ok(run.atPrompt[0].shown.includes('The chain shows that this order record was written.'));
+  assert.ok(run.atPrompt[0].shown.endsWith(ASKS_NAME + '\n') && run.atPrompt[1].shown.endsWith(QUESTION + '\n'));
+  assert.deepEqual(run.calls, [{purchaseId: id, kind: 'replay-settlement', proof: {operatorId: NAME, assertedAt: AT, key: keyOf(id, 'anchor'),
+    stage: 'anchor', settlementId, retained, evidence: {kind: 'executed', feeOs: ceiling}}}]);
+  noCall(await command(w, id), 'already settled');
+  assert.deepEqual([w.record(id, 'anchor').settlements.map(row => row.id), w.charged(id, 'anchor'), w.transport], [[settlementId], ceiling + STORAGE, sent]);
 });
 
 test("an order record's settlement is not repaired while no answer about it counts as proof", async t => {

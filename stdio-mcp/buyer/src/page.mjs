@@ -78,10 +78,16 @@ export function feeCeilingLine(feeCeilingOs) {
   demand(isOs(feeCeilingOs) && feeCeilingOs !== '0');
   return `At most ${demText(feeCeilingOs)} on top of the price for this whole purchase: all network fees and the storage of the Agreement record together.`;
 }
+const sessionCost = 'Your permission for the seller session is a signature and costs nothing. The seller pays for its own payment and delivery records.';
+const costWithApproval = sessionCost + ' Any other paid write would need its own approval.';
 /** What a purchase costs besides its price, for the Approval 1 card. */
 export const paidWriteLines = feeCeilingOs => ['You pay for two writes: the Agreement record and the payment.', feeCeilingLine(feeCeilingOs),
-  'Your permission for the seller session is a signature and costs nothing. The seller pays for its own payment and delivery records. Any other paid write would need its own approval.'];
+  costWithApproval];
 
+/** The status label for a cancelled purchase after a payment handoff whose saved records do not show whether it was paid. */
+export const HELD_HANDOFF_LABEL = 'Cancelled after a payment handoff. The saved records do not show whether it was paid. The amount stays reserved for that day.';
+/** The status label for such a purchase while its saved records cannot be read. */
+export const HELD_HANDOFF_UNREADABLE_LABEL = 'Cancelled after a payment handoff. The saved records cannot be read right now, so it is unknown whether it was paid or whether the amount stays reserved.';
 /** The client's own words for the network a purchase is bound to and for its saved status. */
 export const purchaseLabels = ({terms, status}) => Object.freeze({network: networkIdentityLabel(terms.domain), status: PURCHASE_STATUS_HELP[status]});
 
@@ -107,6 +113,33 @@ export function untrustedRows(label, text) {
   }
   return parts.map((part, i) => [`${label}, from the seller, not checked, part ${i + 1} of ${parts.length}${note}`, part]);
 }
+const ORDER_STATES = Object.freeze({ paid: 'Paid', unknown: 'Payment not known', mismatch: 'A different amount was paid' });
+const ORDER_LIMIT = 10;
+
+/** Snapshot the purchase numbers with their visible rows. An incomplete list can only be declined. */
+export const openPaidOrderCard = (card, orders) => checkedCard(() => {
+  demand(Array.isArray(orders));
+  if (!orders.length) return { card, operationIds: [] };
+  const operationIds = [], omitted = Math.max(0, orders.length - ORDER_LIMIT);
+  const rows = [['Open orders', omitted ? 'The list is incomplete.' : 'You are buying this Listing again. Approve only if you want another purchase.']];
+  const outside = value => {
+    demand(typeof value === 'string' && value.length);
+    const parts = untrustedRows('Order', value.slice(0, MAX_PART));
+    return parts[0][1] + (parts.length > 1 || value.length > MAX_PART ? '…' : '');
+  };
+  for (const { operationId, listingId, version, payment, paidAt } of orders.slice(0, ORDER_LIMIT)) {
+    demand(isPurchaseOperationId(operationId) && !operationIds.includes(operationId));
+    demand(Number.isSafeInteger(version) && version > 0 && typeof payment === 'string' && Object.hasOwn(ORDER_STATES, payment));
+    const when = Number.isSafeInteger(paidAt) ? new Date(paidAt).toISOString() : paidAt;
+    operationIds.push(operationId);
+    rows.push(['Purchase number', operationId], ['Listing (external text)', `${outside(listingId)} v${version}`],
+      ['Payment', ORDER_STATES[payment]], ['When (external text)', when == null ? 'Not known' : outside(when)]);
+  }
+  if (omitted) rows.push(['More orders', `${omitted} more. All orders must be shown to continue.`]);
+  const facts = omitted ? card.rows.map(([label, text]) => label === 'Costs besides the price' && text === costWithApproval ? [label, sessionCost] : [label, text]) : card.rows;
+  return { card: { ...card, rows: [...rows, ...facts], ordersOmitted: omitted > 0 }, operationIds: Object.freeze(operationIds) };
+});
+
 /** Throw approval_prompt_mismatch unless this is the exact text the card showed. It gives no permission. */
 export function assertShownText(card, text) {
   demand(isText(text) && sha256(text) === card?.digest, 'approval_prompt_mismatch');
@@ -276,9 +309,9 @@ button{font-size:18px;padding:12px 20px;margin:8px 8px 0 0;border-radius:8px;bor
 .ok{background:#1a7f37;color:#fff}.no{background:#cf222e;color:#fff}</style></head>
 <body><h1>Demos wallet approval</h1><p><b>${esc(c.headline)}</b></p><table>${rows}
 <tr><td>digest</td><td><code>${esc(c.digest.slice(0, 16))}</code></td></tr></table>${timing}${seller}
-<form method="post" action="/a/${token}/approve" style="display:inline"><button class="ok" type="submit">Approve</button></form>
+${c.ordersOmitted ? '' : `<form method="post" action="/a/${token}/approve" style="display:inline"><button class="ok" type="submit">Approve</button></form>`}
 <form method="post" action="/a/${token}/deny" style="display:inline"><button class="no" type="submit">Deny</button></form>
-<p>Approve only if this is exactly what you asked for. If you did not ask for it, press Deny.</p></body></html>`;
+<p>${c.ordersOmitted ? 'Press Deny to close this page.' : 'Approve only if this is exactly what you asked for. If you did not ask for it, press Deny.'}</p></body></html>`;
 }
 
 function send(res, status, body) {
@@ -338,7 +371,7 @@ function serve(active, req, res) {
     catch { return send(res, 400, 'Bad request'); }
   }
   if (req.method !== 'POST' || !action || action === 'ack') return send(res, 405, 'Method not allowed');
-  decide(entry, req, res, action === 'approve');
+  decide(entry, req, res, action === 'approve' && !entry.card.ordersOmitted);
 }
 
 /** Prepare inert terminal links on one loopback port. Invalid deadlines and

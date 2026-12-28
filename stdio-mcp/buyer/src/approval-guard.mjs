@@ -139,13 +139,13 @@ const CHECKS = {
  * - recordPreparedWrite(owner, {purchaseId, approval, kind, operationId, content, material, originalRequest}) resolves {revision} once
  *   the wallet's preview of a paid write is stored. A stored one refuses every repeat, identical bytes included.
  * - refreshPreparedWrite(owner, input) takes the same input and replaces that preview in the same step, before its claim. A payment that was
- *   approved in an earlier step and never claimed may be replaced in a new step too, unless its claim was tried on this connection. Only the
+ *   approved in an earlier step may be replaced in a new step too if it remains unclaimed and no attempt is unresolved. Only the
  *   height, the network fee and its totals may differ, for the anchor CREATE its fee limit, and for a payment its connection, which must be
  *   the current one. The buyer approves each preview first. After a restart a refresh or claim cannot supply the original start time.
  *   Signing a payment or its proof without that time refuses with unavailable.
  * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once a payment is marked `issued` or an order
- *   record `claimed`. A step tries it once, after the permit and right before the wallet request. Later the write is only read back in this
- *   step, or on this connection.
+ *   record `claimed`. A step tries it once, after the permit and right before the wallet request.
+ * - paymentClaimFailure(purchaseId) reports an unresolved attempt as held, or a proven pre-issue refusal in this step as unclaimed.
  * - startSending({phase}) must be awaited before each request of the wallet. Before the first one it saves a claimed order record as `issued`.
  * - withdrawPreparedWrite(owner, {purchaseId, approval, kind, operationId, refusal}) takes back this step's claim of a payment that was
  *   certainly not signed and resolves {revision}, also while stopped or past the deadline. `refusal` is the code the payment failed with. Without
@@ -603,6 +603,7 @@ export function createApprovalGuard(ports) {
     startPaymentClock: noted(startPaymentClock, (owner, id) => id), limitPaymentTime: noted(limitPaymentTime, (owner, id) => id), paymentTimeOpen, paymentClockReady,
     recordReapproval: noted(recordReapproval), beginStep: noted(beginStep), expect: noted(expect), closeBinding: noted(closeBinding),
     resumeFull: noted(resumeFull), recordPreparedWrite: noted(paid.record), refreshPreparedWrite: noted(paid.refresh), claimPreparedWrite: noted(paid.claim),
+    paymentClaimFailure: paid.paymentClaimFailure,
     withdrawPreparedWrite: paid.withdraw,
     approve: noted(approve, inStep), startSending: noted(paid.startSending, inStep), finalCheck: noted(finalCheck, inStep),
     requireOpenApproval: noted(requireOpenApproval, ofInput), retained: noted(retained, ofInput), reapproval,

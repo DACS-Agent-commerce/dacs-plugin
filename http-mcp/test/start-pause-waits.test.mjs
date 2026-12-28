@@ -1,3 +1,4 @@
+import { signingProtocol } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
@@ -24,9 +25,8 @@ function signedAnswer() {
     sessionBegin: { scope, requestId, proofPayload, buyerProofMessage: `dacs-session-begin:v1:${canonicalize(proofPayload)}`, claim: 'did:demos:agent:session' },
     sessionDelegation: { payload: { buyer, seller, jobId, listingPin, sessionPublicKey: 'session' }, signature: 'saved' }, delegationMessage: 'delegation',
     challenge: bundle, challengeScope: { generatedAt: 1 }, identity: { bundle, message: 'identity' }, buyerBundle: { ...bundle, presentation: { signatures: [{ signature: 'saved' }] } },
-    contextChallenge: { answer: bundle }, contextAcceptance: { resolved: {} },
-    planned: { draft: { generatedAt: 1, parties: ['buyer', 'seller'].map(role => ({ role, vetRecordRef: {} })) } },
-    signatures: { agreement: 'saved' },
+    contextChallenge: { answer: bundle }, contextAcceptance: { requestId: 'ctx-1', resolved: {} },
+    ...signingProtocol({ jobId, generatedAt: 1, signature: 'saved' }),
   };
 }
 

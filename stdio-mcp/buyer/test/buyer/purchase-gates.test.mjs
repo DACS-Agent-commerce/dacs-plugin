@@ -162,9 +162,12 @@ test('refusal texts come from the closed code and details and never from the mes
     payment: `This wallet is blocked by an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new purchase or payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows that it was paid, restart this server to free the wallet. If it was never sent, this version cannot free the wallet. You can buy with another wallet. `,
     anchor: `This wallet is blocked by purchase ${id}. Its order record may or may not have been sent, so no new purchase or payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, try again. A contested archived order keeps this wallet blocked even after a restart. If it was never sent, restarting this server and trying again may free the wallet if the saved records prove it, but this version may keep it blocked even after a restart. You can buy with another wallet. `,
   };
+  const openWait = 'If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. ';
   for (const [stage, text] of Object.entries(texts)) for (const [flag, end] of [[false, unpaid], [true, paying]]) {
-    assert.equal(walletBlockedText(id, stage, flag), text + end);
-    assert.equal(gateRefusalText(error('purchase_wallet_blocked', { blockingPurchaseId: id, stage, paying: flag })), text + end);
+    const expected = (flag ? text : stage === 'anchor' ? text.replace('Check it with', openWait + 'Check again with')
+      : text.replace('restart this server to free the wallet.', 'try the Listing again or restart this server to check the payment.')) + end;
+    assert.equal(walletBlockedText(id, stage, flag), expected);
+    assert.equal(gateRefusalText(error('purchase_wallet_blocked', { blockingPurchaseId: id, stage, paying: flag })), expected);
   }
   const blocked = { blockingPurchaseId: id, stage: 'payment', paying: false }, wrong = { field: 'seller', problem: 'wrong' };
   for (const value of [undefined, null, 'purchase_wallet_blocked', Error(secret), error('private_code', blocked), error('purchase_charge_cap'), error('purchase_wallet_blocked'),

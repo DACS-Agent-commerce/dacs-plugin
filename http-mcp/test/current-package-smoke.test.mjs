@@ -412,7 +412,7 @@ test('Chrome links the installed built-in wallet and opens a prepared purchase w
   assert.equal(purchase.status, 'agreement_pending', JSON.stringify(purchase));
   assert.deepEqual([purchase.terms.buyerWallet, purchase.terms.payee, purchase.terms.amountOs], [address, seller.address, '2500000000']);
   await page.goto(purchase.approvalUrl);
-  await page.getByRole('heading', { name: 'Review and sign the DACS Agreement' }).waitFor();
+  await page.getByRole('heading', { name: 'Review the DACS purchase', exact: true }).waitFor();
   await page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
   assert.equal(await uiUnlock(wallet, password), address);
   await connect(address);

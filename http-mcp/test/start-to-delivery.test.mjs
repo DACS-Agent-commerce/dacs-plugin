@@ -14,45 +14,16 @@ const { fetchRequest, releaseWorld, strandedAgreement, wireCounts } = await impo
 const { postJson } = await import('./helpers/switch-on-world.mjs');
 const { tokenFrom } = await import('./helpers/flows.mjs');
 const { PURCHASE_LIMITS } = await import('../src/config.mjs');
+const { NOTHING_SENT, assertHeldActions, assertShownUnknown, left, paymentReadback, sentOnce, unresolved, world } = await import('./payment-checks.mjs');
 
-const UNKNOWN = /Payment status: unknown\. Do not pay again\./;
-// What no text may say about a payment that nobody has read back yet.
-const DECIDED = /\bpaid\b|payment (?:was |is )?(?:refused|rejected|failed)|nothing was paid|settled/i;
-const NOTHING_SENT = { dialogs: 0, signatures: 0, bindings: [], nodeCalls: { confirmTx: 0, broadcastTx: 0 }, ledger: [] };
-const unresolved = ({ id }) => (error) => error.code === 'unresolved_payment' && error.details.operationId === id;
-
-// What this payment left outside the server. The Agreement CREATE of the purchase went to the node before the page's wallet opened,
-// and the wallet's closing `release` signs and sends nothing.
-const left = (w, p) => ({ dialogs: p.dialogs(), signatures: p.signatures(), bindings: p.bindings().filter(({ phase }) => phase !== 'release').map(({ phase, status }) => [phase, status]), nodeCalls: p.nodeCalls(), ledger: w.ledger().map(({ hash }) => hash) });
-const sentOnce = (hash) => ({ dialogs: 1, signatures: 1, bindings: [['bind', 200], ['signature', 200], ['broadcast', 200]], nodeCalls: { confirmTx: 1, broadcastTx: 1 }, ledger: hash ? [hash] : [] });
-
-async function world(t) {
-  const w = await startToDeliveryWorld(t), order = await w.handedOut('first'), p = await pageWallet(w);
-  return { w, p, order };
+// Keep the transaction out of the node's answers until the startup check of this purchase is over.
+async function waitForStartupCheck(w, order) {
+  await until(() => w.h.logs.some(line => {
+    const { event, operationId } = JSON.parse(line);
+    return event === 'purchase_restart_readback' && operationId === order.id;
+  }));
+  assert.equal(w.coordinates(order).verifiedAt, null);
 }
-
-// After a restart the purchase stays on hold: no payment is handed out and no lane is read for one. Once a wallet request signed
-// the payment's grant (`signed`), and while the grants cannot be read (`unreadable`), the handout is refused for that before the
-// hold is asked. A cancelled purchase goes straight to the restart hold.
-async function assertHeldActions(w, order, { signed = false, unreadable = false } = {}) {
-  const held = [409, 'recovery_held'], handoff = unreadable ? [403, 'relay_access_denied'] : signed ? [409, 'signed_relay_recovery_unavailable'] : held;
-  for (const [action, expected] of [['handoff', handoff], ['native-payment/lane', held]]) {
-    const before = await w.saved();
-    const { status, body } = await w.route(order, action);
-    assert.deepEqual([status, body.error, body.payload ?? null], [...expected, null], action);
-    assert.equal(Object.hasOwn(body, 'payload'), false, action);
-    assert.deepEqual(await w.saved(), before, action);
-  }
-}
-
-// Both status tools name `status` and an open outcome, and claim nothing about the payment.
-async function assertShownUnknown(w, order, status) {
-  const read = await w.statusTools(order);
-  assert.deepEqual(Object.values(read).map((answer) => answer.status), [status, status]);
-  for (const [name, { text }] of Object.entries(read)) assert.doesNotMatch(text, DECIDED, name);
-  assert.match(read.verify_deal.text, UNKNOWN);
-}
-
 test('cancelling through the page after a failed nonce read frees the wallet, and the next purchase reaches its Agreement CREATE', async (t) => {
   const w = await releaseWorld(t), buyer = await w.linkBuyer();
   // The client has saved its plan of the CREATE when the next read of the wallet's number fails, so no wallet was asked.
@@ -66,52 +37,6 @@ test('cancelling through the page after a failed nonce read frees the wallet, an
   assert.deepEqual([(await next.plan()).stage, w.stored(buyer, next).status, delivery.state], ['handoff-issued', 'agreement_pending', 'claimed']);
   const { jobId, owner, artifactKind } = JSON.parse(Buffer.from(request, 'base64'));
   assert.deepEqual([jobId, owner, artifactKind], [next.jobId, buyer.user.wallet.claim, 'Agreement']);
-});
-
-test('a payment whose answer is lost is shown as unknown, is never sent again and settles from its readback', async (t) => {
-  const { w, p, order } = await world(t), saved = () => w.purchase(order);
-  w.node.mode = 'drop-broadcast';
-  const answer = await p.pay(order, { async approve() {
-    const before = saved();
-    for (const time of ['first', 'second']) assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'payment_handoff', `${time} recheck`);
-    assert.deepEqual(saved(), before, 'a recheck while the wallet asks its user changes nothing');
-    return true;
-  } });
-  w.node.mode = 'accept';
-  const { hash } = answer.data;
-  assert.deepEqual([answer.success, answer.error.code, answer.data.state], [false, 'outcome_unknown', 'unknown']);
-  // The node took the payment and does not show it yet.
-  const payment = w.node.applied.get(hash);
-  w.node.applied.delete(hash);
-  const sent = left(w, p);
-  assert.deepEqual(sent, sentOnce());
-  await assertShownUnknown(w, order, 'payment_handoff');
-  for (const round of ['first', 'second']) {
-    const reported = await p.report(order, answer);
-    assert.deepEqual([reported.status, reported.payload ?? null], ['broadcast_reported', null], round);
-    assert.match(reported.paymentStatus, UNKNOWN);
-    for (const action of ['handoff', 'native-payment/lane', 'protocol/recheck', 'view']) {
-      const { body } = await w.route(order, action);
-      assert.equal(body.payload ?? null, null, `${round} ${action}`);
-      assert.doesNotMatch(String(body.paymentStatus ?? ''), DECIDED, `${round} ${action}`);
-      assert.equal(w.status(order), 'broadcast_reported', `${round} ${action}`);
-    }
-    await assertShownUnknown(w, order, 'broadcast_reported');
-  }
-  assert.deepEqual(left(w, p), sent, 'nothing was asked, signed or sent again');
-  assert.equal(w.coordinates(order).verifiedAt, null);
-  w.node.applied.set(hash, payment);
-  assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'settled_verified');
-  const settled = w.purchase(order);
-  assert.deepEqual([settled.coordinates.reportedTxHash, settled.coordinates.observation.observation.txHash], [hash, hash]);
-  await w.route(order, 'protocol/recheck');
-  await p.report(order, { success: true, data: { hash } }).catch(() => {});
-  assert.equal(w.history(order).filter((type) => type === 'settled_verified').length, 1, 'the purchase settles once');
-  for (const { status, text } of Object.values(await w.statusTools(order))) {
-    assert.equal(status, 'settled_verified');
-    assert.match(text, /Paid: one node shows your payment on the chain\./);
-  }
-  assert.deepEqual(left(w, p), sentOnce(hash));
 });
 
 test('a restart after the payment left the wallet keeps one transfer and settles only after readback', async (t) => {
@@ -139,6 +64,7 @@ test('a restart after the payment left the wallet keeps one transfer and settles
     const before = await w.saved();
     await assertShownUnknown(w, order, 'payment_handoff');
     assert.deepEqual(await w.saved(), before, 'reading the status writes nothing');
+    await waitForStartupCheck(w, order);
     w.node.applied.set(hash, payment);
     const reported = await p.report(order, answer);
     assert.notEqual(reported.status, 'settled_verified', 'the report alone settles nothing');
@@ -150,7 +76,7 @@ test('a restart after the payment left the wallet keeps one transfer and settles
 
 test('after a restart the page\'s recheck of a paid purchase only reads', async (t) => {
   const { w, p, order } = await world(t), answer = await p.pay(order), { hash } = answer.data;
-  assert.equal((await p.report(order, answer)).status, 'settled_verified');
+  assert.equal((await paymentReadback(w, order, p.report(order, answer))).status, 'settled_verified');
   await w.restartApp();
   const recheck = () => w.h.app.services.purchases.verifyDeal({ accountId: w.buyer.accountId, operationId: order.id, attachOnly: true });
   const kept = async () => ({ saved: await w.saved(), left: left(w, p), asked: [p.requests().length, w.counters.walletRequests, w.counters.sellerRequests] }), before = await kept();
@@ -188,7 +114,7 @@ test('after a restart a purchase nobody approved is not paid by a check or a rep
   const next = await w.handedOut('next');
   assert.deepEqual(left(w, p), { ...NOTHING_SENT, nodeCalls: { confirmTx: 1, broadcastTx: 1 } });
   const answer = await p.pay(next);
-  assert.equal((await p.report(next, answer)).status, 'settled_verified');
+  assert.equal((await paymentReadback(w, next, p.report(next, answer))).status, 'settled_verified');
   assert.deepEqual(left(w, p), { ...sentOnce(answer.data.hash), nodeCalls: { confirmTx: 2, broadcastTx: 2 } });
   unpaid('the paid purchase beside it');
   // With the shipped limits the purchase still open takes the account's one place.
@@ -390,9 +316,7 @@ test('after a restart a cancel ends a handed-out payment only when nothing was s
       w.h.app.db.prepare('UPDATE write_coordinates SET reported_tx_hash = ? WHERE operation_id = ?').run(hash, order.id);
     }, async after({ w, order }) {
       assert.deepEqual(await w.cancelTool(order), { error: 'recovery_held' });
-      // Let startup readback finish before showing the payment to the next cancel and the page recheck.
-      await until(() => w.h.logs.map((line) => JSON.parse(line))
-        .some(({ event, operationId }) => event === 'purchase_restart_readback' && operationId === order.id));
+      await waitForStartupCheck(w, order);
       w.node.applied.set(payment.hash, payment);
     } });
     const { w, p, order, answer } = kept;
@@ -404,42 +328,4 @@ test('after a restart a cancel ends a handed-out payment only when nothing was s
     assert.equal(onHold(), false);
     assert.deepEqual([w.coordinates(order).observation.observation.txHash, left(w, p)], [answer.data.hash, sentOnce(answer.data.hash)]);
   });
-});
-
-test('a declined payment or a wallet locked during the approval leaves the purchase open and uses nothing up', async (t) => {
-  const stops = { user_rejected: () => false, locked: (_request, session) => { session.lock(); return true; } };
-  for (const [code, approve] of Object.entries(stops)) for (const restarted of [false, true]) {
-    await t.test(`${code}${restarted ? ' and a restart' : ''}`, async (t) => {
-      const { w, p, order } = await world(t), nonce = w.nonce();
-      const answer = await p.pay(order, { approve });
-      assert.deepEqual([answer.success, answer.error.code, answer.data.hash], [false, code, undefined]);
-      const untouched = () => {
-        assert.deepEqual(left(w, p), { ...NOTHING_SENT, dialogs: 1 });
-        assert.deepEqual([w.nonce(), p.records(order), w.laneOf(order)], [nonce, [], 'unsigned']);
-      };
-      untouched();
-      await assertShownUnknown(w, order, 'payment_handoff');
-      assert.equal((await p.report(order, answer)).status, 'payment_handoff');
-      await assertShownUnknown(w, order, 'payment_handoff');
-      assert.equal((await w.route(order, 'handoff')).body.payload ?? null, null, 'the payment is handed out once');
-      if (restarted) {
-        await w.restartApp();
-        await assertShownUnknown(w, order, 'payment_handoff');
-        await assertHeldActions(w, order);
-        assert.equal((await p.report(order, answer)).status, 'payment_handoff');
-        assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'payment_handoff');
-      }
-      await assert.rejects(w.prepare('next'), unresolved(order), 'the wallet stays held until the buyer cancels');
-      // After a restart nothing on record shows that no page got this payment, so the cancel is refused and writes nothing.
-      const row = w.recovery(order), saved = await w.saved(), { cancelled, status, error } = await w.cancelTool(order);
-      assert.deepEqual({ cancelled, status, error }, restarted ? { cancelled: undefined, status: undefined, error: 'recovery_held' } : { cancelled: true, status: 'cancelled', error: undefined });
-      for (const { status: shown } of Object.values(await w.statusTools(order))) assert.equal(shown, restarted ? 'payment_handoff' : 'cancelled');
-      untouched();
-      assert.deepEqual([w.recovery(order), row.state], [row, restarted ? 'recovered' : 'active'], 'the cancel leaves the recovery row as it is');
-      if (!restarted) return;
-      assert.deepEqual(await w.saved(), saved, 'the refused cancel writes nothing');
-      await assertHeldActions(w, order);
-      await assert.rejects(w.prepare('next'), unresolved(order));
-    });
-  }
 });

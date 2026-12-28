@@ -511,7 +511,7 @@ const roles = {
     const settlementEvidence = createSettlementEvidence({ readers: recReaders, journal, ledger });
     const lane = createReservationLane({ ledger, journal, clock: day, stopCheck: () => false,
       currentHistorySeq: settlementEvidence.currentHistorySeq, isVerifiedEvidence: settlementEvidence.isVerifiedEvidence });
-    const realReconciliation = createReconciliation({ journal, ledger, lane, readers: recReaders, settlementEvidence });
+    const realReconciliation = createReconciliation({ journal, ledger, lane, readers: recReaders, settlementEvidence, clock });
     const reconciliation = {
       run(...args) { runCalls++; return realReconciliation.run(...args); },
       requireReconciled(...args) { requireCalls++; return realReconciliation.requireReconciled(...args); },

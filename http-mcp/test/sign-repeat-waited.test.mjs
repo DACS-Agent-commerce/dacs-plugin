@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 
 const { readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
-const { facts, fetched, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
+const { challenged, facts, fetched, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 
@@ -27,7 +27,7 @@ async function waited(w, way, during) {
   w.delivery.askClient = args => { arrived.resolve(); return askClient(args); };
   try {
     const answer = way(w);
-    await Promise.race([arrived.promise, answer]);
+    assert.equal(await Promise.race([arrived.promise, answer]), undefined, 'the request reached the delivery queue');
     await during(w);
     await other.end();
     return await answer;
@@ -48,7 +48,7 @@ function again(w) {
 
 test('a pause saved while a call waits refuses it, also after a withdrawal', async t => {
   const w = await installedStart(t);
-  await undecided(w);
+  await challenged(w);
   const before = await facts(w), calls = asked(w);
   for (const withdrawn of [false, true]) for (const [name, way] of Object.entries(WAYS)) {
     const answer = await waited(w, way, async w => { if (withdrawn) await withdraw(w); await pause(w); });
@@ -60,7 +60,7 @@ test('a pause saved while a call waits refuses it, also after a withdrawal', asy
 
 test('a stop file that is there after the wait refuses the call and saves the pause', async t => {
   const w = await installedStart(t);
-  await undecided(w);
+  await challenged(w);
   const before = await facts(w), calls = asked(w);
   for (const [name, way] of Object.entries(WAYS)) {
     assert.equal((await waited(w, way, async w => { await withdraw(w); w.stopFile.create(); })).error, 'writes_stopped', name);
@@ -88,19 +88,15 @@ test('an older pause does not refuse a click that waits, and goes only once the 
 test('a withdrawal during the wait ends the purchase before the client is asked', async t => {
   for (const name of ['re-check', 'step-by-step sign']) await t.test(name, async t => {
     const w = await installedStart(t);
-    await undecided(w);
-    // Only a record with its one claim can end, so the second event goes before the withdrawal is asked.
-    const calls = asked(w), view = await waited(w, WAYS[name], async w => {
-      assert.equal(w.db.prepare("DELETE FROM operation_events WHERE operation_id = ? AND seq = 9999 AND type = 'protocol_wallet_anchor_claimed'").run(w.purchase.id).changes, 1);
-      await withdraw(w);
-    });
+    await challenged(w);
+    const calls = asked(w), view = await waited(w, WAYS[name], withdraw);
     assert.deepEqual([view.http, view.status, w.ended, await w.planStage(), asked(w)], [200, 'cancelled', ['withdrawn'], 'denied-unsigned', calls]);
   });
 });
 
 test('the end of the time to approve during the wait refuses the call, and a later re-check lets the client save it', async t => {
   const w = await installedStart(t, { passiveLink: true });
-  await undecided(w);
+  await challenged(w);
   const over = Date.parse(w.purchase.read().expiresAt), { at } = w.clock;
   // The purchase link stays open longer than the time to approve.
   w.db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(new Date(over + 3600_000).toISOString(), w.purchase.id);

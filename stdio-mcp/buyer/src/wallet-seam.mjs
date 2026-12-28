@@ -79,12 +79,13 @@ async function requireSavedPurchase(store, owner, entries, id, {priceOs, feeOs, 
 /** Open the purchase wallet of one keystore and return its frozen actions with the lane, guards, journal and
  * ledger they share. `stateDir` must be absolute: it holds the onboarding limit, the other server's ledger and
  * the stop files. The keystore's marker is written last, still under its lock, so a failed start adds none.
+ * `bindJournal(journal)` is called once, before the journal opens. The evidence, the lane, the budget check and the caller all get the object it returns.
  * `settlementEvidence({journal, ledger})` is called once and returns the lane's two evidence readers.
  * `readUnsentStart` goes to the lane as it is. `purchaseStore` becomes `store`, which the lane reads too. Rejects invalid settings or state. Start and purchase always refuse. */
 export async function createKeystoreWalletActions({stateDir, config, admitTestnet, bindTestnet, fences={}, now=()=>new Date(),
-  settlementEvidence, readUnsentStart, purchaseStore, stopSignal}={}) {
+  settlementEvidence, readUnsentStart, purchaseStore, stopSignal, bindJournal}={}) {
   if(typeof stateDir!=='string' || !isAbsolute(stateDir)) throw refusal('wallet_state_dir_required');
-  if([settlementEvidence,readUnsentStart].some(option=>option!==undefined && typeof option!=='function')) throw refusal(EVIDENCE_INVALID);
+  if([settlementEvidence,readUnsentStart,bindJournal].some(option=>option!==undefined && typeof option!=='function')) throw refusal(EVIDENCE_INVALID);
   if(stopSignal!==undefined && !(stopSignal instanceof AbortSignal)) throw refusal('purchase_configuration_refused');
   const store=requireStore(purchaseStore);
   requirePurchaseRuntime(); // before state/journal/keystore reads
@@ -99,7 +100,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   const keyPath=realpathSync(config.keystorePath);
   // Canonical keystore path chooses ONE wallet-wide state domain, independently
   // of client-selected session/state directories. Use a dedicated purchase key.
-  const journal=createPurchaseJournal({keystorePath:keyPath});
+  const purchaseJournal=createPurchaseJournal({keystorePath:keyPath}), journal=bindJournal ? bindJournal(purchaseJournal) : purchaseJournal;
   let ledger, guards, evidence, lane;
   const stopCheck=()=>stopSignal?.aborted || guards.stopCheck();
   function whileLocked() {

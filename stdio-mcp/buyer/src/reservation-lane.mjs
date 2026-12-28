@@ -512,14 +512,21 @@ export function createReservationLane(options) {
   /** Completes intents and paired replay audits whose events the ledger already holds. */
   const completeSaved = async (owner, rows, audits = []) => { ledger.saveAgain(); await markDone(owner, rows, audits); };
   /** Closes a refused settlement intent with the refusal's code; when that cannot be shown safe or written, the intent stays open. */
-  async function closeIntent(owner, row, error) {
+  async function recordRefusal(owner, row, code, expected) {
     try {
-      if (typeof error?.code !== 'string' || !journal.isLive(owner) ||
-          ledger.keyed(row.key)?.settlements.some(e => e.id === row.settlementId)) refuse(WITHHELD);
+      if (typeof code !== 'string' || !journal.isLive(owner)) refuse(WITHHELD);
+      const debit = ledger.keyed(row.key);
+      if (expected && !isDeepStrictEqual(debit, expected)) refuse(WITHHELD);
+      if (debit?.settlements.some(e => e.id === row.settlementId)) refuse(WITHHELD);
       await journal.updateUnderOwner(owner, doc => {
-        Object.assign(doc.settlementIntents.find(i => i.key === row.key && i.intentId === row.intentId), {state: 'closed-refused', code: error.code});
+        const intent = doc.settlementIntents.find(i => i.key === row.key && i.intentId === row.intentId);
+        if (!isDeepStrictEqual(intent, row)) refuse(WITHHELD);
+        Object.assign(intent, {state: 'closed-refused', code});
       });
     } catch (cause) { refuse(WITHHELD, cause); }
+  }
+  async function closeIntent(owner, row, error, expected) {
+    await recordRefusal(owner, row, error?.code, expected);
     throw error;
   }
   /**
@@ -527,7 +534,7 @@ export function createReservationLane(options) {
    * outcome writes an open intent, settles the ledger with release and marks the intent done; the same decision
    * again returns the record without a ledger call. Resolves with the stage's keyed record.
    */
-  async function settleStage(owner, request) {
+  async function settleStage(owner, request, checkClose) {
     const {purchaseId, stage, settlementId, outcome, historySeq, expectedRevision} = settlementRequest(request);
     requireOwner(owner);
     const key = stageKey(purchaseId, stage);
@@ -556,10 +563,19 @@ export function createReservationLane(options) {
     const {parts, ...fields} = newIntent(purchaseId, stage, key, retained);
     const row = {...fields, settlementId, retained: parts, release: true, historySeq, expectedRevision};
     const {revision} = await journal.updateUnderOwner(owner, doc => { (doc.settlementIntents ??= []).push(row); });
-    if (!journal.isLive(owner)) refuse(WITHHELD);
-    // Nothing else may have written or happened since the fence: the intent is the one write after it.
-    if (options.currentHistorySeq() !== historySeq || journal.liveView().revision !== revision || revision !== expectedRevision + 1)
-      return closeIntent(owner, row, Object.assign(new Error(STALE), {code: STALE}));
+    try {
+      if (!journal.isLive(owner)) refuse(WITHHELD);
+      if (checkClose) {
+        await checkClose();
+        if (!options.isVerifiedEvidence(outcome, {purchaseId, operationId: binding.operationId, stage, reservedWriteId: binding.reservedWriteId})) refuse(WITHHELD);
+      }
+      // Nothing else may have written or happened since the fence: the intent is the one write after it.
+      if (options.currentHistorySeq() !== historySeq || journal.liveView().revision !== revision || revision !== expectedRevision + 1)
+        return closeIntent(owner, row, Object.assign(new Error(STALE), {code: STALE}));
+    } catch (error) {
+      if (!checkClose) throw error;
+      return closeIntent(owner, row, Object.assign(new Error(WITHHELD), {code: WITHHELD}), record);
+    }
     try { ledger.settle(key, settlementId, retained, {release: true}); } catch (error) { return closeIntent(owner, row, error); }
     await markDone(owner, [row]);
     return ledger.keyed(key);
@@ -570,13 +586,48 @@ export function createReservationLane(options) {
    * settlement intent whose event the ledger already holds. Resolves after that completion is durable. A release of an order record alone
    * that was cut off is finished first, on its proof of then: no later call repeats it.
    */
-  async function reconcileAtOpen(owner) {
+  async function reconcileAtOpen(owner, checkClose) {
     requireOwner(owner);
     const {settlementIntents, reservations} = journal.liveView();
     for (const {purchaseId, stage, state, key, settlementId} of settlementIntents) {
       if (state !== 'open' || stage !== 'anchor' || !settlementId.startsWith(UNSENT) || settlementIntents.some(i => i.purchaseId === purchaseId && i.stage === 'payment' && i.state !== 'closed-refused')) continue;
       const operationId = reservations.find(r => r.key === key && r.binding)?.binding.operationId, bindingClosedRevision = Number(settlementId.split(':').at(-1));
       await releaseUnsentStart(owner, {purchaseId, operationId, bindingClosedRevision}).catch(error => { if (error.code !== UNPROVEN) throw error; });
+    }
+    // Retire only the attempt. The full order charge stays in place for a fresh read of the order.
+    for (const row of settlementIntents) {
+      const {purchaseId, stage, key, historySeq} = row;
+      if (row.state !== 'open' || stage !== 'anchor' || !row.release || key !== stageKey(purchaseId, stage)
+        || historySeq < 1 || row.settlementId !== `${purchaseId}:anchor:${historySeq}:executed`) continue;
+      const view = journal.liveView(), debit = ledger.keyed(key);
+      if (!debit || debit.released || debit.settlements.length || !isDeepStrictEqual(debit.parts, debit.remaining)
+        || !sameParts(row, debit.parts, 'retained') || row.expectedRevision >= view.revision
+        || view.resolutionAudit?.some(a => a.purchaseId === purchaseId && a.state === 'pending')) continue;
+      const attempts = view.settlementIntents.filter(i => i.purchaseId === purchaseId && i.stage === stage && i.state !== 'closed-refused');
+      if (attempts.length !== 1 || !isDeepStrictEqual(attempts[0], row)) continue;
+      const rest = view.settlementIntents.filter(i => i !== attempts[0]);
+      try {
+        const {stages, pending} = compare({...view, settlementIntents: rest}, ledger.keyedAll(), purchaseId);
+        const {intent, record} = stages.anchor;
+        if (pending.length || intent?.state !== 'linked' || !validBinding(stage, intent.binding) || !isDeepStrictEqual(record, debit)) continue;
+      } catch (error) {
+        if (!error.reason) throw error;
+        continue;
+      }
+      await recordRefusal(owner, row, WITHHELD, debit).catch(error => { if (error.code !== WITHHELD) throw error; });
+    }
+    // A new owner may retire an interrupted wallet check only against its intact debit and a fresh proof.
+    if (checkClose) for (const row of settlementIntents) {
+      const {purchaseId, stage, key, historySeq} = row;
+      if (row.state !== 'open' || stage !== 'payment' || !row.release || key !== stageKey(purchaseId, stage)
+        || row.settlementId !== `${purchaseId}:payment:${historySeq}:revoked` || Object.values(row.retained).some(v => v !== '0')) continue;
+      const view = journal.liveView(), debit = ledger.keyed(key);
+      if (!debit || debit.released || debit.settlements.length || !isDeepStrictEqual(debit.parts, debit.remaining)
+        || view.resolutionAudit?.some(a => a.purchaseId === purchaseId && a.state === 'pending')) continue;
+      if (await checkClose(purchaseId, historySeq)) {
+        // An open row still goes through the normal comparison below.
+        await recordRefusal(owner, row, WITHHELD, debit).catch(error => { if (error.code !== WITHHELD) throw error; });
+      }
     }
     const view = journal.liveView(), records = ledger.keyedAll();
     const matched = [], unmatched = [], completions = [], auditCompletions = [];
@@ -586,6 +637,8 @@ export function createReservationLane(options) {
         const open = view.settlementIntents.filter(i => i.purchaseId === purchaseId && i.state === 'open');
         const lost = open.find(i => !reachedLedger(records, i));
         if (lost) withhold(lost.stage, 'settlement intent absent from history');
+        if (checkClose && open.some(i => i.stage === 'payment' && i.settlementId.endsWith(':revoked')) && !await checkClose(purchaseId))
+          withhold('payment', 'payment closure unconfirmed');
         completions.push(...open);
         auditCompletions.push(...(view.resolutionAudit ?? []).filter(a => a.purchaseId === purchaseId && a.state === 'pending'));
         matched.push(...records.filter(r => r.purchaseId === purchaseId));
@@ -843,9 +896,9 @@ export function createReservationLane(options) {
    * debit of an earlier day is finished too: it stays charged to that day.
    */
   function releasedStages() {
-    const {reservations, moves, settlementIntents, resolutionAudit = []} = journal.liveView(), all = ledger.keyedAll();
+    const view = journal.liveView(), {reservations, moves, settlementIntents, resolutionAudit = []} = view, all = ledger.keyedAll();
     if (!Array.isArray(resolutionAudit) || resolutionAudit.some(row => !row?.purchaseId || !row.state)) return () => null;
-    return (purchaseId, isUnsent = false) => {
+    return (purchaseId, isUnsent = false, paid = false) => {
       const today = isUnsent && options.clock().toISOString().slice(0, 10);
       const own = row => row.purchaseId === purchaseId, records = all.filter(own), keys = STAGES.map(stage => stageKey(purchaseId, stage));
       const unfinished = records.some(record => record.released !== true && !(isUnsent && record.day < today)) ||
@@ -853,7 +906,12 @@ export function createReservationLane(options) {
         moves.some(move => move.state === 'open' && keys.includes(move.key)) ||
         settlementIntents.some(intent => own(intent) && intent.state === 'open') ||
         resolutionAudit.some(row => own(row) && row.state === 'pending');
-      return unfinished ? null : Object.freeze(records.map(record => record.stage));
+      if (unfinished) return null;
+      if (paid) {
+        if (isUnsent || records.length !== STAGES.length || records.some(row => row.settlements.length !== 1)) return null;
+        try { compare(view, all, purchaseId); } catch { return null; }
+      }
+      return Object.freeze(records.map(record => record.stage));
     };
   }
 

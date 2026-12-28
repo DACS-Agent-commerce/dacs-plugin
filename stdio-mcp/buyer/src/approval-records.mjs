@@ -711,6 +711,38 @@ const without = (map = {}, ids) => Object.fromEntries(Object.entries(map).filter
 /** The seal covers only purchases that left the journal, so a move that was cut short does not look like damage. */
 const sealOf = moved => Object.keys(moved).length ? sha256Hex(archiveText(moved)) : undefined;
 
+// The journal and archive index plain JSON records by purchase ID. Only own data belongs to a purchase.
+const ownRecord = (records, id) => Object.getOwnPropertyDescriptor(records, id)?.value;
+const laneLists = ['reservations', 'moves', 'settlementIntents', 'resolutionAudit'];
+const stageKey = (id, stage) => JSON.stringify([id, stage]);
+const belongs = (name, id, row) => name === 'moves' ? row.key === stageKey(id, row.stage) : row.purchaseId === id;
+
+/** The exact rows to file, including refused attempts and the operator's proof. */
+export function purchaseAccounting(document, id) {
+  const account = {entry: ownRecord(document.entries, id)};
+  for (const name of laneLists) account[name] = document[name]?.filter(row => belongs(name, id, row)) ?? [];
+  return account;
+}
+
+// The old seal may already cover the approvals. Until the journal commits, exclude only the new
+// part of that record, and only if every row reads back exactly as it is in the journal.
+function partition(moved, document) {
+  const both = [], sealed = {...moved};
+  for (const [id, record] of Object.entries(moved)) {
+    if (record?.accounting && Object.hasOwn(document.entries ?? {}, id)) {
+      const {accounting, ...rest} = record;
+      if (!same(accounting, purchaseAccounting(document, id))) refuse('approval_archive_conflict');
+      sealed[id] = rest;
+    }
+    if (Object.hasOwn(document.approvals ?? {}, id)) {
+      if (!same(ownRecord(sealed, id), recordOf(document, id))) refuse('approval_archive_conflict');
+      both.push(id);
+      delete sealed[id];
+    }
+  }
+  return {sealed, both};
+}
+
 /**
  * Read an archive against its journal. `moved` is all it holds, `both` the purchases the journal still holds too, and
  * `sealed` the rest. Throws approval_archive_conflict if two copies differ and approval_archive_invalid without the journal's seal.
@@ -721,9 +753,9 @@ export function readApprovalArchive(text = archiveText({}), document) {
     requireValid(object(purchases) && archiveText(purchases) === text);
     return purchases;
   });
-  const both = Object.keys(moved).filter(id => Object.hasOwn(document.approvals ?? {}, id)), sealed = without(moved, both);
-  if (!both.every(id => same(moved[id], recordOf(document, id)))) refuse('approval_archive_conflict');
-  if (sealOf(sealed) !== document.approvalArchive) refuse('approval_archive_invalid');
+  const {sealed, both} = partition(moved, document);
+  if (sealOf(sealed) !== document.approvalArchive ||
+      Object.values(sealed).some(record => record?.accounting) !== (document.archivedAccounting === true)) refuse('approval_archive_invalid');
   return {moved, sealed, both};
 }
 
@@ -741,17 +773,29 @@ export function isUnsentOnly({useIntents = {}}, id) {
 }
 
 /** The archive text that adds purchases `ids`, and the journal members left after they moved. The archive only grows. */
-export function movedApprovals(document, {moved}, ids) {
-  const all = {...moved, ...Object.fromEntries(ids.map(id => [id, recordOf(document, id)]))}, approvals = without(document.approvals, ids);
-  return {text: archiveText(all), members: {approvals, useIntents: without(document.useIntents, ids),
-    approvalArchive: sealOf(without(all, Object.keys(approvals)))}};
+export function movedApprovals(document, {moved}, ids, groupId) {
+  const all = {...moved}, members = {approvals: without(document.approvals, ids), useIntents: without(document.useIntents, ids)};
+  for (const id of ids) all[id] ??= recordOf(document, id);
+  if (groupId !== undefined) {
+    all[groupId] = {...ownRecord(all, groupId), accounting: purchaseAccounting(document, groupId)};
+    members.archivedAccounting = true;
+    members.entries = without(document.entries, [groupId]);
+    for (const name of laneLists) if (document[name]) members[name] = document[name].filter(row => !belongs(name, groupId, row));
+  }
+  members.approvalArchive = sealOf(partition(all, {...document, ...members}).sealed);
+  return {text: archiveText(all), members};
 }
 
 /** Allow one deletion: closed purchases whose same copy is in the archive on disk, sealed in the same change. */
-export function checkApprovalMove(prev, next, archive) {
+export function checkApprovalMove(prev, next, archive, groupId) {
   const ids = archive.both.filter(id => !Object.hasOwn(next.approvals, id));
-  checked('approval_transition_invalid', () =>
-    requireValid(ids.length && ids.every(id => closedStages(prev, id)) && same(movedApprovals(prev, archive, ids).members, next)));
+  checked('approval_transition_invalid', () => {
+    requireValid((ids.length || groupId !== undefined) && ids.every(id => closedStages(prev, id)));
+    if (groupId !== undefined) requireValid(archive.moved[groupId]?.accounting);
+    const {members} = movedApprovals(prev, archive, ids, groupId);
+    const active = prev.active === groupId ? null : prev.active;
+    requireValid(same(groupId === undefined ? members : {...prev, ...members, active}, next));
+  });
 }
 
 /** What the SDK ends a purchase with, apart from `settled_verified`. A status or stage it adds later does not count as over. */

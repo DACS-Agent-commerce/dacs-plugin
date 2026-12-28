@@ -1,3 +1,4 @@
+import { unsignedAgreement } from '../helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { messages } from '../helpers/tp1-messages.mjs';
@@ -73,7 +74,7 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
     posts.push(path);
     if (path === 'wallet-check') return route.fulfill({ json: { id: reviewed.id, ready: true } });
     if (path === 'request' && held) return route.fulfill({ status: 409, json: { error: 'native_completion_held' } });
-    return route.fulfill({ json: { ...reviewed, status: 'agreement_pending', evidence: { protocol: { stage: 'agreement-signing' } },
+    return route.fulfill({ json: { ...unsignedAgreement(),
       signRequest: { message: 'presentation', agreementMessage: 'terms', summary: {}, anchorMessage: 'anchor', bundleMessage: 'completion' } } });
   });
   const invoke = (name) => page.evaluate(async ({ name, network, chainIdentity, listing }) => {
@@ -121,8 +122,9 @@ test("the page's step-by-step signing sites ask a testnet wallet for nothing on 
   /** Opens the page at one site, lets it read `profile` as at its start, and answers what the click did. */
   async function clickAt(site, profile, known) {
     const [status, stage, button] = SITES[site], methods = [];
-    const h = portalHarness({ status, evidence: { protocol: { stage } } }, async (path, _body, enrich) => (path.endsWith('/embedded-wallet/profile') ? { ok: true, data: profile }
-      : { ok: true, data: /\/(identity|plan|request)$/.test(path) ? { signRequest: { ...signRequest, anchorMessage: site === 'completion' ? forms.bundleAnchor : forms.anchor } } : enrich({ status, evidence: { protocol: { stage } } }) }),
+    const view = status === 'agreement_pending' ? unsignedAgreement(stage) : { status, evidence: { protocol: { stage } } };
+    const h = portalHarness(view, async (path, _body, enrich) => (path.endsWith('/embedded-wallet/profile') ? { ok: true, data: profile }
+      : { ok: true, data: /\/(identity|plan|request)$/.test(path) ? { ...enrich(view), signRequest: { ...signRequest, anchorMessage: site === 'completion' ? forms.bundleAnchor : forms.anchor } } : enrich(view) }),
     { auto: false, pageSdk: 'boot', domain, fixture: { address: w.address, terms } });
     h.context.location.origin = location.origin;
     h.context.load = async (path) => { assert.equal(path, '/portal/assets/embedded-wallet/tp1-pin.mjs'); return pinModule; };
@@ -135,14 +137,15 @@ test("the page's step-by-step signing sites ask a testnet wallet for nothing on 
     await h.document.getElementById('flow').querySelector(`button[id="${button}"]`).fire('click');
     return { learned, methods, posts: h.requests.map(({ path }) => path.split('/').slice(5).join('/')).filter((path) => path !== 'view'), log: h.document.getElementById('log').text, context: h.context };
   }
+  // A pinned wallet reads the CREATE lane on connection and when the Agreement action finishes.
+  const methodsAt = (site, ...actions) => site === 'completion' ? actions : ['readEffectHistory', ...actions, 'readEffectHistory'];
   const quiet = () => [w.signatures.length, w.consents.length, w.sent.length, w.rows().length];
   const testnet = { writes: 'testnet-tp1', ...w.profile }, saved = { identity: [], agreement: ['agreement/plan'], completion: [] };
   // While the Agreement is open, the page looks in the wallet's record for a permission that is still open.
-  const looks = { identity: ['readEffectHistory', 'readEffectHistory'], agreement: ['readEffectHistory', 'readEffectHistory'], completion: [] };
   for (const [profile, learned, refusal] of [[testnet, true, /needs the one purchase start in the embedded wallet/], [{ ...testnet, extra: 1 }, null, /could not read its wallet profile, so nothing is signed/]]) {
     for (const site of Object.keys(SITES)) {
       const seen = await clickAt(site, profile);
-      assert.deepEqual([seen.learned, seen.methods, seen.posts], [learned, looks[site], saved[site]], `${site}: only a saved plan is read`);
+      assert.deepEqual([seen.learned, seen.methods, seen.posts], [learned, methodsAt(site), saved[site]], `${site}: only a saved plan is read`);
       assert.match(seen.log, refusal, site);
       assert.deepEqual(quiet(), [0, 0, 0, 0], site);
     }
@@ -151,7 +154,7 @@ test("the page's step-by-step signing sites ask a testnet wallet for nothing on 
   const asks = { identity: ['agreement/identity'], agreement: ['agreement/plan'], completion: ['completion/request'] };
   for (const site of Object.keys(SITES)) {
     const seen = await clickAt(site, testnet, false);
-    assert.deepEqual([seen.methods, seen.posts], [looks[site].toSpliced(1, 0, 'sign'), asks[site]], `${site}: no signature is posted`);
+    assert.deepEqual([seen.methods, seen.posts], [methodsAt(site, 'sign'), asks[site]], `${site}: no signature is posted`);
     assert.match(seen.log, /This signature needs an approved operation/, site);
     assert.deepEqual(quiet(), [0, 0, 0, 0], site);
     for (const [form, message] of Object.entries(forms)) {

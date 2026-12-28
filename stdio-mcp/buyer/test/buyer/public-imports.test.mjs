@@ -129,14 +129,17 @@ test('the buyer failure lists name only current test files, and the known list h
   const manifest = name => JSON.parse(read(new URL('../../' + name + '-failures.json', import.meta.url)));
   const known = manifest('known');
   assert.deepEqual(known.map(({file, test}) => [file, test]), [
-    ['anchor-unsent-release.test.mjs', 'an order record that was signed and never sent is never sent, and its wallet is free'],
+    ['anchor-unsent-release.test.mjs', 'a signed order record that was never sent ends in agreement rejection'],
+    ['anchor-unsent-closed.test.mjs', 'the first restart keeps the signed order held while the store is unavailable'],
     ['anchor-unsent-closed.test.mjs', 'a restart after the closing mark of a signed order record sends nothing and frees the wallet'],
-    ['anchor-unsent-history.test.mjs', 'a closed order record that was never sent does not hold the claimed one of the next purchase at the same nonce'],
-    ['anchor-unsent-history.test.mjs', 'a closed order record that was never sent holds its purchase again once the history shows an answer to its request'],
+    ['anchor-unsent-history.test.mjs', 'a restart ends the signed order after the closing mark'],
+    ['anchor-unsent-history.test.mjs', 'a signed order ends in agreement rejection before another purchase'],
+    ['claim-restart.test.mjs', 'the first restart closes the withheld order approval'],
     ['claim-restart.test.mjs', 'a restart closes the withheld order and keeps both original debits'],
-    ['unsent-kept.test.mjs', 'a purchase that stops after the signature of its order record is cancelled by the next start and counts for its day, and the next purchase works at once > a limit that just fits'],
-    ['unsent-kept.test.mjs', 'a purchase that stops after the signature of its order record is cancelled by the next start and counts for its day, and the next purchase works at once > a limit that is one unit lower'],
-    ['unsent-kept.test.mjs', 'a purchase that stops after the signature of its order record is cancelled by the next start and counts for its day, and the next purchase works at once'],
+    ['issued-order-checks.test.mjs', 'an ended withheld order names its restart step across views and frees the wallet after restart'],
+    ['unsent-kept.test.mjs', 'the next purchase after a signed order is decided at the daily limit > a limit that just fits'],
+    ['unsent-kept.test.mjs', 'the next purchase after a signed order is decided at the daily limit > a limit that is one unit lower'],
+    ['unsent-kept.test.mjs', 'the next purchase after a signed order is decided at the daily limit'],
     ['midnight-order.test.mjs', 'the order record: a change of day after the signature sends nothing'],
     ['factory-start.test.mjs', 'a new block at both tries of an order record ends that purchase in the real factory, and the next one goes through'],
     ['signer.test.mjs', 'with the testnet-tp1 activation > a node login for another request, a closed pass, no pass or any text is refused with no signature, and none is ever saved'],

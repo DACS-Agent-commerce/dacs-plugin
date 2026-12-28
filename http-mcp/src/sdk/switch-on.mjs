@@ -53,8 +53,8 @@
 // withdrew (./approval-withdrawal.mjs).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { contentHash } from '@kynesyslabs/dacs';
-import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile, isPublicEndpoint } from '@kynesyslabs/dacs/wire';
+import { contentHash, finalityCommitmentAddress } from '@kynesyslabs/dacs';
+import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile, isPublicEndpoint, verifySellerSessionDelegation } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createDelegatedPurchaseApprovalReader, createListingVerifier } from '@kynesyslabs/dacs-client';
 import { admitTp1Authority, createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport, tieBuyerJournal } from '@kynesyslabs/dacs-client/node-wallet';
@@ -87,7 +87,7 @@ import { createRestartCancel, RECORDED_ORDER_CANCEL_REASON } from './restart-rea
 import { paymentIsOut } from './restart-payment-cancel.mjs';
 import { createPaymentNotSent } from './payment-not-sent.mjs';
 import { PAYMENT_OPEN_STATUSES, paymentKeptText, recordedOrderEndedText } from './purchase-refusals.mjs';
-import { unissuedPurchase } from './unissued-purchase.mjs';
+import { unissuedPurchase, unpaidPurchase } from './unissued-purchase.mjs';
 
 // The refusal of the store's trigger native_payment_cancel_proven, and nothing else that the store refuses.
 const SQLITE_CONSTRAINT_TRIGGER = 1811, CANCEL_UNPROVEN = 'native_payment_cancel_unproven';
@@ -1112,6 +1112,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     try { assertCurrentLocal(admitted); } catch { return false; }
     return binding === admitted.binding && currentLocal === admitted.currentLocal;
   }
+  // Keep the buyer protocol private to its service and the read-only CREATE check.
+  const createReaders = new WeakMap();
   const { open, openRecord, lookup, settled, retireAll } = createBuyerSessions({
     live: (entry) => accounts.walletOwner(entry.wallet) === entry.accountId && accounts.walletLinkGeneration(entry.wallet) === entry.link && stillAdmitted(entry),
     linkOf: accounts.walletLinkGeneration,
@@ -1148,7 +1150,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       const bridgeFor = createBridgeSelector({ createPurchaseWalletBridge, contextOf: () => ({ journal, sourceCapability }),
         requestWalletFor: (operationId) => delivery.walletFactoryFor(operationId), rpcUrl, network });
       const { readVerifiedSeller, isBuyerRecovery } = sellerGate, { currentLocal } = admission;
-      const record = { accountId, wallet, binding, admission, admitted: Object.freeze({ ...admission }), verifier, token, sources: null, protocol: null,
+      const record = { accountId, wallet, binding, admission, admitted: Object.freeze({ ...admission }), verifier, token, sources: null,
         boundary: effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }), ...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller }) };
       const { boundary: effects, sessionPolicyFor } = record;
       const delegatedCommandsFor = createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery });
@@ -1189,7 +1191,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain: sessionChain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
-      return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
+      const feeLimits = { feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs };
+      const verifyCreate = (operation, input) => bridgeFor(operation).verifyReceipt(input);
+      createReaders.set(record, { protocol, verifyCreate, feeLimits });
+      return Object.assign(record, { delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now, readback: (id, token) => passive.readers.portalOperation(id, token) });
@@ -1736,6 +1741,43 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     } catch { return null; }
   }
 
+  // The hosted buyer session authenticates the saved claim and the two native records.
+  // Never run protocolRecheck here. It can dispatch a seller command.
+  async function readCreateSession(operation, receipt, signal) {
+    const { id, accountId, terms, termsHash, state: { protocol: p } } = operation;
+    const { wallet } = terms.buyer, { jobId } = terms.protocol, seller = terms.seller.claim;
+    const session = await openRecord(accountId, wallet);
+    const { admission, binding } = session;
+    const { protocol, verifyCreate, feeLimits } = createReaders.get(session);
+    const { scope, approvalSnapshot: saved } = p.sessionBegin;
+    const { buyer, listingPin } = scope;
+    const { profile, recordDigest, local: { endpoint, transportAuthority } } = binding;
+    const reader = session.approvalReaderFor(operation);
+    const current = () => {
+      const a = reader.read(id);
+      return !closing && lookup(accountId, wallet) === session && session.transport && handoffOpen(operation, now)
+        && a.current && a.terminal === false && a.withdrawn === false && a.approvedAt === null
+        && a.rev === saved.signedRev && a.purchaseId === id && saved.purchaseId === id && a.buyer === buyer && saved.buyer === buyer
+        && a.originalDeadline === saved.originalDeadline && a.currentDeadline === saved.currentDeadline && saved.expiresAt === scope.expiresAt
+        && now() < Math.min(a.originalDeadline, a.currentDeadline, saved.expiresAt, p.sessionDelegation.payload.expiresAt)
+        && saved.recoveryDigest === contentHash({ journalId: boundJournal.journalId, buyer, profile, recordDigest, endpoint, transportAuthority })
+        && saved.valuesDigest === contentHash({ terms, termsHash, feeLimits });
+    };
+    if (!current()) throw new OperationError('recovery_conflict', 'the saved session approval changed');
+    await verifySellerSessionDelegation(Buffer.from(JSON.stringify(p.sessionDelegation)), {
+      binding, local: admission.currentLocal(), buyer, seller, listingPin, jobId, time: now(), deadline: p.planned.draft.terms.deadline });
+    protocol.assertBuyerAccess(wallet, operation);
+    const found = await protocol.readClaimedCreate(operation, { signal });
+    const { logicalAddress, artifact, writer: expectedWriter, artifactKind } = p.walletAnchor;
+    if (!found) throw new OperationError('recovery_held', 'the session cannot verify the claimed CREATE');
+    if (found.txHash !== receipt.transactionRef.value || String(found.nonce) !== receipt.nonce
+      || await verifyCreate(operation, { receipt, logicalAddress, artifact, expectedWriter, artifactKind }) !== 'valid') return null;
+    const address = finalityCommitmentAddress(jobId), signedProjection = p.chainReadback?.[address];
+    const commitment = signedProjection && await protocol.chainReadback.readCommitment({ agreement: artifact, listing: p.listing, seller, signedProjection, fresh: true });
+    if (signedProjection !== undefined && (commitment?.status !== 'verified' || commitment.signer !== seller || commitment.address !== address)) return null;
+    return { current, commitment };
+  }
+
   let ports = null;
   const portsWith = (journal, recorder) => Object.freeze({ delivery, starts, purchases, chain, journal,
     readPurchase, recorder });
@@ -1759,7 +1801,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         else unprovenChains.add(operationId);
       },
       openSource: async () => (await nativeParts.keylessEvidenceSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).evidenceSourceCapability,
-      openCreateSource, createPurchaseWalletBridge,
+      openCreateSource, createPurchaseWalletBridge, readCreateSession,
+      recovery: { ...recoveryReaders, currentBindingDigest,
+        unpaid: input => unpaidPurchase({ db, coordinates, signedLane, ...input }) },
       verifyDealOver: (stores) => createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs }).verifyDeal }),
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),

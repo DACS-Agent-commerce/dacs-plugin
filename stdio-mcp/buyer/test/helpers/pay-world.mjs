@@ -3,7 +3,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { doubles } from './purchase-doubles.mjs';
+import { doubles, loadWithTransaction } from './purchase-doubles.mjs';
 import { adapterClient } from './start-client.mjs';
 
 // Hooks must be in place before loading the installed client or buyer modules.
@@ -17,9 +17,10 @@ const {
   paymentFeeCeilingOs, verifyDealPassive,
 } = await import('@kynesyslabs/dacs-client');
 const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
-const { demosNetworkBindingId } = await import('@kynesyslabs/dacs-client/node-wallet');
+const { createKeylessPurchaseSource, demosNetworkBindingId } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { TP1_DELIVERY_SOURCE_OPTIONS } = await import('@kynesyslabs/dacs-client/wallet/devnet-delivery-transport');
 const { nativeWalletLaneKey, withCheckedOperationHistory } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
+const withTransaction = await loadWithTransaction();
 const { createDevnetAgreementTransport, createDevnetSettlementTransport, DEVNET_SETTLEMENT_POLICY } = await import(new URL('./wallet/devnet-native-transport.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href);
 const { canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
 const { assertTp1Binding, DACS_SELLER_HTTP_PATHS, TP1_APPROVED_IDENTITY_RECORD: record } = await import('@kynesyslabs/dacs/wire');
@@ -126,9 +127,9 @@ function kindOfCard(card) {
  * Create a full Pay test world over the real installed client, guard, lane, journal, reconciliation and shipped Pay driver.
  */
 export async function createPayWorld(t, {
-  home, startAt = START, uptime = () => 0, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
+  home, startAt = START, uptime = () => 0, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}), serviceMethods,
   sellerPaymentAnswer = null, mandateCapOs = null, feeCeilingOs = CEILING_OS,
-  receiptFeeCeilings = null, receiptMaximumOs, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false, paymentReads,
+  receiptFeeCeilings = null, receiptMaximumOs, allowAnchorHold = false, keyless = false, readbackEnding, deadlineSecAfterCommit, capDelegationToDeadline = false, paymentReads, confirmOrderRead = false,
 } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(join(tmpdir(), 'pay-world-'))), began = performance.now(), listings = new Map();
   let offset = 0, stopReason = null, readers = null, isClosed = false;
@@ -206,7 +207,8 @@ export async function createPayWorld(t, {
   const effectBoundary = Object.fromEntries(['signerFor', 'holdFence', 'withOperation', 'signPass', 'dispatchPass', 'signAuthentication'].map(name => [name, never(name)]));
   const { network, chainIdentity, pinVersion } = record, rpcUrl = ENDPOINT;
   const read = { ...TP1_DELIVERY_SOURCE_OPTIONS, expected: { network, chainIdentity, pinVersion, endpoint: ENDPOINT, transportAuthority: TRANSPORT_AUTHORITY }, transportOwner: transport, journal: durableJournal, boundary: effectBoundary, fetchImpl: node.fetch, now: clock.now };
-  const sourceCapability = createDevnetAgreementTransport(read);
+  const sourceCapability = keyless ? (await createKeylessPurchaseSource({ admission: { binding, currentLocal }, owner: transport,
+    journal: durableJournal, stopped: guards.effectsStopped, feeCeilingOs })).sourceCapability : createDevnetAgreementTransport(read);
   const evidenceSource = createDevnetSettlementTransport({ ...read, settlementPublication: { policy: DEVNET_SETTLEMENT_POLICY, artifactKind: 'SettlementEvidence', phase: 'pay-dem', railId: 'demos-native:DEM', phaseIndex: 2, authority: AUTHORITY } });
   const nativePaymentEvidence = createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSource, fetchImpl: node.fetch, now: clock.now });
   const buyerAccess = { assertWallet(wallet) { if (wallet !== address) throw new OperationError('buyer_access_closed', 'another wallet'); } };
@@ -247,7 +249,9 @@ export async function createPayWorld(t, {
         await sourceCapability.binding({ phase: 'readback', address: content.from, hash });
       }
     }
-    return { status: 'included', sourceDisposition: 'included', txHash: hash, payer: content.from, payee: content.to, amountOs: String(content.amount), blockNumber: number, includedAt: timestamp * 1000 };
+    return withTransaction({ status: 'included', execution: 'executed', nonce: content.nonce, sourceDisposition: 'included',
+      txHash: hash, payer: content.from, payee: content.to, amountOs: String(content.amount), blockNumber: number, includedAt: timestamp * 1000 },
+    bodyNative(hash));
   };
   const bodyNative = hash => {
     const block = findNative(hash);
@@ -282,10 +286,11 @@ export async function createPayWorld(t, {
 
   let rawService = null, rawReconciliation = null;
   doubles.change = (name, made) => {
-    if (name === 'createPurchaseService') { rawService = made; return traced('service', made); }
+    if (name === 'createPurchaseService') { rawService = made; return traced('service', serviceMethods ? { ...made, ...serviceMethods } : made); }
     return made;
   };
   const built = buildPurchaseService({
+    walletClose: keyless,
     db: opened.db, store: opened.store, coordinates: opened.coordinates, admission: { binding, currentLocal }, wallet: address, origin: BUYER_ORIGIN,
     stopped: () => stopReason !== null, chain, verifier, service: Object.freeze({ kind: 'fixed-text' }),
     config: { publicOrigin: BUYER_ORIGIN, demAmountEncoding: 'os-string', purchaseLimits: { maxUnpaidPerAccount: 50, maxUnpaidPerWallet: 50, maxStartsPerHour: 50 } },
@@ -309,18 +314,31 @@ export async function createPayWorld(t, {
   if (limitOs !== null) new SpendLedger(limitDir, 10_000n * DEM, day).setUserLimit(limitOs);
 
   const laneKey = nativeWalletLaneKey(record, address);
+  const ending = readbackEnding?.(readers.walletEnding, { db: opened.db, coordinates: opened.coordinates, ops,
+    accountId: built.accountId, wallet: address, source: sourceCapability, stopped: guards.effectsStopped }) ?? readers.walletEnding;
   const reconcilePorts = {
+    walletEnding: keyless ? traced('walletEnding', ending) : ending,
     operation: id => readers.operation(id),
     history: id => readers.history(id),
+    paymentCoordinates: id => opened.coordinates.get(id),
     withEffectHistory: (id, stage, work) => withCheckedOperationHistory({ journal: durableJournal, lane: laneKey, operationId: id }, work),
-    passiveVerification: (id, stage) => verifyDealPassive({ service: rawService ?? service, accountId: built.accountId, operationId: id, stage }),
+    // Payment cases keep the order read outstanding. The client checks both stages against the scripted node.
+    async passiveVerification(id, stage) {
+      const previous = node.onCall;
+      if (stage === 'anchor' && !confirmOrderRead) node.onCall = async call => {
+        await previous?.(call);
+        throw new TypeError('order read unavailable');
+      };
+      try { return await verifyDealPassive({ service: rawService ?? service, accountId: built.accountId, operationId: id, stage }); }
+      finally { node.onCall = previous; }
+    },
   };
   // The reconciliation has the same journal. What it saves of the approvals itself is traced as `readJournal.updateApprovals`.
-  const readJournal = Object.freeze({ ...journal, ...traced('readJournal', { updateApprovals: journal.updateApprovals }) });
+  const readJournal = Object.freeze({ ...journal, ...traced('readJournal', { updateApprovals: journal.updateApprovals, ...(keyless && { updateUnderOwner: journal.updateUnderOwner }) }) });
   const settlementEvidence = createSettlementEvidence({ readers: reconcilePorts, journal: readJournal, ledger });
   const savedPurchases = traced('savedPurchases', opened.savedPurchases);
   const lane = traced('lane', createReservationLane({
-    ledger, journal, clock: day, stopCheck: () => stopReason !== null,
+    ledger, journal: keyless ? traced('laneJournal', journal) : journal, clock: day, stopCheck: () => stopReason !== null,
     purchaseStore: savedPurchases,
     isVerifiedEvidence: settlementEvidence.isVerifiedEvidence,
     currentHistorySeq: settlementEvidence.currentHistorySeq,
@@ -331,13 +349,14 @@ export async function createPayWorld(t, {
   }));
   const walletIdentity = { ...record, address };
   rawReconciliation = createReconciliation({
-    journal: readJournal, ledger, lane, readers: reconcilePorts, settlementEvidence, accountId: built.accountId, tokenOf: readers.token, paymentReads,
+    journal: readJournal, ledger, lane, readers: reconcilePorts, settlementEvidence, accountId: built.accountId, tokenOf: readers.token, paymentReads, clock,
     // The read of a sent payment is counted as a call of the service. The other calls of a release are not.
     service: Object.freeze({ ...rawService ?? service, protocolRecheck: request => service.protocolRecheck(request) }),
     walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped: () => stopReason !== null,
   });
   await journal.withLock(owner => rawReconciliation.run(owner));
   const reconciliation = traced('reconciliation', {
+    endWallet: (...args) => rawReconciliation.endWallet(...args),
     run: (...args) => rawReconciliation.run(...args),
     recheckPayments: (...args) => rawReconciliation.recheckPayments(...args),
     heldStep: (...args) => rawReconciliation.heldStep(...args),
@@ -392,7 +411,7 @@ export async function createPayWorld(t, {
   const terminal = createApprovalTerminal({ openSync: () => 9, writeSync(fd, link) { links.push(link); return Buffer.byteLength(link); }, closeSync() {} });
   const rail = { authorityBasis: 'pa1-in-code' };
   const { getListing } = traced('host', { getListing: async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', ...rail } }) });
-  doubles.change = (name, made) => made;
+  doubles.change = (name, made) => keyless && name === 'createPurchaseService' ? traced('service', made) : made;
 
   const options = {
     accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers),
@@ -424,7 +443,7 @@ export async function createPayWorld(t, {
   const world = {
     home: dir, keystorePath, journalFile: `${keystorePath}.purchases.json`, ledgerFile: `${budgetDir}/spend-ledger.json`,
     clock, guards, node, rig, seller, listings, journal, ledger, lane, guard, rawGuard, service, rawService, protocol, readers, savedPurchases,
-    reconciliation, ops, db: opened.db, address, binding, allowed, rail, pages, links, events, bridgeWallets,
+    reconciliation, settlementEvidence, ops, db: opened.db, address, binding, allowed, rail, pages, links, events, bridgeWallets,
     anchorPermit, options, buyer, payDriver, payDriverPorts, verifierState, openedSessionLimits,
     requestOf, names, close, durableJournal, laneKey, accountId: built.accountId,
     advance, stop: reason => { stopReason = reason; }, closePages: () => real.close(),

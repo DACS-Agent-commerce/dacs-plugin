@@ -559,14 +559,30 @@ test('a real purchase runs through createPurchaseFactory up to the confirmed pay
   const paid = w.budgetLedger().keyedAll().find(row => row.stage === 'payment');
   assert.deepEqual(paid.settlements.at(-1)?.retained ?? paid.remaining, paid.parts, 'the whole amount stays counted');
   assert.deepEqual([w.links.length, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [4, 2, 2, 2], 'four pages, and exactly one payment signed and sent');
-  assert.equal(journalOf(w).approvals[view.purchaseId][2].closed, true, 'the approval of a confirmed payment is closed');
+  assert.equal(archivedOf(w)[view.purchaseId].approvals[2].closed, true, 'the approval of a confirmed payment is closed');
 
   await w.factory.close();
   assert.equal(w.factory.built(), false);
   assert.equal(readdirSync(w.dir).includes('buyer.keystore.purchase-lock'), false);
 });
 
-const claimsOf = w => Object.values(JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).useIntents ?? {}).map(slots => slots['1:anchor-create']?.writeState);
+function archivedOf(w, journal = journalOf(w)) {
+  const text = readFileSync(`${w.keystorePath}.purchase-approvals.json`, 'utf8');
+  assert.equal(sha256Hex(text), journal.approvalArchive);
+  const { moved } = JSON.parse(text);
+  for (const id of Object.keys(moved)) {
+    assert.equal(journal.approvals?.[id], undefined);
+    assert.equal(journal.useIntents?.[id], undefined);
+  }
+  return moved;
+}
+
+function claimsOf(w, paidId) {
+  const journal = journalOf(w), moved = journal.approvalArchive ? archivedOf(w, journal) : {};
+  if (paidId) assert.equal(moved[paidId].useIntents['1:anchor-create'].closed, true);
+  const slots = [...Object.values(journal.useIntents ?? {}), ...Object.values(moved).map(record => record.useIntents)];
+  return slots.map(row => row['1:anchor-create']?.writeState);
+}
 /**
  * Add a block right before each of these reads of the height, counted from the claim of the first order record. The wallet reads the height for
  * the bytes it signs, and the client reads it again before the key. When the two differ, the client takes a fresh height one more time.
@@ -585,7 +601,7 @@ for (const [when, read] of [['before the wallet reads', 1], ['after the wallet r
     addBlocksAt(w, read);
     const { code, value, message } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
-    assert.deepEqual([code, value?.status, claimsOf(w), w.node.onMessage], [null, 'settled_verified', ['issued'], null], message);
+    assert.deepEqual([code, value?.status, claimsOf(w, value?.purchaseId), w.node.onMessage], [null, 'settled_verified', ['issued'], null], message);
     assert.deepEqual([w.sigs.transactions, w.node.confirms, w.node.broadcasts], [2, 2, 2], 'one order record and one payment');
   });
 }
@@ -677,7 +693,7 @@ async function assertPaidOnce({ w, purchaseId, sent }, adapter) {
   assert.deepEqual([view.status, view.outcome.code, paymentMarkOf(w, purchaseId)], ['settled_verified', 'settled_verified', 'done'], JSON.stringify(view));
   assert.equal((await savedStatus(w, purchaseId)).message, null, 'the amount of a paid purchase is not reserved any more');
   assert.deepEqual([rows.length, rows[0].settlements.length, rows[0].settlements[0].retained], [1, 1, rows[0].parts], 'the whole amount stays counted, once');
-  assert.equal(journalOf(w).approvals[purchaseId][2].closed, true, 'the approval of the payment is closed');
+  assert.equal(archivedOf(w)[purchaseId].approvals[2].closed, true, 'the approval of the payment is closed');
   assert.deepEqual(leftWallet(w), sent, 'nothing was signed or sent again');
 }
 /** The purchase stays unknown with its whole amount, nothing is signed or sent, and no other purchase starts. */
@@ -940,6 +956,7 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.equal(w.seller.requests.at(-1), DELIVERY, 'the seller is asked for the delivery last');
   });
   // For each signature: what the node was sent before it, then the class and the code of the answer, the status and the client's node logins.
+  const claimedRestart = CLAIMED_TEXT.replace(KEPT, `If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. ${KEPT}`);
   const LOST = 'purchase_lane_owner_required', started = [0, 'unknown', LOST, 'agreement_pending', 0];
   const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_pending', 2],
     [1, 'unknown', LOST, 'awaiting_approval', 4], [1, 'unknown', LOST, 'payment_handoff', 6], [2, 'suspended', 'writes_stopped', 'settled_verified', 8]];
@@ -962,11 +979,11 @@ test('a lock file that is replaced during the last node read before a signature 
     const { purchaseId, outcome, status, message } = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([outcome.class, outcome.code, status, w.logins.count], shown, inspect(answer.value));
     // Before the fifth signature the order record is already claimed.
-    assert.equal(message, count === 7 ? null : count === 4 ? CLAIMED_TEXT : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
+    assert.equal(message, count === 7 ? null : count === 4 ? claimedRestart : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
     assert.match(purchaseId, /^pur_/);
   });
   // The cheap look at the names of the keystore: before a message, the CREATE and the payment.
-  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, CLAIMED_TEXT], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
+  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, claimedRestart], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
     let second = null;
     const { w, answer } = await start(t, (world, number) => {
       if (number !== last[count][0]) return;
@@ -979,6 +996,34 @@ test('a lock file that is replaced during the last node read before a signature 
   });
 });
 
+/** The recorded CREATE settles once, with its full charge and the payment reservation still counted. */
+function assertOrderSettled(w, purchaseId, before) {
+  const [order, payment] = before;
+  assert.deepEqual(before.map(row => [row.purchaseId, row.stage, row.released, row.settlements]),
+    [[purchaseId, 'anchor', false, []], [purchaseId, 'payment', false, []]]);
+  for (const row of before) assert.deepEqual(row.remaining, row.parts);
+  const { entries, reservations, settlementIntents } = journalOf(w), [intent] = settlementIntents;
+  const db = new DatabaseSync(`${w.keystorePath}.purchases.sqlite`, { readOnly: true });
+  try {
+    const { state } = db.prepare('SELECT state FROM operations WHERE id = ?').get(purchaseId);
+    const { anchorWrite, agreement: { anchorReceipt: receipt } } = JSON.parse(state).protocol, [sent] = w.node.applied;
+    assert.deepEqual(reservations.filter(row => row.key === order.key).map(row => row.binding),
+      [{ operationId: purchaseId, reservedWriteId: anchorWrite.reservedWriteId }]);
+    const tx = sent.response?.data?.transaction ?? sent;
+    assert.deepEqual([receipt.state, receipt.transactionRef.value, receipt.nonce], ['finalized', tx.hash, String(tx.content.nonce)]);
+  } finally { db.close(); }
+  assert.equal(entries[purchaseId].agreementAnchor, 'done');
+  const id = `${purchaseId}:anchor:${intent.historySeq}:executed`;
+  assert.deepEqual(settlementIntents.map(row => [row.purchaseId, row.stage, row.key, row.settlementId, row.state, row.release]),
+    [[purchaseId, 'anchor', order.key, id, 'done', true]]);
+  assert.deepEqual(intent.retained, Object.fromEntries(Object.entries(order.parts).map(([key, amount]) => [key, String(amount)])));
+  const revision = order.revision + 1, event = { id, revision, prior: order.parts, retained: order.parts, released: true };
+  const expected = [{ ...order, revision, released: true, settlements: [event] }, payment], ledger = w.budgetLedger();
+  assert.deepEqual(ledger.keyedAll(), expected);
+  assert.equal(ledger.spentToday(), before.flatMap(row => Object.values(row.parts)).reduce((sum, amount) => sum + amount, 0n));
+  return expected;
+}
+
 test('a lock file that is replaced during the last node read before a signature of a continued purchase stops that signature', async t => {
   const signed = ({ sigs, logins }) => sigs.messages - logins.count + sigs.transactions, FIRST = 5;
   /** Continue a purchase by its ID in the process that recorded its order. `onRequest` runs before each answer of the node from then on. */
@@ -987,10 +1032,11 @@ test('a lock file that is replaced during the last node read before a signature 
     const w = await createFactoryWorld(t, { onNodeRequest(body) { if (isContinued) onRequest(w, ++requests, body && JSON.parse(body).params[0].message); } });
     const { purchaseId } = await buyUpToPayment(w), { adapter } = await w.factory.get();
     assert.deepEqual([signed(w), w.sigs.transactions, w.node.broadcasts], [FIRST, 1, 1], 'the order is recorded and nothing of the payment is signed');
+    const before = w.budgetLedger().keyedAll();
     isContinued = true;
     const answer = await settle(adapter.resume({ purchaseId }));
     await Promise.allSettled(w.visits);
-    return { w, purchaseId, answer };
+    return { w, purchaseId, answer, before };
   }
   // The proof of the second approval and the payment, each with the last node request before it.
   const last = {};
@@ -1000,10 +1046,11 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.deepEqual([signed(w), w.sigs.transactions, w.node.broadcasts], [FIRST + 2, 2, 2]);
   });
   for (const [name, count, status] of [['the proof of the second approval', FIRST, 'awaiting_approval'], ['the payment', FIRST + 1, 'payment_handoff']]) await t.test(`the lock file is replaced before ${name}`, async t => {
-    let lock = null;
-    const { w, purchaseId, answer } = await goOn(t, (world, number, message) => {
+    let lock = null, atLock;
+    const { w, purchaseId, answer, before } = await goOn(t, (world, number, message) => {
       if (number !== last[count][0]) return;
       assert.deepEqual([message, signed(world)], [last[count][1], count], 'this is the last read before the signature');
+      atLock = world.budgetLedger().keyedAll();
       lock = `${world.keystorePath}.purchase-lock`;
       rmSync(lock);
       putFile(lock, '{"pid":1}');
@@ -1011,7 +1058,7 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.ok(lock, 'the lock file was replaced');
     assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts], [count, 1, 1], inspect(answer));
     assert.equal(readFileSync(lock, 'utf8'), '{"pid":1}', 'the other lock file stays');
-    assert.deepEqual(w.budgetLedger().keyedAll().filter(record => !record.released).map(record => record.stage).sort(), ['anchor', 'payment'], 'the amount stays reserved');
+    assert.deepEqual(atLock, assertOrderSettled(w, purchaseId, before), 'the debits stay unchanged after the lock is replaced');
     const view = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([view.purchaseId, view.outcome.class, view.outcome.code, view.status, view.message], [purchaseId, 'unknown', 'purchase_lane_owner_required', status, KEPT], inspect(view));
   });
@@ -1480,20 +1527,25 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     }
   });
 
+  const reconciledEffects = () => [...done.slice(0, -1), assertOrderSettled(w, purchaseId, done.at(-1))];
   await t.test('in the server that has shown it before', async t => {
     const call = await w.serverTools(), shown = await call('dacs_buy', w.request), output = watchOutput(t);
     assert.deepEqual([shown.structuredContent.purchaseId, shown.structuredContent.status], [purchaseId, 'awaiting_approval']);
+    // The first allowed call reads the order back before any limit changes.
+    const reconciled = reconciledEffects();
+    assert.deepEqual(effects(), reconciled);
     t.after(() => writeFileSync(limitsFile, saved));
     for (const [name, [code, text]] of Object.entries(limits)) for (const args of repeats) {
       put(limitsFile, text);
       const before = files(), written = output.stderr.length;
       expectResult(await call('dacs_buy', args), view);
       assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
-      assert.deepEqual([files(), effects()], [before, done], name);
+      assert.deepEqual([files(), effects()], [before, reconciled], name);
     }
   });
 
   await t.test('also when the limit changes between the check of the server and the one of the factory', async t => {
+    const reconciled = reconciledEffects();
     const foreign = saveForAnotherWallet(t, w, purchaseId), call = await w.serverTools(), output = watchOutput(t), before = files(), requests = w.asked();
     for (const [name, [code, file, text]] of Object.entries(faults)) for (const [args, expected] of asked(foreign)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
@@ -1501,19 +1553,19 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
       try { seen = await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', args)); } finally { put(file, kept); }
       expectResult(seen.value, expected(code), !repeats.includes(args));
       assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
-      assert.deepEqual([seen.looks, locksOf(seen.opened), files(), effects(), w.asked()], [1, [], before, done, requests], name);
+      assert.deepEqual([seen.looks, locksOf(seen.opened), files(), effects(), w.asked()], [1, [], before, reconciled, requests], name);
     }
     // With the limit as it was, the same server builds its factory and answers from it.
     const { value: { structuredContent: later }, looks } = await afterStopLook(t, w, () => {}, () => call('dacs_buy', w.request));
     assert.deepEqual([later.purchaseId, later.status, later.verified, later.labels.verification, looks > 1, w.asked() > requests], [purchaseId, 'awaiting_approval', undefined, undefined, true, true]);
-    assert.deepEqual(effects(), done);
+    assert.deepEqual(effects(), reconciled);
     // From then on the call for a purchase ID shows that purchase, also when the limit changes behind the check of the server.
     for (const [name, [, file, text]] of Object.entries(faults)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
       let own;
       try { own = (await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }))).value; } finally { put(file, kept); }
       const { isError = false, structuredContent: { purchaseId: id, status, verified } } = own;
-      assert.deepEqual([isError, id, status, verified, output.stderr.slice(written), effects()], [false, purchaseId, 'awaiting_approval', undefined, '', done], name);
+      assert.deepEqual([isError, id, status, verified, output.stderr.slice(written), effects()], [false, purchaseId, 'awaiting_approval', undefined, '', reconciled], name);
     }
   });
 });

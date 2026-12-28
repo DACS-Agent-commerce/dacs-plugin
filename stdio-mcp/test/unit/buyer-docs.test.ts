@@ -152,7 +152,11 @@ test('the buyer guide keeps the wallet files together during a move', () => {
 test('the design note explains which writes block a new purchase', () => {
   const restart = sectionBody(read(DESIGN_NOTE), 'What a restart does')?.replace(/\s+/g, ' ');
   assert.ok(restart?.includes('An `approved` write has not been claimed and does not by itself block a new purchase.'));
-  assert.ok(restart.includes('A closed `unsent` order frees the wallet. If the wallet history shows at a later start that its confirmation was answered or its broadcast started, that purchase stays held.'));
+  assert.ok(restart.includes('After a restart, even a closed `unsent` order needs a matching held signature or withheld confirmation to free the wallet.'));
+  assert.ok(restart.includes('An answered confirmation or a started broadcast keeps it held. Both reserved amounts stay charged.'));
+  const guide = read(GUIDE).replace(/\s+/g, ' ');
+  assert.ok(guide.includes('A signature alone or an empty history leaves it unknown whether the order record was sent.'));
+  assert.ok(guide.includes('The wallet stays blocked before any new approval page opens.'));
 });
 
 test('buyer signing seam is present in the checker document and design note and linked files are packed', () => {

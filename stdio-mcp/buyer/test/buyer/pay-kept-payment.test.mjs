@@ -1,5 +1,5 @@
 // A payment that was approved and saved, and whose step ended before its claim. A later step of the same process takes it over: it is the same
-// payment, inside the approval's own time, with a fresh permit, and it is claimed once. A payment whose claim was tried is never taken over.
+// payment, inside the approval's own time, with a fresh permit, and it is claimed once.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAnchoredTemplate, openFromTemplate, settle } from '../helpers/pay-world.mjs';
@@ -60,9 +60,9 @@ test('a payment that was not claimed inside the time of its approval is never cl
   assert.deepEqual([(await resume(world, id)).value.outcome.code, done(world, start)], ['order_recorded_never_paid', [PAGES, 0, 1, 0, 0]]);
 });
 
-test('a payment whose claim was tried in this process is never claimed by a later call, also while its approval is still open', async t => {
+test('a later call can claim a payment after the guard confirms the earlier step left it approved', async t => {
   const { world, anchored, id, start } = await open(t);
-  // The claim is refused inside its save, and the approval can't be closed just then.
+  // The first step checks the reservation while the approval and handoff remain open.
   world.on('guard.claimPreparedWrite', async run => {
     world.on('lane.egressAllowed', (check, { stage }) => { if (stage === 'payment') throw new OperationError('purchase_reservation_invalid', 'purchase_reservation_invalid'); return check(); });
     try { return await run(); } finally { world.on('lane.egressAllowed'); }
@@ -72,7 +72,10 @@ test('a payment whose claim was tried in this process is never claimed by a late
   await world.pay(anchored);
   const { slots, approval2 } = await world.saved(id);
   assert.deepEqual([slots[SLOT].writeState, approval2.closed, done(world, start)], ['approved', false, [PAGES, 1, 1, 0, 0]]);
+  assert.deepEqual([world.count('guard.closeBinding'), world.count('service.cancel'), (await world.saved(id)).held], [0, 0, ['anchor', 'payment']]);
   for (const label of ['guard.claimPreparedWrite', 'guard.closeBinding', 'service.cancel']) world.on(label);
   const { value } = await resume(world, id);
-  assert.deepEqual([value.outcome.code, value.outcome.cause, world.readers.operation(id).status, done(world, start)], ['order_recorded_never_paid', 'approval_write_spent', 'cancelled', [PAGES, 1, 1, 0, 0]]);
+  assert.deepEqual([value.status, world.readers.operation(id).status, done(world, start)], ['settled_verified', 'settled_verified', [PAGES, 2, 1, 1, 1]]);
+  assert.deepEqual([world.count('guard.refreshPreparedWrite'), (await world.saved(id)).entry.payment], [1, 'done']);
+  assert.deepEqual([(await resume(world, id)).value.status, done(world, start)], ['settled_verified', [PAGES, 2, 1, 1, 1]]);
 });

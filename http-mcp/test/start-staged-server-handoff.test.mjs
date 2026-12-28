@@ -5,7 +5,7 @@ import test from 'node:test';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { DACS_SELLER_DISCOVERY_PATH as discovery, DACS_SELLER_HTTP_PATHS as routes, DACS_SELLER_SESSION_PATHS as session } from '@kynesyslabs/dacs/wire';
 
-const { mountedStart } = await import('./helpers/mounted-start.mjs');
+const { mountedStart, pendingAfterJournal } = await import('./helpers/mounted-start.mjs');
 const proof = 'approveSessionBeginProof', approval = 'approvePurchaseIntent';
 const quiet = { signatures: 0, seller: [], transactions: [], confirms: 0, broadcasts: 0 };
 const begun = { ...quiet, signatures: 1, seller: [session.begin, discovery] };
@@ -128,4 +128,19 @@ test('a changed seller session key requires fresh approval at the gate and the s
   assert.deepEqual(w.stages, ['start', 'begin', 'start']);
   assert.deepEqual(w.dialogs, [[proof, 0, 0], [approval, 1, 2]]);
   assert.deepEqual(w.effects(), begun);
+});
+
+test('the hosted session checks the original receipt and seller pointer with no further wallet, seller or database action', async t => {
+  const { w, current, effects, receipt } = await pendingAfterJournal(t);
+  const { readCreateSession } = w.app.services.switchOn.restartParts;
+  const before = current(), signal = new AbortController().signal;
+  const evidence = await readCreateSession(before, receipt, signal);
+  assert.equal(evidence?.current(), true);
+  assert.equal(evidence.commitment.status, 'verified');
+  assert.equal(await readCreateSession(before, { ...receipt, nonce: '0' }, signal), null);
+  const other = structuredClone(before);
+  Object.values(other.state.protocol.chainReadback)[0].hash = '0'.repeat(64);
+  assert.equal(await readCreateSession(other, receipt, signal), null);
+  assert.deepEqual(current(), before);
+  assert.deepEqual(w.effects(), effects);
 });

@@ -94,6 +94,10 @@ export function createRecoveryReaders({readers, durableJournal, walletIdentity, 
     operation: purchaseId => readers.operation(purchaseId),
     history: purchaseId => readers.history(purchaseId),
     withEffectHistory: async (purchaseId, stage, work) => withCheckedOperationHistory({journal: durableJournal, lane, operationId: operationIdOf(purchaseId)}, work),
-    passiveVerification: async (purchaseId, stage) => verifyDealPassive({service, accountId, operationId: operationIdOf(purchaseId), stage, signal: closeSignal}),
+    passiveVerification: async (purchaseId, stage, {signal, full, paymentMs} = {}) => verifyDealPassive({
+      service, accountId, operationId: operationIdOf(purchaseId), stage,
+      signal: signal ? AbortSignal.any([closeSignal, signal]) : closeSignal,
+      ...(stage === 'anchor' || full ? {timeoutMs: 60_000} : paymentMs && {timeoutMs: paymentMs}),
+    }),
   });
 }

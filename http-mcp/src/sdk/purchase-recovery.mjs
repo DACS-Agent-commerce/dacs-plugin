@@ -5,6 +5,7 @@ import { transaction } from '../store/database.mjs';
 import { relayRecord, savedGrant } from '../wallet/relay-record.mjs';
 import { paymentHandedOut } from '../wallet/payment-handout-mark.mjs';
 import { sha256Hex } from '../util/ids.mjs';
+import { isDeepStrictEqual } from 'node:util';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from '../portal/agreement-create-lane.mjs';
 import { PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS } from './activation-seams.mjs';
@@ -324,7 +325,7 @@ const codeOf = error => (typeof error?.code === 'string' && /^[\w-]{1,64}$/.test
  * Reads one reservation locally. Throws OperationError on changed context or a stale revision. A lane that cannot be read is
  * reported as unreadable in the outcome, and `logger` warns with the code of the error.
  */
-export async function recoverPurchaseSession({ operationId, descriptor, journal, db, logger, now = Date.now }) {
+export async function recoverPurchaseSession({ operationId, descriptor, journal, db, logger, now = Date.now, resume }) {
   if (!validRecoveryId(operationId)) fail('invalid_request');
   const rows = createRecoveryRows({ db, now }), row = rows.get(operationId);
   if (!row) fail('recovery_row_missing');
@@ -332,6 +333,27 @@ export async function recoverPurchaseSession({ operationId, descriptor, journal,
   const retained = descriptor.readRetainedPurchase(operationId);
   if (!retained) fail('not_found');
   assertSameContext(row, { ...retained, bindingDigest: descriptor.currentBindingDigest() });
+  // An explicit CREATE resume already holds the purchase and lane locks. Unlike startup
+  // it must not change the revision until it saves the matching session result.
+  if (resume) {
+    const { delivery } = retained;
+    // A retry can check the exact active row returned by the previous commit without advancing it again.
+    const finishing = row.state === 'active' && isDeepStrictEqual(row, resume.savedRow);
+    if ((!finishing && row.state !== 'recovered') || row.revision !== resume.revision || retained.status !== 'agreement_pending'
+      || retained.recoveryTerminal || delivery?.state !== 'claimed' || delivery.startRecordId !== row.start_id
+      || delivery.requestHash !== resume.requestHash || !delivery.lane) fail('recovery_conflict');
+    const lane = await createLaneView({ journal }).get(delivery.lane);
+    if (resume.paused() || !lane?.anchorReceipt || !isDeepStrictEqual(lane, resume.lane) || !isDeepStrictEqual(lane.anchorReceipt, resume.receipt)) fail('recovery_conflict');
+    return transaction(db, () => {
+      const current = descriptor.readRetainedPurchase(operationId);
+      if (!isDeepStrictEqual(current, retained) || !isDeepStrictEqual(rows.get(operationId), row)) fail('recovery_conflict');
+      const proof = descriptor.readRestartProof(operationId);
+      if (proof.requestFetched !== true || proof.paymentHandedOut !== false) fail('recovery_held');
+      resume.save(lane.anchorReceipt);
+      if (!finishing) rows.advance(operationId, 'active', row.revision);
+      return { operationId, state: 'active', row: rows.get(operationId) };
+    });
+  }
   rows.advance(operationId, 'recovering', row.revision);
   const { operationEvents, deliveryEvents, truncated } = descriptor.readPurchaseHistory(operationId);
   const { status, stage, delivery } = retained;

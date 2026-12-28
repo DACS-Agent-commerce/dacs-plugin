@@ -4,9 +4,10 @@
 import {realpathSync} from 'node:fs';
 import {OperationError} from '@kynesyslabs/dacs-client';
 import {createPurchaseViewMapper} from './buyer-adapter.mjs';
+import {withClaimMark} from './claim-mark.mjs';
 import {createPurchaseJournal, isReserved} from './journal.mjs';
 import {readKeystoreAddress} from './keystore-address.mjs';
-import {nameKept, outcomeOf, sayStart} from './outcomes.mjs';
+import {hasPaymentBinding, nameKept, outcomeOf, sayStart} from './outcomes.mjs';
 import {firstPurchaseKey, isPurchaseId} from './purchase-id.mjs';
 import {assertPurchaseRuntime, openSavedPurchases, PURCHASE_HANDOFF_TTL_MS} from './purchase-store.mjs';
 
@@ -37,9 +38,12 @@ export function createColdStatus(config, heldStep) {
       // Read here, because the mapper takes an unreadable history for earlier work. The client writes the first entry with the purchase itself.
       const history = saved.history(purchaseId);
       if (!history.length) refuse('purchase_store_unavailable');
+      const snapshot = await journal.read();
+      if (config.stateDir !== undefined) await withClaimMark(journal, config.stateDir, accountId.slice('local:'.length)).claimMark.check(snapshot);
       const mapPurchaseView = createPurchaseViewMapper({readers: {operation: id => saved.operation(accountId, id), history: () => history}, guard: {},
-        guards: {effectsStoppedReason: () => null}, clock: {now: () => Date.now()}, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep});
-      const snapshot = await journal.read(), view = nameKept(mapPurchaseView(operation), isReserved(snapshot, purchaseId));
+        guards: {effectsStoppedReason: () => null}, clock: {now: () => Date.now()}, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep,
+        hasPaymentBinding: id => hasPaymentBinding(snapshot, id)});
+      const view = nameKept(mapPurchaseView(operation), isReserved(snapshot, purchaseId));
       const shown = Object.freeze({...view, verified: false, labels: Object.freeze({...view.labels, verification: isHttps(chainRpcUrl) ? SAVED_ONLY : NOT_HTTPS})});
       return await sayStart(shown, () => { const held = heldStep(purchaseId); return {operation, history, snapshot, heldStep: held, isUnchecked: held === undefined}; });
     } finally { saved.close(); }

@@ -67,9 +67,10 @@ test('evidence exists only inside one open scope of one purchase under the live 
 });
 
 test('missing or foreign parts are refused before anything is read', async t => {
-  const w = await world(t), {journal, ledger, lanes: lane, ports: readers, evidence: settlementEvidence} = w, all = {journal, ledger, lane, readers, settlementEvidence};
+  const w = await world(t), {journal, ledger, lanes: lane, ports: readers, evidence: settlementEvidence} = w, all = {journal, ledger, lane, readers, settlementEvidence, clock: Date};
   const without = (part, member) => ({...all, [part]: {...Object.fromEntries(Object.keys(all[part]).map(name => [name, all[part][name]])), [member]: undefined}});
   for (const input of [undefined, {}, {...all, journal: undefined}, {...all, readers: null}, without('readers', 'passiveVerification'), without('lane', 'settleStage'), without('journal', 'isLive'),
+    {...all, clock: undefined}, {...all, clock: {}},
     {...all, ledger: {}}, {...all, settlementEvidence: {...settlementEvidence}}, {...all, settlementEvidence: undefined}, {...all, journal: {...journal}}])
     assert.throws(() => createReconciliation(input), invalidPorts);
   for (const input of [undefined, {journal, ledger}, {readers, ledger}, {readers, journal}, {...without('readers', 'withEffectHistory')},
@@ -288,7 +289,7 @@ test('a missing or damaged archive holds only the purchases it may belong to, an
   // Any other error of that read ends the run.
   const w = await world(t), id = await w.buy('one'), before = w.bytes(), {ledger, lanes: lane, ports: readers} = w;
   const journal = {...w.journal, archivedApproval() { throw Object.assign(Error('disk_failed'), {code: 'disk_failed'}); }};
-  const other = createReconciliation({journal, ledger, lane, readers, settlementEvidence: createSettlementEvidence({journal, ledger, readers})});
+  const other = createReconciliation({journal, ledger, lane, readers, clock: Date, settlementEvidence: createSettlementEvidence({journal, ledger, readers})});
   await assert.rejects(w.locked(owner => other.run(owner)), code('disk_failed'));
   assert.throws(() => other.requireReconciled(id), code('purchase_reconciliation_incomplete'));
   assert.deepEqual(w.bytes(), before);
@@ -700,7 +701,8 @@ test('declining one purchase never holds another', async t => {
     const before = rows();
     w.seen.length = calls.length = 0;
     assert.equal(await w.run({purchaseId: ids.a}), undefined);
-    assert.deepEqual([w.gate(ids.b), w.gate(ids.a)], ['open', 'open']);
+    // The ended purchase holds itself: its order record was issued and is neither closed nor read back.
+    assert.deepEqual([w.gate(ids.b), w.gate(ids.a)], ['open', 'anchor-readback-unavailable']);
     assert.deepEqual([w.charged(ids.a, 'payment'), w.charged(ids.a, 'anchor'), w.record(ids.a, 'payment').settlements.length], [0n, full.anchor, 1]);
     assert.deepEqual([calls, w.seen.filter(([, id]) => id !== ids.a), rows()], [[], [], before]);
   }
@@ -923,7 +925,7 @@ test('both approvals stay open while the wallet has no accepted proof, whatever 
 test('the client is asked again only about a claimed payment without a result, and its failure is no failure of the start', async t => {
   const w = await world(t), {journal, ledger, lanes: lane, evidence: settlementEvidence} = w, asked = [], statusOf = new Map(), OUT = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
   const service = {async protocolRecheck(request) { asked.push(request); throw Error('no answer'); }}, readers = {...w.ports, operation: id => ({id, status: statusOf.get(id)})};
-  const {recheckPayments} = createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, tokenOf: id => `token of ${id}`});
+  const {recheckPayments} = createReconciliation({journal, ledger, lane, readers, settlementEvidence, service, clock: Date, tokenOf: id => `token of ${id}`});
   // A payment that is only approved was not claimed, so it cannot be out.
   for (const [n, [status, isClaimed]] of [...OUT, 'agreement_pending', 'awaiting_approval', 'settled_verified', 'payment_mismatch', 'cancelled', 'a_status_added_later'].map(name => [name, true]).concat([['payment_handoff', false]]).entries()) {
     statusOf.set(idOf(n), status);
@@ -939,10 +941,14 @@ test('the client is asked again only about a claimed payment without a result, a
 
 test('every write a run can cause is on the list, and only a run releases a payment', async () => {
   const READ = 'read', calls = {'lane.settleStage': 'settlement', 'lane.reconcileAtOpen': 'settlement', 'journal.releaseIssuedPayment': 'release after its settlement', 'lane.coverage': READ,
+    'savedPurchases.getPurchase': READ, 'savedPurchases.savePurchase': 'the purchase row for a proven order',
+    'journal.releaseIssuedAnchor': 'release after the order settlement',
+    'journal.archiveApprovals': 'move closed paid approvals after settlement', 'lane.releasedStages': READ,
     'journal.updateUnderOwner': 'withheld confirmation proof and its review; the entry of an order that the client has a receipt for',
     'journal.updateApprovals': 'the closing mark of an unsent order record, and its close; the close of the approvals of a paid purchase', 'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
   const text = source('reconcile.mjs');
-  assert.deepEqual([...new Set([...text.matchAll(/\b((?:lane|journal|ledger)\.\w+)\(/g)].map(([, name]) => name))].sort(), Object.keys(calls).sort());
+  assert.deepEqual([...new Set([...text.matchAll(/\b((?:lane|journal|ledger|savedPurchases)\.\w+)\(/g)].map(([, name]) => name))].sort(), Object.keys(calls).sort());
+  assert.equal(text.match(/savedPurchases\.savePurchase\(/g).length, 2);
   assert.equal(text.match(/journal\.updateUnderOwner\(/g).length, 3);
   assert.deepEqual(text.match(/ledger\.release\([^)]*\)/g), ["ledger.release('')"]);
   assert.ok(text.indexOf('await lane.settleStage(') < text.indexOf('await journal.releaseIssuedPayment('));

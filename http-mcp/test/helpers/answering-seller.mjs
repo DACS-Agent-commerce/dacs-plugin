@@ -204,7 +204,7 @@ export async function seedDelegatedPurchase({ db, ops, clock }, held, seller, { 
     price: { amount, currency, amountOs: String(osOf(amount)) }, network, domain: { network, rail: RAIL.railId, mode: 'public-chain-read', chainIdentity },
     protocol: { jobId, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgent: new URL(endpoint).origin, sellerTransport: sellerTransport.declaration,
       transportBinding: transport.transportBinding, ...protocolTerms } };
-  const protocol = { stage: 'agreement-signing', listing, buyerBundle, ...await seller.openSession({ buyer: wallet, jobId }),
+  const protocol = { stage: 'agreement-signing', revision: 1, listing, buyerBundle, ...await seller.openSession({ buyer: wallet, jobId }),
     planned: { draft, plan, agreementMessage, anchorAddress: fixedPriceAgreementLogicalAddress(jobId), anchorMessage: null } };
   const { operation: { id }, handoffToken: token } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId, request: { jobId }, status: 'agreement_pending', terms, termsHash: contentHash(terms),
     expiresAt: approvalExpiresAt, state: { protocol } });

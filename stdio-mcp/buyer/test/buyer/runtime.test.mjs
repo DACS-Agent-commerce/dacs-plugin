@@ -724,11 +724,11 @@ test('a wallet journal file without a recorded identity refuses reconciliation r
 test('the reads that confirm a payment come from the wallet source on the same node and chain, and only with its signed copy', async () => {
   const { network, chainIdentity } = TP1_APPROVED_IDENTITY_RECORD, pins = { endpoint: 'https://rpc.example/', network, chainIdentity };
   const chain = { network: 'testnet', rpcOrigin: 'https://rpc.example', pinnedIdentity: chainIdentity }, state = { closing: false, simulated: false, seen: null };
-  const source = Object.fromEntries(['observeTransfer', 'observePurchaseTransfer', 'getTransaction', 'getAddressNonce', 'observePassiveTransfer'].map(name => [name, async (...given) => state.seen ?? { name, given }]));
+  const source = Object.fromEntries(['observeTransfer', 'observePurchaseTransfer', 'observeRetainedTransfer', 'getTransaction', 'getAddressNonce', 'observePassiveTransfer'].map(name => [name, async (...given) => state.seen ?? { name, given }]));
   const passiveChain = { observePassiveTransfer: async (...given) => ({ name: 'observePassiveTransfer', given }) };
   const readsFrom = more => paymentReadsFrom({ chain, passiveChain, sourceCapability: { pins, chainReader: () => source }, isClosing: () => state.closing, isSimulated: () => state.simulated, ...more });
   const reads = readsFrom();
-  assert.deepEqual(Object.keys(reads).sort(), ['getTransaction', 'observePassiveTransfer', 'observePurchaseTransfer', 'observeTransfer']);
+  assert.deepEqual(Object.keys(reads).sort(), ['getTransaction', 'observePassiveTransfer', 'observePurchaseTransfer', 'observeRetainedTransfer', 'observeTransfer']);
   for (const [name, read] of Object.entries(reads)) assert.deepEqual(await read('hash', { signal: 1 }), { name, given: ['hash', { signal: 1 }] });
 
   // An included payment counts with the source's comparison to its signed copy, and is unavailable without one.
@@ -750,7 +750,7 @@ test('the reads that confirm a payment come from the wallet source on the same n
   for (const change of [{ endpoint: 'https://other.example/' }, { network: 'testnet' }, { chainIdentity: 'f'.repeat(64) }]) {
     assert.throws(() => readsFrom({ sourceCapability: { pins: { ...pins, ...change }, chainReader: () => source } }), { code: 'purchase_composition_invalid', details: { field: 'sourceCapability.pins' } });
   }
-  for (const name of ['observeTransfer', 'observePurchaseTransfer', 'getTransaction']) {
+  for (const name of ['observeTransfer', 'observePurchaseTransfer', 'observeRetainedTransfer', 'getTransaction']) {
     assert.throws(() => readsFrom({ sourceCapability: { pins, chainReader: () => ({ ...source, [name]: undefined }) } }), { code: 'purchase_composition_invalid', details: { field: `chain.${name}` } });
   }
   assert.throws(() => readsFrom({ passiveChain: undefined }), { code: 'purchase_composition_invalid', details: { field: 'chain.observePassiveTransfer' } }, 'the passive read never falls back to the source');

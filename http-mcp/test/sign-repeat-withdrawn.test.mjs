@@ -69,6 +69,11 @@ test('the stop file and a saved pause leave a withdrawn purchase as it is, and a
 
 for (const [name, click, over] of [
   ['clicked re-check', w => w.recheck({ resume: true }), view => assert.deepEqual([view.http, view.status, view.writesSuspended], [200, 'cancelled', false])],
+  ['clicked re-check after a paused step-by-step sign', async w => {
+    const before = await facts(w), calls = asked(w), sign = await w.post('agreement/sign');
+    assert.deepEqual([sign.http, sign.error, w.paused(), w.ended, await facts(w), asked(w)], [409, 'writes_suspended', true, [], before, calls]);
+    return w.recheck({ resume: true });
+  }, view => assert.deepEqual([view.http, view.status, view.writesSuspended], [200, 'cancelled', false])],
   ['clicked Start', w => w.post('intent/start', { address: w.buyer.address, buyerClick: true }), ({ http, error, message }) => assert.deepEqual([http, error, message], [409, ...OVER])],
 ]) test(`a ${name} that ends a paused, withdrawn purchase lifts its pause`, async t => {
   const w = await installedStart(t);

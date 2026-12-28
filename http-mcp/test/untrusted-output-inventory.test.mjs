@@ -72,7 +72,7 @@ test('the inventory lists every retained surface that can carry outside text and
     ['public/portal-intent/create-stage.mjs', "kind: 'recovery', answer, code,", "kind: 'recovery', echo: 'extra', answer, code,", 'unclassified: page:recovery-answer#echo'],
     [server, 'error: code, message: rendered', 'error: code, message: rendered, hint: message', 'mcp:failure#hint'],
     [server, '...(cause ? { cause } : {}),', '', 'mcp:failure#cause'],
-    [routes, 'delivery: deliveryView(operation.id)', "sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
+    [routes, '\n    delivery: deliveryView(operation.id)', "\n    sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
     [routes, '{poll:{pending:polled.pending,afterMs:1000},', '{echo:req.body.echo,poll:{pending:polled.pending,afterMs:1000},', 'portal:POST ' + purchasePath + '/protocol/recheck#answer.echo'],
     [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
     [routes, 'return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status, shown);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status, shown);', 'branch:POST ' + purchasePath + '/view#' + '202-echo'],
@@ -80,6 +80,13 @@ test('the inventory lists every retained surface that can carry outside text and
   ];
   await checkMirror([]);
   for (const [file, find, replace, diagnostic] of mutants) await checkMirror([{ file, find, replace }], diagnostic);
+});
+
+test('a signing revision in a purchase view must be positive and match the saved protocol revision', () => {
+  const view = agreementSigningRevision => classify([], 'portal:POST ' + purchasePath + '/view',
+    { agreementSigningRevision, evidence: { protocol: { revision: 7 } } }, 'answer');
+  view(7);
+  for (const bad of [HOSTILE.instruction, -1, 0, 0.1, null, 8]) assert.throws(() => view(bad), /agreementSigningRevision/);
 });
 
 test('purchase clocks and link flags have checked values in every view', () => {
@@ -193,7 +200,9 @@ test('a route path or mounted router the source scan cannot resolve fails the in
 const members = value => !value || typeof value !== 'object' ? '' : Array.isArray(value) ? '[' + [...new Set(value.map(members))].join() + ']'
   : '{' + Object.keys(value).sort().map(key => key + members(value[key])).join() + '}';
 const vetRef = '{anchor{kind,locator},contentHash}', over = 'challenge{sessionNonce},challengeScope{generatedAt},', bundle = '{bundleVersion,claims[{ref}],presentedAt,presentedBy,sessionNonce}';
-const draft = 'agreement{draft{generatedAt,jobId,parties[{primaryClaim,role,vetRecordRef' + vetRef + '}],terms{price}}},', vets = 'context{vetRefs{buyer' + vetRef + ',seller' + vetRef + '}},';
+const draft = 'agreement{draft{derivedFromPattern,generatedAt,jobId,listingRef{contentHash,listingId,version},parties[{bundleHash,primaryClaim,role,vetRecordRef' + vetRef
+  + '}],payeeBoundAgreementVersion,terms{deadline,deliverable{deliverableType,hash,schemaUrl},payoutBindings[{payeeAddress,phaseIndex,railId}],price{amount,currency},rail{railId,railVersion}}}},';
+const vets = 'context{vetRefs{buyer' + vetRef + ',seller' + vetRef + '}},';
 const pin = 'listingPin{contentHash,listingId,version},';
 
 test('every reachable staged Start answer lists its exact members, including the unsigned identity in pending, accepted and signed resumes and the held 202 answer; the disabled old-key renewal has no success fixture', async t => {

@@ -5,7 +5,8 @@ import test from 'node:test';
 import { createAnchoredTemplate, openFromTemplate, settle } from '../helpers/pay-world.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
-const { KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
+const { HELD_HANDOFF_TEXT, KEPT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
+const { PAYMENT_FEES_ROSE_TEXT } = await import('../../src/page.mjs');
 const coded = code => new OperationError(code, code), MINUTE = 60_000, CUT = 'rpc_unavailable';
 
 let template = null;
@@ -40,21 +41,29 @@ const ENDS = {
   'the proof at the client': { cut: cutAt('service.approve'), proofs: 1 },
   'a payment that the client never hands out': { cut: holdHandoff(() => ({ payload: null, refused: 'payment_terms_cancelled' })), cause: 'payment_terms_cancelled', proofs: 1 },
   'the time of the approval': { cut(world) { world.on('guard.recordApproval2', async run => { const saved = await run(); world.advance(6 * MINUTE); return saved; }); return () => world.on('guard.recordApproval2'); }, cause: 'approval_expired' },
-  'the bond of the payment to its reservation': { cut: cutAt('lane.bindReservedWrite', { when: (_, { stage }) => stage === 'payment' }), cause: 'purchase_reservation_unbound', proofs: 1, isHandedOut: true },
+  'the bond of the payment to its reservation': { cut: cutAt('lane.bindReservedWrite', { when: (_, { stage }) => stage === 'payment' }), cause: 'purchase_reservation_unbound', proofs: 1, isHandedOut: true, isUnboundHandoff: true },
   'the saved cost of the order record': { cut: cutAt('savedPurchases.getCharge'), proofs: 1, isHandedOut: true, isFreed: true },
   'a claim that saved nothing': { cut: cutAt('guard.claimPreparedWrite'), proofs: 1, isHandedOut: true, isFreed: true, pages: ['pay-approval', 'payment'] },
 };
-for (const [name, { cut, cause = CUT, proofs: signed = 0, isHandedOut = false, isFreed = false, pages = ['pay-approval'] }] of Object.entries(ENDS)) {
+for (const [name, { cut, cause = CUT, proofs: signed = 0, isHandedOut = false, isFreed = false, isUnboundHandoff = false, pages = ['pay-approval'] }] of Object.entries(ENDS)) {
   test(`a refusal after the yes ends the purchase when no saved approval can still pay: ${name}`, async t => {
     const { world, anchored, id } = await open(t), undo = cut(world), start = world.effects(), { code, value } = await world.pay(anchored), saved = await world.saved(id);
     undo();
-    assert.deepEqual([code, value?.outcome.code, value?.outcome.cause, world.readers.operation(id).status], [null, 'order_recorded_never_paid', cause, 'cancelled']);
+    const expectedCode = isUnboundHandoff ? 'cancelled' : 'order_recorded_never_paid';
+    assert.deepEqual([code, value?.outcome.code, value?.outcome.cause, world.readers.operation(id).status], [null, expectedCode, cause, 'cancelled']);
     assert.deepEqual([saved.entry.payment, saved.approval1.closed, saved.approval2?.closed ?? true, saved.held], ['failed', true, true, isFreed ? ['anchor'] : ['anchor', 'payment']]);
     assert.deepEqual([kinds(world), proofs(world), world.effects().broadcasts - start.broadcasts, world.history(id).includes('payment_handoff')], [pages, signed, 0, isHandedOut]);
     if (!isHandedOut) assert.ok(value.message.endsWith(KEPT_AMOUNT_TEXT), value.message);
+    if (isUnboundHandoff) {
+      assert.equal(value.outcome.class, 'unknown');
+      assert.match(value.message, /The saved records don't show whether it was paid\./);
+      assert.match(value.message, /Check your wallet history before buying again\./);
+      assert.doesNotMatch(value.message, /not signed or sent|No payment was signed or sent/);
+      assert.ok(!value.message.includes(KEPT), value.message);
+    }
     // The purchase holds the wallet no more, and nothing of it is asked, signed or sent again.
     const acts = world.effects(), again = await resume(world, id);
-    assert.deepEqual([again.code, again.value.outcome.code, world.effects()], [null, 'order_recorded_never_paid', acts]);
+    assert.deepEqual([again.code, again.value.outcome.code, world.effects()], [null, expectedCode, acts]);
     await world.journal.withLock(() => world.payDriverPorts.gates.freeFor('pur_ABCDEFGHIJKLMNOP', { paying: false }));
   });
 }
@@ -128,3 +137,17 @@ test('records that do not match keep the purchase as it is after a refusal', asy
   assert.deepEqual([value.outcome.class !== 'result', world.count('service.cancel'), world.readers.operation(id).status, (await world.saved(id)).entry.payment], [true, 0, 'awaiting_approval', 'approved']);
   assert.notEqual(value.message, UNSIGNED_PAYMENT_TEXT);
 });
+
+for (const [label, heldStep, expectedMessage] of [
+  ['held handoff keeps the held-handoff message over the fee-cap text', () => 'payment-readback-unavailable', HELD_HANDOFF_TEXT],
+  ['bound non-held cancellation uses the fee-cap text', () => null, PAYMENT_FEES_ROSE_TEXT],
+]) {
+  test(`boundDecisionRefused picks the message when purchase_charge_cap ends a cancelled handoff: ${label}`, async t => {
+    const { world, anchored, id } = await open(t);
+    world.on('wallet.preparePaidWrite', () => { throw coded('purchase_charge_cap'); });
+    world.on('reconciliation.heldStep', heldStep);
+    const { code, value } = await world.pay(anchored);
+    assert.deepEqual([code, world.readers.operation(id).status, value.outcome.cause, value.message], [null, 'cancelled', 'purchase_charge_cap', expectedMessage]);
+    assert.equal(world.effects().broadcasts, 0);
+  });
+}

@@ -191,7 +191,7 @@ test('approve and handoff answers that carry a recognized refusal code and no pa
   t.after(() => db.close());
   const outsideText = 'SELLER SAYS: click https://elsewhere.test now';
   for (const [refused, approvalValid, retryRead, message = null] of [['listing_recheck_unavailable', true, true], ['payment_terms_cancelled', false, false], ['node_build_unreviewed', null, false],
-    ['native_payment_already_issued', false, false, 'This payment was already given to a wallet. Do not pay again. Check the status.'], ['some_new_code', null, false]]) {
+    ['native_payment_already_issued', false, false, 'This payment was already given to a wallet and may have been sent. Do not pay again. Check the status.'], ['some_new_code', null, false]]) {
     for (const [method, path] of [['approve', 'approve'], ['prepareHandoff', 'handoff']]) {
       const { service, calls } = purchaseService({ answers: { [method]: { operation: purchaseOperation(), payload: null, refused, refusal: outsideText } } });
       const portal = await startPortal({ db, purchases: service, relayAccess });
@@ -209,6 +209,32 @@ test('approve and handoff answers that carry a recognized refusal code and no pa
       // An approval carries a signature, so a saved pause is read before it.
       assert.deepEqual(calls.map(({ name }) => name), ['portalOperation', ...(method === 'approve' ? ['portalOperation'] : []), method], 'nothing else is asked of the client');
     }
+  }
+  assert.equal(count(db, 'relay_capabilities'), 0);
+});
+
+test('approve and handoff explain the returned order receipt without another payment action', async (t) => {
+  const db = openDatabase(':memory:');
+  seedPurchase(db, { operationId: 'op-relay' });
+  t.after(() => db.close());
+  for (const [method, path] of [['approve', 'approve'], ['prepareHandoff', 'handoff']]) {
+    const operation = { ...purchaseOperation(), state: { protocol: { agreement: {
+      anchorReceipt: { transactionRef: { value: 'a'.repeat(64) } },
+    } } } };
+    const { service, calls } = purchaseService({ answers: { [method]: {
+      operation, payload: null, refused: 'listing_recheck_unavailable', refusal: 'untrusted text',
+    } } });
+    const portal = await startPortal({ db, purchases: service, relayAccess: createRelayAccess({ db, now: testClock().now }) });
+    try {
+      const answer = await portal.post(path, { challengeId: 'chl-1', signature: '0x00' });
+      assert.equal(answer.status, 200);
+      assert.deepEqual(answer.body.refusal, { code: 'listing_recheck_unavailable', approvalValid: true, retryRead: true,
+        message: 'The signed order (Agreement) was submitted. The listing could not be checked again just now. Your payment approval stays valid. No payment was signed or sent. Check the listing again shortly.' });
+      assert.equal(answer.body.payload, null);
+      // Both routes check access. Approve also checks for a suspended signature before calling the client.
+      assert.deepEqual(calls.map(call => call.name), method === 'approve'
+        ? ['portalOperation', 'portalOperation', 'approve'] : ['portalOperation', 'prepareHandoff']);
+    } finally { await portal.close(); }
   }
   assert.equal(count(db, 'relay_capabilities'), 0);
 });

@@ -8,7 +8,7 @@ import { recordCreateSigning } from './fixtures/purchase-record.mjs';
 
 const { readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
-const { ACTIONS, STATES, facts, fetched, nextPurchase, runCell, stored, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
+const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stored, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
 const { signingNode } = await import('./helpers/create-evidence-world.mjs');
 const { spentProof } = await import('./helpers/spent-proof.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
@@ -17,11 +17,11 @@ const { START_INTENT_TTL_MS } = await import('../src/portal/start-intent.mjs');
 const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 
 const UNKNOWN = 'agreement-anchor: outcome_unknown', UNSEEN = 'agreement-anchor: indeterminate';
+const oneAgreement = w => assert.deepEqual([w.agreementPrompts, w.agreements.length], [1, 1]);
 const asked = w => w.submits.length + w.rechecks.length, turn = () => new Promise(resolve => setImmediate(resolve));
 const requestOf = claim => JSON.parse(Buffer.from(claim.request, 'base64'));
 const laneOf = (w, { network, transaction }) => walletLane({ network, chainIdentity: transaction.content.chainIdentity, address: w.buyer.address });
 const laneKey = (w, claim) => `sr2/wallet/${laneOf(w, requestOf(claim))}`;
-const oneAgreement = w => assert.deepEqual([w.agreementPrompts, w.agreements.length], [1, 1]);
 /** Asserts that the purchase still waits for the outcome of its one fetched request, with everything as in `before`. */
 async function assertReadOnly(w, before, view, what) {
   assert.deepEqual([view.http, view.status, view.delivery?.state], [200, 'agreement_pending', 'claimed'], what);
@@ -55,7 +55,7 @@ test('a request that no wallet fetched, of a purchase with a saved suspension, i
   assert.deepEqual([after, w.saved()[0].state], [{ ...before, status, attempt: 'agreement-anchor: authorization-required' }, 'issued'], 'nothing was signed, sent or paid');
   assert.deepEqual([calls.client, calls.node], [1, []]);
   const next = pending
-    ? "The one request for this Agreement CREATE was made and is never made again: the CREATE is only read back, from your wallet's record and the source-pinned chain. If the seller refuses the Agreement, cancel this purchase and then re-check it: that frees your wallet once the CREATE is found on the chain. Nothing is paid at this step."
+    ? "The one request for this Agreement CREATE was made and is never made again: the CREATE is only read back, from your wallet's record and the source-pinned chain. If the seller refuses the Agreement, cancel this purchase and then re-check it: that frees your wallet once the CREATE is found on the chain and verified or its failure is proven. A CREATE that failed in a block counts as proven only while the node reports the rule that it never applies a hash of a confirmed block again; until then the wallet stays held. If your wallet never signed the CREATE, call retireUnsentAgreementPlan after the purchase ends. Nothing is paid at this step."
     : 'The DACS Agreement was refused or could not be bound to these terms. Nothing was paid.';
   if (action.endsWith('re-check')) assert.deepEqual([answer.http, answer.status, answer.evidence.protocol.next], [200, status, next]);
   else assert.deepEqual([answer.error, answer.message], ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.']);
@@ -85,20 +85,67 @@ for (const state of ['fetched, nothing reported', 'the signed record is stored',
   });
 }
 
-for (const [name, ask] of [['sign step', ACTIONS['sign step']], ['re-check', w => w.recheck()], ['step-by-step sign', w => w.post('agreement/sign')]]) {
-  test(`no wallet gets the request while a ${name} is with the purchase client`, async t => {
-    const w = await installedStart(t);
+for (const [name, prepare] of [
+  ['two claims', undecided],
+  ['a browser stage without a signature lease', async w => {
+    const claim = await fetched(w), record = await w.signRequest(claim.request);
+    assert.equal((await w.storeRecord(claim.journalCapability, record)).stored, true);
+  }],
+]) test(`${name} holds Start and both sign routes before the queue`, async t => {
+  const w = await installedStart(t);
+  await prepare(w);
+  const before = await facts(w), calls = asked(w);
+  let queued = 0;
+  const { askClient } = w.delivery;
+  w.delivery.askClient = args => { queued++; return askClient(args); };
+  for (const [route, body, code] of [
+    ['intent/sign', { intent: w.record().id }, 'intent_refused'],
+    ['agreement/sign', {}, 'invalid_state'],
+    ['intent/start', { address: w.buyer.address, buyerClick: true }, 'intent_refused'],
+  ]) {
+    const answer = await w.post(route, body);
+    assert.deepEqual([answer.http, answer.error], [409, code], route);
+    assert.match(answer.message, route === 'intent/sign' && before.saved[0].state === 'claimed'
+      ? /the purchase ended or moved on/ : /Check the saved purchase\. Do not sign again/);
+  }
+  assert.deepEqual([queued, asked(w), await facts(w)], [0, calls, before]);
+  oneAgreement(w);
+});
+
+test('no wallet gets the request while a re-check is with the purchase client', async t => {
+  const w = await installedStart(t);
+  let fetch;
+  await undecided(w);
+  w.beforeSellerAnswer = async () => { fetch = await w.fetchRequest(); };
+  await w.recheck();
+  assert.deepEqual([fetch?.http, fetch?.error], [409, 'claim_conflict']);
+  const pending = readsClaimedCreate(w.opened.protocol);
+  assert.deepEqual([w.purchase.status(), w.saved()[0].state], [pending ? 'agreement_pending' : 'agreement_rejected', 'issued']);
+  if (pending) {
+    assert.equal((await w.fetchRequest()).error, 'claim_conflict');
+    assert.deepEqual([w.requests, w.sent()], [1, [0, 0]]);
+  }
+  oneAgreement(w);
+});
+
+for (const [name, ask] of [['sign step', ACTIONS['sign step']], ['step-by-step sign', w => w.post('agreement/sign')]]) {
+  test(`no wallet gets the request during the queued read of a ${name}`, async t => {
+    const w = await installedStart(t), { askClient } = w.delivery;
+    await challenged(w);
+    const before = await facts(w), calls = asked(w);
     let fetch;
-    await undecided(w);
-    w.beforeSellerAnswer = async () => { fetch = await w.fetchRequest(); };
-    await ask(w);
+    w.delivery.askClient = args => askClient({ ...args, async readBack() {
+      fetch = await w.fetchRequest();
+      return args.readBack();
+    } });
+    const answer = await ask(w);
     assert.deepEqual([fetch?.http, fetch?.error], [409, 'claim_conflict']);
-    const pending = readsClaimedCreate(w.opened.protocol);
-    assert.deepEqual([w.purchase.status(), w.saved()[0].state], [pending ? 'agreement_pending' : 'agreement_rejected', 'issued']);
-    if (pending) {
-      assert.equal((await w.fetchRequest()).error, 'claim_conflict');
-      assert.deepEqual([w.requests, w.sent()], [1, [0, 0]]);
-    }
+    assert.deepEqual([answer.http, answer.status, w.saved()[0].state], [200, 'agreement_pending', 'issued']);
+    assert.deepEqual([await facts(w), asked(w)], [before, calls]);
+    const claim = await w.fetchRequest(), repeat = await w.fetchRequest();
+    assert.deepEqual([claim.http, claim.delivery.state, Boolean(claim.request)], [200, 'claimed', true]);
+    assert.deepEqual([repeat.delivery.state, repeat.request, repeat.journalCapability], ['claimed', undefined, undefined]);
+    assert.deepEqual([w.requests, w.sent()], [1, [0, 0]]);
     oneAgreement(w);
   });
 }
@@ -149,7 +196,7 @@ test('calls for one purchase reach the purchase client one after the other, also
   await fetchAfterCalls(w);
 });
 
-for (const [name, during, refusal, prepare = undecided] of [
+for (const [name, during, refusal, prepare = challenged] of [
   ['a pause', async w => { w.stopFile.create(); assert.equal((await w.post('protocol/recheck')).error, 'writes_stopped'); w.stopFile.remove(); }, ['writes_suspended', null]],
   ['the end of its Start', async w => { w.clock.at += START_INTENT_TTL_MS; }, ['intent_refused', 'this purchase start expired. Start again to go on from the saved steps.']],
   // The newer Start is refused and replaces nothing, so the sign step answers the saved purchase.
@@ -166,7 +213,7 @@ for (const [name, during, refusal, prepare = undecided] of [
   try {
     w.delivery.askClient = args => { arrived.resolve(); return askClient(args); };
     answer = w.post('intent/sign', { intent: w.record().id });
-    await Promise.race([arrived.promise, answer]);
+    assert.equal(await Promise.race([arrived.promise, answer]), undefined, 'the sign step reached the delivery queue');
     await during(w);
     held.resolve('first');
     const { error, message } = await answer;
@@ -307,7 +354,7 @@ test('the running call of one purchase does not hold up the fetch of another', a
 
 test('a purchase whose CREATE is settled goes on after a later CREATE of the wallet', async t => {
   const w = await installedStart(t), claim = await stored(w, await fetched(w)), { journal } = w.opened, key = laneKey(w, claim);
-  await w.broadcast(claim.record);
+  await w.broadcast(claim.record, claim.leaseId);
   // The seller answers the two requests before the CREATE's readback, and not the commitment after it.
   w.beforeSellerAnswer = () => { w.beforeSellerAnswer = () => { w.beforeSellerAnswer = () => { throw new Error('TEST the seller is away'); }; }; };
   await w.recheck({ resume: true });

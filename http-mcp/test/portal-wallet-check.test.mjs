@@ -122,8 +122,8 @@ test('a wallet that changes while the server is asked gets no payment, and the r
   assert.deepEqual([h.asked('sendTransaction'), h.steps().filter(step => step === 'handoff').length], [1, 1], h.log());
 });
 
-const PLAN = { signRequest: { summary: { amount: '1', amountOs: '1000000000', payee: 'TEST-payee', deadline: 'TEST' }, agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement' } };
-const agreement = (more = {}) => ({ reports: [], view: { id: 'TEST', status: 'agreement_pending', agreementSignatureSaved: false, delivery: null, canDecline: true, evidence: { protocol: { stage: 'agreement-signing' } }, ...more } });
+const PLAN = { agreementSigningRevision: 7, signRequest: { summary: { amount: '1', amountOs: '1000000000', payee: 'TEST-payee', deadline: 'TEST' }, agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement' } };
+const agreement = (more = {}) => ({ reports: [], view: { id: 'TEST', status: 'agreement_pending', agreementSignatureSaved: false, agreementWaitingForSeller: false, agreementSigningRevision: 7, delivery: null, canDecline: true, evidence: { protocol: { stage: 'agreement-signing', revision: 7 } }, ...more } });
 
 test('the plain page asks for no Agreement signature once a side paused the purchase, and a repeat signs once', async () => {
   const server = agreement(), h = open(server, { answers: { 'agreement/plan': () => ({ ok: true, data: PLAN }),
@@ -208,7 +208,7 @@ test('the Agreement waits for a matching passive answer and a deliberate retry',
     assert.deepEqual([h.asked('sign'), h.steps().includes('agreement/sign'), server.reports], [0, false, []]);
     assert.match(h.log(), /paused|hold|unknown|not confirm/i);
     assert.deepEqual(h.checks[0].agreement, { id: 'TEST', wallet: '0x' + '1'.repeat(64), termsHash: 'TEST-terms-hash',
-      contentHash: 'x', agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement' });
+      contentHash: 'x', agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement', revision: 7 });
     server.check = null;
     await flush();
     assert.equal(h.checks.length, 1);

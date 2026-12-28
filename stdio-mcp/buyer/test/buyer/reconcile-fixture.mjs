@@ -69,7 +69,7 @@ export async function world(t, {cap = 500n, nonceSlotProof} = {}) {
       Object.assign(w, {journal, ledger, evidence: settlementEvidence, lanes: {...w.actions.lane, ...extra.lane?.(w.actions.lane)}, seen: []});
       await w.open();
       forwarding.bind(w.store.savedPurchases);
-      w.reconciliation = createReconciliation({journal, ledger, lane: w.lanes, readers: w.ports, settlementEvidence});
+      w.reconciliation = createReconciliation({journal, ledger, lane: w.lanes, readers: w.ports, settlementEvidence, clock: w.clock});
       return w;
     },
     locked: work => w.journal.withLock(work),
@@ -174,7 +174,8 @@ export async function world(t, {cap = 500n, nonceSlotProof} = {}) {
     async pay(id, {states = SENT, issued = true, guard = true, reported = guard} = {}) {
       // Setup: the client pays only the purchase whose Agreement the wallet made last, so its lane record names this one.
       const {signedProjection: {hash: created, content}} = w.readers.operation(id).state.protocol.agreement, lane = walletLaneKey(w.lane);
-      await w.walletJournal.withWalletLock(lane, () => w.walletJournal.put(lane, {stage: 'broadcast-accepted', hash: created, nonce: content.nonce}));
+      await w.walletJournal.withWalletLock(lane, () => w.walletJournal.put(lane, {stage: 'broadcast-accepted', hash: created, nonce: content.nonce,
+        signedTransaction: {hash: created, content}}));
       await approve(w, id);
       await w.bind(id, 'payment');
       if (issued) await w.setPayment(id, 'issued');

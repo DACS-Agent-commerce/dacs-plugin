@@ -166,7 +166,7 @@ test('a process that stops once the first request of its order record may have s
     for (const isOver of [false, true, true]) {
       if (isOver) passEnd();
       const blocked = await restart(async call => {
-        for (const answer of await askAll(w, id)(call)) assert.deepEqual({ ...shown(answer), code: undefined }, { purchaseId: id, status: 'agreement_pending', code: undefined, message: CLAIMED_TEXT });
+        for (const answer of await askAll(w, id)(call)) assert.deepEqual({ ...shown(answer), code: undefined }, { purchaseId: id, status: 'agreement_pending', code: undefined, message: CLAIMED_TEXT.replace('The reserved amount', 'If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. The reserved amount') });
         return call('dacs_buy', { ...w.request, new_purchase: true });
       });
       assert.deepEqual([blocked.isError, blocked.structuredContent.code, blocked.structuredContent.blockingPurchaseId], [true, 'purchase_wallet_blocked', id], JSON.stringify(blocked.structuredContent));

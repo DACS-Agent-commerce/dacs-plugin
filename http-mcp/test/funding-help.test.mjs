@@ -1,3 +1,4 @@
+import { unsignedAgreement } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -428,7 +429,7 @@ test('operator: open buyer access shows devnet funding guidance; closed access r
 // buyer's to act on, so the page shows it (with the funding sentence) and stops.
 test('auto-advancing purchase page shows a balance refusal at identity or plan instead of rechecking silently; an unreadable balance is shown, then read back', async () => {
   // The party Vet plan distinguishes an unplanned identity stage from a saved Agreement plan.
-  const held = { status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'identity', limits: { payment: 'held' } } } };
+  const held = { ...unsignedAgreement('identity', { limits: { payment: 'held' } }), autoAdvance: { requiresSignature: true } };
   const refused = (code) => ({ ok: false, status: 409, data: { error: code, message: `TEST ${code}`, buyerFunding: { message: `TEST funding for ${code} at https://fund.example/` } } });
   const identity = { ok: true, data: { signRequest: { message: 'TEST-identity' } } };
   for (const [step, code] of [['identity', 'buyer_balance_insufficient'], ['identity', 'buyer_balance_unavailable'], ['plan', 'buyer_balance_insufficient']]) {

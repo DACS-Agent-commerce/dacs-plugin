@@ -128,6 +128,10 @@ for (const cut of ['binding', 'cancel', 'wallet', 'owner', 'settlement', 'paid']
     const result = await world.pay(anchored);
     world.on('journal.isLive', null);
     assert.equal(world.count('service.cancel'), paid || cut === 'binding' ? 0 : 1);
+    if (cut === 'wallet' || cut === 'settlement') {
+      assert.equal(world.readers.operation(anchored.id).status, 'cancelled');
+      assert.equal(world.history(anchored.id).filter(type => type === 'cancelled').length, 1);
+    }
     assert.equal(world.count('reconciliation.run'), cut === 'settlement' || paid ? 1 : 0);
     assert.equal(world.count('lane.settleStage'), 0);
     const saved = await world.saved(anchored.id);

@@ -4,10 +4,13 @@
 // store, never changed, and never logged, printed or put in an error.
 import {closeSync, existsSync, openSync} from 'node:fs';
 import {randomBytes} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import {isAbsolute} from 'node:path';
+import * as client from '@kynesyslabs/dacs-client';
 import {createCoordinateStore, createLocalPurchaseAccount, createProtocolPurchases, createPurchaseChallenges, createPurchaseOperations,
   createPurchaseService, createSqlitePurchaseStore, PURCHASE_STATE_SCHEMA} from '@kynesyslabs/dacs-client';
 import {isCanonicalJobId} from '@kynesyslabs/dacs/negotiate';
+import {createWalletEnding} from './wallet-ending.mjs';
 import {parseOs} from '../dist/amount.js';
 import {operationIsOver} from './approval-records.mjs';
 import {claimIdentity, exactListingPin} from './directory.mjs';
@@ -16,7 +19,7 @@ import {claimForAddress} from './listing-terms.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import {markRefusalProof} from './seller-output.mjs';
 
-/** How long a purchase without an issued payment stays open, and the longest time a handoff value can open any purchase. */
+/** The unpaid handoff window and the lifetime of the client's stored link. */
 export const PURCHASE_HANDOFF_TTL_MS = 86_400_000, PURCHASE_ROW_TTL_MS = 2_592_000_000;
 export const APPROVAL_CHALLENGE_PURPOSE = 'approve-purchase', APPROVAL_CHALLENGE_TTL_MS = 300_000;
 /** The client's terminal statuses. Nothing here decides by this list: `operationIsOver` says when a purchase is finished. */
@@ -32,12 +35,14 @@ const UNANSWERED = ['seller-committed', 'payment-observed'], PAYMENT_ROUTE = '/d
  * The mark `{id, cause}` of a stop on this computer that held back the delivery of a paid purchase, or null. It stays until the seller's answer is
  * saved, a result or a signed refusal. The client drops its own mark right before it asks the seller, so after a question without an answer only
  * the history still has it, without an `id`. A suspension with another cause is not lifted here, and it takes the place of an earlier stop.
- * `readHistory()` is called only when the client has no mark.
+ * After payment observation, evidence and delivery stages use only the current suspension. Earlier stages can also use
+ * `readHistory()` when the client has no mark.
  */
 export function stoppedDelivery(operation, readHistory) {
   const {stage, sellerSuspension, delegatedCommandHandoffs} = operation?.state?.protocol ?? {};
-  if (operation?.status !== 'settled_verified' || !UNANSWERED.includes(stage)) return null;
-  const isRefused = () => Object.values(delegatedCommandHandoffs ?? {}).some(({route, refusal}) => route === PAYMENT_ROUTE && refusal);
+  if (operation?.status !== 'settled_verified' || operation.state?.protocol?.delivery) return null;
+  if (!UNANSWERED.includes(stage) && !(sellerSuspension && ['native-payment-evidence-held', 'payment-evidenced', 'delivery-ready', 'delivered'].includes(stage))) return null;
+  const isRefused = () => Object.values(delegatedCommandHandoffs ?? {}).some(entry => entry?.route === PAYMENT_ROUTE && entry.refusal);
   const {id = null, cause} = sellerSuspension ?? (isRefused() ? null : readHistory()?.findLast(({type}) => type === 'seller_suspended')?.data) ?? {};
   return HOST_STOPS.includes(cause) ? {id, cause} : null;
 }
@@ -129,6 +134,8 @@ function createSavedPurchases({db, store, journal}) {
       const given = checkPurchaseRecord(record), before = version.get(id)?.revision, save = () => write(records, id, stored => {
         const kept = stored ? parse(stored) : {};
         if (version.get(id)?.revision !== before) throw refusal('purchase_journal_conflict');
+        // Completing a missing copy can find the complete order already there on the second read.
+        if (options && given.payment === 'approved' && isDeepStrictEqual(given, kept)) return before;
         const revision = highest.get().n + 1;
         // The eight fields Pay compares come together, so a record without them keeps the stored ones.
         putRecord.run(id, revision, JSON.stringify(Object.hasOwn(given, 'payment') ? given : {...kept, ...given}));
@@ -208,6 +215,11 @@ const SAVED_PURCHASE = `SELECT id, account_id AS accountId, kind, idempotency_ke
   terms, terms_hash AS termsHash, state, expires_at AS expiresAt, created_at AS createdAt, updated_at AS updatedAt
   FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'`;
 const SAVED_ID = "SELECT id FROM operations WHERE account_id = ? AND kind = 'purchase' AND (id = ? OR idempotency_key = ?)";
+const LINK_END = "SELECT handoff_expires_at AS end FROM operations WHERE account_id = ? AND id = ? AND kind = 'purchase'";
+function hasEnded(end, now) {
+  const expiry = Date.parse(end);
+  return Number.isSafeInteger(expiry) && new Date(expiry).toISOString() === end && expiry <= now;
+}
 /** Open the saved purchases of one keystore to read them, without the wallet lock and without the handoff secret. The handle cannot write.
  * It creates no file except SQLite's own `-wal` and `-shm`. Resolves `{operation(accountId, purchaseId), history(purchaseId), idOf(accountId, purchaseId, key), close()}`, or null when neither the journal nor the
  * directory has a store. The caller ends a non-null handle with `close()`. Refuses runtime_unsupported first, then
@@ -226,10 +238,12 @@ export async function openSavedPurchases({journal, keystoreRealPath} = {}) {
   try {
     const rows = readSaved(() => db.prepare('SELECT identity FROM stdio_store_identity').all());
     if (rows.length !== 1 || rows[0].identity !== named.identity) throw refusal(MISSING);
-    const [purchase, events] = readSaved(() => [SAVED_PURCHASE, 'SELECT seq, at, type, data FROM operation_events WHERE operation_id = ? ORDER BY seq'].map(sql => db.prepare(sql)));
+    const [purchase, events, link] = readSaved(() => [SAVED_PURCHASE, 'SELECT seq, at, type, data FROM operation_events WHERE operation_id = ? ORDER BY seq', LINK_END].map(sql => db.prepare(sql)));
     return Object.freeze({
       operation: (accountId, purchaseId) => readSaved(() => {
         const row = purchase.get(purchaseId, accountId);
+        // A saved status has no live service. Read only the end time, never the link value.
+        if (row?.status === 'settled_verified' && hasEnded(link.get(accountId, purchaseId)?.end, Date.now())) row.linkEnded = true;
         return row ? {...row, terms: savedObject(row.terms), state: savedObject(row.state)} : null;
       }),
       history: purchaseId => readSaved(() => events.all(purchaseId).map(row => ({...row, data: JSON.parse(row.data)}))),
@@ -280,10 +294,11 @@ function readHandoffSecret(db) {
 /** Build the client's purchase service and its protocol factory on an open store, which stays the caller's to close. `readers` need no
  * handoff value and write nothing; `readers.token(id)` answers a value for a service call only. `purchasesOf({listingId, version, seller})`
  * answers `{id, status, expiresAt}` of each saved purchase of one Listing, the oldest first, and `openStarts()` the same of each purchase
- * whose Start has not finished and whose time is not over. Throws TypeError('stop_seam_invalid') first,
+ * whose Start has not finished and whose time is not over. `useRetainedPayment(operation, candidate)` selects the account read for
+ * an issued payment whose stored link has expired on either clock. Throws TypeError('stop_seam_invalid') first,
  * then purchase_store_option_invalid with the `option`, the refusal of a missing handoff secret, or the client's own construction errors. */
 export function buildPurchaseService({db, store, coordinates, admission, wallet, origin, stopped, chain, verifier, service: listingService,
-  config, dacsProtocol, buyerAccess, clock, feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs} = {}) {
+  config, dacsProtocol, buyerAccess, clock, feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs, walletClose} = {}) {
   if (Object.prototype.toString.call(stopped) !== '[object Function]') throw new TypeError('stop_seam_invalid');
   requireOptions({clock: typeof clock?.now === 'function', wallet: isText(wallet), origin: isText(origin)});
   const handoffSecret = readHandoffSecret(db), now = () => clock.now();
@@ -294,16 +309,29 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
   const shared = {db, store, coordinates, ops: handoffOps, admission, stopped, chain, now, feeCeilingOs};
   const protocol = createProtocolPurchases({...shared, dacsProtocol, buyerAccess, listingVerifier: verifier, service: listingService, receiptFeeCeilings, buyerMandateCapOs});
   const service = createPurchaseService({...shared, config, accounts, challenges, purposes: {APPROVE_PURCHASE: APPROVAL_CHALLENGE_PURPOSE}, protocol, verifier});
+  const walletEnding = walletClose && createWalletEnding({db, coordinates, ops, accountId, wallet, stopped, source: dacsProtocol.nativeAgreementPayment,
+    cancel(hooks, request) {
+      const closing = createProtocolPurchases({...shared, dacsProtocol: {...dacsProtocol, ...hooks}, buyerAccess, listingVerifier: verifier, service: listingService, receiptFeeCeilings, buyerMandateCapOs});
+      return createPurchaseService({...shared, config, accounts, challenges, purposes: {APPROVE_PURCHASE: APPROVAL_CHALLENGE_PURPOSE}, protocol: closing, verifier}).cancel(request);
+    }});
   // A service with a member nobody reviewed keeps no purchase open after its day.
-  late.open = Object.keys(service).every(name => PURCHASE_SERVICE_MEMBERS.includes(name));
+  const reviewed = candidate => candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate) && Object.keys(candidate).every(name => PURCHASE_SERVICE_MEMBERS.includes(name) || name === 'acknowledgePaidOrders');
+  late.open = reviewed(service);
+  const link = db.prepare(LINK_END);
+  const linkEnded = id => hasEnded(link.get(accountId, id)?.end, Math.max(now(), Date.now()));
+  // After the stored link ends, the client can still check an issued transfer by account alone.
+  function useRetainedPayment(operation, candidate) {
+    if (!late.open || !PAYMENT_OUT.includes(operation?.status) || !reviewed(candidate)) return false;
+    return linkEnded(operation.id) && paymentIssued(operation, ops.history(operation.id));
+  }
   if (openHandles.has(db)) feeTies.set(service, {db, chain});
   const ofListing = `SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.listing.listingId') = ?
     AND json_extract(terms, '$.listing.version') = ? AND json_extract(terms, '$.seller.claim') = ? ORDER BY rowid`;
   const purchasesOf = ({listingId, version, seller}) => db.prepare(ofListing).all(accountId, listingId, version, seller);
   const ofOpenStarts = "SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND status IN ('agreement_pending', 'awaiting_approval') AND expires_at > ? ORDER BY rowid";
   const openStarts = () => db.prepare(ofOpenStarts).all(accountId, new Date(now()).toISOString());
-  return Object.freeze({service, protocol, accountId, purchasesOf, openStarts, readers: Object.freeze({
-    operation: id => ops.get(accountId, id), history: id => ops.history(id), token: id => ops.handoffTokenFor(id),
+  return Object.freeze({service, protocol, accountId, purchasesOf, openStarts, useRetainedPayment, readers: Object.freeze({
+    linkEnded, ...(walletEnding && {walletEnding}), operation: id => ops.get(accountId, id), history: id => ops.history(id), token: id => ops.handoffTokenFor(id),
     operationByKey(key) {
       if (!isText(key)) throw refusal('buy_input_invalid');
       return ops.findByKey(accountId, 'purchase', key);
@@ -352,4 +380,52 @@ export async function readPaymentNetworkFeeOs(service) {
   requireOpen();
   if (typeof fee !== 'bigint' || fee < 0n) throw refusal('payment_network_fee_invalid');
   return fee;
+}
+
+// A passive read selects orders for cancellation. Only the client's saved operation and events prove the end.
+export const canReadIssuance = typeof client.readPurchaseIssuance === 'function';
+
+function fields(value, keys) {
+  return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype
+    && Reflect.ownKeys(value).length === keys.length && keys.every(key => Object.hasOwn(Object.getOwnPropertyDescriptor(value, key) ?? {}, 'value'));
+}
+
+/** The finalized order for this buyer and job, including the nonce of its signed CREATE. */
+function recorded(operation) {
+  const agreement = operation.state?.protocol?.agreement, receipt = agreement?.anchorReceipt, signed = agreement?.signedProjection;
+  const hash = receipt?.transactionRef?.value, content = signed?.content;
+  const wallet = operation.terms?.buyer?.wallet, jobId = operation.terms?.protocol?.jobId;
+  return receipt?.state === 'finalized' && receipt.observationDisposition === 'established'
+    && typeof hash === 'string' && /^(?:0x)?[0-9a-f]{64}$/i.test(hash) && signed?.hash === hash
+    && [agreement.hash, wallet, jobId].every(value => typeof value === 'string' && value.trim().length > 0)
+    && receipt.contentHash === agreement.hash && content?.from === wallet
+    && content.data?.[1]?.data?.jobId === jobId
+    && Number.isSafeInteger(content.nonce) && content.nonce > 0 ? signed : null;
+}
+
+/** Never treat a snapshot as permission to pay, settle or release a wallet. */
+export async function mayCancelRecorded(protocol, operation, history) {
+  try {
+    const order = recorded(operation);
+    if (!order || !unpaid(operation, history)) return false;
+    const answer = await client.readPurchaseIssuance({ protocol, accountId: operation.accountId, operationId: operation.id });
+    if (!fields(answer, ['agreementCreate', 'payment'])) return false;
+    const { agreementCreate, payment } = answer;
+    return fields(agreementCreate, ['status', 'txHash', 'nonce']) && agreementCreate.status === 'on-chain'
+      && agreementCreate.txHash === order.hash && agreementCreate.nonce === order.content.nonce
+      && fields(payment, ['status']) && ['never-issued', 'proven-unsent'].includes(payment.status);
+  } catch { return false; }
+}
+
+function unpaid({ state: { protocol } }, history) {
+  return !protocol.nativePaymentLaneIssued && !protocol.payment?.txHash && !protocol.settlement?.txHash
+    && history.length > 0 && history.every(({ seq, type, data }, i) => seq === i + 1
+      && !['protocol_native_wallet_guard_issued', 'protocol_native_transfer_observed', 'broadcast_reported', 'reported_hash_replaced', 'payment_uncertain'].includes(type)
+      && !(['payment_failed', 'cancelled'].includes(type) && data?.txHash));
+}
+
+/** A complete saved end for this order, without a payment hash or a guard issued to the wallet. */
+export function recordedEnd(operation, history) {
+  return ['cancelled', 'expired'].includes(operation.status) && history.at(-1)?.type === operation.status
+    && recorded(operation) !== null && unpaid(operation, history);
 }

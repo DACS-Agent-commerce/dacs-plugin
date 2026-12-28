@@ -287,13 +287,15 @@ export function rpcHeaders(buyer, at) {
 }
 
 /** Sends a signed transaction through the held transport with the wallet's own calls, so the transport retains its issued record itself. Releases its lease at the end, also after a refusal, as the wallet does. */
-export async function issueCreate(transport, buyer, signed, clock) {
+export async function issueCreate(transport, buyer, signed, clock, leaseId) {
   const { address } = buyer;
   let at = clock.now();
   const headers = () => rpcHeaders(buyer, at++);
   const execute = (extra, data) => transport.rpc({ method: 'execute', params: [{ extra, data }] }, headers());
-  const { binding } = await transport.walletBinding({ phase: 'bind', address }, headers());
-  const { leaseId } = await transport.walletBinding({ phase: 'signature', address, binding }, headers());
+  if (leaseId === undefined) {
+    const { binding } = await transport.walletBinding({ phase: 'bind', address }, headers());
+    ({ leaseId } = await transport.walletBinding({ phase: 'signature', address, binding }, headers()));
+  }
   try {
     const confirmation = await execute('confirmTx', signed);
     await transport.walletBinding({ phase: 'broadcast', address, leaseId, hash: signed.hash });

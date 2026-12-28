@@ -26,6 +26,18 @@ const paymentRecorded = ({ db, signedLane, operationId, accountId, wallet }) => 
   || hasPaymentCapableCapability(db, operationId, accountId, wallet);
 
 /**
+ * Whether no payment of a purchase was ever handed to a wallet, whatever became of its Agreement CREATE: it has no payment
+ * coordinates and none of the payment records above. It writes nothing, and what cannot be read answers false.
+ */
+export function unpaidPurchase({ db, coordinates, signedLane, accountId, operationId }) {
+  try {
+    const row = db.prepare("SELECT terms FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'").get(operationId, accountId);
+    const wallet = row && JSON.parse(row.terms)?.buyer?.wallet;
+    return typeof wallet === 'string' && wallet !== '' && !coordinates.get(operationId) && !paymentRecorded({ db, signedLane, operationId, accountId, wallet });
+  } catch { return false; }
+}
+
+/**
  * Whether no payment of a purchase was ever handed to a wallet and its Agreement CREATE was never fetched, or was fetched and is
  * read back. It reads the saved purchase, its payment coordinates, the payment events, the relay's grants and capabilities, the
  * page's reports and the delivery's `releaseRecord` and writes nothing, so the caller's transaction decides what the answer holds

@@ -172,6 +172,8 @@ export async function mountedStart(t) {
     dialogs, stages, messages, signingSteps, node, results, gate, auth, address,
     get claimMessage() { return claimMessage; },
     get intent() { return intent; },
+    get app() { return h.app; },
+    includeCommitment: seller.includeCommitment,
     restart: () => h.restart(),
     protocol: order => read(order).state.protocol,
     async prepare(idempotencyKey) {
@@ -212,4 +214,33 @@ export async function mountedStart(t) {
         } });
     },
   };
+}
+
+export async function pendingAfterJournal(t, committed = true) {
+  const w = await mountedStart(t), order = await w.prepare('restart-create');
+  assert.equal((await w.run(order, [true, true])).outcome, 'submitted');
+  const [signed] = w.node.broadcasts;
+  if (committed) {
+    // The restarted process has the seller's signed pointer, not a verified commitment or approval.
+    const { hash, content, signature } = w.includeCommitment(signed);
+    const pointer = { [content.data[1].metadata.logicalAddress]: { hash, content, signature } };
+    w.app.db.prepare("UPDATE operations SET state=json_set(state,'$.protocol.chainReadback',json(?)) WHERE id=?")
+      .run(JSON.stringify(pointer), order.id);
+  }
+  const effects = w.effects(), original = w.protocol(order);
+  const current = () => w.app.services.ops.getByHandoff(order.id, order.token);
+  const held = () => w.app.services.purchases.status(current().accountId, order.id).recoveryHeld;
+  const check = (resume = false) => w.post(order, 'protocol/recheck', resume ? { resume } : {});
+  await w.restart();
+  const read = await check();
+  assert.equal(read.status, 200, read.body.error);
+  assert.deepEqual(w.protocol(order), original);
+  assert.equal(await held(), true);
+  const entries = await w.app.services.clientJournal.entries();
+  const [key, record] = entries.find(([k]) => k.startsWith('sr2/wallet/')) ?? [];
+  const receipt = record?.anchorReceipt;
+  assert.equal(receipt?.transactionRef.value, signed.hash, read.body.verification?.outcome);
+  await w.restart();
+  assert.deepEqual(w.protocol(order), original);
+  return { w, order, effects, current, check, held, key, record, receipt, original };
 }

@@ -1,6 +1,7 @@
 // Interactions where the staged Start routes, staged Start page, stop file,
 // unknown-outcome handling and plugin restarts meet on one branch.
 import './helpers/lift-purchase-hold.mjs';
+import { requestFor, signingProtocol, unsignedAgreement } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -144,14 +145,14 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
       return { operation: row() };
     },
     async agreementPlan() {
-      if (!proto().planned) write({ protocol: { stage: 'agreement-signing', planned: { plan: fx.plan, draft: fx.draft } } });
-      return { operation: row(), request: { kind: 'agreement' } };
+      if (!proto().planned) write({ protocol: signingProtocol({ draft: fx.draft }) });
+      return { operation: row(), request: requestFor(proto().planned) };
     },
     async agreementSubmit({ agreementSignature }) {
       w.submitCalls += 1;
       await w.onStep?.('agreementSubmit:entry');
       if (!proto().signatures) w.asked.push('agreement');
-      if (!proto().signatures) write({ protocol: { signatures: { agreement: agreementSignature } } });
+      if (!proto().signatures) write({ protocol: { revision: proto().revision + 1, signatures: { agreement: agreementSignature } } });
       w.delivery ??= { id: fx.delivery.id, state: 'issued' };
       await w.onStep?.('agreementSubmit:end');
       return { operation: row() };
@@ -273,7 +274,7 @@ async function postRoute(w, action, body = {}) {
 const routeOf = (w, path) => path.slice(`/portal/api/purchase/${w.id}/`.length);
 
 // `history` is the wallet's own record store: a map from lane to record that outlives the page and its gate.
-function attachBrowserToLiveWorld(w, { dialog = () => true, stopBeforeAgreementSign = false, history = null, api = async () => { throw new Error('unexpected passive api call'); } } = {}) {
+function attachBrowserToLiveWorld(w, { dialog = () => true, stage5 = async ({ view }) => view, stopBeforeAgreementSign = false, history = null, api = async () => { throw new Error('unexpected passive api call'); } } = {}) {
   const b = { dialogs: [], signed: [], logs: [] };
   b.gate = createIntentGate({
     approve: async (request) => { b.dialogs.push(request); return dialog(request, b.dialogs.length); },
@@ -321,7 +322,7 @@ function attachBrowserToLiveWorld(w, { dialog = () => true, stopBeforeAgreementS
     sdk: true,
     boundedJson: (url, opts) => boundedJson(`${w.origin}${url}`, opts),
     sellerTextLine,
-    stage5: async ({ view }) => view,
+    stage5,
     log: (text, cls) => b.logs.push({ text, cls }),
     now: () => w.clock.at,
     wait: async () => {},
@@ -329,7 +330,7 @@ function attachBrowserToLiveWorld(w, { dialog = () => true, stopBeforeAgreementS
   return b;
 }
 
-function mountOpenStartPage(w, b, view = { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } }, answer = async () => ({ ok: true, data: {} })) {
+function mountOpenStartPage(w, b, view = unsignedAgreement('identity'), answer = async () => ({ ok: true, data: {} })) {
   const h = portalHarness(
     view,
     answer,
@@ -483,7 +484,16 @@ test('3c: a Start page left open over a server restart signs nothing a second ti
   // clicking Start again on that open page refuses 409 intent_refused with zero new dialogs or signatures.
   {
     const w = await makeLiveRestartWorld(t);
-    const b = attachBrowserToLiveWorld(w);
+    const b = attachBrowserToLiveWorld(w, {
+      // The short intent/sign answer has no page evidence. Leave CREATE issued and read the saved view.
+      stage5: async ({ view }) => {
+        const { status, body } = await postRoute(w, 'view');
+        assert.equal(status, 200);
+        assert.deepEqual(body.delivery, view.delivery);
+        assert.equal(body.agreementSignatureSaved, true);
+        return body;
+      },
+    });
     const h = mountOpenStartPage(w, b);
     await h.start();
 

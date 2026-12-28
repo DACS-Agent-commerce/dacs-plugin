@@ -1,6 +1,7 @@
 // Staged testnet Start flow tests: six-stage ordering, begin proof and full Start approvals,
 // challenge expiry reporting, browser drop cuts, failed-bootstrap handling, decline rules without
 // server decline reporting, consent checks and second-tab isolation.
+import { unsignedAgreement } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -322,7 +323,7 @@ test('failed bootstrap throws before buildIntent, dialog or stage5 with bootstra
     // Mounted page (plain and auto-advance) renders bootstrapCode as a text node without hook drift.
     for (const page of ['plain', 'auto-advance']) {
       const h = portalHarness(
-        { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+        unsignedAgreement('identity'),
         async () => ({ ok: true, data: {} }),
         { page, pageSdk: false },
       );
@@ -442,7 +443,7 @@ test('wallet locked, second tab, lost live state or persist failure after signin
 test('mounted hooked page click: unreadable signed answers, known refusals, and post-sign lock/second-tab/persist faults render plain text on the page', async () => {
   const clickStart = async (runFn) => {
     const h = portalHarness(
-      { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+      unsignedAgreement('identity'),
       async () => ({ ok: true, data: {} }),
       { page: 'hooked', pageSdk: true },
     );

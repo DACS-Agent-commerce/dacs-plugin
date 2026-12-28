@@ -73,7 +73,7 @@ test('a process that stops between the signature of the CREATE and its answer ne
     const [view, again, resumed] = [await world.buyer.status(id), await world.buy(), await settle(world.buyer.resume({ purchaseId: id }))];
     assert.deepEqual([again.code, resumed.code], [null, null]);
     for (const { outcome, purchaseId } of [view, again.value, resumed.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'none', id]);
-    assert.equal(resumed.value.message, CLAIMED_TEXT);
+    assert.equal(resumed.value.message, CLAIMED_TEXT.replace('The reserved amount', 'If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. The reserved amount'));
     await assertBlocked(world, id);
     assertNothingNew(world);
     const after = await world.saved(id);

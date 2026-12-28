@@ -13,6 +13,7 @@ const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');
 const { DACS_SELLER_HTTP_PATHS, DACS_SELLER_SESSION_PATHS } = await import('@kynesyslabs/dacs/wire');
 const { registerWalletBinding } = await import(new URL('./wallet/journal-identity.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
+const { DELIVERY_ANSWER_MS } = await import('../../src/delivery-readback.mjs');
 const { PURCHASE_CLOSE_DRAIN_MS } = await import('../../src/composition-close.mjs');
 const { createPurchaseFactory, PAYMENT_SELLER_ANSWER_MS } = await import('../../src/runtime.mjs');
 const { stopWithClient } = await import('../../src/server.mjs');
@@ -25,10 +26,20 @@ test.beforeEach(forget);
 /** Whether the node is asked for the payment, the second transaction it got. While a world is being made there is none yet. */
 const isPaymentRead = (name, world) => world?.node.broadcasts === 2 && PAYMENT_READS.includes(name);
 
+// Allow the approval clocks to advance together during local setup. All reads and close timings after payment run at normal speed.
+function setupClock(t) {
+  const real = performance.now.bind(performance), origin = real();
+  let ready;
+  t.mock.method(performance, 'now', () => ready ? ready.time + real() - ready.at : origin + (real() - origin) / 20);
+  return () => { ready ??= { time: performance.now(), at: real() }; };
+}
+
 /** A world whose node shows a sent payment only once `show()` was called. */
 async function hiddenPaymentWorld(t, { onRead, ...options } = {}) {
+  const ready = setupClock(t);
   let isShown = false;
   const w = await createFactoryWorld(t, { ...options, onRead(name, world, init) {
+    if (isPaymentRead(name, world)) ready();
     if (!isShown && isPaymentRead(name, world)) throw new TypeError('fetch failed');
     return onRead?.(name, world, init);
   } });
@@ -75,30 +86,34 @@ function assertPaidOnce({ w, id, sent }, view) {
 
 for (const [name, open] of Object.entries(SILENT_SELLERS)) {
   test(`a close during a repeat ends in time and gives the wallet lock back when the seller ${name}`, async t => {
-    const bought = await payWithoutResult(t), { w, adapter, id } = bought, server = await open(t);
+    let frozen;
+    const bought = await payWithoutResult(t, hiddenPaymentWorld(t, { monotonic: () => frozen ?? performance.now() })), { w, adapter, id } = bought, server = await open(t);
     await sendPaymentsTo(w, server);
+    frozen = performance.now();
     w.show();
     const repeat = settle(adapter.buy(w.request));
-    await server.asked(1);
+    await Promise.race([server.asked(1), repeat.then(({ code }) => assert.fail(`the repeat ended before the seller was asked: ${code}`))]);
     assert.equal(isLocked(w), true, 'the repeat reads under the wallet lock');
     await withinClose(server, Promise.all([repeat, w.factory.close()]));
     assert.equal(isLocked(w), false);
     await server.ended();
     assert.equal(server.count(), 1);
 
-    // What the chain proved before the seller was asked is saved. The next opening finishes the journal and asks nobody.
+    // The opening finishes the payment journal within the 15 seconds reserved for the last seller request.
     const next = w.openFactory(), { adapter: later } = await next.factory.get();
     assertPaidOnce(bought, await later.status(id));
     assert.deepEqual(w.sellers.at(-1).requests, []);
   });
 }
 
-test('a payment is shown as paid soon after its send, and its seller is asked once, when that seller does not finish its answer', async t => {
-  const w = await hiddenPaymentWorld(t), { adapter } = await w.factory.get(), server = await SILENT_SELLERS['sends the head of its answer and then stops'](t);
+test('a paid purchase waits one delivery interval before asking a silent seller again', async t => {
+  let frozen;
+  const w = await hiddenPaymentWorld(t, { monotonic: () => frozen ?? performance.now() }), { adapter } = await w.factory.get(), server = await SILENT_SELLERS['sends the head of its answer and then stops'](t);
   await sendPaymentsTo(w, server);
   w.show();
   const buying = settle(adapter.buy(w.request));
   await Promise.race([server.asked(1), buying]);
+  frozen = performance.now();
   await withinClose(server, buying);
   const { code, value } = await buying, id = value?.purchaseId, sent = sentBy(w);
   assert.equal(code, null);
@@ -108,7 +123,12 @@ test('a payment is shown as paid soon after its send, and its seller is asked on
   assert.doesNotMatch(JSON.stringify([value.outcome, value.message, value.stage]), /reject|refus|fail/i);
   const again = await adapter.buy(w.request);
   assertPaidOnce({ w, id, sent }, again);
-  assert.equal(server.count(), 1, 'a repeat of a paid purchase asks the seller nothing');
+  assert.equal(server.count(), 1, 'a repeat within 15 seconds asks the seller nothing');
+  frozen += DELIVERY_ANSWER_MS;
+  const repeat = adapter.buy(w.request);
+  await withinClose(server, repeat);
+  assert.equal(server.count(), 2);
+  assertPaidOnce({ w, id, sent }, await repeat);
 });
 
 for (const held of ['Directory', 'node']) test(`a close ends the read of the Listing that checks who answered for a seller, while the ${held} is asked`, async t => {
@@ -160,7 +180,7 @@ test('a close during an opening ends the open request to the node, and the next 
     stepFeeCeilings, terminal: { acquire: never('a person was asked') }, disconnect: new AbortController(), stopWithClient, exit: never('the program had to be ended') });
   t.after(() => factory.close());
   const opening = settle(factory.get());
-  await node.asked(1);
+  await Promise.race([node.asked(1), opening.then(({ code }) => assert.fail(`the opening ended before the node was asked: ${code}`))]);
   const took = await withinClose(node, Promise.all([opening, factory.close()]));
   assert.ok(took < 3_000, `the close took ${took} ms`);
   await node.ended();
@@ -240,8 +260,10 @@ test('a close during an opening waits for a silent seller as long as during a re
 test('while an opening reads a payment, the other tools answer, and the purchase says that its payment is not confirmed', async t => {
   let release, noteReading, isHeld = false;
   const held = new Promise(resolve => { release = resolve; }), reading = new Promise(resolve => { noteReading = resolve; });
+  const ready = setupClock(t);
   const w = await createFactoryWorld(t, { async onRead(name, world) {
     if (!isPaymentRead(name, world)) return;
+    ready();
     if (isHeld) { noteReading(); await held; }
     throw new TypeError('fetch failed');
   } });
@@ -251,7 +273,7 @@ test('while an opening reads a payment, the other tools answer, and the purchase
   await w.factory.close();
   isHeld = true;
   const call = await w.serverTools(), order = [], buying = call('dacs_buy', w.request).then(result => { order.push('dacs_buy'); return result; });
-  await reading;
+  await Promise.race([reading, buying.then(() => assert.fail('the purchase ended before the payment read'))]);
   const status = await call('dacs_purchase_status', { purchaseId });
   for (const [name, args] of [['dacs_search', {}], ['dacs_get_listing', w.request]]) assert.notEqual((await call(name, args)).isError, true, name);
   assert.deepEqual(order, [], 'the opening still reads');
@@ -269,4 +291,26 @@ test('only the requests for a payment have the short time limit', async t => {
   for (const name of ['db', 'store', 'coordinates', 'admission', 'stopped', 'chain', 'buyerAccess']) assert.equal(second[name], first[name], name);
   assert.equal(second.dacsProtocol.sellerTransport, first.dacsProtocol.sellerTransport);
   assert.ok(bought.id);
+});
+
+test('a close ends a delivery request during opening and releases the wallet lock', async t => {
+  let now;
+  const bought = await payWithoutResult(t, hiddenPaymentWorld(t, { monotonic: () => now ?? performance.now() }));
+  const { w, adapter, id } = bought;
+  passPaymentsOn(w, { send: async () => { throw new Error('answer unavailable'); } });
+  w.show();
+  assertPaidOnce(bought, await adapter.buy(w.request));
+  await w.factory.close();
+  now = performance.now() + DELIVERY_ANSWER_MS;
+  const server = await SILENT_SELLERS['sends the head of its answer and then stops'](t);
+  const restore = askSellerAtOpening(w, id, await connectorTo(server.port));
+  t.after(restore);
+  const { factory } = w.openFactory(), opening = settle(factory.get());
+  await Promise.race([server.asked(1), opening.then(({ code }) => assert.fail(`the opening ended before the delivery request: ${code}`))]);
+  assert.equal(isLocked(w), true);
+  const took = await withinClose(server, Promise.all([opening, factory.close()]));
+  assert.ok(took < 3_000, `the close took ${took} ms`);
+  assert.equal(isLocked(w), false);
+  await server.ended();
+  assert.deepEqual([server.count(), sentBy(w), paymentRow(w, id).settlements.length], [1, bought.sent, 1]);
 });

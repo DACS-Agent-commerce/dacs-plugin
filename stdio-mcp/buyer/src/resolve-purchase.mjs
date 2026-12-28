@@ -184,7 +184,7 @@ async function requireNothingSent(readChecked, stage) {
 
 /** The outcome that this wallet's evidence registers now for a started settlement. Without a decisive answer the run ends. */
 async function provenOutcome({settlementEvidence, readers}, {stage, settlement}, binding, readChecked) {
-  let outcome;
+  let outcome, transaction;
   // The name of a settlement ends with the kind of outcome that it was started for. No other kind can finish it.
   const expected = /:(executed|revoked)$/.exec(settlement.settlementId)?.[1];
   if (expected === 'revoked') {
@@ -195,9 +195,10 @@ async function provenOutcome({settlementEvidence, readers}, {stage, settlement},
     // Only the answer about this very part is one. That another transaction used the nonce says nothing about it.
     if (!isDeepStrictEqual(latest, before) || answer?.status !== 'verified' || answer.stage !== stage || answer.operationId !== binding.operationId) throw new Ending(TEXT.unclear);
     outcome = settlementEvidence.acceptPassiveResult(answer, binding);
+    transaction = answer.evidence;
   }
   if (!expected || outcome.kind !== expected || settlementEvidence.isVerifiedEvidence(outcome, binding) !== true) throw new Ending(TEXT.unclear);
-  return outcome;
+  return {outcome, transaction};
 }
 
 /**
@@ -229,10 +230,10 @@ async function readRepair(ports, owner, purchaseId, use) {
       await requireNothingSent(readChecked, stage);
       return use(reading());
     }
-    const binding = {purchaseId, operationId: row.binding.operationId, stage, reservedWriteId: row.binding.reservedWriteId}, outcome = await provenOutcome(ports, repair, binding, readChecked);
+    const binding = {purchaseId, operationId: row.binding.operationId, stage, reservedWriteId: row.binding.reservedWriteId}, {outcome, transaction} = await provenOutcome(ports, repair, binding, readChecked);
     const retained = outcome.kind === 'revoked' ? ZERO : {...record.remaining, networkFeeOs: outcome.feeOs};
     if (!sameAmounts(settlement.retained, retained) || Object.keys(ZERO).some(name => retained[name] > record.remaining[name])) throw new Ending(TEXT.unclear);
-    return use(reading({binding, outcome, retained}), outcome);
+    return use(reading({binding, outcome, retained, transaction}), outcome);
   });
 }
 

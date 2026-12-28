@@ -1,6 +1,7 @@
 // The client checks the recorded order before the challenge, the handoff and the wallet lane read.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {client, createReconciliation, SENT, world} from './reconcile-fixture.mjs';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate } from '../helpers/pay-world.mjs';
 import { doubles } from '../helpers/purchase-doubles.mjs';
 import { connectTools, expectResult } from '../helpers/tool-client.mjs';
@@ -8,7 +9,7 @@ import { connectTools, expectResult } from '../helpers/tool-client.mjs';
 const { createBuyerServer } = await import('../../src/server.mjs');
 const { KEPT } = await import('../../src/outcomes.mjs');
 const messageFor = ({ status, expiresAt }) => status === 'payment_handoff'
-  ? 'This version cannot end the hold on this unconfirmed order. You can buy with another wallet.'
+  ? `The recorded order is on hold at the wallet check. From ${expiresAt} (UTC), it can end only with proof that the seller was not paid. You can ask again with this purchaseId. You can buy with another wallet.`
   : `The recorded order is unconfirmed. From ${expiresAt} (UTC), it can end only with proof that payment is impossible.`;
 
 const stages = [
@@ -143,6 +144,9 @@ for (const [stage, event, status] of stages) {
     const answer = result.structuredContent;
     const message = messageFor(world.readers.operation(purchaseId));
     assert.equal(view.message, message);
+    if (status === 'payment_handoff') {
+      for (const result of [view, answer]) assert.deepEqual([result.outcome.retry, result.next], ['resume', 'resume']);
+    }
     assert.deepEqual([answer.outcome.code, answer.message, answer.labels.status], [code, `${message} ${KEPT}`, 'The recorded order is on hold.']);
     assert.doesNotMatch(JSON.stringify(result), /approval link/i);
   });
@@ -159,4 +163,94 @@ test('the saved check holds a payment even when the approval close is unavailabl
   assert.deepEqual(world.effects(), before);
   assert.deepEqual((await world.saved(purchaseId)).held, ['anchor', 'payment']);
   assert.equal(view.message, messageFor(operation));
+});
+
+for (const when of ['opening', 'repeat']) test(`an order receipt is reconciled on ${when} with the client's matching passive proof`, async t => {
+  const w = await world(t), id = await w.buy('order', {anchor: SENT, bindAnchor: false});
+  const operation = w.readers.operation(id), {signedProjection} = operation.state.protocol.agreement;
+  const reservedWriteId = client.readAnchorReservedWriteId(operation);
+  await w.locked(owner => w.lanes.bindReservedWrite(owner, {...w.binding(id, 'anchor'), reservedWriteId}));
+  const evidence = {txHash: signedProjection.hash, nonce: signedProjection.content.nonce, chainIdentity: operation.terms.domain.chainIdentity};
+  const verified = {operationId: id, stage: 'anchor', status: 'verified', evidence};
+  const before = [w.charged(id, 'anchor'), w.charged(id, 'payment'), {...w.transport}, w.clientRows(id)];
+  const open = async result => {
+    await w.start();
+    w.answer = (asked, stage) => {
+      assert.deepEqual([asked, stage], [id, 'anchor']);
+      return result;
+    };
+    await w.run();
+  };
+  if (when === 'repeat') {
+    for (const result of [null, {...verified, stage: 'payment'}, {...verified, evidence: {...evidence, txHash: '0'.repeat(64)}},
+      {...verified, evidence: {...evidence, nonce: evidence.nonce + 1}}, {...verified, evidence: {...evidence, chainIdentity: 'different'}}]) {
+      await open(result);
+      assert.equal(w.gate(id), 'anchor-readback-unavailable');
+      assert.equal(w.record(id, 'anchor').released, false);
+    }
+    w.answer = () => verified;
+    await w.run({purchaseId: id});
+  } else await open(verified);
+  for (const round of [1, 2]) {
+    assert.equal(w.gate(id), 'open', round);
+    assert.equal(w.record(id, 'anchor').settlements.length, 1);
+    assert.equal(w.record(id, 'payment').released, false);
+    assert.deepEqual([w.charged(id, 'anchor'), w.charged(id, 'payment'), w.transport, w.clientRows(id)], before);
+    assert.deepEqual(w.seller.calls, {});
+    if (round === 1) await open(null);
+  }
+});
+
+test('a full journal keeps the recorded order pending and saves the next payment first', async t => {
+  const w = await world(t), q = await w.buy('order', {anchor: SENT, bindAnchor: false});
+  const operation = w.readers.operation(q), {signedProjection} = operation.state.protocol.agreement;
+  await w.locked(owner => w.lanes.bindReservedWrite(owner, {...w.binding(q, 'anchor'), reservedWriteId: client.readAnchorReservedWriteId(operation)}));
+  const evidence = {txHash: signedProjection.hash, nonce: signedProjection.content.nonce, chainIdentity: operation.terms.domain.chainIdentity};
+  const p = await w.buy('payment'), hash = await w.pay(p), charge = w.charged(q, 'anchor');
+  await w.fill(p);
+  w.answer = (operationId, stage) => operationId === q ? {operationId, stage, status: 'verified', evidence}
+    : client.verifyDealPassive({service: w.service, accountId: w.accountId, operationId, stage});
+  await w.run();
+  assert.deepEqual(w.seen.filter(([kind]) => kind === 'passive'), [['passive', p, 'payment'], ['passive', q, 'anchor']]);
+  assert.deepEqual([w.gate(q), w.record(q, 'anchor').settlements, w.charged(q, 'anchor')], ['anchor-readback-unavailable', [], charge]);
+  assert.deepEqual([w.entry(p).payment, w.record(p, 'payment').settlements.length], ['issued', 0]);
+  await w.land(p, hash);
+  w.seen.length = 0;
+  await w.run();
+  assert.deepEqual(w.seen.filter(([kind]) => kind === 'passive'), [['passive', p, 'payment'], ['passive', q, 'anchor']]);
+  assert.deepEqual([w.entry(p).payment, w.record(p, 'payment').settlements.length], ['done', 1]);
+  await w.run();
+  assert.deepEqual([w.gate(q), w.record(q, 'anchor').settlements.length, w.charged(q, 'anchor')], ['open', 1, charge]);
+  assert.equal(w.record(p, 'payment').settlements.length, 1);
+});
+
+test('opening, a direct scoped run and a payment recheck bound slow order reads under the wallet lock', async t => {
+  const {createPaymentReads, endsWithPaymentRead, PAYMENT_READS_MS} = await import('../../src/runtime.mjs');
+  const w = await world(t), id = await w.buy('slow', {anchor: SENT, bindAnchor: false});
+  await w.locked(owner => w.lanes.bindReservedWrite(owner, {...w.binding(id, 'anchor'), reservedWriteId: client.readAnchorReservedWriteId(w.readers.operation(id))}));
+  const stopped = [], reads = createPaymentReads(new AbortController().signal, 250);
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  assert.equal(PAYMENT_READS_MS, 42_000);
+  const slow = endsWithPaymentRead((_, {signal}) => new Promise(resolve => {
+    const timer = setTimeout(() => { stopped.push('client timeout'); resolve(null); }, 1_000);
+    signal.addEventListener('abort', () => { clearTimeout(timer); stopped.push(id); resolve(null); }, {once: true});
+  }));
+  w.answer = () => slow(null, {signal: new AbortController().signal});
+  w.reconciliation = createReconciliation({journal: w.journal, lane: w.lanes, ledger: w.ledger, readers: w.ports, settlementEvidence: w.evidence, clock: Date, paymentReads: reads});
+  for (const [round, mode] of ['opening', 'direct', 'recheck'].entries()) {
+    const start = Date.now();
+    await w.locked(async owner => {
+      if (mode === 'recheck') {
+        await w.reconciliation.recheckPayments(owner, id);
+        now += 250;
+      }
+      await w.reconciliation.run(owner, ...(mode === 'opening' ? [] : [{purchaseId: id}]));
+      await w.reconciliation.run(owner, {purchaseId: id});
+    });
+    await w.locked(owner => assert.ok(w.journal.isLive(owner)));
+    assert.deepEqual(stopped, Array(Math.min(round + 1, 2)).fill(id), mode);
+    assert.ok(Date.now() - start < PAYMENT_READS_MS, mode);
+    assert.equal(w.record(id, 'anchor').released, false);
+  }
 });

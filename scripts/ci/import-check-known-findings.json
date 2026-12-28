@@ -1325,14 +1325,6 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/approval-records.mjs",
       "kind": "computed-member-read",
-      "detail": "moved[id]",
-      "count": 1,
-      "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/approval-records.mjs",
-      "kind": "computed-member-read",
       "detail": "next.useIntents?.[id]",
       "count": 1,
       "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"

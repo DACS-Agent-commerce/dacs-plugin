@@ -4,9 +4,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';
+import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
 import { agreementRequestHash, createCoordinateStore, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';
 import { createOperationStore, OperationError } from '../operations.mjs';
+import { sessionKeyChanged, startPlan } from '../portal/start-disposition.mjs';
 import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { hasSignedRelayGrant, openDatabase, transaction } from '../store/database.mjs';
 import { sha256Hex } from '../util/ids.mjs';
@@ -16,13 +18,15 @@ import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { savedGrant } from '../wallet/relay-record.mjs';
 import { createConfirmedCopyReader, createConfirmedHashReader } from '../wallet/signed-relay-admission.mjs';
 import { createDemosChainReader, readNode } from './chain-reader.mjs';
-import { createRecoveryRows, proveRestartPayment, rowMissing, savedChainMatches } from './purchase-recovery.mjs';
+import { createRecoveryRows, proveRestartPayment, recoverPurchaseSession, rowMissing, savedChainMatches } from './purchase-recovery.mjs';
 import { pausedCancelText, recordedOrderEndedText } from './purchase-refusals.mjs';
 import { createRestartPaymentCancel, FAILED_PAYMENT_REASON, failedPaymentText, PAYMENT_CANCEL_REASON, paymentIsOut, REPORTED_HASH_SQL } from './restart-payment-cancel.mjs';
 import { unissuedPurchase } from './unissued-purchase.mjs';
 
 // The restart reader and cancel share the holds of one server. Share its verifier, never a previous observation.
 const cancelVerifiers = new WeakMap();
+// Only this server's unfinished release may use a CREATE that is already active.
+const savedCreates = new WeakMap();
 
 /** For one start: how many purchases are read, the pause before each, and the time after which no further one is begun. */
 export const RESTART_BOUNDS = Object.freeze({ purchases: 20, pauseMs: 1_000, totalMs: 60_000 });
@@ -79,13 +83,13 @@ function memoryJournal(entries) {
  * pause, and before records of an Agreement are written. A proven payment is saved under a new link too; the recovery gate then
  * decides about its delivery. `stopsMet()` counts the stops that this check met by `stopped`.
  */
-export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld, openCreateSource, createPurchaseWalletBridge, noteChainProof }, db, ops, coordinates, journal, held, deliver, now, paused, stopped, linkCurrent = () => true }) {
+export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld, openCreateSource, createPurchaseWalletBridge, readCreateSession, recovery, noteChainProof }, db, ops, coordinates, journal, held, deliver, now, paused, stopped, linkCurrent = () => true }) {
   if (typeof paused !== 'function' || typeof stopped !== 'function') throw new TypeError('createRestartCheck requires paused and stopped functions');
   const rows = createRecoveryRows({ db, now });
   const paymentOut = db.prepare(`SELECT o.id AS operationId, o.account_id AS accountId, json_extract(o.terms, '$.buyer.wallet') AS wallet
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.kind = 'purchase' AND o.status IN (${PAYMENT_OUT.map(() => '?')})
     ORDER BY c.verified_at IS NOT NULL, o.updated_at DESC, o.id`);
-  const claimedCreate = db.prepare("SELECT account_id, wallet, request_bytes, request_hash FROM agreement_create_deliveries WHERE operation_id = ? AND state = 'claimed'");
+  const claimedCreate = db.prepare("SELECT * FROM agreement_create_deliveries WHERE operation_id = ? AND state = 'claimed'");
   const savedPause = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
   const termsRow = db.prepare("SELECT status, terms, terms_hash FROM operations WHERE id = ? AND kind = 'purchase'");
   const confirmedHashOf = createConfirmedHashReader({ db });
@@ -102,6 +106,8 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   const stopMet = (operationId) => { const met = stopped(operationId); if (met) stops += 1; return met; };
   const deliveries = [];
   const inFlight = new Map(), activeDeliveries = new Map(), recheckState = new Map();
+  if (!savedCreates.has(held)) savedCreates.set(held, new Map());
+  const pendingReleases = savedCreates.get(held);
   let source = null;
   const cancelReads = new Set();
   const openingReaders = new WeakMap(), closedOpenings = new WeakMap(), closingSources = new Set();
@@ -267,10 +273,107 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   // Explicit resume skips a saved pause, never a live stop file.
   const blockedByStop = (operationId, resume = false) => (resume ? stopMet(operationId) : (paused(operationId) || stopMet(operationId)));
 
+  // The journal can already be finished when this process starts. Only an explicit click
+  // on the same pending revision may use that receipt to recover the hosted session. An Agreement that an earlier click saved is
+  // checked again and not saved again. Under a saved pause the click only finishes the readback, and the purchase stays held.
+  async function runCreateCheck(target, signal, options = {}) {
+    const { operationId: id, accountId, wallet } = target;
+    const operation = ops.get(accountId, id), p = operation?.state?.protocol, anchored = p?.stage === 'agreement-anchored';
+    const canResume = options.resume === true && readCreateSession && recovery && held.get(id) === 'recovery_readback_only' && !savedPause.get(id)
+      && operation?.status === 'agreement_pending' && (anchored || p?.stage === 'agreement-signing') && p.walletAnchorClaimed === true;
+    if (!canResume) return readCreate(target, signal, options);
+    const row = claimedCreate.get(id), rec = rows.get(id), events = ops.history(id);
+    const pending = pendingReleases.get(id);
+    const finishing = anchored && rec?.state === 'active' && pending?.revision === p.revision && isDeepStrictEqual(pending?.row, rec);
+    const current = () => !signal.aborted && !pathHeld() && !savedPause.get(id)
+      && held.get(id) === 'recovery_readback_only' && linkCurrent(id) && sameChainBinding(id)
+      && isDeepStrictEqual(rec, rows.get(id)) && isDeepStrictEqual(operation, ops.get(accountId, id))
+      && isDeepStrictEqual(row, claimedCreate.get(id)) && isDeepStrictEqual(events, ops.history(id))
+      && ops.findByJobId(operation.terms.protocol.jobId)?.id === id && !coordinates.get(id)
+      && !db.prepare('SELECT 1 FROM purchase_wallet_reports WHERE operation_id=?').get(id)
+      && approvalAgrees(db, id, accountId, wallet, operation);
+    try {
+      if (blockedByStop(id) || !current() || !row || row.terms_hash !== operation.termsHash || (!finishing && rec?.state !== 'recovered')
+        || !Number.isSafeInteger(rec.revision) || !Number.isSafeInteger(p.revision) || p.revision !== target.revision
+        || events.some(({ type, data }) => PAYMENT_EVENTS.has(type) || type === 'protocol_wallet_anchor_read_back'
+          || (type === 'protocol_commitment' && data?.outcome === 'verified'))
+        || events.some(({ type, data }) => type === 'protocol_agreement' && data?.outcome === 'anchored') !== anchored
+        || Boolean(p.agreement) !== anchored || commitmentAsked(p)
+        || p.walletAnchorReceipt || p.walletAnchorFailure || p.commitment || p.nativePaymentLaneIssued
+        || p.sellerSuspension || p.notSaved || !p.sessionBegin?.claim || !p.sessionDelegation?.signature
+        || startPlan(p, { sessionGone: sessionKeyChanged(p) }).kind !== 'signed') return 'readback_only';
+      const { protocol: { jobId }, seller, buyer } = operation.terms;
+      const intent = p.walletAnchor, scope = p.sessionBegin.scope;
+      const claims = events.filter(e => e.type === 'protocol_wallet_anchor_claimed'), claim = claims[0]?.data;
+      if (claims.length !== 1 || !claim?.planId || claim.requestHash !== row.request_hash || claim.agreementHash !== intent?.receiptContentHash
+        || claim.logicalAddress !== intent.logicalAddress || jobId !== scope.jobId || scope.seller !== seller.claim
+        || buyer.accountId !== accountId || scope.buyer !== intent.writer || intent.jobId !== jobId
+        || claim.agreementHash !== p.planned.plan.agreementHash
+        || p.planned.agreementMessage !== 'dacs-payee-bound-agreement:v1:' + claim.agreementHash
+        || !verifyDemosSignature({ address: wallet, message: p.planned.agreementMessage, signature: p.signatures.agreement })) return 'readback_only';
+
+      let verified;
+      const outcome = await readCreate(target, signal, options, record => { verified = record; });
+      if (outcome !== 'verified') return outcome;
+      const delivery = recovery.readRetainedPurchase(id)?.delivery;
+      if (!delivery?.lane || blockedByStop(id) || !current()) return 'readback_only';
+      const key = 'sr2/wallet/' + delivery.lane, planKey = 'sr2/adapter/' + claim.planId;
+      const lane = await journal.get(key), plan = await journal.get(planKey), receipt = lane?.anchorReceipt;
+      if (!isDeepStrictEqual(verified, lane) || lane?.stage !== 'broadcast-accepted' || lane.observation !== 'native-read-visible'
+        || receipt?.state !== 'finalized' || receipt.observationDisposition !== 'established'
+        || receipt.transactionRef?.value !== lane.hash || receipt.nativeAddress !== claim.nativeAddress
+        || receipt.logicalAddress !== intent.logicalAddress || receipt.contentHash !== claim.agreementHash || receipt.writer !== intent.writer
+        || lane.nonce !== claim.nonce || lane.hash !== lane.signedTransaction?.hash || plan?.stage !== 'verified'
+        || plan.transactionHash !== lane.hash || plan.planId !== claim.planId || plan.hash !== claim.agreementHash
+        || !isDeepStrictEqual(plan.authorizedTransaction, lane.signedTransaction)
+        || !isDeepStrictEqual(plan.artifact, intent.artifact)
+        || (anchored && !(p.agreement.hash === claim.agreementHash && isDeepStrictEqual(p.agreement.anchorReceipt, receipt)
+          && isDeepStrictEqual(p.agreement.artifact, intent.artifact)))) return 'readback_only';
+      const grant = db.prepare(`SELECT confirmed_hash, confirmed_canonical_hash FROM signed_relay_grants
+        WHERE operation_id=? AND kind='create' AND lane_stage='signed' AND approved_hash=?`);
+      const confirmed = () => {
+        const [copy, other] = grant.all(id, row.request_hash);
+        return !other && copy?.confirmed_hash === lane.hash && copy.confirmed_canonical_hash === sha256Hex(canonicalize(lane.signedTransaction));
+      };
+      if (!confirmed()) return 'readback_only';
+      const result = await readCreateSession(operation, receipt, signal);
+      if (!result || signal.aborted) return 'readback_only';
+      const save = exact => {
+        if (!current() || !confirmed() || !result.current()) throw new OperationError('recovery_conflict', 'purchase changed');
+        if (!anchored) saveAgreement(ops, operation, exact, lane.signedTransaction, now);
+        const saved = ops.get(accountId, id);
+        if (!isDeepStrictEqual(saved?.state?.protocol?.agreement?.anchorReceipt, exact)
+          || !recovery.unpaid({ accountId, operationId: id })) throw new OperationError('recovery_conflict', 'order not saved');
+      };
+      const finish = () => {
+        const active = rows.get(id);
+        if (held.get(id) !== 'recovery_readback_only' || active?.state !== 'active' || active.revision !== rec.revision + (finishing ? 0 : 1)
+          || !isDeepStrictEqual(pendingReleases.get(id)?.row, active) || signal.aborted
+          || pathHeld() || blockedByStop(id) || savedPause.get(id) || !linkCurrent(id)) return 'readback_only';
+        held.delete(id);
+        pendingReleases.delete(id);
+        return 'verified';
+      };
+      const native = nativeWalletLaneKey(operation.terms.domain, wallet);
+      const outcomeUnderLock = await journal.withWalletLock(agreementLock(id), () => journal.withWalletLock(native, () => journal.withWalletLock(key, async () => {
+        if (!isDeepStrictEqual(plan, await journal.get(planKey))) return 'readback_only';
+        const saved = await recoverPurchaseSession({ operationId: id, descriptor: recovery, journal, db, now,
+          resume: { receipt, lane, paused: () => blockedByStop(id), revision: rec.revision, requestHash: row.request_hash, save,
+            savedRow: finishing ? pending.row : undefined } });
+        if (saved?.state !== 'active') return 'readback_only';
+        if (finishing) return finish();
+        pendingReleases.set(id, { row: saved.row, revision: anchored ? p.revision : p.revision + 1 });
+        return 'saved';
+      })));
+      // On the first save a stop can still arrive as the wallet locks are released.
+      return outcomeUnderLock === 'saved' ? finish() : outcomeUnderLock;
+    } catch { return 'readback_only'; }
+  }
+
   // Read-only check of a claimed Agreement CREATE after a restart: reads it back on a copy once, then writes the records that the
   // read changed into the real journal, under its locks and only if the real ones are unchanged. The lane record is written last:
   // while it is unfinished the next check reads again and finishes the others. A journal error leaves the purchase held.
-  async function runCreateCheck({ operationId, accountId, wallet }, signal, { resume = false } = {}) {
+  async function readCreate({ operationId, accountId, wallet }, signal, { resume = false } = {}, onVerified) {
     const row = claimedCreate.get(operationId), operation = ops.get(accountId, operationId);
     if (!row || !operation || row.account_id !== accountId || row.wallet !== wallet || operation.terms?.buyer?.wallet !== wallet) return 'no_signed_copy';
     let request;
@@ -289,7 +392,10 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       const refusal = await chainRefusal(operationId, signal);
       if (refusal) return refusal;
     }
-    if (walletRecord.stage === 'broadcast-accepted' && walletRecord.anchorReceipt && walletRecord.observation === 'native-read-visible') return 'verified';
+    if (walletRecord.stage === 'broadcast-accepted' && walletRecord.observation === 'native-read-visible') {
+      if (walletRecord.anchorReceipt) { onVerified?.(walletRecord); return 'verified'; }
+      if (resume) return 'readback_only';
+    }
     const plan = entries.find(([key, value]) => key.startsWith('sr2/adapter/') && value?.logicalAddress === request.logicalAddress
       && value?.writer === request.owner && value?.artifactKind === 'Agreement' && value?.hash === request.contentHash
       && value?.envelopeHash === request.envelopeHash && value?.stage !== 'prepared' && value?.artifact)?.[1];
@@ -310,6 +416,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       if (signal.aborted) return 'stopped';
       if (blockedByStop(operationId, resume)) return 'readback_only';
       if (!linkCurrent(operationId)) return 'link_changed';
+      if (onVerified) onVerified(await copy.get(walletKey));
       const initial = new Map(entries);
       const changed = (await copy.entries()).filter(([key, value]) => !initial.has(key) || !isDeepStrictEqual(initial.get(key), value))
         .sort(([a], [b]) => Number(a === walletKey) - Number(b === walletKey));
@@ -396,7 +503,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       : Math.min(bounds.maxPauseMs, bounds.basePauseMs * (2 ** (state.attempts - 1)));
     state.nextAt = at + pauseMs;
     recheckState.set(operation.id, state);
-    const target = { operationId: operation.id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet };
+    const target = { operationId: operation.id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet, revision: operation.state?.protocol?.revision };
     let outcome;
     try {
       outcome = await (hasPayment ? check(target, signal, { resume }) : checkCreate(target, signal, { resume }));
@@ -489,6 +596,26 @@ export function startRestartReadback({ due, check, close, drain, logger, now, st
 const PREPARED = Object.freeze({ status: 'agreement_pending', stage: 'identity' });
 const PREPARED_STATE = new Set(['preparedVerification', 'protocol', 'sellerDisplayName']);
 const PREPARED_PROTOCOL = new Set(['stage', 'listing', 'attempts', 'anchorWrite']);
+// Whether a commitment command of this purchase is on record. Its outcome may be unknown, so such a purchase stays held.
+const commitmentAsked = p => Boolean(p.sellerRequests?.[DACS_SELLER_HTTP_PATHS.commitments])
+  || Object.values(p.delegatedCommandHandoffs ?? {}).some(entry => entry?.route === DACS_SELLER_HTTP_PATHS.commitments);
+// Save only the authenticated Agreement. Payment needs the seller receipt, which only the seller's own commitment answer carries, so
+// the client asks for that answer in its next step. A commitment read from the chain here would leave the purchase without it.
+function saveAgreement(ops, operation, anchorReceipt, signedProjection, now) {
+  const { id, status, terms, state: { protocol: p } } = operation;
+  const { artifact, receiptContentHash: hash, logicalAddress } = p.walletAnchor;
+  const payout = artifact.terms.payoutBindings[0];
+  const agreement = { artifact, hash, anchorReceipt, signedProjection,
+    ref: { anchor: { kind: 'storage-program', locator: logicalAddress }, contentHash: hash },
+    terms: { jobId: artifact.jobId, listing: artifact.listingRef, buyer: anchorReceipt.writer, seller: terms.seller.claim,
+      payee: payout.payeeAddress, paymentPhaseIndex: payout.phaseIndex, rail: payout.railId,
+      price: { ...artifact.terms.price, amountOs: terms.price.amountOs }, deadline: artifact.terms.deadline } };
+  const at = new Date(now()).toISOString(), step = 'agreement', outcome = 'anchored', stage = 'agreement-anchored';
+  const protocol = { ...p, agreement, stage, revision: p.revision + 1, progressGeneration: (p.progressGeneration ?? p.revision) + 1,
+    attempts: [...p.attempts.slice(-9), { at, step, outcome }] };
+  ops.transition(id, status, status, { state: { protocol }, event: 'protocol_' + step, data: { stage, outcome } });
+}
+
 export const CANCEL_REASON = 'cancelled after restart; saved state proved nothing was signed, claimed, issued or sent';
 export const RECORDED_ORDER_CANCEL_REASON = 'cancelled after restart; the order was recorded, and saved state proved nothing was paid or handed out';
 const RECORDED_ORDER_STATUSES = new Set(['awaiting_approval', 'approved']);

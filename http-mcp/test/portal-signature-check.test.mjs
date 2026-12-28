@@ -1,4 +1,5 @@
 // The passive check reads the purchase and the wallet binding without advancing either.
+import { requestFor, signingProtocol } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -15,16 +16,17 @@ import { createPortalRouter } from '../src/portal/routes.mjs';
 const wallet = '0x' + '1'.repeat(64), accountId = 'TEST-account', id = 'TEST-purchase';
 const future = new Date(Date.now() + 120_000).toISOString(), past = new Date(0).toISOString();
 const binding = { id, wallet, termsHash: 'TEST-terms', contentHash: 'TEST-listing' };
-const agreement = { ...binding, agreementHash: 'TEST-plan', agreementMessage: 'TEST-message' };
-const draft = { terms: { deadline: Date.parse(future) } };
+const signing = signingProtocol({ generatedAt: Date.parse(future) - 3_600_000 });
+const { draft } = signing.planned;
+const agreement = { ...binding, ...requestFor(signing.planned), revision: signing.revision };
 
 async function portal(t) {
   const db = openDatabase(':memory:');
   t.after(() => db.close());
   const state = { generation: 'first', calls: [], operation: {
     id, accountId, termsHash: binding.termsHash, status: 'agreement_pending', handoffExpiresAt: future, expiresAt: future,
-    terms: { buyer: { wallet }, seller: { claim: 'TEST' }, listing: { contentHash: binding.contentHash }, approvalExpiresAt: future },
-    state: { protocol: { stage: 'agreement-signing', planned: { draft, plan: { agreementHash: agreement.agreementHash }, agreementMessage: agreement.agreementMessage } } },
+    terms: { protocol: { jobId: draft.jobId }, buyer: { wallet }, seller: { claim: 'TEST' }, listing: { contentHash: binding.contentHash }, approvalExpiresAt: future },
+    state: { protocol: structuredClone(signing) },
   } };
   const purchases = {
     agreementPlan() { state.calls.push('agreement/plan'); throw new OperationError('invalid_state', 'TEST client'); },
@@ -117,7 +119,7 @@ test('the Agreement check matches the current purchase, plan, step, deadlines an
     w.generation = 'first';
     assert.deepEqual(await w.post(body), ready);
   }
-  for (const change of [{ agreementHash: 'other' }, { agreementMessage: 'other' }, { anchorMessage: 'other' }]) {
+  for (const change of [{ revision: undefined }, { revision: signing.revision + 1 }, { agreementHash: 'other' }, { agreementMessage: 'other' }, { anchorMessage: 'other' }]) {
     assert.equal((await w.post({ agreement: { ...agreement, ...change } })).error, 'invalid_state');
   }
   assert.equal((await w.post({ intent: 'TEST-start', agreement: { ...binding, agreementHash: agreement.agreementHash, draft: { ...draft, other: true } } })).error, 'invalid_state');

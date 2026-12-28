@@ -488,7 +488,7 @@ test('a purchase held because its records do not match gets its own code and tex
   const settlementEvidence = createSettlementEvidence({ readers: recReaders, journal, ledger });
   const lane = createReservationLane({ ledger, journal, clock, stopCheck: () => false,
     currentHistorySeq: settlementEvidence.currentHistorySeq, isVerifiedEvidence: settlementEvidence.isVerifiedEvidence });
-  const reconciliation = createReconciliation({ journal, ledger, lane, readers: recReaders, settlementEvidence });
+  const reconciliation = createReconciliation({ journal, ledger, lane, readers: recReaders, settlementEvidence, clock: { now: () => NOW } });
   await journal.withLock(owner => reconciliation.run(owner));
   assert.deepEqual([reconciliation.heldStep(A), reconciliation.heldStep(B)], ['unmatched-reservation', null]);
 
@@ -605,14 +605,15 @@ test('an unfinished Start says that nobody was paid only while no saved record s
   assert.equal(view.message, KEPT);
   assert.equal(await after(), unclaimedText(LATER));
   assert.equal(await after((_read, snapshot) => clear(snapshot)), unclaimedText(LATER));
-  for (const [name, change] of Object.entries({
-    'the client has the record as claimed': (_read, _snapshot, protocol) => { protocol.walletAnchorClaimed = true; },
-    'the client has an Agreement': (_read, _snapshot, protocol) => { protocol.agreement = {}; },
-    'the journal has the record as issued': (_read, { useIntents }) => { useIntents[id][RECORD].writeState = 'issued'; },
-    'the entry has the record as issued': (_read, { entries }) => { entries[id].agreementAnchor = 'issued'; },
-    'the saved end is no whole time': ({ operation }) => { operation.expiresAt = 'soon'; },
-    'the saved end has another form': ({ operation }) => { operation.expiresAt = operation.expiresAt.replace('Z', '+00:00'); },
-  })) assert.equal(await after(change), CLAIMED_TEXT, name);
+  const claimedRestart = CLAIMED_TEXT.replace(KEPT, `If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. ${KEPT}`);
+  for (const [name, change, expected = CLAIMED_TEXT] of [
+    ['the client has the record as claimed', (_read, _snapshot, protocol) => { protocol.walletAnchorClaimed = true; }],
+    ['the client has an Agreement', (_read, _snapshot, protocol) => { protocol.agreement = {}; }],
+    ['the journal has the record as issued', (_read, { useIntents }) => { useIntents[id][RECORD].writeState = 'issued'; }, claimedRestart],
+    ['the entry has the record as issued', (_read, { entries }) => { entries[id].agreementAnchor = 'issued'; }],
+    ['the saved end is no whole time', ({ operation }) => { operation.expiresAt = 'soon'; }],
+    ['the saved end has another form', ({ operation }) => { operation.expiresAt = operation.expiresAt.replace('Z', '+00:00'); }],
+  ]) assert.equal(await after(change), expected, name);
   const withEvent = type => read => { read.history = [...read.history, ...events(type)]; };
   for (const [name, change] of Object.entries({
     'the client has issued a payment': (_read, _snapshot, protocol) => { protocol.nativePaymentLaneIssued = true; },

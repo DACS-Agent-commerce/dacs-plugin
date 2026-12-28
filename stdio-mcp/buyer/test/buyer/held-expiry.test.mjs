@@ -126,6 +126,35 @@ for (const timing of ['lock acquisition', 'reservation check']) {
   });
 }
 
+test('an elapsed order stays held when both reads spell its UTC offset as +00:00', async t => {
+  const { world, id, end } = await hold(t, 'service.issueApprovalChallenge');
+  world.advance(end - world.clock.now() + 1);
+  const { debits } = await world.saved(id);
+  const expiresAt = new Date(end).toISOString().replace(/Z$/, '+00:00');
+  assert.equal(Date.parse(expiresAt), end);
+  const reads = [];
+  let locked = false;
+  world.on('journal.withLock', async run => {
+    locked = true;
+    try { return await run(); } finally { locked = false; }
+  });
+  world.on('readers.operation', run => {
+    const current = run();
+    if (current?.id !== id) return current;
+    reads.push(locked);
+    return { ...current, expiresAt };
+  });
+  const refused = await world.buy('second-report', { newPurchase: true });
+  world.on('readers.operation');
+  world.on('journal.withLock');
+  assert.ok(reads.includes(false) && reads.includes(true));
+  await counts(world, id, 0);
+  assert.deepEqual((await world.saved(id)).debits, debits);
+  const refusal = toolRefusal(refused.error);
+  assert.deepEqual([refusal.code, refusal.blockingPurchaseId], ['purchase_in_progress', id]);
+  assert.equal(world.readers.operation(id).status, 'awaiting_approval');
+});
+
 for (const missing of ['locked recheck', 'journal read', 'payment evidence']) {
   test(`an elapsed order stays named and held on inconsistent records (${missing})`, async t => {
     const { world, id, end } = await hold(t, 'service.issueApprovalChallenge');

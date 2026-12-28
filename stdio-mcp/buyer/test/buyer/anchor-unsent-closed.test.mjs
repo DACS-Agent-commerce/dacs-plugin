@@ -7,7 +7,7 @@ import { atDispatch, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '../hel
 import { startChild } from '../helpers/start-child.mjs';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { createStartWorld, HOUR, settle, START } from '../helpers/start-world.mjs';
-import { assertBlocksNext, assertBuysNext, copyHome, FAULTS, newHome, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { assertBlocksNext, assertBuysNext, copyHome, FAULTS, fileRecords, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
 
 const { createPurchaseJournal } = await import('../../src/journal.mjs');
 const { createStartResume } = await import('../../src/start-resume.mjs');
@@ -70,21 +70,35 @@ test('a step that finds the closing mark of its own order record signs and sends
   await assertBuysNext(world, id);
 });
 
-test('a restart after the closing mark of a signed order record sends nothing and frees the wallet', async t => {
-  const { world, id } = await marked(t);
+async function restartMarked(t) {
+  const { world, id, effects } = await marked(t);
+  assert.deepEqual(sentOf(effects), SIGNED_ONLY);
   const { home } = world;
+  assert.deepEqual((await orderRecords(world)).map(row => row.state), ['signed', 'confirm-started', 'confirm-unknown']);
   await world.close();
   // A start that cannot end the purchase either holds it at the same place.
   const again = await reopen(t, home, { hooks: { 'service.retireUnsentAgreementPlan': () => { throw coded('store_unavailable'); } } });
-  assert.deepEqual([await standing(again, id), sentOf(again.effects())], [stillHeld({ status: 'agreement_rejected', writeState: 'unsent', heldStep: 'anchor-readback-unavailable' }), NOTHING]);
-  await again.close();
-  const next = await reopen(t, home);
-  assert.deepEqual([await standing(next, id), sentOf(next.effects()), next.node.included.length], [released('agreement_rejected'), NOTHING, 0]);
-  await assertBuysNext(next, id);
-  assert.deepEqual(sentOf(next.effects()), ONE_CREATE);
+  assert.equal(again.count('service.retireUnsentAgreementPlan'), 0);
+  return { again, id, home };
+}
+
+test('the first restart keeps the signed order held while the store is unavailable', async t => {
+  const { again, id } = await restartMarked(t);
+  assert.deepEqual([await standing(again, id), sentOf(again.effects())], [{ ...stillHeld({ status: 'cancelled', writeState: 'unsent', heldStep: 'anchor-readback-unavailable' }), ends: 1 }, NOTHING]);
 });
 
-test('a second process waits for no release: it refuses, changes nothing, and finds the wallet free afterwards', async t => {
+test('a restart after an unknown confirmation keeps both amounts and sends nothing', async t => {
+  const { again, id, home } = await restartMarked(t);
+  const { debits } = await again.saved(id);
+  await again.close();
+  const next = await reopen(t, home);
+  const held = { ...stillHeld({ status: 'cancelled', writeState: 'unsent', heldStep: 'anchor-readback-unavailable' }), ends: 1 };
+  assert.deepEqual([await standing(next, id), sentOf(next.effects()), next.node.included.length], [held, NOTHING, 0]);
+  await assertBlocksNext(next, id);
+  assert.deepEqual([(await next.saved(id)).debits, next.pages, sentOf(next.effects())], [debits, [], NOTHING]);
+});
+
+test('a second process respects the journal lock and the next start checks the closed order', async t => {
   const home = newHome(t), first = startChild(t, { home, ...REAL, fault: 'connection', holdAt: { name: 'service.cancel' } });
   await first.held;
   const world = `${home}/wallet`, before = readFileSync(`${world}.purchases.json`, 'utf8');
@@ -97,25 +111,40 @@ test('a second process waits for no release: it refuses, changes nothing, and fi
   const { signal, log } = await first.ended;
   assert.equal(signal, null, log);
   const next = await reopen(t, home), { id } = next.newest();
-  assert.deepEqual([await standing(next, id), sentOf(next.effects())], [released(), NOTHING]);
-  await assertBuysNext(next, id);
+  assert.deepEqual([await standing(next, id), sentOf(next.effects())], [{ ...released(), heldStep: 'anchor-readback-unavailable' }, NOTHING]);
+  await assertBlocksNext(next, id);
+  assert.deepEqual([next.pages, sentOf(next.effects())], [[], NOTHING]);
 });
 
+async function saveRefusal(t, home) {
+  const writer = await reopen(t, home, { skipReconcileRun: true }), { id } = writer.newest();
+  await fileRecords(writer, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
+  await writer.close();
+}
+
 test('two starts at once release one order record once', async t => {
-  const home = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' }), first = startChild(t, { home, ...REAL, startAt: LATER, openOnly: true, holdAt: { name: 'service.cancel' } });
+  const home = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' });
+  await saveRefusal(t, home);
+  const first = startChild(t, { home, ...REAL, startAt: LATER, openOnly: true, holdAt: { name: 'service.cancel' } });
   await first.held;
   const second = await startChild(t, { home, ...REAL, startAt: LATER, openOnly: true }).ended;
   assert.match(second.log, /journal_locked/);
   first.go();
   const { result, log } = await first.ended;
   assert.deepEqual([result?.stands, sentOf(result?.effects ?? {})], [released(), NOTHING], log);
+  const next = await reopen(t, home), { id } = next.newest();
+  assert.deepEqual([await standing(next, id), sentOf(next.effects())], [released(), NOTHING]);
+  await assertBuysNext(next, id);
+  assert.deepEqual(sentOf(next.effects()), ONE_CREATE);
 });
 
 test('a start that stops at any save of its release is followed by one that finishes it', async t => {
   const seed = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' }), plan = { name: 'plans.put', stage: 'denied-unsigned' };
   for (const killAt of [{ name: SAVE, call: 1, when: 'before' }, { name: SAVE, call: 1, when: 'after' }, { name: 'service.cancel', when: 'after' },
     { ...plan, when: 'before' }, { ...plan, when: 'after' }, { name: SAVE, call: 2, when: 'after' }]) await t.test(`${killAt.name} ${killAt.call ?? ''} ${killAt.when}`, async t => {
-    const home = copyHome(t, seed), { signal, log } = await startChild(t, { home, ...REAL, startAt: LATER, openOnly: true, killAt }).ended;
+    const home = copyHome(t, seed);
+    await saveRefusal(t, home);
+    const { signal, log } = await startChild(t, { home, ...REAL, startAt: LATER, openOnly: true, killAt }).ended;
     assert.equal(signal, 'SIGKILL', log);
     await unlockKilled(home);
     const world = await reopen(t, home), { id } = world.newest();

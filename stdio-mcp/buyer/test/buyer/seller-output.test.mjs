@@ -7,7 +7,7 @@ import { createPurchaseViewMapper } from '../../src/buyer-adapter.mjs';
 import { CLAIM, LISTING_ID } from '../../src/directory.mjs';
 import { projectListing } from '../../src/listing.mjs';
 import { endingTexts, OUTCOME_CLASSES, outcomeOf } from '../../src/outcomes.mjs';
-import { PAYMENT_FEES_ROSE_TEXT } from '../../src/page.mjs';
+import { HELD_HANDOFF_LABEL, HELD_HANDOFF_UNREADABLE_LABEL, PAYMENT_FEES_ROSE_TEXT } from '../../src/page.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
 import { isPurchaseId } from '../../src/purchase-id.mjs';
 import * as dataModule from '../../src/seller-data.mjs';
@@ -86,6 +86,62 @@ function baseView(overrides = {}) {
     ...overrides,
   };
 }
+
+test('paid delivery advice names the saved payment in both forms of the purchase tools', async t => {
+  const operation = { id: PID, status: 'settled_verified', terms: {}, state: {} };
+  const settled = { type: 'settled_verified', data: {} }, other = 'e'.repeat(64);
+  const history = [{ type: 'broadcast_reported', data: { txHash: other } }, settled, { type: 'seller_answer', data: { txHash: other } }];
+  let clientResult;
+  const map = createPurchaseViewMapper({ readers: { history: () => history }, clock: { now: Date.now }, outcomeOf, heldStep: () => null,
+    guards: { effectsStoppedReason: () => null } });
+  const answer = () => map(operation, { clientResult });
+  const call = await connectTools(t, createBuyerServer({ directoryClient: { search: assert.fail }, getListing: assert.fail, projectListing: assert.fail,
+    buyer: { buy: answer, resume: answer, status: answer } }));
+  const refusal = { route: '/dacs/v1/payments', refusal: { status: 429, error: 'rate_limited', message: HOSTILE } };
+  for (const [extra, reason] of [[{ nativeEvidence: { sellerStatus: 'rejected' } }, 'The seller will not deliver this order.'],
+    [{ delegatedCommandHandoffs: { refusal } }, 'The seller refused this delivery request.'],
+    [{ sellerSuspension: { id: 'halt', cause: 'seller_stopped' } }, 'The time in which this buyer can ask the seller is over.']]) {
+    operation.state.protocol = { stage: 'payment-observed', ...extra };
+    operation.linkEnded = Boolean(extra.sellerSuspension);
+    for (const txHash of [HASH, HASH.toUpperCase(), undefined, null, [HASH], HASH.slice(1), HASH + '0', 'z'.repeat(64), '0x' + HASH]) {
+      settled.data = { txHash };
+      const valid = txHash === HASH || txHash === HASH.toUpperCase();
+      const message = 'This order is paid. ' + reason + ' Contact the seller with the purchase ID' + (valid ? ' and transaction hash' : '') + '. Do not pay again.';
+      const shown = answer();
+      assert.equal(shown.message, message);
+      assert.equal(shown.outcome.class, extra.nativeEvidence ? 'refused' : 'unknown');
+      assert.equal(Object.hasOwn(shown, 'transactionHash'), valid);
+      if (valid) assert.equal(shown.transactionHash, txHash);
+      for (const tool of VIEW_TOOLS) {
+        expectResult(await call(tool, { purchaseId: PID }), structuredClone(shown));
+        if (!valid) assert.ok(!Object.hasOwn(projectSellerOutput(tool, { ...shown, transactionHash: txHash }), 'transactionHash'));
+        assert.ok(!Object.hasOwn(projectSellerOutput(tool, { ...shown, status: 'payment_uncertain', transactionHash: HASH }), 'transactionHash'));
+      }
+    }
+    if (extra.delegatedCommandHandoffs) {
+      operation.state.protocol.sellerSuspension = { id: 'halt', cause: 'seller_stopped' };
+      const saved = answer();
+      assert.equal(saved.outcome.class, 'unknown');
+      assert.match(saved.message, /seller refused this delivery request/);
+      expectResult(await call('dacs_purchase_status', { purchaseId: PID }), structuredClone(saved));
+    }
+    delete operation.state.protocol.sellerSuspension;
+    settled.data = { txHash: HASH };
+    for (const [result, message] of [
+      [{ code: 'writes_stopped' }, 'This order is paid. This call stopped. Do not pay again.'],
+      [Object.assign(Error(HOSTILE), { code: 'purchase_store_unavailable' }), 'This order is paid. This call could not finish. Do not pay again.'],
+      [{ code: 'purchase_store_unavailable', message: 'The reserved amount still counts toward the daily limit of the day it is counted for.' }, 'The reserved amount still counts toward the daily limit of the day it is counted for.'],
+    ]) {
+      clientResult = result;
+      const shown = answer();
+      assert.equal(shown.outcome.code, result.code);
+      assert.equal(shown.message, message);
+      assert.ok(!Object.hasOwn(shown, 'transactionHash'));
+      expectResult(await call('dacs_buy', { purchaseId: PID }), structuredClone(shown));
+    }
+    clientResult = undefined;
+  }
+});
 
 test('the answer for a held purchase names no command while the command cannot open the wallet', async t => {
   const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. '
@@ -254,8 +310,8 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 28);
-  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
+  assert.equal(fixedEntries.length, 30);
+  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'open_paid_order', 'open_paid_order_unknown', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
   const beforeApprovalCodes = new Set(['approval_record_full', 'payment_clock_unavailable', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
   const transports = [true, null, undefined, false];
   for (const [code, text] of fixedEntries) {
@@ -597,7 +653,7 @@ const VIEW_RULES = {
   stage: [words('identity agreement-signing agreement-rejected agreement-anchored seller-committed payment-observed payment-evidenced native-payment-evidence-held delivery-ready delivered delivery-rejected completed'), ['shipping', HOSTILE]],
   'approvals.1': APPROVAL_STATES, 'approvals.2': APPROVAL_STATES,
   'labels.network': [['unbound', NETWORK_LABEL], [NETWORK_LABEL.toUpperCase(), 'mainnet', HOSTILE]],
-  'labels.status': [Object.values(PURCHASE_STATUS_HELP), [PURCHASE_STATUS_HELP.approved + ' ', HOSTILE]],
+  'labels.status': [[...Object.values(PURCHASE_STATUS_HELP), HELD_HANDOFF_LABEL, HELD_HANDOFF_UNREADABLE_LABEL], [PURCHASE_STATUS_HELP.approved + ' ', HELD_HANDOFF_LABEL + ' ', HELD_HANDOFF_LABEL.slice(0, -1), HELD_HANDOFF_UNREADABLE_LABEL + ' ', HELD_HANDOFF_UNREADABLE_LABEL.slice(0, -1), 'Cancelled after a payment handoff.', HOSTILE]],
   'labels.verification': [['Saved record only. Not verified.', 'Saved record only. Not verified, because the node address is not HTTPS.'], ['Verified.', HOSTILE]],
   next: [['re-approve', 'resume', 'none'], ['pay', HOSTILE]],
   fundedPurchaseAvailable: FLAG, purchasable: FLAG,
@@ -638,7 +694,7 @@ const beside = (path, value) => path === 'outcome.code' && (WALLET_CODES.include
 test('every exact path that a tool may show raw has its closed values, and any other value there arrives in an envelope', async t => {
   const show = await registeredTools(t);
   for (const [tool, rules] of Object.entries(RULES)) {
-    const ownRules = VIEW_TOOLS.includes(tool) ? ['message', 'blockingPurchaseId', 'delivery.deliverableRefOmitted', 'delivery.report'] : [];
+    const ownRules = VIEW_TOOLS.includes(tool) ? ['message', 'transactionHash', 'blockingPurchaseId', 'delivery.deliverableRefOmitted', 'delivery.report'] : [];
     assert.deepEqual([...Object.keys(rules), ...ownRules].sort(), [...OUTPUT_FIELDS[tool]].sort(), tool);
     for (const [path, [kept, wrapped]] of Object.entries(rules)) {
       for (const value of kept) assert.deepEqual(readAt(await show(tool, answerWith({ ...beside(path, value), [path]: value })), path), path === 'labels.status' ? expectedHelp(value) : value, `${tool} ${path} ${value}`);

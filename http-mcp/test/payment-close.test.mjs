@@ -710,25 +710,29 @@ test('the store lets a native payment end as cancelled only with its proof', asy
     for (const sql of statements) assert.equal(copy.run(sql).changes, 1, sql);
     return copy;
   };
+  const checked = copy => {
+    mark(copy, 'payment_failure_checked');
+    return copy;
+  };
   for (const [note, ...statements] of [['another hash', confirmed(), failure(OTHER_HASH)], ['another state', confirmed(), failure(HASH, 'confirmed')], ['no state', confirmed(), failure(HASH, null)],
     ['a late hash alone', confirmed(), `UPDATE write_coordinates SET reported_tx_hash='${HASH}'`], ['an unreadable observation', confirmed(), `UPDATE write_coordinates SET reported_tx_hash='${HASH}', observation='{'`],
     ['no confirmed hash', failure()], ['an empty confirmed hash', confirmed(''), failure()], ['another confirmed hash', confirmed(OTHER_HASH), failure()], ['a confirmed hash in capital letters', confirmed(HASH.toUpperCase()), failure()],
     ['the confirmed hash of its Agreement request alone', confirmed(HASH, 'create'), failure()], ['a verified settlement', confirmed(), failure(), "UPDATE write_coordinates SET verified_at='now'"]]) {
-    refusedFrom(changed(...statements), `a failed payment with ${note}`);
+    refusedFrom(checked(changed(...statements)), `a failed payment with ${note}`);
   }
   const named = changed(failure());
   mark(named, 'payment_failure_checked');
   refusedFrom(named, 'a failed payment with an event in place of its confirmed hash');
-  refusedFrom(changed(confirmed()), 'a confirmed payment that nobody reported');
+  refusedFrom(checked(changed(confirmed())), 'a confirmed payment that nobody reported');
   const unsigned = fresh();
   for (const sql of [confirmed(), failure()]) assert.equal(unsigned.run(sql).changes, 1, sql);
-  refusedFrom(unsigned, 'a failed payment with a confirmed hash on a grant that no request signed');
-  refusedFrom(changed(confirmed(), failure()), 'a confirmation needs its admissions');
+  refusedFrom(checked(unsigned), 'a failed payment with a confirmed hash on a grant that no request signed');
+  refusedFrom(checked(changed(confirmed(), failure())), 'a confirmation needs its admissions');
   const reported = changed(confirmed(), failure());
   reported.run("UPDATE signed_relay_grants SET lease_hash=? WHERE kind='pay'", HASH);
   for (const phase of ['signature', 'confirmTx']) reported.run(`INSERT INTO signed_relay_auth
     SELECT ?,capability_hash,approved_hash,?,signed_at FROM signed_relay_grants WHERE kind='pay'`, sha256Hex(phase), phase);
-  passes(reported, 'a failed payment whose grant confirmed the reported transaction');
+  passes(checked(reported), 'a failed payment whose grant confirmed the reported transaction');
 
   // Purchases without a native payment, and other endings, are as before.
   const plain = fresh();

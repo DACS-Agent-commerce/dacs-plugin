@@ -1580,38 +1580,73 @@ row('an anchor CREATE whose own hashes agree but differ from the saved Agreement
   });
 });
 
-row('a node login for another request, a closed pass, no pass or any text is refused with no signature, and none is ever saved', async t => {
-  await everyPaid(t, async ({w, owner, purchase, kind, input}) => {
-    const other = await w.paidInput(owner, purchase, PAID_KINDS.find(name => name !== kind)), run = await w.runPaid(owner, input);
-    const start = w.effects(), refused = async (code, call) => {
-      const permit = await w.permit(await w.preview(input)), answer = await call(permit).catch(error => ({success: false, error}));
-      assert.deepEqual([answer.success, answer.error?.code], [false, code]);
-      assert.deepEqual(w.logins, []);
-    };
+async function checkLoginRefusals({w, input}, check) {
+  const start = w.effects(), refused = async (code, call) => {
+    const permit = await w.permit(await w.preview(input)), answer = await call(permit).catch(error => ({success: false, error}));
+    assert.deepEqual([answer.success, answer.error?.code], [false, code]);
+    assert.deepEqual(w.logins, []);
+  };
+  const noPass = permit => w.session.wallet.request(input.originalRequest, {paidApproval: permit});
+  const closedPass = async permit => {
+    const fence = await w.owner.acquireConnectionFence();
+    const pass = w.session.effectPass({fence, deadline: w.now + 10_000, refreshAuthority: async () => {}, finalStop: () => {},
+      synchronousChecks: [w.guard.finalCheck], feeCeilingOs: input.material.feeCeilingOs});
+    await fence.release();
+    return w.session.runInEffectPass(pass, () => w.session.wallet.request(input.originalRequest, {paidApproval: permit}));
+  };
+  await check({refused, noPass, closedPass});
+  // The SDK signs raw hashes of its own before its gate. It sends none of them, and no message or transaction is signed.
+  assert.deepEqual({...w.effects(), permits: null, rpcSignatures: null}, {...start, permits: null, rpcSignatures: null});
+}
+
+async function checkPaidLogin(step, checkPasses = true) {
+  const {w, owner, purchase, kind, input} = step;
+  const other = await w.paidInput(owner, purchase, PAID_KINDS.find(name => name !== kind));
+  const run = await w.runPaid(owner, input);
+  await checkLoginRefusals(step, async ({refused, noPass, closedPass}) => {
     await refused('paid_approval_mismatch', permit => w.send(other.originalRequest, permit, input.material.feeCeilingOs));
-    await refused('effect_pass_required', permit => w.session.wallet.request(input.originalRequest, {paidApproval: permit}));
-    await refused('effect_pass_invalid', async permit => {
-      const fence = await w.owner.acquireConnectionFence();
-      const pass = w.session.effectPass({fence, deadline: w.now + 10_000, refreshAuthority: async () => {}, finalStop: () => {},
-        synchronousChecks: [w.guard.finalCheck], feeCeilingOs: input.material.feeCeilingOs});
-      await fence.release();
-      return w.session.runInEffectPass(pass, () => w.session.wallet.request(input.originalRequest, {paidApproval: permit}));
-    });
-    // The SDK signs raw hashes of its own before its gate. It sends none of them, and no message or transaction is signed.
-    assert.deepEqual({...w.effects(), permits: null, rpcSignatures: null}, {...start, permits: null, rpcSignatures: null});
-    await sendsOnce(w, run);
-    const saved = fs.readFileSync(w.journalFile, 'utf8');
-    assert.ok(w.logins.length > 0);
-    for (const {headers} of w.logins) assert.ok(!saved.includes(headers.signature));
-    assert.deepEqual(w.intents(owner, purchase).filter(slot => !slot.endsWith('agreement-signature')), [slotOf(input)]);
+    if (checkPasses) {
+      await refused('effect_pass_required', noPass);
+      await refused('effect_pass_invalid', closedPass);
+    }
   });
+  await sendsOnce(w, run);
+  const saved = fs.readFileSync(w.journalFile, 'utf8');
+  assert.ok(w.logins.length > 0);
+  for (const {headers} of w.logins) assert.ok(!saved.includes(headers.signature));
+  assert.deepEqual(w.intents(owner, purchase).filter(slot => !slot.endsWith('agreement-signature')), [slotOf(input)]);
+}
+
+async function checkLoginText(t) {
   const w = await createWorld(t);
   for (const approval of [1, 2]) await inStep(w, approval, async ({owner, purchase}) => {
     for (const text of ['a'.repeat(64), 'buyer-text: other']) await refuses(w, BAD_MATERIAL, () => w.request(text));
     await refuses(w, UNKNOWN, () => w.approve({method: 'signBytes', address: BUYER_ADDRESS, message: 'a'.repeat(64)}));
     assert.deepEqual(w.intents(owner, purchase), []);
   });
+}
+
+row('a node login for another request, a closed pass, no pass or any text is refused with no signature, and none is ever saved', async t => {
+  await everyPaid(t, checkPaidLogin);
+  await checkLoginText(t);
 });
+
+row('a closed pass refuses an order login on its own', async t => {
+  await paidStep(await createWorld(t), 'anchor-create', async step => {
+    await step.w.runPaid(step.owner, step.input);
+    await checkLoginRefusals(step, ({refused, closedPass}) => refused('effect_pass_invalid', closedPass));
+  });
+});
+
+row('one permitted order follows a login for a different request and stores no login signature', async t => {
+  await paidStep(await createWorld(t), 'anchor-create', step => checkPaidLogin(step, false));
+});
+
+row('one permitted payment follows refused logins and stores no login signature', async t => {
+  await paidStep(await createWorld(t), 'payment', checkPaidLogin);
+});
+
+row('both approval steps refuse arbitrary login text', checkLoginText);
 
 row('a claimed write whose approval expires during its send makes no later node login, signature or send', async t => {
   const expiresAt = NOW + 5_000;

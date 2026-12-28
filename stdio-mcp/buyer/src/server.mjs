@@ -209,7 +209,11 @@ export async function createBuyerServerFromEnv(env, options = {}) {
    * has not saved, and while the records cannot be read, it says nothing about a purchase. Both errors are noted. */
   const startedOr = async (refusal, asked) => {
     const { startedPurchase } = await import('./cold-status.mjs');
-    const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => { noteRefusal('dacs_buy', error, 'call'); throw markRefusalProof(codeOnly(refusal), 'before-signing'); });
+    const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => {
+      if (error?.code === 'purchase_files_older') throw error;
+      noteRefusal('dacs_buy', error, 'call');
+      throw markRefusalProof(codeOnly(refusal), 'before-signing');
+    });
     if (!view) throw asked.purchaseId ? codeOnly(refusal) : refusal;
     noteRefusal('dacs_buy', refusal, 'call');
     return view;

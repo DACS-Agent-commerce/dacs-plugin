@@ -22,7 +22,7 @@ const CUTS = {
 };
 /** Pay until the cut. The handlers of the cut are taken away again. */
 async function payUntil(t, name, opts = {}) {
-  const { world, anchored } = await openFromTemplate(t, opts.template ?? await getAnchored(t)), set = [];
+  const { world, anchored } = await openFromTemplate(t, opts.template ?? await getAnchored(t), { confirmOrderRead: opts.confirmOrderRead }), set = [];
   CUTS[name]({ on: (label, handler) => { set.push(label); world.on(label, handler); } });
   const { value } = await world.pay(anchored), { entry, slots } = await world.saved(anchored.id);
   assert.deepEqual([value.outcome.class, entry.payment, slots['2:payment'].writeState], ['unknown', 'issued', 'issued'], name);
@@ -96,8 +96,12 @@ test('a payment that can still land closes and frees nothing', async t => {
     world.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, id);
     world = await restart(t, world, { allowAnchorHold: true });
     unread(world);
+    if (status === 'superseded') {
+      assert.equal((await world.saved(id)).entry.payment, 'issued');
+      assert.ok(!world.history(id).includes('native_supersession_resolved'));
+    }
     const before = await money(world, id), { code, value } = await resume(world, id);
-    assert.deepEqual([code, value.outcome.class, value.status, readsOf(world), zero(world)], [null, shown, status, [1, ['payment_uncertain', 'broadcast_reported'].includes(status) ? 1 : 0, 1], []], status);
+    assert.deepEqual([code, value.outcome.class, value.status, readsOf(world), zero(world)], [null, shown, status, [1, ['superseded', 'payment_uncertain', 'broadcast_reported'].includes(status) ? 1 : 0, 1], []], status);
     assert.deepEqual(await money(world, id), before, status);
   }
 });
@@ -123,7 +127,7 @@ test('a saved purchase, journal or history that cannot be read counts as a payme
 
 for (const [name, isRestarted, isCreator] of [['the process that sent the payment', false, true], ['another driver of that process', false, false], ['a later process', true, false]]) {
   test(`${name} reads a sent payment once, asks the seller at most once, settles it and closes everything, also for an address that left the list`, async t => {
-    const { world: sender, id } = await payUntil(t, 'sent, the answer was lost', { template: await getOpen() }), world = isRestarted ? await restart(t, sender, { allowAnchorHold: true }) : sender;
+    const { world: sender, id } = await payUntil(t, 'sent, the answer was lost', { template: await getOpen(), confirmOrderRead: true }), world = isRestarted ? await restart(t, sender, { allowAnchorHold: true, confirmOrderRead: true }) : sender;
     const from = countsOf(world), sent = world.effects(), reads = readsOf(world), asked = [], { gates } = world.payDriverPorts;
     world.seller.before(PAYMENTS, () => { asked.push(PAYMENTS); });
     world.allowed.payee = '0x' + 'f'.repeat(64);
@@ -131,7 +135,11 @@ for (const [name, isRestarted, isCreator] of [['the process that sent the paymen
     assert.deepEqual(openOf(await recordsOf(world, id)), ['1', '2', 'R']);
     const { code, value } = await resume(world, id, driver), after = await world.saved(id);
     // The seller's connection drops, so its part stays unknown and is no refusal.
-    assert.deepEqual([code, value.status, value.outcome.class, after.entry.payment, after.held, openOf(await recordsOf(world, id))], [null, 'settled_verified', 'unknown', 'done', ['anchor'], []]);
+    assert.deepEqual([code, value.status, value.outcome.class, after.entry.payment, after.held, openOf(await recordsOf(world, id))], [null, 'settled_verified', 'unknown', 'done', [], []]);
+    for (const row of after.debits) {
+      assert.equal(row.settlements.length, 1);
+      assert.deepEqual(row.remaining, row.parts);
+    }
     assert.deepEqual([readsOf(world).map((count, at) => count - reads[at]), asked.length <= 1, gateCalls, zero(world, from)], [[1, 1, 1], true, [], []]);
     assert.deepEqual({ ...world.effects(), sellerRequests: 0 }, { ...sent, sellerRequests: 0 });
     const settled = await money(world, id), requests = asked.length;
@@ -140,7 +148,7 @@ for (const [name, isRestarted, isCreator] of [['the process that sent the paymen
   });
 }
 
-test('continuing a paid purchase asks for a delivery that a stop held back, once per call, and reads nothing without such a stop', async t => {
+test('continuing a paid purchase resumes a local stop immediately and waits between delivery requests', async t => {
   const { world, id } = await payUntil(t, 'sent, the answer was lost'), from = countsOf(world), rechecks = () => world.events.filter(({ name }) => name === 'service.protocolRecheck').map(({ args: [request] }) => request.resumeSuspensionId);
   await resume(world, id);
   const settled = await money(world, id), reads = readsOf(world), asked = rechecks().length;
@@ -150,6 +158,12 @@ test('continuing a paid purchase asks for a delivery that a stop held back, once
   world.db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.sellerSuspension', json(?)) WHERE id = ?").run(JSON.stringify({ id: 'TEST-stop', cause: 'writes_stopped', path: null, at: new Date(START).toISOString() }), id);
   // The seller drops both connections, so the second call asks again. The client has its own mark only before the first.
   for (const turn of [1, 2]) {
+    if (turn === 2) {
+      const afterFirst = readsOf(world);
+      await resume(world, id);
+      assert.deepEqual(readsOf(world), afterFirst);
+      world.advance(15_000);
+    }
     const { code, value } = await resume(world, id);
     assert.deepEqual([code, value.status, value.outcome.class, value.outcome.code], [null, 'settled_verified', 'suspended', 'writes_stopped'], turn);
     assert.deepEqual([readsOf(world).map((count, at) => count - reads[at]), zero(world, from)], [[turn, turn, turn], []], turn);
@@ -219,6 +233,7 @@ test('one time limit holds for the whole read, a close ends it at its connection
   const { world: first, id } = await payUntil(t, 'sent, the answer was lost'), closing = new AbortController(), limits = [];
   const real = createPaymentReads(closing.signal, 300), paymentReads = { startRound(owner) { limits.push('round'); real.startRound(owner); }, read: (work, owner) => real.read(work, owner) };
   const world = await restart(t, first, { allowAnchorHold: true, paymentReads }), before = await money(world, id);
+  assert.deepEqual(limits.splice(0), ['round'], 'opening has its own lock');
   // A connection that never answers. Only the signal of the read ends it.
   let ended = 0;
   const silent = endsWithPaymentRead((_input, { signal }) => new Promise((_resolve, reject) => { signal.addEventListener('abort', () => { ended++; reject(signal.reason); }, { once: true }); }));
@@ -274,4 +289,10 @@ test('approvals close only once the payment is verified and settled', async t =>
   }
 });
 
-async function recordsOf(world, id) { return world.journal.withLock(async owner => structuredClone(world.journal.approvalView(owner).approvals[id])); }
+async function recordsOf(world, id) {
+  return world.journal.withLock(owner => {
+    const records = world.journal.approvalView(owner).approvals[id] ?? world.journal.archivedApproval(owner, id)?.approvals;
+    assert.deepEqual(Object.keys(records).sort(), ['1', '2', 'R']);
+    return structuredClone(records);
+  });
+}

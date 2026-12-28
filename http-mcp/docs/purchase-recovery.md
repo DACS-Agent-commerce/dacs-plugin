@@ -342,6 +342,10 @@ body against the saved copy) passes `allowUnretained: true` when settling from t
   server's node or its settings were changed, and that it must not be started or paid a second time. In between it says
   whether a wallet fetched the Agreement request and whether a payment was handed out. It denies either only when the
   same records that decide a release of the wallet show it; otherwise it says that this is not known.
+- The buyer's resume of such a CREATE saves the verified Agreement and ends the hold once the hosted session, the wallet
+  records and the absence of any payment are checked. The next check then asks the seller for its commitment, whose answer
+  carries the seller receipt that a payment needs. After another restart a resume goes on from the saved Agreement. A
+  purchase whose commitment was already asked for, or that is paused, stays held; a paused one is still read back.
 - A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
   starts once for all servers on one data folder (the event `restart_delivery_started`). While the
   constant purchase hold is set, or for a purchase that the stop file has paused, no delivery starts and no

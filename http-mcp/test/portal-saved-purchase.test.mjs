@@ -174,7 +174,7 @@ test('each saved state of an open purchase reads expired after its window only w
     const at = Date.parse(approvalExpiresAt) - HOUR_MS;
     const args = purchaseArgs(h, user, { key: `${name} ${approvalExpiresAt}`, at, ...(protocol.stage && { jobId: generateCanonicalJobId({ timestamp: at }) }) });
     const signed = protocol.stage ? signedPageAgreement(user.wallet, args) : {};
-    const state = { ...args.state, protocol: { ...args.state.protocol, ...protocol, ...signed } };
+    const state = { ...args.state, protocol: { ...args.state.protocol, ...signed, ...protocol } };
     const { operation, handoffToken: token } = h.app.services.ops.createIdempotent({ ...args, status, state });
     const ids = saveRow(h, { operationId: operation.id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet });
     const purchase = { id: operation.id, token, operation, ...ids };
@@ -267,11 +267,14 @@ test('with the automatic page a purchase whose outcome is unknown asks for no si
   const { h } = await switchOnHarness(t, { settings: { intentApproval: 'off', portalAutoAdvance: 'on' } });
   const user = await linkedUser(h, 'dacs.account.read dacs.purchases.write'), seen = {};
   for (const hours of [1, -1]) {
-    const { id, token, operation } = savedPurchase(h, user, { key: `auto ${hours}`, approvalExpiresAt: hoursFromNow(hours) });
-    // An Agreement that is not signed yet, whose saved fetch says that a wallet may have it.
-    h.app.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...operation.state, protocol: { ...operation.state.protocol, walletAnchorClaimed: true } }), id);
+    // A diagnostic recheck omits signing material. The open control is still at identity.
+    // The elapsed purchase had a signed plan and a fetched request before its window closed.
+    const at = Date.parse(hoursFromNow(hours)) - HOUR_MS, fetched = hours < 0;
+    const args = purchaseArgs(h, user, { key: `auto ${hours}`, at, jobId: fetched ? generateCanonicalJobId({ timestamp: at }) : undefined });
+    if (fetched) Object.assign(args.state.protocol, signedPageAgreement(user.wallet, args), { walletAnchorClaimed: true });
+    const { operation, handoffToken: token } = h.app.services.ops.createIdempotent({ ...args, status: 'agreement_pending' }), { id } = operation;
     const ids = saveRow(h, { operationId: id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet });
-    saveRequest(h, { id, operation, ...ids }, { state: 'claimed' }, true);
+    if (fetched) saveRequest(h, { id, operation, ...ids }, { state: 'claimed' }, true);
     // The page opens with the first and then keeps asking the second.
     seen[hours] = [];
     for (const route of ['view', 'auto/recheck']) {

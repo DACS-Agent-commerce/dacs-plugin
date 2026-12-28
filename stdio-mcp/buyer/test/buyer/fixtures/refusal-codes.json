@@ -483,6 +483,7 @@
     "list_oversize",
     "listing_ambiguous",
     "listing_not_found",
+    "native_supersession_resolved",
     "network_failed",
     "network_fee",
     "new_purchase",
@@ -490,6 +491,8 @@
     "origin_mismatch",
     "origin_refused",
     "origin_required",
+    "peer_expired",
+    "peer_request_replayed",
     "protocol_agreement",
     "protocol_native_transfer_observed",
     "protocol_native_wallet_guard_issued",
@@ -509,7 +512,8 @@
     "stdio_purchase_charges",
     "stdio_saved_purchases",
     "transaction_fee",
-    "unrecognized_keys"
+    "unrecognized_keys",
+    "wallet_hash_unreadable"
   ],
   "results": [
     {

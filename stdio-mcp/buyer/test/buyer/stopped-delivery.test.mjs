@@ -13,9 +13,11 @@ const id = await world.pay(0, { mode: 'hidden', leaves: true });
 world.keep('open');
 
 const STOPPED = { class: 'suspended', code: 'writes_stopped', cause: 'writes_stopped', retry: 'none', transportInvoked: null }, OPEN = { class: 'unknown', code: 'settled_verified', retry: 'none', transportInvoked: null };
+const FINAL = { class: 'refused', code: 'buyer_operation_refused', retry: 'none', transportInvoked: true };
 const PAID = { mark: 'done', released: true, settlements: 1, isWhole: true };
 const DELIVERED = () => ({ status: 'settled', delivery: { status: 'delivered' }, evidenceAddress: null, evidenceHash: null });
-const SILENT = null, REFUSED = { status: 409, error: 'payment_pending', message: 'not yet' };
+const SILENT = null, REFUSED = () => ({ status: 'rejected', reason: 'payment_belongs_to_another_order' });
+const PENDING = { status: 409, error: 'payment_pending', message: 'not yet' };
 
 /** What the seller does with the question from now on: an answer, a signed refusal, or `SILENT` for a connection that drops without one. */
 function sellerSays(what) {
@@ -30,6 +32,7 @@ async function heldBack({ isRegistered = true } = {}) {
   world.restore('open');
   node.include();
   if (isRegistered) world.register([id]);
+  else world.edit(db => db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.sessionBegin.approvalSnapshot.recoveryDigest', NULL) WHERE id = ?").run(id));
   const left = world.left();
   node.onRead = name => { if (name === 'getTransactionStatus') { writeFileSync(stopFile, ''); node.onRead = () => {}; } };
   assert.deepEqual(await start(), { outcome: STOPPED, stage: 'seller-committed', asked: 0 });
@@ -48,15 +51,20 @@ async function start(work = async () => {}) {
 /** One payment in all: nothing more was signed, confirmed or sent, and the one amount is settled once. */
 const assertPaidOnce = left => assert.deepEqual([world.left(), node.broadcasts, world.payment(id)], [left, 2, PAID]);
 
-test('a delivery that a stop held back is asked for at the next start, arrives, and is asked for no more, with exactly one payment', async () => {
+test('the client checks a seller delivery label again after a local stop until the buyer reads the delivery', async () => {
   const left = await heldBack();
   sellerSays(DELIVERED);
   assert.deepEqual(await start(), { outcome: OPEN, stage: 'native-payment-evidence-held', asked: 1 });
   assertPaidOnce(left);
   const { readers, close } = await opened(), { state: { protocol } } = readers.operation(id);
   assert.deepEqual([protocol.sellerSuspension, protocol.nativeEvidence.sellerStatus, protocol.nativeEvidence.delivery], [undefined, 'settled', 'delivered'], 'the answer of the seller is saved');
+  assert.equal(protocol.delivery, null);
   await close();
+  const attempts = protocol.attempts.length;
+  world.advance(15_000);
   assert.deepEqual(await start(adapter => adapter.buy(world.requests[0])), { outcome: OPEN, stage: 'native-payment-evidence-held', asked: 0 });
+  const saved = world.edit(db => JSON.parse(db.prepare('SELECT state FROM operations WHERE id = ?').get(id).state).protocol);
+  assert.equal(saved.attempts.length, attempts + 1, 'one client recheck can reuse the signed answer');
   assertPaidOnce(left);
   assert.deepEqual(seller.asked, [PAYMENTS]);
 });
@@ -66,8 +74,11 @@ test('the purchase shows the stop until an answer of the seller is saved, and ea
   const left = await heldBack(), silent = { outcome: STOPPED, stage: 'payment-observed' };
   assert.deepEqual(await start(), { ...silent, asked: 1 });
   assertPaidOnce(left);
-  assert.deepEqual(await start(adapter => adapter.buy(world.requests[0])), { ...silent, asked: 2 }, 'a start, and a repeat in a call of its own');
+  assert.deepEqual(await start(), { ...silent, asked: 0 });
+  world.advance(15_000);
+  assert.deepEqual(await start(adapter => { world.advance(15_000); return adapter.buy(world.requests[0]); }), { ...silent, asked: 2 }, 'a start, and a repeat in a call of its own');
   sellerSays(DELIVERED);
+  world.advance(15_000);
   assert.deepEqual(await start(), { outcome: OPEN, stage: 'native-payment-evidence-held', asked: 1 });
   assertPaidOnce(left);
   assert.deepEqual(seller.sent, Array(4).fill(seller.sent[0]));
@@ -91,12 +102,22 @@ test('a stop while a repeat reads the payment: the next repeat in the same proce
   assertPaidOnce(left);
 });
 
-test('a signed refusal is an answer: the purchase shows the stop no more, and the seller is not asked again', async () => {
+test('a pending payment answer leaves the paid delivery open across a restart', async () => {
+  const left = await heldBack();
+  sellerSays(PENDING);
+  assert.deepEqual(await start(), { outcome: OPEN, stage: 'payment-observed', asked: 1 });
+  world.advance(14_999);
+  assert.deepEqual(await start(adapter => adapter.buy(world.requests[0])), { outcome: OPEN, stage: 'payment-observed', asked: 0 });
+  assertPaidOnce(left);
+});
+
+test('a signed rejection ends the suspension and delivery checks', async () => {
   const left = await heldBack();
   sellerSays(REFUSED);
-  assert.deepEqual(await start(), { outcome: OPEN, stage: 'payment-observed', asked: 1 });
+  assert.deepEqual(await start(), { outcome: FINAL, stage: 'native-payment-evidence-held', asked: 1 });
   sellerSays(DELIVERED);
-  assert.deepEqual(await start(adapter => adapter.buy(world.requests[0])), { outcome: OPEN, stage: 'payment-observed', asked: 0 });
+  world.advance(15_000);
+  assert.deepEqual(await start(adapter => adapter.buy(world.requests[0])), { outcome: FINAL, stage: 'native-payment-evidence-held', asked: 0 });
   assertPaidOnce(left);
 });
 
@@ -109,12 +130,14 @@ test('a further stop asks nothing and keeps the mark, before the start and while
   assert.deepEqual(await start(), { outcome: STOPPED, stage: 'payment-observed', asked: 1 });
   let reads = 0;
   node.onRead = () => { reads++; };
+  world.advance(15_000);
   const { close } = await opened(), all = reads;
   await close();
   // A stop at any read of the opening: the seller is asked at most once, and the purchase shows the stop.
   for (const at of [1, Math.ceil(all / 2), all]) {
     let read = 0;
     node.onRead = () => { if (++read === at) writeFileSync(stopFile, ''); };
+    world.advance(15_000);
     const before = seller.asked.length, opening = world.start();
     await opening.get().catch(error => assert.equal(error.code, 'writes_stopped'));
     await opening.close();
@@ -125,6 +148,7 @@ test('a further stop asks nothing and keeps the mark, before the start and while
     assert.equal(edited.stage, 'payment-observed');
   }
   sellerSays(DELIVERED);
+  world.advance(15_000);
   assert.deepEqual(await start(), { outcome: OPEN, stage: 'native-payment-evidence-held', asked: 1 });
   assertPaidOnce(left);
 });
@@ -138,6 +162,7 @@ for (const [form, args] of [['repeats the purchase', { listingId, version, selle
       assert.deepEqual([isError ?? false, view.purchaseId, view.status, view.outcome, seller.asked.length], [false, id, 'settled_verified', STOPPED, asked]);
       assert.deepEqual((await server.call('dacs_purchase_status', { purchaseId: id })).structuredContent.outcome, STOPPED, 'also before a purchase part is open');
       assert.equal(seller.asked.length, asked, 'reading the status asks nobody');
+      world.advance(15_000);
     }
     sellerSays(DELIVERED);
     assert.deepEqual((await server.call('dacs_buy', args)).structuredContent.outcome, OPEN);
@@ -148,11 +173,12 @@ for (const [form, args] of [['repeats the purchase', { listingId, version, selle
 }
 
 test('a purchase call by the ID that opens the purchase part shows what this opening saved: the delivery, or the refusal of the seller', async () => {
-  for (const [says, stage] of [[DELIVERED, 'native-payment-evidence-held'], [REFUSED, 'payment-observed']]) {
+  for (const [says, stage] of [[DELIVERED, 'native-payment-evidence-held'], [REFUSED, 'native-payment-evidence-held']]) {
     const left = await heldBack(), server = await world.server();
     sellerSays(says);
     const { structuredContent: view } = await server.call('dacs_buy', { purchaseId: id });
-    assert.deepEqual([view.status, view.stage, view.outcome, seller.asked], ['settled_verified', stage, OPEN, [PAYMENTS]]);
+    assert.deepEqual([view.status, view.stage, view.outcome, seller.asked], ['settled_verified', stage, says === REFUSED ? FINAL : OPEN, [PAYMENTS]]);
+    if (says === REFUSED) assert.match(view.message, /seller will not deliver this order.*Contact the seller.*Do not pay again/);
     await server.close();
     assertPaidOnce(left);
   }
@@ -171,7 +197,7 @@ test('a seller that never answers holds the start up only as long as the one lim
   assertPaidOnce(left);
 });
 
-test('without a registered wallet connection the client asks nobody, and the purchase keeps the mark', async () => {
+test('without a saved recovery digest the client asks nobody, and the purchase keeps the mark', async () => {
   const left = await heldBack({ isRegistered: false });
   for (let round = 1; round <= 2; round++) assert.deepEqual(await start(), { outcome: STOPPED, stage: 'payment-observed', asked: 0 });
   assertPaidOnce(left);

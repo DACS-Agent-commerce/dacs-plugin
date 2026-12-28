@@ -71,7 +71,7 @@ test('a repeat after the saved time neither ends nor frees a purchase whose orde
   };
   // No payment can exist before the Agreement is recorded, so the first two say what is proven of a Start, and in exactly these words.
   for (const [name, status, given, startText] of [
-    ['an order record that was issued', 'agreement_pending', { before: lostRecord }, () => CLAIMED_TEXT],
+    ['an order record that was issued', 'agreement_pending', { before: lostRecord }, () => CLAIMED_TEXT.replace('The reserved amount', 'If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. The reserved amount')],
     ['an order record whose wallet records cannot be read', 'agreement_pending', { before(world) { lostAnswer(world); world.on('protocol.readIssued', () => { throw coded('unreadable'); }); } }, unclaimedText],
     ['a payment that was handed to the wallet', 'awaiting_approval', { change: (world, { id }) => saveStatus(world, id, 'awaiting_approval', protocol => { protocol.nativePaymentLaneIssued = true; }) }],
     ['a payment that was approved', 'awaiting_approval', { change: approvePay }],
