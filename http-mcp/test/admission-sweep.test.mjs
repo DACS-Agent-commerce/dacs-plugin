@@ -2,6 +2,7 @@ import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sha256Hex } from '@kynesyslabs/dacs';
+import { failureProof, saveFailureCheck } from './helpers/payment-failure-proof.mjs';
 
 const { openDatabase } = await import('../src/store/database.mjs');
 const { createRecoveryReaders } = await import('../src/sdk/purchase-recovery.mjs');
@@ -43,8 +44,9 @@ for (const limit of [false, true]) test(`a failed payment keeps its whole proof 
   db.prepare(`INSERT INTO signed_relay_grants
     SELECT ?,operation_id,?,from_address,'pay',payload_hash,'handoff',?,'signed','bind',?,?,?,?,NULL,NULL FROM write_coordinates WHERE operation_id=?`)
     .run(key, id, at - AUTH_RETENTION_MS + 1, old, hash, hash, hash, id);
+  const proof = failureProof(hash);
   db.prepare('UPDATE write_coordinates SET reported_tx_hash=?,observation=? WHERE operation_id=?')
-    .run(hash, JSON.stringify({ txHash: hash, txStatus: 'failed' }), id);
+    .run(hash, JSON.stringify(proof), id);
   admit(id, 'bind', old);
   admit(id, 'signature', old);
   admit(id, 'confirmTx', limit ? old : at - AUTH_RETENTION_MS);
@@ -54,6 +56,7 @@ for (const limit of [false, true]) test(`a failed payment keeps its whole proof 
     assert.equal(readRestartProof(id).paymentHandedOut, true);
     assert.equal(relayRecord(db, id, 'pay').lane, 'signed');
     db.exec('SAVEPOINT original');
+    saveFailureCheck(db, id, new Date(now()).toISOString(), proof);
     assert.equal(db.prepare("UPDATE operations SET status='cancelled' WHERE id=?").run(id).changes, 1);
     db.exec('ROLLBACK TO original; RELEASE original');
   };

@@ -33,14 +33,14 @@ const observerHooks = registerHooks({
     const gateLine = 'const sellerGate = createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup });';
     const inputsLine = '...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller }) };';
     const resolverLine = 'const delegatedCommandsFor = createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery });';
-    const recordReturnLine = 'return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });';
+    const recordReturnLine = 'return Object.assign(record, { delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });';
     for (const line of [gateLine, inputsLine, resolverLine, recordReturnLine]) {
       assert.equal(source.split(line).length, 2, `expected one observation site: ${line}`);
     }
     source = source.replace(gateLine, () => 'const sellerGate = globalThis.__sellerBeginObserver.recordGate(createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }));');
     source = source.replace(inputsLine, () => '...globalThis.__sellerBeginObserver.wrapInputs(wallet, sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller })) };');
     source = source.replace(resolverLine, () => 'const delegatedCommandsFor = globalThis.__sellerBeginObserver.wrapResolver(wallet, createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery }));');
-    source = source.replace(recordReturnLine, () => 'return globalThis.__sellerBeginObserver.recordSession(Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) }));');
+    source = source.replace(recordReturnLine, () => 'return globalThis.__sellerBeginObserver.recordSession(Object.assign(record, { delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) }));');
     return { ...loaded, source };
   },
 });
@@ -154,7 +154,13 @@ test('each buyer uses only its own verified seller and approval reader for begin
     // Distinct bindings, handoffs, protocols, transports and approval readers.
     assert.notEqual(recordA.binding, recordB.binding);
     assert.notEqual(tokenOf(openedA.approvalUrl), tokenOf(openedB.approvalUrl));
-    assert.notEqual(recordA.protocol, recordB.protocol);
+    const serviceFor = (world, record) => {
+      const owned = world.captured.serviceOptions.filter(options => options.admission === record.admission);
+      assert.equal(owned.length, 1);
+      assert.equal('protocol' in record, false);
+      return owned[0];
+    };
+    assert.notEqual(serviceFor(worldDefault, recordA).protocol, serviceFor(worldDefault, recordB).protocol);
     assert.notEqual(recordA.transport, recordB.transport);
     assert.equal(openedA.prepared.terms.protocol.sellerAgent, SELLER_ENDPOINT);
     assert.equal(openedB.prepared.terms.protocol.sellerAgent, SELLER_ENDPOINT);
@@ -290,7 +296,7 @@ test('each buyer uses only its own verified seller and approval reader for begin
     // Omitted or crossed resolver at transport construction refuses seller_agent_unavailable
     // with zero saved begin body, zero request records, zero attempts and zero bytes.
     const protoOpts1 = worldOffer.captured.protocols.find((opts) => opts.dacsProtocol.sellerTransport === rec1.transport);
-    const serviceOpts1 = worldOffer.captured.serviceOptions.find((opts) => opts.protocol === rec1.protocol);
+    const serviceOpts1 = serviceFor(worldOffer, rec1);
     const makeProtocolWithResolver = (delegatedCommandsFor) => {
       const transport = createSourceDemoSellerTransport({
         authority: rec1.token,

@@ -76,7 +76,7 @@ function purchaseOf({ accountId, wallet }, jobId, protocol = {}) {
  */
 async function sessionWorld(t, options = {}) {
   const seen = globalThis.testSellerSessions = { registries: [], opens: 0, builds: 0, disposed: [], admissions: [], sessionInputs: [], boundaries: [], transports: [], services: 0,
-    local: undefined, recovering: undefined, faults: {},
+    local: undefined, recovering: undefined, faults: {}, protocols: new WeakMap(),
     registry(create, given) {
       const made = create({ ...given, async build(args) {
         seen.builds += 1;
@@ -104,6 +104,11 @@ async function sessionWorld(t, options = {}) {
       return result;
     } };
   const purchaseClientNamespace = { ...installedClient,
+    createProtocolPurchases(given) {
+      const protocol = installedClient.createProtocolPurchases(given);
+      if (!given.passiveOnly) seen.protocols.set(given.admission, protocol);
+      return protocol;
+    },
     createSourceDemoSellerTransport(given) {
       const transport = seen.faults.transport ? seen.faults.transport(given) : installedClient.createSourceDemoSellerTransport(given);
       seen.transports.push({ given, transport });
@@ -164,7 +169,8 @@ test('each admitted buyer gets its own delegated seller transport', async (t) =>
   for (const [index, [buyer, record]] of [[a, first], [b, other]].entries()) {
     const { given, transport } = seen.transports[index], { given: boundaryInputs, result: boundary } = seen.boundaries[index], { result: inputs } = seen.sessionInputs[index];
     assert.deepEqual([record.accountId, record.wallet, record.sources], [buyer.accountId, buyer.wallet, null]);
-    assert.equal(record.protocol, world.captured.serviceOptions[index].protocol, "the service got the record's own protocol");
+    assert.equal('protocol' in record, false);
+    assert.equal(seen.protocols.get(record.admission), world.captured.serviceOptions[index].protocol, "the service got this buyer's protocol");
     assert.equal(world.recordOf(buyer), record, 'the action gate reads this very record');
     assert.equal(record.transport, transport);
     assert.equal(seen.admissions[index].binding, record.admission.binding);
@@ -380,9 +386,10 @@ test('the real protocol factory receives every held session input and the matchi
       nativeDemDelivery: made('createNativeDemDeliveryCapability', index), nativePaymentEvidence: made('createNativePaymentEvidenceConsumer', index),
       nativeSellerCommitment: made('createDevnetNativeCommitmentCapability', index), sellerTransport: seen.transports[index].transport })) assert.equal(dacsProtocol[name], value, name);
     assert.equal(record.transport, dacsProtocol.sellerTransport);
-    assert.equal(record.protocol, serviceOptions.protocol, 'the service got the protocol the factory returned');
+    assert.equal('protocol' in record, false);
+    assert.equal(seen.protocols.get(record.admission), serviceOptions.protocol, 'the service got the protocol the factory returned');
     // The session's service is the client's over that protocol: its very readers, and its actions behind the hold.
-    const client = captured.services.get(record.protocol);
+    const client = captured.services.get(serviceOptions.protocol);
     assert.deepEqual(Object.keys(record.service), Object.keys(client));
     for (const name of PURCHASE_SERVICE_PASSIVE) assert.equal(record.service[name], client[name], name);
     assert.equal(prepared.terms.protocol.sellerAgent, SELLER_ENDPOINT);
@@ -462,7 +469,7 @@ test("called directly with complete inputs, each session's own service holds all
     // The purchase to prepare again comes first: an account may hold only a few unpaid ones.
     const { prepared } = await world.openSession(buyer);
     const record = world.recordOf(buyer), probe = world.save(buyer), cancellable = world.save(buyer);
-    for (const [service, expected] of [[record.service, expectedHeld], [world.captured.services.get(record.protocol), expectedDirect]]) {
+    for (const [service, expected] of [[record.service, expectedHeld], [world.captured.services.get(world.seen.protocols.get(record.admission)), expectedDirect]]) {
       const answers = {};
       for (const action of clientActions) {
         const { operation: { id }, handoffToken: token } = action === 'cancel' ? cancellable : probe;

@@ -1148,7 +1148,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       const bridgeFor = createBridgeSelector({ createPurchaseWalletBridge, contextOf: () => ({ journal, sourceCapability }),
         requestWalletFor: (operationId) => delivery.walletFactoryFor(operationId), rpcUrl, network });
       const { readVerifiedSeller, isBuyerRecovery } = sellerGate, { currentLocal } = admission;
-      const record = { accountId, wallet, binding, admission, admitted: Object.freeze({ ...admission }), verifier, token, sources: null, protocol: null,
+      const record = { accountId, wallet, binding, admission, admitted: Object.freeze({ ...admission }), verifier, token, sources: null,
         boundary: effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }), ...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller }) };
       const { boundary: effects, sessionPolicyFor } = record;
       const delegatedCommandsFor = createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery });
@@ -1189,7 +1189,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain: sessionChain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
-      return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
+      return Object.assign(record, { delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now, readback: (id, token) => passive.readers.portalOperation(id, token) });

@@ -43,6 +43,10 @@ test('the shared Start harness opens before any buyer, keeps its data across a r
     assert.ok(seen.portal === switchOn.routeInputs.portal && seen.agreementCreate === switchOn.routeInputs.agreementCreate, "the routers' options are this app's");
     assert.ok(seen.portal.startIntents === switchOn.starts, "the portal's Start service is this app's");
     assert.ok(clientJournal && seen.portal.journal === clientJournal, "the portal's journal is this app's");
+    assert.equal(h.app.services.clientJournalOpens, 1);
+    assert.deepEqual(Object.keys(seen.evidence), [
+      'delivery', 'journal', 'readPurchase', 'accounts', 'recorder', 'stopGuard', 'logger', 'now', 'readRetirementNonce',
+    ]);
     assert.equal(seen.evidence?.journal, clientJournal, "the evidence router reads this app's journal");
     assert.ok(seen.selector.received === switchOn.admittedBindingFor, "a Start asks this app's selector");
     assert.deepEqual(seen.selector.calls, [], 'no Start is sent');
@@ -60,11 +64,23 @@ test('the shared Start harness opens before any buyer, keeps its data across a r
 
   const one = await preparedBuyer(), [kept] = purchases();
   assert.deepEqual(purchases().map(bought), [{ ...one, status: 'agreement_pending' }]);
+  // A non-lane entry distinguishes reopening the same journal from creating an empty one.
+  const key = 'test-record/start-restart', retained = { purchase: one.id };
+  const journal = first.evidence.journal, { path } = journal;
+  assert.ok(typeof path === 'string' && path.length > 0);
+  await journal.put(key, retained);
+  const entries = await journal.entries();
+  assert.ok(entries.some(([name]) => name === key));
   const { nodeReads } = assertObserved(1).calls;
   await h.restart();
   assert.deepEqual(purchases(), [kept], 'the restarted app has the purchase');
   assert.deepEqual([h.origin, h.config.publicOrigin, h.config.dataDir, h.dataDir], [origin, origin, dataDir, dataDir]);
   const second = assertObserved(2);
+  const reopened = second.evidence.journal;
+  assert.notEqual(reopened, journal);
+  assert.equal(reopened.path, path);
+  assert.deepEqual(await reopened.get(key), retained);
+  assert.deepEqual(await reopened.entries(), entries);
   assert.ok(second.portal.startIntents !== first.portal.startIntents && second.portal.journal !== first.portal.journal, 'the restarted app has its own Start service and journal handle');
   for (const [name, reads] of Object.entries(nodeReads)) assert.ok(second.calls.nodeReads[name] >= reads, `${name} reads are counted on across the restart`);
 

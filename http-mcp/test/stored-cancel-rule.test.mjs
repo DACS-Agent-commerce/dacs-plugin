@@ -31,12 +31,12 @@ test('a plain connection cancels each record that proves its cancellation', asyn
 
 test('a plain connection refuses a cancellation whose record differs in one thing', async t => {
   const db = plainConnection(t);
-  for (const [name, base, changes] of CASES) await t.test(name, () => undone(db, () => {
+  for (const [name, base, changes, trigger = 'native_payment_record'] of CASES) await t.test(name, () => undone(db, () => {
     saveRecord(db, base, changes);
     assert.throws(() => cancel(db), UNPROVEN);
     assert.equal(status(db), 'payment_handoff');
-    // The comparison that refuses is the one of the record: without it the same row ends as cancelled.
-    db.exec('DROP TRIGGER native_payment_record');
+    // Drop only the rule under test. The other trigger must accept the same record.
+    db.exec(`DROP TRIGGER ${trigger}`);
     cancel(db);
     assert.equal(status(db), 'cancelled');
   }));
