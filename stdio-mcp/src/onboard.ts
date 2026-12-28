@@ -72,7 +72,7 @@ const FAUCET_MIN_INTERVAL_MS = 5 * 60_000;
 const FAUCET_MAX_REPLY_BYTES = 16 * 1024;
 
 /** Reads at most `max` bytes of a reply body; a longer body throws. */
-async function readCapped(res: Response, max: number): Promise<string> {
+export async function readCapped(res: Response, max: number): Promise<string> {
   if (!res.body) return '';
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -87,8 +87,15 @@ async function readCapped(res: Response, max: number): Promise<string> {
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return new TextDecoder().decode(Buffer.concat(chunks)); // drops a leading byte order mark, as Response.json() does
 }
+
+/** How a blocker starts when the server could not look for the purchase-only marker; the error code follows in brackets. */
+export const MARKER_UNREADABLE = 'cannot check the purchase-only marker';
+
+/** Why the page does nothing while `blocked` holds: the path problem with its error code, or the fence. */
+const refusedBecause = (blocked: string): string =>
+  blocked.startsWith(MARKER_UNREADABLE) ? `The server ${blocked}` : 'This wallet is fenced for purchase-only use';
 
 /** True if anything exists at p, including a dangling symlink. */
 function lexists(p: string): boolean {
@@ -240,6 +247,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
       let next: { step: string; tool?: string; say: string };
       const pf = config.keystorePassphraseFile;
       if (blocked && blocked.startsWith('purchase-only wallet')) next = { step: 'wallet fenced', say: `Writes are off (${blocked}). This wallet is fenced for purchase-only use; enabling wallet writes does not lift that, so nothing more can be done here.` };
+      else if (blocked && blocked.startsWith(MARKER_UNREADABLE)) next = { step: 'check wallet path', say: `Writes are off: the server ${blocked}. The person running the server should check the keystore path, its links and its permissions. Enabling wallet writes does not fix this.` };
       else if (blocked && /^this wallet (is|was) in use/.test(blocked)) next = { step: 'wallet in use', say: `Writes are off for now: ${blocked}` };
       else if (!address && config.keystorePath && pf && lexists(pf)) {
         const location = pf === join(config.stateDir, 'wallet.passphrase') ? '<state directory>/wallet.passphrase' : 'the path set by DEMOS_KEYSTORE_PASSPHRASE_FILE';
@@ -303,7 +311,8 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
       approveLabel: 'Show my recovery phrase',
       fields: [{ name: 'passphrase', label: 'Wallet passphrase', type: 'password' }],
       onApprove: async (form) => {
-        if (blockedNow()) return { error: 'This wallet is fenced for purchase-only use; the recovery phrase is not shown.' };
+        const blocked = blockedNow();
+        if (blocked) return { error: `${refusedBecause(blocked)}; the recovery phrase is not shown.` };
         let mnemonic: string;
         try {
           const ks = JSON.parse(readFileSync(path, 'utf8')) as KeystoreFile;
@@ -372,7 +381,8 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
         ],
         onApprove: async (form) => {
           if (d.stopRequested()) return { error: 'A stop was requested; no wallet is created.' };
-          if (blockedNow()) return { error: 'This wallet is fenced for purchase-only use; no wallet is created.' };
+          const blocked = blockedNow();
+          if (blocked) return { error: `${refusedBecause(blocked)}; no wallet is created.` };
           if (created || existsSync(path)) return { error: 'A wallet was already created. Check demos_onboard_status.' };
           const pass = form.passphrase ?? '';
           if (pass.length < 10) return { error: 'Passphrase must be at least 10 characters.' };
@@ -392,7 +402,8 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
           guard.register(mnemonic); // the guard covers the phrase from the moment it exists
           const address = (await d.walletFactory.addressOf(mnemonic)).toLowerCase();
           if (d.stopRequested()) return { error: 'A stop was requested; no wallet is created.' };
-          if (blockedNow()) return { error: 'This wallet is fenced for purchase-only use; no wallet is created.' }; // the address lookup awaited
+          const blockedSince = blockedNow(); // the address lookup awaited
+          if (blockedSince) return { error: `${refusedBecause(blockedSince)}; no wallet is created.` };
           const ks: KeystoreFile = { ...encryptMnemonic(mnemonic, pass, { address }), onboarding: { createdAt: new Date(d.now()).toISOString() } };
           if (decryptKeystore(ks, pass) !== mnemonic) return { error: 'Internal check failed; nothing was created.' };
           const bytes = Buffer.from(JSON.stringify(ks, null, 2) + '\n', 'utf8');
@@ -401,7 +412,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
           let passFile: BigIntStats | undefined;
           let savingPassphrase = remember;
           let tmpCreated = false;
-          let fencedLate = false;
+          let fencedLate: string | null = null;
           try {
             if (remember) {
               // Establish ownership before writing any bytes. A failed exclusive open owns nothing.
@@ -428,8 +439,8 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
             if (!onDisk.equals(bytes) || decryptKeystore(JSON.parse(onDisk.toString('utf8')) as KeystoreFile, pass) !== mnemonic) {
               throw new Error('keystore did not verify after writing');
             }
-            if (blockedNow()) {
-              fencedLate = true;
+            fencedLate = blockedNow();
+            if (fencedLate) {
               throw new Error('fenced');
             }
             linkSync(tmp, path);
@@ -442,7 +453,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
               const detail = passFile ? retainedNote : ` Check the path at ${pf}. ${reviewPassphrase}`;
               return { error: `No wallet was created. Could not save the passphrase.${detail}` };
             }
-            if (fencedLate) return { error: `This wallet is fenced for purchase-only use; no wallet is created.${retainedNote}` };
+            if (fencedLate) return { error: `${refusedBecause(fencedLate)}; no wallet is created.${retainedNote}` };
             if (removalError) return { error: `No wallet was created (${printable((e as Error).message).slice(0, 200)}).${retainedNote}` };
             throw e;
           } finally {
@@ -453,7 +464,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
            * A marker appeared after publication: take back what was just published (it was never shown), but only the
            * exact files. The keystore carries a fresh salt and IV, so equal bytes are the file this call wrote.
            */
-          const takeBack = (): string | null => {
+          const takeBack = (reason: string): string => {
             const retained: string[] = [];
             const removeOwnFile = (file: string, expected: Buffer) => {
               try {
@@ -467,22 +478,21 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
             if (remember) removeOwnFile(config.keystorePassphraseFile!, Buffer.from(pass + '\n', 'utf8'));
             if (!remember) setSessionPassphrase(null);
             return retained.length
-              ? `This wallet is fenced for purchase-only use. Wallet rollback is incomplete; files may remain at: ${retained.join(', ')}. Check these paths before retrying.`
-              : null;
+              ? `${refusedBecause(reason)}. Wallet rollback is incomplete; files may remain at: ${retained.join(', ')}. Check these paths before retrying.`
+              : `${refusedBecause(reason)}; no wallet is created.`;
           };
-          if (blockedNow()) {
-            const rollbackError = takeBack();
-            return { error: rollbackError ?? 'This wallet is fenced for purchase-only use; no wallet is created.' };
-          }
+          const blockedAfter = blockedNow();
+          if (blockedAfter) return { error: takeBack(blockedAfter) };
           if (!remember) setSessionPassphrase(pass); // this session only
           created = true;
           writeState({ ...readState(), address, walletCreatedAt: new Date(d.now()).toISOString(), backupAcknowledged: false });
           // the last check: a marker written after this line, before the return, reads as "created, then fenced" (SECURITY.md)
-          if (blockedNow()) {
-            const rollbackError = takeBack();
+          const blockedLast = blockedNow();
+          if (blockedLast) {
+            const error = takeBack(blockedLast);
             created = false;
             writeState(stateBefore);
-            return { error: rollbackError ?? 'This wallet is fenced for purchase-only use; no wallet is created.' };
+            return { error };
           }
           return { html: phrasePage(address, mnemonic, 'was created'), ackLabel: 'I have written the words down' };
         },
@@ -531,6 +541,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
       };
       let status = 0;
       let body: any = null;
+      let unread: string | null = null;
       try {
         const res = await d.fetchImpl(config.faucetApiUrl, {
           method: 'POST',
@@ -541,19 +552,32 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
         status = res.status;
         const text = await readCapped(res, FAUCET_MAX_REPLY_BYTES);
         try {
-          body = JSON.parse(text.replace(/^\uFEFF/, ''));
+          body = JSON.parse(text);
         } catch {
           body = null;
         }
       } catch (e) {
-        writeState({ ...st, faucet: [...(st.faucet ?? []), { at: new Date(d.now()).toISOString(), ok: false, status: 0 }].slice(-20) });
-        return { ok: false, reason: 'faucet_unreachable', message: `The Demos testnet faucet could not be reached (${printable((e as Error).message).slice(0, 80)}).`, ...manual };
+        const cause = printable((e as Error).message).slice(0, 80);
+        if (status === 0) {
+          writeState({ ...st, faucet: [...(st.faucet ?? []), { at: new Date(d.now()).toISOString(), ok: false, status }].slice(-20) });
+          return { ok: false, reason: 'faucet_unreachable', message: `The Demos testnet faucet could not be reached (${cause}).`, ...manual };
+        }
+        unread = cause; // the faucet answered, so its status still counts
       }
       const ok = status === 200 && body && typeof body === 'object' && body.status === 200;
       const txHash = ok && typeof body.body?.txHash === 'string' && /^(0x)?[0-9a-f]{64}$/i.test(body.body.txHash) ? body.body.txHash.replace(/^0x/, '').toLowerCase() : undefined;
       writeState({ ...st, faucet: [...(st.faucet ?? []), { at: new Date(d.now()).toISOString(), ok: !!ok, status, txHash }].slice(-20) });
       if (ok) {
         return { ok: true, amount_dem: amount, tx_hash: txHash ?? null, next: 'Funds can take a few seconds to land. Call demos_onboard_status to check the balance.' };
+      }
+      if (status >= 200 && status < 300 && typeof body?.status !== 'number') {
+        return {
+          ok: false,
+          reason: 'outcome_unknown',
+          message: `The faucet answered (HTTP ${status}), but its reply ${unread ? `could not be read (${unread})` : 'does not say whether it sent the test DEM'}. The request may have worked.`,
+          your_address: address,
+          what_to_do: 'Call demos_onboard_status and check the balance first. Ask the faucet again only if the test DEM has not arrived after a few minutes.',
+        };
       }
       const faucetText = typeof body?.body === 'string' ? printable(body.body).slice(0, 200) : null;
       if (status >= 500) {

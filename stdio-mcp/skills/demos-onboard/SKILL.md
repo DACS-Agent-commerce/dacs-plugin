@@ -21,7 +21,9 @@ message to one or two lines. Say what is happening and what the human needs to d
      exposed.
 3. **Fund it (testnet).** Call `demos_onboard_fund`. If it returns `faucet_down`,
    `faucet_unreachable` or `refused`, show the `faucet_page` link and their address so they
-   can try the faucet themselves. Do not retry in a loop. Funds can take a few seconds;
+   can try the faucet themselves. If it returns `outcome_unknown`, the request may have
+   worked: check the balance with `demos_onboard_status` before anyone asks the faucet
+   again. Do not retry in a loop. Funds can take a few seconds;
    check with `demos_onboard_status`.
 4. **Link an identity (GitHub, or X).**
    - Call `demos_identity_proof_payload` with `context` set to `github` (or `twitter`) and
