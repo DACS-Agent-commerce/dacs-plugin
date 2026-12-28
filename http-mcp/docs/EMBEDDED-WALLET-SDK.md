@@ -245,7 +245,8 @@ On such a host the wallet refuses the portal's
 Error codes: `locked`, `busy`, `invalid_params`, `invalid_mnemonic`,
 `transaction_preimage_refused` (`sign` only),
 `not_configured`, `user_rejected`, `unsupported`, `sdk_error`, `internal_error`
-(SDK/approval exceptions are not echoed), plus for writes `wrong_wallet`,
+(SDK/approval exception details are withheld except for the bounded
+`confirm_rejected` reason described below), plus for writes `wrong_wallet`,
 `identity_mismatch`, `upstream_unavailable`, `payload_mismatch`,
 `confirm_rejected`, `outcome_unknown` and:
 
