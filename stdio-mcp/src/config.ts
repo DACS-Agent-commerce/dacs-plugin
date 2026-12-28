@@ -63,6 +63,17 @@ export const DEFAULT_TESTNET_RPC = 'https://testnet-rpc.invalid';
 /** Testnet RPC hosts that may take writes. Empty in this release: testnet writes are refused. */
 export const KNOWN_TESTNET_HOSTS = new Set<string>();
 
+/** The origin of DEMOS_APPROVAL_PUBLIC_URL. The page and its forms live at the root, so a value with anything after the host cannot work. */
+function publicOrigin(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  if (/^https?:\/\/[^/\\]/.test(value) && URL.canParse(value)) {
+    const { href, origin } = new URL(value);
+    if (href === `${origin}/`) return origin; // false too for a user name, an empty query or an empty fragment
+  }
+  // The message leaves the value out: it can hold a password.
+  throw new Error('DEMOS_APPROVAL_PUBLIC_URL must be an http(s) URL with only a host and an optional port, such as https://host.example:8443');
+}
+
 function env(e: NodeJS.ProcessEnv, k: string): string | undefined {
   const v = e[k];
   if (v === undefined) return undefined;
@@ -180,8 +191,7 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   const approvalBind = env(e, 'DEMOS_APPROVAL_BIND') ?? '127.0.0.1';
   const approvalPort = Number(env(e, 'DEMOS_APPROVAL_PORT') ?? '0');
   if (!Number.isInteger(approvalPort) || approvalPort < 0 || approvalPort > 65535) throw new Error('DEMOS_APPROVAL_PORT must be 0-65535');
-  const approvalPublicUrl = env(e, 'DEMOS_APPROVAL_PUBLIC_URL');
-  if (approvalPublicUrl && !/^https?:\/\//.test(approvalPublicUrl)) throw new Error('DEMOS_APPROVAL_PUBLIC_URL must be an http(s) URL');
+  const approvalPublicUrl = publicOrigin(env(e, 'DEMOS_APPROVAL_PUBLIC_URL'));
   const loopback = ['127.0.0.1', '::1', 'localhost'].includes(approvalBind);
   if (!loopback && !(approvalPublicUrl && approvalPublicUrl.startsWith('https://'))) {
     throw new Error('a non-loopback DEMOS_APPROVAL_BIND needs an https DEMOS_APPROVAL_PUBLIC_URL (approval links carry a bearer token)');

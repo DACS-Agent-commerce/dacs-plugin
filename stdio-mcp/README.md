@@ -399,7 +399,7 @@ once one exists.
 | `DEMOS_STATE_DIR` | `~/.demos-mcp` | Holds the spend ledger, receipts log, receipt key and the `KILL` switch |
 | `DEMOS_APPROVAL_PAGE` | on | Serve the local approval page |
 | `DEMOS_APPROVAL_BIND` / `DEMOS_APPROVAL_PORT` | `127.0.0.1` / random | Where the approval page listens |
-| `DEMOS_APPROVAL_PUBLIC_URL` | — | Base URL to put in approval links when the page is reached another way (e.g. a private tailnet name for phone approval) |
+| `DEMOS_APPROVAL_PUBLIC_URL` | — | Address to put in approval links when the page is reached another way (e.g. a private tailnet name for phone approval): `http(s)://`, a host and an optional port. A path, query, fragment or user name is refused |
 | `DEMOS_CODE_FALLBACK` | on | Also accept the typed one-time code |
 
 The `DEMOS_APPROVAL_*` and `DEMOS_CODE_FALLBACK` options are environment-only
