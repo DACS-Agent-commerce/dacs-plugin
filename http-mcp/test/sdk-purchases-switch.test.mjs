@@ -214,7 +214,8 @@ test('both bins resolve the recorder namespace once', async (t) => {
   // A package without the subpath: the one import before the configuration maps to the plain missing-recorder refusal.
   const absent = runBinOn(t, {}, recorderHook(t, 'absent'));
   assert.equal(marks(absent.stderr), 1, 'one recorder subpath import');
-  assert.deepEqual({ ...absent, stderr: unmarked(absent.stderr) }, { status: 2, signal: null, stdout: '', stderr: `configuration error: ${RECORDER_MISSING}\n`, dataFiles: [] });  // Any other import failure keeps its own error and is not mapped; the import runs before the configuration is read,
+  assert.deepEqual({ ...absent, stderr: unmarked(absent.stderr) }, { status: 2, signal: null, stdout: '', stderr: `configuration error: ${RECORDER_MISSING}\n`, dataFiles: [] });
+  // Any other import failure keeps its own error and is not mapped; the import runs before the configuration is read,
   // so it is reported even for a configuration loadConfig refuses.
   for (const extra of [{}, { DACS_PUBLIC_ORIGIN: 'not an origin' }]) {
     const broken = runBinOn(t, extra, recorderHook(t, 'broken'));
