@@ -516,17 +516,36 @@ test('a cache seed that exits nonzero is refused with its own cause', async (t) 
   assert.equal(calls().length, 1);
 });
 
+/** Whether the background child `pid` of the process group `group` has stopped. Where no init reaps it, it stays as a zombie; that counts as stopped. */
+function hasStopped(pid, group) {
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return error.code === 'ESRCH';
+  }
+  try {
+    const [state, , processGroup] = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).split(' ');
+    return state === 'Z' && Number(processGroup) === group;
+  } catch {
+    return false;
+  }
+}
+
 test('aborting while the cache seed runs stops the seed process group', async (t) => {
-  const ready = path.join(makeTempDir('seed-ready'), 'pid');
-  fakeNpm(t, { script: `echo $$ > '${ready}'\nsleep 30 &\nwait\n` });
+  const ready = path.join(makeTempDir('seed-ready'), 'pids');
+  fakeNpm(t, { script: `sleep 30 &\necho $$ $! > '${ready}'\nwait\n` });
   const controller = new AbortController();
   const pending = bindImportSource(candidateOptions(candidateCase(), { signal: controller.signal }));
   const outcome = pending.then(() => null, (error) => error);
   while (!existsSync(ready) || readFileSync(ready, 'utf8').trim() === '') await new Promise((resolve) => { setTimeout(resolve, 10); });
-  const pid = Number(readFileSync(ready, 'utf8'));
+  const [leader, child] = readFileSync(ready, 'utf8').trim().split(' ').map(Number);
+  assert.ok(leader > 0 && child > 0 && leader !== child);
   controller.abort();
   assert.equal((await outcome).cause, 'interrupted');
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
+  assert.throws(() => process.kill(leader, 0), { code: 'ESRCH' });
+  const deadline = Date.now() + 5000;
+  while (!hasStopped(child, leader) && Date.now() < deadline) await new Promise((resolve) => { setTimeout(resolve, 10); });
+  assert.equal(hasStopped(child, leader), true, 'the background child has stopped too');
 });
 
 const CLIENT = '@kynesyslabs/dacs-client';
