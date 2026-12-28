@@ -87,7 +87,7 @@ export async function readCapped(res: Response, max: number): Promise<string> {
     }
     chunks.push(value);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return new TextDecoder().decode(Buffer.concat(chunks)); // drops a leading byte order mark, as Response.json() does
 }
 
 /** How a blocker starts when the server could not look for the purchase-only marker; the error code follows in brackets. */
@@ -552,7 +552,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
         status = res.status;
         const text = await readCapped(res, FAUCET_MAX_REPLY_BYTES);
         try {
-          body = JSON.parse(text.replace(/^\uFEFF/, ''));
+          body = JSON.parse(text);
         } catch {
           body = null;
         }

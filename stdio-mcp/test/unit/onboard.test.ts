@@ -285,6 +285,7 @@ test('onboard identity proof: the default fetcher reads at most 1 MiB of a gist 
   const gist = (content: string) => JSON.stringify({ owner: { login: 'alice' }, files: { 'proof.txt': { content } } });
   const fetcher = (body: string) => defaultProofFetcher((async () => new Response(body, { status: 200 })) as unknown as typeof fetch);
   assert.deepEqual(await fetcher(gist('proof')).gist('a'.repeat(32)), { owner: 'alice', contents: ['proof'] });
+  assert.deepEqual(await fetcher('\uFEFF' + gist('proof')).gist('a'.repeat(32)), { owner: 'alice', contents: ['proof'] }, 'a leading byte order mark is dropped');
   await assert.rejects(fetcher(gist('x'.repeat(1024 * 1024))).gist('a'.repeat(32)), /reply larger than 1048576 bytes/);
 });
 
