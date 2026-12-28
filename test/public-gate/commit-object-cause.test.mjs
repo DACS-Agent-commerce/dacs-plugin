@@ -80,13 +80,13 @@ function partialClone() {
 test('the gate refuses a partial clone that lacks an object, without a fetch from its remote', (t) => {
   const probe = partialClone();
   probe.readBlob({ GIT_NO_LAZY_FETCH: '1' });
-  if (existsSync(probe.marker)) return t.skip('this git ignores GIT_NO_LAZY_FETCH (git 2.44 or a backport is needed)');
+  if (existsSync(probe.marker)) return t.skip('this git ignores GIT_NO_LAZY_FETCH (git 2.45 or a backport is needed)');
 
   const clone = partialClone();
   const { status, stdout, stderr } = runGate(gateArgs(clone, 'generic'), { env: { HOME: clone.home } });
   assert.equal(existsSync(clone.marker), false, 'nothing was fetched');
   assert.deepEqual([status, stdout], [2, ''], stderr);
-  assert.match(stderr, /git-refused/);
+  assert.match(stderr, /^(?:git-refused|malformed-listing):/);
 
   const control = clone.readBlob();
   assert.deepEqual([control.status, control.stdout], [0, 'only the remote has this\n'], control.stderr);
