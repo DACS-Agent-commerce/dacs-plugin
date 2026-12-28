@@ -1,5 +1,6 @@
 // A signed seller 408 or 5xx answer whose saved state allows a new Start to go on answers 202
 // context_attempt_pending ("not finished") on context and, once the signed presentation is saved, on presentation.
+import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
 import { refused, stagedWorld } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,7 +8,7 @@ import { OperationError, SellerUnavailableError } from '@kynesyslabs/dacs-client
 
 const pendingEntry = (status, code) => ({
   contextAcceptance: { requestId: 'TEST-context' },
-  delegatedCommandHandoffs: { 'TEST-context': { stage: 'answered', answerClass: 'unknown', refusal: { status, error: code, message: 'TEST pending' } } },
+  delegatedCommandHandoffs: { 'TEST-context': { route: DACS_SELLER_HTTP_PATHS.context, stage: 'answered', answerClass: 'unknown', refusal: { status, error: code, message: 'TEST pending' } } },
 });
 
 test('a signed seller 503 on context whose saved state allows a new Start answers 202 not finished', async (t) => {
@@ -118,7 +119,7 @@ test('a signed seller 503 on context whose saved state is a definite refusal sta
     world.write({
       protocol: {
         contextAcceptance: { requestId: 'TEST-context' },
-        delegatedCommandHandoffs: { 'TEST-context': { stage: 'answered', answerClass: 'definite', refusal: { status: 409, error: 'context_refused', message: 'TEST refused' } } },
+        delegatedCommandHandoffs: { 'TEST-context': { route: DACS_SELLER_HTTP_PATHS.context, stage: 'answered', answerClass: 'definite', refusal: { status: 409, error: 'context_refused', message: 'TEST refused' } } },
       },
     });
     throw new SellerUnavailableError('TEST seller 503', 'status-5xx', { answerClass: 'unknown', code: 'seller_unavailable' });

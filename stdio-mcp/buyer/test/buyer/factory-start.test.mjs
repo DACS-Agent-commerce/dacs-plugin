@@ -42,7 +42,7 @@ const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
 const { parts } = await import('../helpers/factory-parts.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
-const { CLAIMED_TEXT, unclaimedText } = await import('../helpers/start-answers.mjs');
+const { OPEN_CLAIM_TEXT, unclaimedText } = await import('../helpers/start-answers.mjs');
 const { KEPT } = await import('../helpers/start-checks.mjs');
 const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
 const { party } = await import('./purchase-world.mjs');
@@ -956,7 +956,6 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.equal(w.seller.requests.at(-1), DELIVERY, 'the seller is asked for the delivery last');
   });
   // For each signature: what the node was sent before it, then the class and the code of the answer, the status and the client's node logins.
-  const claimedRestart = CLAIMED_TEXT.replace(KEPT, `If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. ${KEPT}`);
   const LOST = 'purchase_lane_owner_required', started = [0, 'unknown', LOST, 'agreement_pending', 0];
   const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_pending', 2],
     [1, 'unknown', LOST, 'awaiting_approval', 4], [1, 'unknown', LOST, 'payment_handoff', 6], [2, 'suspended', 'writes_stopped', 'settled_verified', 8]];
@@ -979,11 +978,11 @@ test('a lock file that is replaced during the last node read before a signature 
     const { purchaseId, outcome, status, message } = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([outcome.class, outcome.code, status, w.logins.count], shown, inspect(answer.value));
     // Before the fifth signature the order record is already claimed.
-    assert.equal(message, count === 7 ? null : count === 4 ? claimedRestart : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
+    assert.equal(message, count === 7 ? null : count === 4 ? OPEN_CLAIM_TEXT : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
     assert.match(purchaseId, /^pur_/);
   });
   // The cheap look at the names of the keystore: before a message, the CREATE and the payment.
-  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, claimedRestart], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
+  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, null], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
     let second = null;
     const { w, answer } = await start(t, (world, number) => {
       if (number !== last[count][0]) return;
@@ -992,7 +991,11 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.ok(second, 'the keystore has a second name');
     assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts], [count, sent, sent], inspect(answer));
     assert.deepEqual(w.budgetLedger().keyedAll().map(record => [record.stage, !!record.released]).sort(), [['anchor', false], ['payment', false]]);
-    assert.equal(answer.value?.message, said, inspect(answer));
+    if (count === 4) {
+      assert.equal(answer.value.status, 'cancelled');
+      assert.equal(answer.value.outcome.code, 'ended_record_unknown');
+      assert.equal(answer.value.message, `Purchase ${answer.value.purchaseId} has ended. Its order record was not sent to the network. The seller was not paid. ${KEPT}`);
+    } else assert.equal(answer.value?.message, said, inspect(answer));
   });
 });
 
@@ -1443,9 +1446,13 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
   const repeats = [w.request, { purchaseId }];
 
   await t.test('in a new process', async () => {
+    // Vary only the limit. Each state directory needs the same proof for the wallet's saved order.
+    const marks = readdirSync(w.stateDir).filter(name => /^purchase-claim-.*[.]json$/.test(name));
+    assert.equal(marks.length, 1);
     const others = [{ ...w.request, version: 2 }, { purchaseId: 'pur_' + 'a'.repeat(16) }, { ...w.request, new_purchase: true }], cases = Object.entries(limits).map(([name, [code, text]]) => {
       const stateDir = join(w.dir, name);
       mkdirSync(stateDir, { mode: 0o700 });
+      cpSync(join(w.stateDir, marks[0]), join(stateDir, marks[0]));
       put(join(stateDir, 'limits.json'), text);
       return [name, code, { DEMOS_STATE_DIR: stateDir }];
     });

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { GateInputError, readCommitObjects } from '../../scripts/public-gate/objects.mjs';
-import { createAnnotatedTag, createRepo, gateArgs, git, runGate } from '../lib/gate-fixtures.mjs';
+import { createAnnotatedTag, createRepo, gateArgs, git, hermeticGitEnvironment, makeTempDir, runGate } from '../lib/gate-fixtures.mjs';
 
 const LIMITS = {
   gitDeadlineMs: 60_000,
@@ -55,4 +58,38 @@ test('a tag on a commit is still refused as not itself a commit, and an absent i
   await rejectsWith(readCommitObjects({ repo: repo.dir, commit: tagOnCommit, limits: LIMITS }), 'not-a-commit');
   const absent = repo.commit.length === 64 ? 'e'.repeat(64) : 'e'.repeat(40);
   await rejectsWith(readCommitObjects({ repo: repo.dir, commit: absent, limits: LIMITS }), 'unknown-commit');
+});
+
+/** A partial clone that lacks the commit's blob. Its remote answers through a script that first writes `marker`, so a fetch shows. */
+function partialClone() {
+  const source = createRepo([{ path: 'a.txt', content: 'only the remote has this\n' }]);
+  git(source.dir, ['update-ref', 'refs/heads/main', source.commit]);
+  git(source.dir, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+  for (const name of ['uploadpack.allowFilter', 'uploadpack.allowAnySHA1InWant']) git(source.dir, ['config', name, 'true']);
+  const work = makeTempDir('partial'), dir = path.join(work, 'clone'), marker = path.join(work, 'fetched'), serve = path.join(work, 'serve.sh');
+  git(work, ['clone', '-q', '--no-checkout', '--filter=blob:none', `file://${source.dir}`, dir]);
+  writeFileSync(serve, `#!/bin/sh\n: > '${marker}'\nexec git-upload-pack "$@"\n`);
+  chmodSync(serve, 0o755);
+  // Git starts a fetch from a file remote on its own only when the user's own configuration allows it.
+  writeFileSync(path.join(work, '.gitconfig'), `[protocol "file"]\n\tallow = always\n[remote "origin"]\n\tuploadpack = ${serve}\n`);
+  const blob = git(source.dir, ['rev-parse', `${source.commit}:a.txt`]);
+  const readBlob = (env) => spawnSync('git', ['-C', dir, 'cat-file', '-p', blob], { env: { ...hermeticGitEnvironment(), GIT_CONFIG_GLOBAL: path.join(work, '.gitconfig'), GIT_TERMINAL_PROMPT: '0', ...env }, encoding: 'utf8' });
+  return { dir, commit: source.commit, home: work, marker, readBlob };
+}
+
+test('the gate refuses a partial clone that lacks an object, without a fetch from its remote', (t) => {
+  const probe = partialClone();
+  probe.readBlob({ GIT_NO_LAZY_FETCH: '1' });
+  if (existsSync(probe.marker)) return t.skip('this git ignores GIT_NO_LAZY_FETCH (git 2.45 or a backport is needed)');
+
+  const clone = partialClone();
+  const { status, stdout, stderr } = runGate(gateArgs(clone, 'generic'), { env: { HOME: clone.home } });
+  assert.equal(existsSync(clone.marker), false, 'nothing was fetched');
+  assert.deepEqual([status, stdout], [2, ''], stderr);
+  assert.match(stderr, /^(?:git-refused|malformed-listing):/);
+
+  const control = clone.readBlob();
+  assert.deepEqual([control.status, control.stdout], [0, 'only the remote has this\n'], control.stderr);
+  assert.equal(existsSync(clone.marker), true, 'control: without the setting git fetches the object');
+  return undefined;
 });

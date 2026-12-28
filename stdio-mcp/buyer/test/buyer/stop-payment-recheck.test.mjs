@@ -107,7 +107,8 @@ test('another Listing gives each passive check one payment read round and leaves
   const protocol = { stage: 'seller-committed', sellerSuspension: { cause: 'writes_stopped', id: 1 } };
   const readers = {
     operationByKey: () => null, operation: key => key === id ? { id, status: 'settled_verified', state: { protocol } } : null,
-    history: () => [], token: () => 'token', withEffectHistory: (key, stage, work) => work({ readChecked: () => [] }),
+    // An issued payment with no saved history must stay held without a passive read.
+    history: () => [{ seq: 1, type: 'settled_verified' }], token: () => 'token', withEffectHistory: (key, stage, work) => work({ readChecked: () => [] }),
     passiveVerification: (key, stage) => endsWithPaymentRead((input, { signal }) => {
       t.mock.timers.tick(PAYMENT_READS_MS - 1);
       const before = signal.aborted;

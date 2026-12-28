@@ -55,7 +55,7 @@ test('a request that no wallet fetched, of a purchase with a saved suspension, i
   assert.deepEqual([after, w.saved()[0].state], [{ ...before, status, attempt: 'agreement-anchor: authorization-required' }, 'issued'], 'nothing was signed, sent or paid');
   assert.deepEqual([calls.client, calls.node], [1, []]);
   const next = pending
-    ? "The one request for this Agreement CREATE was made and is never made again: the CREATE is only read back, from your wallet's record and the source-pinned chain. If the seller refuses the Agreement, cancel this purchase and then re-check it: that frees your wallet once the CREATE is found on the chain and verified or its failure is proven. A CREATE that failed in a block counts as proven only while the node reports the rule that it never applies a hash of a confirmed block again; until then the wallet stays held. If your wallet never signed the CREATE, call retireUnsentAgreementPlan after the purchase ends. Nothing is paid at this step."
+    ? "The one request for this Agreement CREATE was made and is never made again: the CREATE is only read back, from your wallet's record and the source-pinned chain. If the seller refuses the Agreement, cancel this purchase and then re-check it: that frees your wallet once the CREATE is found on the chain. Nothing is paid at this step."
     : 'The DACS Agreement was refused or could not be bound to these terms. Nothing was paid.';
   if (action.endsWith('re-check')) assert.deepEqual([answer.http, answer.status, answer.evidence.protocol.next], [200, status, next]);
   else assert.deepEqual([answer.error, answer.message], ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.']);

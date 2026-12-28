@@ -234,6 +234,8 @@ export function createPaidWrites({
   async function refresh(owner, input) {
     const scope = open(owner, input, RECORD_MEMBERS), isTaken = !scope.step.paid && isKeptUnclaimed(owner, scope);
     if (!isTaken) unclaimed(scope);
+    // Withdrawing a claim proves no signature, but cannot give a new step the client's one-time wallet guard.
+    else demand(approvedOperation(scope.selector.purchaseId, scope.approved).state?.protocol?.nativePaymentLaneIssued !== true, SPENT);
     let preview;
     // A preview that does not match the approval is another write than the recorded one.
     try { preview = checkedCopy(scope, input); } catch (cause) { refuse(SPENT, cause); }

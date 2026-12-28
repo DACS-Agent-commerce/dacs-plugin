@@ -8,9 +8,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { assertHeld, BOTH, finished, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { CEILING_OS, createStartWorld, DEM, HOUR, LISTING_ID, settle, START } from '../helpers/start-world.mjs';
-import { CLAIMED_TEXT } from '../helpers/start-answers.mjs';
+import { OPEN_CLAIM_TEXT } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
-import { REAL, released, standing } from '../helpers/unsent-anchor.mjs';
+import { fileRecords, REAL, released, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
 
 const NEW = { newPurchase: true }, OTHER = 'another-report';
 function newHome(t) {
@@ -73,15 +73,19 @@ test('a process that stops between the signature of the CREATE and its answer ne
     const [view, again, resumed] = [await world.buyer.status(id), await world.buy(), await settle(world.buyer.resume({ purchaseId: id }))];
     assert.deepEqual([again.code, resumed.code], [null, null]);
     for (const { outcome, purchaseId } of [view, again.value, resumed.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'none', id]);
-    assert.equal(resumed.value.message, CLAIMED_TEXT.replace('The reserved amount', 'If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. The reserved amount'));
+    assert.equal(resumed.value.message, OPEN_CLAIM_TEXT);
     await assertBlocked(world, id);
     assertNothingNew(world);
     const after = await world.saved(id);
     assert.deepEqual([after.revision, after.writeState, world.node.included.length, world.node.broadcasts], [saved.revision, writeState, taken, 0]);
     await assertNoBudgetForPay(world);
-    // The run at a start of the whole wallet ends an order record that was only claimed. This world has no such run until here.
+    // The wallet can end a claim from an earlier process only with verified evidence of withholding.
     if (writeState !== 'claimed') return;
     await world.close();
+    const held = await reopen(t, home, REAL);
+    assert.deepEqual(await standing(held, id), stillHeld({ writeState, heldStep: 'anchor-readback-unavailable' }));
+    await fileRecords(held, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
+    await held.close();
     assert.deepEqual(await standing(await reopen(t, home, REAL), id), released());
   });
 });

@@ -46,13 +46,14 @@ test('a wallet pass that ends between the claim and the signature ends the purch
   await assertReleased(await runWith(t, FAULTS.deadline));
 });
 
-test('a signed order record that was never sent ends in agreement rejection', async t => {
+test('a signed order without proof that the wallet retired its plan stays blocked after cancellation', async t => {
   const run = await runWith(t, FAULTS.signed);
   assertStopped(run, SIGNED_ONLY);
-  assert.deepEqual(await standing(run.world, run.id), released('agreement_rejected'));
-  await assertBuysNext(run.world, run.id);
-  // Every broadcast at the node belongs to the next purchase.
-  assert.deepEqual(run.world.node.included.map(({ signed }) => signed.content.data[1].data.jobId === run.operation.terms.protocol.jobId), [false]);
+  const cancelled = { ...stillHeld({ status: 'cancelled', writeState: 'unsent' }), ends: 1 };
+  assert.deepEqual(await standing(run.world, run.id), cancelled);
+  await assertBlocksNext(run.world, run.id);
+  assert.deepEqual(await standing(run.world, run.id), { ...cancelled, heldStep: 'anchor-readback-unavailable' });
+  assert.deepEqual(run.world.node.included, []);
 });
 
 test('an order record that was sent and whose answer was lost keeps the wallet held', async t => {

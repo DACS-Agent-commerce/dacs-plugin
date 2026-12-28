@@ -1,12 +1,11 @@
 // Compare the text returned at each signature with the saved exchange, and the included CREATE with its readback.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { CLAIMED_TEXT, unsentText } from '../helpers/start-answers.mjs';
+import { OPEN_CLAIM_TEXT, unsentText } from '../helpers/start-answers.mjs';
 import { assertHeld, assertUnsent, BOTH, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { createStartWorld } from '../helpers/start-world.mjs';
 
 const ended = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
-const waits = CLAIMED_TEXT.replace('The reserved amount', 'If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. The reserved amount');
 
 function assertNoPayment(world, view) {
   assert.deepEqual([view.next, view.approvals[2], world.count('guard.recordApproval2')], ['none', 'none', 0]);
@@ -63,9 +62,9 @@ test('Start keeps both amounts for an included CREATE with a different anchor ad
   const { world, view, effects } = run;
   assert.ok(reads > 0 && reserved > 0n);
   assertHeld(run, { code: 'purchase_in_progress' });
-  assert.deepEqual([view.outcome.class, view.message], ['unknown', waits]);
+  assert.deepEqual([view.outcome.class, view.message], ['unknown', OPEN_CLAIM_TEXT]);
   assertNoPayment(world, view);
   assert.deepEqual([world.pages.map(page => page.kind), effects.messages, sentOf(effects)], [['start', 'anchor'], 4, ONE_CREATE]);
   assert.deepEqual([world.node.included.length, world.ledger.spentToday()], [1, reserved]);
-  await reopen(t, run, 'purchase_in_progress', waits);
+  await reopen(t, run, 'purchase_in_progress', OPEN_CLAIM_TEXT);
 });

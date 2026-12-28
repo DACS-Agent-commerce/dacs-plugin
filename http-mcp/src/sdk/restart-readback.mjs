@@ -329,11 +329,11 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
         || !isDeepStrictEqual(plan.artifact, intent.artifact)
         || (anchored && !(p.agreement.hash === claim.agreementHash && isDeepStrictEqual(p.agreement.anchorReceipt, receipt)
           && isDeepStrictEqual(p.agreement.artifact, intent.artifact)))) return 'readback_only';
-      const grant = db.prepare(`SELECT confirmed_hash, confirmed_canonical_hash FROM signed_relay_grants
-        WHERE operation_id=? AND kind='create' AND lane_stage='signed' AND approved_hash=?`);
       const confirmed = () => {
-        const [copy, other] = grant.all(id, row.request_hash);
-        return !other && copy?.confirmed_hash === lane.hash && copy.confirmed_canonical_hash === sha256Hex(canonicalize(lane.signedTransaction));
+        const grant = savedGrant(db, id, 'create');
+        return grant?.lane_stage === 'signed' && grant.issuer === 'claim' && grant.approved_hash === row.request_hash
+          && grant.account_id === accountId && grant.wallet.toLowerCase() === wallet.toLowerCase()
+          && grant.confirmed_hash === lane.hash && grant.confirmed_canonical_hash === sha256Hex(canonicalize(lane.signedTransaction));
       };
       if (!confirmed()) return 'readback_only';
       const result = await readCreateSession(operation, receipt, signal);

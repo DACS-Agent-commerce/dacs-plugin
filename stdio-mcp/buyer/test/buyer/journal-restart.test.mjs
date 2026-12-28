@@ -79,6 +79,26 @@ test('the admitted claim has one journal tie until its owner releases it', async
   await start.close();
 });
 
+// Seed the same approval, request and local claim proof that a live payment records.
+async function seedPayment(journal, id, update) {
+  const {approvalsOf, paidRequest} = await import('./approval-archive-child.mjs');
+  const {addBinding, addIntent, keptRequest, markIssued} = await import('../../src/approval-records.mjs');
+  const {approval1, approval2} = approvalsOf(id), slot = {purchaseId: id, slot: '2:payment'};
+  const guard = journal.claimMark.protect({
+    async claimPreparedWrite(owner) {
+      await journal.update(update, {owner, expectedRevision: journal.liveView().revision});
+      await journal.updateApprovals(owner, section => {
+        const first = addBinding(section, {purchaseId: id, approval: 1, binding: approval1});
+        const both = addBinding(first, {purchaseId: id, approval: 2, binding: approval2});
+        return addIntent(both, {...slot, kept: keptRequest(paidRequest(id, 'payment'))});
+      });
+      await journal.updateApprovals(owner, section => markIssued(section, slot));
+      return {revision: journal.liveView().revision};
+    },
+  });
+  await journal.withLock(owner => guard.claimPreparedWrite(owner, {purchaseId: id, kind: 'payment'}));
+}
+
 test('a saved paid order reaches the delivery reader once per try with the same journal identity', async t => {
   const {resolutionPortsOf} = await import('../../src/runtime.mjs');
   const {fullEntry} = await import('./store-fixture.mjs');
@@ -91,7 +111,7 @@ test('a saved paid order reaches the delivery reader once per try with the same 
   const {operation: {id}} = createPurchaseOperations.made.createIdempotent({accountId: account.made.accountId, kind: 'purchase',
     idempotencyKey: 'paid', request: {}, status: 'settled_verified', terms: {buyer: {wallet: account.options.wallet}}, termsHash: 'a'.repeat(64),
     expiresAt: new Date(w.clock.now()).toISOString(), state: {protocol: {stage: 'payment-observed'}}});
-  await journal.withLock(owner => journal.update(doc => { doc.entries[id] = fullEntry(id, {payment: 'done'}); }, {owner, expectedRevision: journal.liveView().revision}));
+  await seedPayment(journal, id, doc => { doc.entries[id] = fullEntry(id, {payment: 'done'}); });
   await initial.close();
   const asks = [], {change} = doubles;
   t.after(() => { doubles.change = change; });
@@ -174,8 +194,6 @@ test('a paid order requests its pending delivery once per opening and keeps the 
 test('after link expiry the factory reads issued payments by account and shows paid orders without asking for delivery', async t => {
   const {resolutionPortsOf} = await import('../../src/runtime.mjs');
   const {fullEntry} = await import('./store-fixture.mjs');
-  const {approvalsOf, paidRequest} = await import('./approval-archive-child.mjs');
-  const {addBinding, addIntent, keptRequest, markIssued} = await import('../../src/approval-records.mjs');
   const w = await createPaymentWorld(t), before = w.left(), initial = w.start();
   const {journal} = resolutionPortsOf(await initial.get());
   const {createLocalPurchaseAccount: account, createPurchaseOperations: {made: ops}} = doubles.factories;
@@ -185,20 +203,11 @@ test('after link expiry the factory reads issued payments by account and shows p
     state: {protocol: {stage: 'seller-committed', nativePaymentLaneIssued: true}}}).operation.id;
   const paid = make('settled_verified'), issued = make('broadcast_reported'), token = ops.handoffTokenFor(paid);
   ops.transition(issued, 'broadcast_reported', 'broadcast_reported', {event: 'payment_handoff'});
-  const {approval1, approval2} = approvalsOf(issued), slot = {purchaseId: issued, slot: '2:payment'};
   try {
-    await journal.withLock(async owner => {
-      await journal.update(doc => {
-        doc.entries[paid] = fullEntry(paid, {payment: 'done'});
-        doc.active = issued;
-        doc.entries[issued] = fullEntry(issued, {payment: 'issued'});
-      }, {owner, expectedRevision: journal.liveView().revision});
-      await journal.updateApprovals(owner, section => {
-        const first = addBinding(section, {purchaseId: issued, approval: 1, binding: approval1});
-        const both = addBinding(first, {purchaseId: issued, approval: 2, binding: approval2});
-        return addIntent(both, {...slot, kept: keptRequest(paidRequest(issued, 'payment'))});
-      });
-      await journal.updateApprovals(owner, section => markIssued(section, slot));
+    await seedPayment(journal, issued, doc => {
+      doc.entries[paid] = fullEntry(paid, {payment: 'done'});
+      doc.active = issued;
+      doc.entries[issued] = fullEntry(issued, {payment: 'issued'});
     });
   } finally { await initial.close(); }
   const retained = [], questions = [], {change} = doubles;

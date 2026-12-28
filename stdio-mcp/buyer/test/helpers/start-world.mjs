@@ -257,7 +257,8 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const rail = { authorityBasis: 'pa1-in-code' }, { getListing } = traced('host', { getListing: async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', ...rail } }) });
   doubles.change = (name, made) => made;
   const { service, protocol } = built, savedPurchases = traced('savedPurchases', opened.savedPurchases);
-  // Without `realReconciliation` nothing is read back or held at the start. The end of a step still releases through the real one.
+  // A fresh home needs the opening pass to distinguish this process’s claims from older ones.
+  // Reopening an existing home remains opt-in for tests that stage a restart.
   const walletRecords = realHistoryPort ? createWalletRecords({ durableJournal, walletIdentity: { network, chainIdentity, address } }) : async () => [];
   const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, tokenOf: built.readers.token, walletRecords, clock, stopped: () => stopReason !== null });
   let openBuys = 0;
@@ -268,7 +269,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
     if (op?.status === 'awaiting_approval' && op.state?.protocol?.sellerReceipt) throw new OperationError('start_only_cut', 'start_only_cut');
   };
   const gate = { ...reconciliation, requireReconciled(...given) { cutPayEntry(given[0]); return realReconciliation ? reconciliation.requireReconciled(...given) : undefined; }, ...(!realReconciliation && { heldStep: () => null }) };
-  if (realReconciliation && !skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
+  if ((home === undefined || realReconciliation) && !skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
   const options = { accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,
     reconciliation: traced('reconciliation', gate), journal: traced('journal', journal), page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, openStarts: built.openStarts, isSellerAdmitted: async () => true };
   Object.assign(options, ports(options));

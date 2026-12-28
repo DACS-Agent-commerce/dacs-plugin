@@ -310,7 +310,14 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 30);
+  assert.equal(fixedEntries.length, 32);
+  // Claim instructions belong to a local refusal. Even a marked purchase view must suppress them.
+  const claimRefusals = new Set(['purchase_files_older', 'purchase_claim_mark_failed']);
+  for (const code of claimRefusals) {
+    assert.equal(typeof OUTWARD_REFUSALS[code], 'string');
+    assert.equal(fixedRefusalText(code, { code }), OUTWARD_REFUSALS[code]);
+    assert.equal(fixedRefusalText(code, { code, status: 409 }), null);
+  }
   const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'open_paid_order', 'open_paid_order_unknown', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
   const beforeApprovalCodes = new Set(['approval_record_full', 'payment_clock_unavailable', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
   const transports = [true, null, undefined, false];
@@ -327,14 +334,14 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
       // Marked with before-approval: keeps fixed text only when STEP_SAFE or transport === false (pre-CREATE, pre-Approval-1).
       const marked = markRefusalProof(baseView({ outcome, stage: 'identity', message: text }), 'before-approval');
       const resMarked = toToolResult('dacs_buy', marked);
-      const expectedMarked = stepSafe.has(code) || transport === false ? text : null;
+      const expectedMarked = stepSafe.has(code) || (transport === false && !claimRefusals.has(code)) ? text : null;
       assert.equal(resMarked.structuredContent.message, expectedMarked, `marked ${code} transport=${String(transport)}`);
       assert.equal(JSON.parse(resMarked.content[0].text).message, expectedMarked);
     }
     // Marked only with before-signing: BEFORE_APPROVAL codes ("You were not asked...") are still suppressed.
     if (!stepSafe.has(code)) {
       const signingOnly = markRefusalProof(baseView({ outcome: { class: 'refused', code, retry: 'none', transportInvoked: false }, stage: 'identity', message: text }), 'before-signing');
-      assert.equal(toToolResult('dacs_buy', signingOnly).structuredContent.message, beforeApprovalCodes.has(code) ? null : text, `before-signing ${code}`);
+      assert.equal(toToolResult('dacs_buy', signingOnly).structuredContent.message, beforeApprovalCodes.has(code) || claimRefusals.has(code) ? null : text, `before-signing ${code}`);
     }
   }
   // Post-CREATE and post-Approval-1 views reject even attempted proof marks for every non-STEP_SAFE fixed text.

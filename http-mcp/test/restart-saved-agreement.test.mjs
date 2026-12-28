@@ -10,39 +10,43 @@ import { createOperationStore } from '../src/operations.mjs';
 import { createRecoveryReaders, createRecoveryRows, recoverAtStartup } from '../src/sdk/purchase-recovery.mjs';
 import { createRestartCheck } from '../src/sdk/restart-readback.mjs';
 import * as unissued from '../src/sdk/unissued-purchase.mjs';
+import { savedAgreement } from './helpers/saved-agreement.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 
 const NETWORK = 'demos-testnet', CHAIN = 'c'.repeat(64), HELD = 'recovery_readback_only', DIGEST = 'd'.repeat(64), HOUR = 3_600_000;
 
 /** One restarted order whose CREATE a wallet fetched. `finished` is whether its journal record is, `paused` whether a stop paused it. */
-async function restartedOrder(t, { finished = true, paused = false } = {}) {
+async function restartedOrder(t, { finished = true, paused = false, leaseHash = sha256Hex('lease') } = {}) {
   const db = openDatabase(':memory:'), now = Date.now, at = new Date().toISOString(), later = new Date(now() + HOUR).toISOString();
   t.after(() => db.close());
   db.exec('PRAGMA foreign_keys = OFF');
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const signed = message => '0x' + sign(null, Buffer.from(message), privateKey).toString('hex');
   const key32 = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
-  const id = 'op-' + randomUUID(), accountId = 'acct', jobId = 'job-1', wallet = '0x' + key32, writer = 'did:demos:agent:' + key32, seller = 'did:demos:agent:' + 'a'.repeat(64);
+  const id = 'op-' + randomUUID(), accountId = 'acct', wallet = '0x' + key32, writer = 'did:demos:agent:' + key32;
+  const planned = savedAgreement({ parties: { buyer: { primaryClaim: writer } } });
+  const { draft: artifact, agreementMessage, plan: { agreementHash } } = planned;
+  const { jobId, listingRef: listingPin, generatedAt } = artifact, seller = artifact.parties.find(p => p.role === 'seller').primaryClaim;
   const terms = { network: NETWORK, domain: { mode: 'public-chain-read', network: NETWORK, chainIdentity: CHAIN }, protocol: { jobId },
-    seller: { claim: seller, payee: '0x' + 'a'.repeat(64) }, buyer: { wallet, accountId }, price: { amount: '1', currency: 'DEM', amountOs: '1000000000' } };
-  const artifact = { jobId, listingRef: { listingId: 'l' }, terms: { price: { amount: '1', currency: 'DEM' }, deadline: 'later', payoutBindings: [{ payeeAddress: terms.seller.payee, phaseIndex: 0, railId: 'native' }] } };
+    seller: { claim: seller, payee: artifact.terms.payoutBindings[0].payeeAddress }, buyer: { wallet, accountId },
+    price: { ...artifact.terms.price, amountOs: '2500000000' } };
   const logicalAddress = 'dacs3:agreement:' + jobId, nativeAddress = 'stor-' + '1'.repeat(40), planId = 'plan-1';
-  const agreementHash = contentHash(artifact), envelopeHash = sha256Hex(canonicalize(artifact)), agreementMessage = 'dacs-payee-bound-agreement:v1:' + agreementHash;
+  const envelopeHash = sha256Hex(canonicalize(artifact));
   const content = { from: wallet, nonce: 1, to: nativeAddress, network: NETWORK, chainIdentity: CHAIN }, hash = sha256Hex(JSON.stringify(content));
   const request = { artifactKind: 'Agreement', network: NETWORK, jobId, owner: writer, logicalAddress, contentHash: agreementHash, envelopeHash, transaction: { content } };
   const requestHash = agreementRequestHash(request), signedTransaction = { hash, content, signature: { type: 'ed25519', data: signed(hash) } };
 
-  const listingPin = { listingId: 'l', version: 1, contentHash: '2'.repeat(64) }, sessionPublicKey = '4'.repeat(64), parties = { buyer: writer, seller, jobId, listingPin };
+  const sessionPublicKey = '4'.repeat(64), parties = { buyer: writer, seller, jobId, listingPin };
   const scope = { ...parties, expiresAt: now() + HOUR, contextScopeHash: '3'.repeat(64), agreementHash: null, route: '/dacs/v1/sessions/begin' };
   const proofPayload = { requestId: randomUUID(), ...parties, expiresAt: scope.expiresAt, scopeHash: sha256Hex(canonicalize(scope)) };
   const protocol = { stage: 'agreement-signing', revision: 7, attempts: [], walletAnchorClaimed: true,
     walletAnchor: { logicalAddress, artifact, writer, artifactKind: 'Agreement', jobId, receiptContentHash: agreementHash },
     sessionBegin: { scope, requestId: proofPayload.requestId, proofPayload, buyerProofMessage: 'dacs-session-begin:v1:' + canonicalize(proofPayload), claim: 'did:demos:agent:' + sessionPublicKey },
     sessionDelegation: { payload: { ...parties, sessionPublicKey }, signature: 's' }, delegationMessage: 'm',
-    identity: { bundle: { sessionNonce: 'n' }, message: 'm' }, challenge: { sessionNonce: 'n' }, challengeScope: { generatedAt: 5 },
+    identity: { bundle: { sessionNonce: 'n' }, message: 'm' }, challenge: { sessionNonce: 'n' }, challengeScope: { generatedAt },
     buyerBundle: { sessionNonce: 'n', presentation: { signatures: [{ signature: 's' }] } }, sessionCommandCapability: { token: 't' },
     contextChallenge: { requestId: 'c1', answer: { sessionNonce: 'n' } }, contextAcceptance: { requestId: 'c2', resolved: true },
-    planned: { plan: { agreementHash }, draft: { generatedAt: 5, parties: ['buyer', 'seller'].map(role => ({ role, vetRecordRef: {} })) }, agreementMessage },
+    planned,
     signatures: { agreement: signed(agreementMessage) } };
   const insert = (table, row) => db.prepare(`INSERT INTO ${table} (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row));
   const owner = { operation_id: id, account_id: accountId, wallet };
@@ -52,8 +56,8 @@ async function restartedOrder(t, { finished = true, paused = false } = {}) {
   insert('agreement_create_deliveries', { ...owner, delivery_id: 'd1', terms_hash: contentHash(terms), kind: 'k', request_bytes: Buffer.from(canonicalize(request)), request_hash: requestHash,
     fee_ceiling_os: '1', state: 'claimed', start_record_id: 's1', claim_expires_at: '1', journal_capability_hash: 'j', created_at: at, claimed_at: at });
   insert('purchase_session_recovery', { ...owner, binding_generation: 'g1', startup_binding_digest: DIGEST, delivery_id: 'd1', start_id: 's1', state: 'active', revision: 1, created_at: at, updated_at: at });
-  insert('signed_relay_grants', { ...owner, capability_hash: 'cap', kind: 'create', approved_hash: requestHash, issuer: 'claim', expires_at: 1, lane_stage: 'signed', first_signed_phase: 'bind', signed_at: 1,
-    lease_hash: 'l', confirmed_hash: hash, confirmed_canonical_hash: sha256Hex(canonicalize(signedTransaction)) });
+  insert('signed_relay_grants', { ...owner, capability_hash: sha256Hex('cap'), kind: 'create', approved_hash: requestHash, issuer: 'claim', expires_at: 1, lane_stage: 'signed', first_signed_phase: 'bind', signed_at: 1,
+    lease_hash: leaseHash, confirmed_hash: hash, confirmed_canonical_hash: sha256Hex(canonicalize(signedTransaction)) });
   if (paused) insert('stop_suspensions', { operation_id: id, observed_at: at, cause: 'stopped_at_start', route: 'startup' });
 
   const laneKey = 'sr2/wallet/' + JSON.stringify([NETWORK, CHAIN, wallet]), planKey = 'sr2/adapter/' + planId;
@@ -100,6 +104,13 @@ test('a resume under a saved pause still finishes the readback of the CREATE, an
   const w = await restartedOrder(t, { finished: false, paused: true }), before = w.order();
   assert.equal(await w.resume(), 'verified');
   assert.deepEqual(w.journalLane(), w.lane);
+  assert.equal(w.held.get(w.id), HELD);
+  assert.deepEqual(w.order(), before);
+});
+
+test('a matching confirmation on an incomplete CREATE grant cannot release the hold', async t => {
+  const w = await restartedOrder(t, { leaseHash: 'incomplete' }), before = w.order();
+  assert.equal(await w.resume(), 'readback_only');
   assert.equal(w.held.get(w.id), HELD);
   assert.deepEqual(w.order(), before);
 });

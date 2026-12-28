@@ -263,8 +263,15 @@ test('src/server.ts registers none of the four purchase tools yet', () => {
 
 const read = file => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 const plain = cell => cell.trim().replaceAll('`', '');
-/** The guide's sections by level-two heading, in order. */
-const guideSections = () => new Map(read('docs/thin-plugin.md').split(/^## /m).slice(1).map(s => [s.slice(0, s.indexOf('\n')), s.slice(s.indexOf('\n') + 1)]));
+/** Source text without white space, so that a pattern does not depend on how the source is laid out. */
+const compact = text => text.replace(/\s+/g, '');
+/** The guide's sections by level-two heading, in order. Two sections under one heading are refused: a Map would keep only the last. */
+function guideSections(text = read('docs/thin-plugin.md')) {
+  const sections = text.split(/^## /m).slice(1).map(s => [s.slice(0, s.indexOf('\n')), s.slice(s.indexOf('\n') + 1)]);
+  const headings = column(sections, 0);
+  assert.deepEqual(headings.filter((heading, i) => headings.indexOf(heading) !== i), [], 'headings used more than once');
+  return new Map(sections);
+}
 /** The tables of a section, each as its body rows of unquoted cells. */
 const tables = section => (section.match(/(?:^\|.*\n)+/gm) ?? []).map(t => t.trim().split('\n').slice(2).map(row => row.split('|').slice(1, -1).map(plain)));
 const column = (rows, i) => rows.map(row => row[i]);
@@ -280,6 +287,11 @@ function clientProblems(text, client) {
   if (sentences.some(s => /\b(?:satisf(?:y|ies)|suffices?|enough|instead of the client)\b/i.test(s))) problems.push('a weaker client requirement');
   return problems;
 }
+
+test('a guide with two sections under one heading is refused', () => {
+  assert.deepEqual([...guideSections('# Guide\n## One\na\n## Two\nb\n')], [['One', 'a\n'], ['Two', 'b\n']]);
+  assert.throws(() => guideSections('# Guide\n## One\na\n## Two\nb\n## One\nc\n'), /headings used more than once/);
+});
 
 test('documented exit codes and families match the checker\'s report fields', t => {
   const guide = guideSections(), source = read('scripts/check-thin-plugin.mjs');
@@ -302,8 +314,8 @@ test('documented exit codes and families match the checker\'s report fields', t 
   assert.deepEqual(column(primitives, 0), config.primitives.map(p => p.id));
 
   // The guide names a blocking rule exactly while the checker still reports it over this package.
-  const client = source.match(/^const CLIENT = '(.+)';$/m)[1], current = guide.get('Current result');
-  const clientRule = source.match(/\[CLIENT\]\) issue\(violations, '([\w-]+)'/)[1];
+  const client = compact(source).match(/constCLIENT='([^']+)';/)[1], current = guide.get('Current result');
+  const clientRule = compact(source).match(/\[CLIENT\]\)issue\(violations,'([\w-]+)'/)[1];
   const report = JSON.parse(spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url))], {encoding: 'utf8'}).stdout);
   const reported = rule => report.violations.some(v => v.rule === rule);
   // The manifest and the lock are separate rules: a declared client without a lock record is another finding.
@@ -369,7 +381,8 @@ function seamProblems(text, refusal) {
 
 test('the signing and transmission seam keeps the purchase boundary', () => {
   const seam = guideSections().get('The signing and transmission seam');
-  const refusal = read('buyer/src/wallet-seam.mjs').match(/^export const FUNDED_HOLD = '(\w+)';$/m)[1];
+  const [walletSeam, buyer, driver] = ['wallet-seam', 'buyer-adapter', 'engine-pay'].map(name => compact(read(`buyer/src/${name}.mjs`)));
+  const refusal = walletSeam.match(/exportconstFUNDED_HOLD='(\w+)';/)[1];
   assert.deepEqual(seamProblems(seam, refusal), []);
   assert.ok(!seam.includes('@kynesyslabs/'));
   // The same check refuses the plugin-side story and a claim that funded purchases work.
@@ -380,12 +393,11 @@ test('the signing and transmission seam keeps the purchase boundary', () => {
   assert.deepEqual(seamProblems(`${seam}\nThe client does not transmit the purchase.`, refusal), ['client transmission and readback']);
   assert.deepEqual(seamProblems(`${seam}\nA funded purchase is unavailable today.`, refusal), []);
   // The refusal the guide names is still what guards every funded call in the buyer.
-  const guards = [...read('buyer/src/wallet-seam.mjs').matchAll(/async (\w+)\(\)\{requireFundedPurchase\(\);\}/g)].map(m => m[1]);
+  const guards = [...walletSeam.matchAll(/async(\w+)\(\)\{requireFundedPurchase\(\);\}/g)].map(m => m[1]);
   assert.deepEqual(guards, ['start', 'purchase']);
-  const buyer = read('buyer/src/buyer-adapter.mjs'), driver = read('buyer/src/engine-pay.mjs');
-  // A buy and the continuing of a purchase are each refused right after their input was read.
-  assert.match(buyer, /async buy\(args, \{ isJustOpened = false \} = \{\}\) \{\n +const \{[^\n]+\} = purchaseInput\(args, 'newPurchase'\);\n +if \(STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1'\) refuse\('funded_purchase_unavailable'\);\n/);
-  assert.match(buyer, /async resume\(input, \{ isJustOpened = false \} = \{\}\) \{\n +const view = await payDriver\.resume\(input, \{ isJustOpened \}\), /);
-  assert.match(driver, /async function resume\(input, \{ isJustOpened = false \} = \{\}\) \{\n +const purchaseId = resumedId\(input\);\n +if \(STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1'\) refuse\('funded_purchase_unavailable'\);\n/);
+  // Buy and the pay driver refuse right after reading their inputs. Only the local claim check precedes the driver.
+  assert.match(buyer, /asyncbuy\(args,\{isJustOpened=false\}=\{\}\)\{const\{[^{}]+\}=purchaseInput\(args,'newPurchase'\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);/);
+  assert.match(buyer, /asyncresume\(input,\{isJustOpened=false\}=\{\}\)\{if\(journal\.claimMark\)awaitjournal\.claimMark\.check\(\);letview=awaitpayDriver\.resume\(input,\{isJustOpened\}\);/);
+  assert.match(driver, /asyncfunctionresume\(input,\{isJustOpened=false\}=\{\}\)\{constpurchaseId=resumedId\(input\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);/);
   assert.ok(seamProblems('The plugin opens the wallet, calls `preparePay` and broadcasts.', refusal).length > names.length);
 });

@@ -15,6 +15,7 @@ import { harness, MockWallet, keypair } from '../helpers.js';
 import { withKeystoreLock } from '../../src/keystore-lock.js';
 import { decryptKeystore, writeKeystore, type KeystoreFile } from '../../src/keystore.js';
 import type { ProofFetcher, WalletFactory } from '../../src/onboard.js';
+import { defaultProofFetcher } from '../../src/server.js';
 
 async function approvedFund(h: Awaited<ReturnType<typeof harness>>) {
  const p=await h.call('demos_onboard_fund');
@@ -226,14 +227,30 @@ test('onboard faucet: a successful JSON reply with a leading UTF-8 BOM is accept
   assert.equal(r.json.tx_hash, 'ab'.repeat(32));
 });
 
-test('onboard faucet: a reply over 16 KiB is treated as unreachable', async () => {
+test('onboard faucet: once the faucet has answered, a reply that cannot be read or understood keeps its HTTP status and may mean success', async (t) => {
   const big = JSON.stringify({ status: 200, body: { txHash: 'ab'.repeat(32), pad: 'x'.repeat(17 * 1024) } });
-  const h = await harness({ ...NO_KEY }, { approval: true, walletFactory: factory(), fetchImpl: (async () => new Response(big, { status: 200 })) as unknown as typeof fetch });
-  await createWallet(h);
-  const r = await approvedFund(h);
-  assert.equal(r.json.ok, false);
-  assert.equal(r.json.reason, 'faucet_unreachable');
-  await h.approval!.stop();
+  const broken = () => new ReadableStream({ pull: (controller) => controller.error(new Error('connection lost')) });
+  const cases: Array<[string, () => Response, string, RegExp]> = [
+    ['over 16 KiB', () => new Response(big, { status: 200 }), 'outcome_unknown', /HTTP 200.*could not be read \(reply larger than 16384 bytes\)/],
+    ['cut off', () => new Response(broken(), { status: 200 }), 'outcome_unknown', /HTTP 200.*could not be read \(connection lost\)/],
+    ['not JSON', () => new Response('<html>sent</html>', { status: 200 }), 'outcome_unknown', /HTTP 200.*does not say whether/],
+    ['without the success fields', () => new Response('{"message":"sent"}', { status: 200 }), 'outcome_unknown', /HTTP 200.*does not say whether/],
+    ['cut off after an error status', () => new Response(broken(), { status: 503 }), 'faucet_down', /HTTP 503/],
+    ['a refusal inside HTTP 200', () => new Response('{"status":400,"body":"too much"}', { status: 200 }), 'refused', /HTTP 200/],
+  ];
+  for (const [name, reply, reason, message] of cases) {
+    const h = await harness({ ...NO_KEY }, { approval: true, walletFactory: factory(), fetchImpl: (async () => reply()) as unknown as typeof fetch });
+    t.after(() => h.approval!.stop());
+    await createWallet(h);
+    const { json } = await approvedFund(h);
+    assert.deepEqual([json.ok, json.reason], [false, reason], name);
+    assert.match(json.message, message, name);
+    const recorded = JSON.parse(readFileSync(join(h.config.stateDir, 'onboard.json'), 'utf8')).faucet.at(-1);
+    assert.deepEqual([recorded.ok, recorded.status], [false, reply().status], name);
+    if (reason !== 'outcome_unknown') continue;
+    assert.match(json.what_to_do, /^Call demos_onboard_status and check the balance first/, name);
+    assert.equal(json.faucet_page, undefined, `${name}: no invitation to ask again`);
+  }
 });
 
 test('onboard identity proof: verified against gist / post fixtures; mismatches refused', async () => {
@@ -262,6 +279,14 @@ test('onboard identity proof: verified against gist / post fixtures; mismatches 
   assert.equal((await check('alice', 'https://x.com/alice/status/111111', 'twitter')).json.verified, true);
   assert.equal((await check('alice', 'https://x.com/alice/status/222222', 'twitter')).json.verified, 'indeterminate');
   assert.equal((await check('alice', 'https://x.com/bob/status/111111', 'twitter')).json.verified, false);
+});
+
+test('onboard identity proof: the default fetcher reads at most 1 MiB of a gist reply', async () => {
+  const gist = (content: string) => JSON.stringify({ owner: { login: 'alice' }, files: { 'proof.txt': { content } } });
+  const fetcher = (body: string) => defaultProofFetcher((async () => new Response(body, { status: 200 })) as unknown as typeof fetch);
+  assert.deepEqual(await fetcher(gist('proof')).gist('a'.repeat(32)), { owner: 'alice', contents: ['proof'] });
+  assert.deepEqual(await fetcher('\uFEFF' + gist('proof')).gist('a'.repeat(32)), { owner: 'alice', contents: ['proof'] }, 'a leading byte order mark is dropped');
+  await assert.rejects(fetcher(gist('x'.repeat(1024 * 1024))).gist('a'.repeat(32)), /reply larger than 1048576 bytes/);
 });
 
 test('onboard limit: edited on the page, lowers the cap, cannot exceed the operator cap', async () => {

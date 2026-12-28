@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
+import { failureProof } from './helpers/payment-failure-proof.mjs';
 
 separateConnections();
 
@@ -703,7 +704,8 @@ test('the store lets a native payment end as cancelled only with its proof', asy
   refusedFrom(back, 'a closed payment whose capability is there');
 
   // A payment that failed on chain has a proof of its own: the reported transaction is the one that its grant confirmed.
-  const failure = (hash = HASH, status = 'failed') => `UPDATE write_coordinates SET reported_tx_hash='${HASH}', observation='${JSON.stringify({ txHash: hash, txStatus: status })}'`;
+  const proof = failureProof(HASH, input.nonceFence + 1);
+  const failure = (hash = HASH, status = 'failed') => `UPDATE write_coordinates SET reported_tx_hash='${HASH}', observation='${JSON.stringify({ ...proof, txHash: hash, txStatus: status })}'`;
   const confirmed = (hash = HASH, kind = 'pay') => `UPDATE signed_relay_grants SET confirmed_hash='${hash}', confirmed_canonical_hash='${hash}' WHERE kind='${kind}'`;
   const changed = (...statements) => {
     const copy = open();
@@ -711,7 +713,7 @@ test('the store lets a native payment end as cancelled only with its proof', asy
     return copy;
   };
   const checked = copy => {
-    mark(copy, 'payment_failure_checked');
+    copy.ops.record(id, 'payment_failure_checked', proof);
     return copy;
   };
   for (const [note, ...statements] of [['another hash', confirmed(), failure(OTHER_HASH)], ['another state', confirmed(), failure(HASH, 'confirmed')], ['no state', confirmed(), failure(HASH, null)],
@@ -720,8 +722,7 @@ test('the store lets a native payment end as cancelled only with its proof', asy
     ['the confirmed hash of its Agreement request alone', confirmed(HASH, 'create'), failure()], ['a verified settlement', confirmed(), failure(), "UPDATE write_coordinates SET verified_at='now'"]]) {
     refusedFrom(checked(changed(...statements)), `a failed payment with ${note}`);
   }
-  const named = changed(failure());
-  mark(named, 'payment_failure_checked');
+  const named = checked(changed(failure()));
   refusedFrom(named, 'a failed payment with an event in place of its confirmed hash');
   refusedFrom(checked(changed(confirmed())), 'a confirmed payment that nobody reported');
   const unsigned = fresh();

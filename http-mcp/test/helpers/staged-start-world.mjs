@@ -120,6 +120,8 @@ export async function stagedWorld(t, { stored = false, options = {}, routerOptio
     assert.ok(fresh >= 0, last);
     const protocol = Object.fromEntries(['sessionBegin', 'contextScopeHash', 'challengeScope', 'sessionDelegation', 'delegationMessage', 'challenge', 'identity', 'buyerBundle',
       'sessionCommandCapability', 'contextChallenge', 'contextAcceptance', 'planned', 'signatures', 'bootstrapEnd'].map((name) => [name, undefined]));
+    // A previous cut can have reached signing. Rebuild the identity stage before replaying this one.
+    Object.assign(protocol, { stage: 'identity', revision: undefined });
     for (const step of STEPS.slice(0, fresh + 1)) Object.assign(protocol, saves[step](protocol));
     world.write({ protocol });
   };

@@ -37,7 +37,7 @@ import { assertAllowlisted, assertAttestationProof, assertOfferText, LISTING_INP
 import { claimForAddress } from './dacs/sig.js';
 import { listingHash, listingLogicalAddress, opaqueListingProgramName, sealListing, verifyListing } from './dacs/listing.js';
 import { appendReceipt, buildReceipt, ReceiptSigner } from './receipts.js';
-import { registerOnboardTools, type ProofFetcher, type WalletFactory } from './onboard.js';
+import { MARKER_UNREADABLE, readCapped, registerOnboardTools, type ProofFetcher, type WalletFactory } from './onboard.js';
 import { registerKeylessPrepareTools } from './keyless.js';
 import { createDirectoryClient, discoverListings, DISCOVER_INPUT, LISTING_ID_INPUT, SELLER_CLAIM_INPUT, type DiscoverArgs } from './directory.js';
 
@@ -67,13 +67,16 @@ export interface Deps {
   surface?: 'full' | 'keyless';
 }
 
+/** The most bytes read of a reply about a published proof. */
+const PROOF_MAX_REPLY_BYTES = 1024 * 1024;
+
 /** Default proof fetcher: public GitHub API for gists; X posts are not readable without auth. */
 export const defaultProofFetcher = (fetchImpl: typeof fetch): ProofFetcher => ({
   async gist(id: string) {
     const res = await fetchImpl(`https://api.github.com/gists/${encodeURIComponent(id)}`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'demos-mcp' }, signal: AbortSignal.timeout(15_000) });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`GitHub API HTTP ${res.status}`);
-    const j = (await res.json()) as { owner?: { login?: string }; files?: Record<string, { content?: string }> };
+    const j = JSON.parse(await readCapped(res, PROOF_MAX_REPLY_BYTES)) as { owner?: { login?: string }; files?: Record<string, { content?: string }> };
     return { owner: String(j.owner?.login ?? ''), contents: Object.values(j.files ?? {}).map((f) => String(f?.content ?? '')) };
   },
   async tweet() {
@@ -128,7 +131,7 @@ export function createServer(deps: Deps): McpServer {
     try {
       return blocker ?? writeBlocker(config);
     } catch (e) {
-      return `cannot check the purchase-only marker (${(e as NodeJS.ErrnoException).code ?? 'error'})`;
+      return `${MARKER_UNREADABLE} (${(e as NodeJS.ErrnoException).code ?? 'error'})`;
     }
   };
   let wallet: Wallet | null = null;
@@ -802,6 +805,7 @@ export function createServer(deps: Deps): McpServer {
       if (a.context === 'domain' && !/^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z]{2,63}$/i.test(a.subject)) throw new Error('subject must be a hostname');
       if (a.context !== 'domain' && !/^[A-Za-z0-9_.-]{1,64}$/.test(a.subject)) throw new Error('subject must be a plain username');
       const w = await getWallet();
+      checkKill(); // the open was awaited
       const payload = await w.proofPayload(a.context, a.subject);
       return {
         context: a.context,

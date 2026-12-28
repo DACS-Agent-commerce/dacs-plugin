@@ -19,6 +19,18 @@ const FLAGS = ['--preserve-symlinks', '--preserve-symlinks-main', '--no-warnings
 const CALLERS = { 'dist/amount.js': 'src/page.mjs', 'dist/approval.js': 'src/page.mjs', 'dist/config.js': 'src/runtime.mjs', 'dist/confirm-text.js': 'src/page.mjs',
   'dist/spend.js': 'src/wallet-seam.mjs', 'dist/storage_tx.js': 'src/wallet.mjs' };
 
+/** The full amounts of the two charges of one purchase in OS, the price, the fee and the storage reserve, and the transaction that each one paid for. */
+const CHARGES = { anchor: [['0', '18000000000', '3000000000'], { type: 'storageProgram', amount: '0' }], payment: [['2500000000', '18000000000', '0'], { type: 'native', amount: '2500000000' }] };
+
+/** The ledger has exactly the order's charge and the payment's. Each is settled once as sent, all of it still counts, and its write names its own transaction. */
+function assertBothCharged(charges, id) {
+  assert.deepEqual(charges.map(({ sent, ...charge }) => ({ ...charge, sent: sent.map(({ type, amount }) => ({ type, amount })) })), Object.entries(CHARGES).map(([stage, [[priceOs, networkFeeOs, storageFeeOs], sent]]) => {
+    const full = { priceOs, networkFeeOs, storageFeeOs };
+    return { stage, purchaseId: id, released: true, parts: full, remaining: full, settlements: [{ how: 'executed', retained: full }], sent: [sent] };
+  }));
+  assert.equal(new Set(charges.map(({ sent: [{ hash }] }) => hash)).size, 2, 'two transactions');
+}
+
 /** Pack a copy of the buyer's sources beside the built files of the stdio package, and unpack the archive in a folder of its own. */
 function installBuyer(t) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'clean-buyer-'))), source = join(dir, 'source'), root = join(dir, 'node_modules', manifest.name);
@@ -101,12 +113,21 @@ env: { ...env, DACS_DIRECTORY_ORIGIN: 'https://directory.example.invalid' } }));
   writeFileSync(join(dir, 'node_modules/dist/keystore.js'), `export * from '${pathToFileURL(join(stdio, 'dist/keystore.js')).href}';\n`);
   const stateDir = '<home>/.demos-mcp';
   await t.test('an approved purchase records its order and payment with the default state folder', async () => {
-    const { parts, added, reads, ...answer } = await run('buy', '1000');
+    const { parts, added, reads, purchaseId, charges, ...answer } = await run('buy', '1000');
     assert.deepEqual(answer, { isError: false, status: 'settled_verified', isNamed: true, stateDir, links: 4, effects: { messages: 13, transactions: 2, confirms: 2, broadcasts: 2, requests: 13 },
-      reserved: ['anchor'] });
+      reserved: [] });
+    assertBothCharged(charges, purchaseId);
     assert.ok(parts.includes('createStepSessionOpener') && reads > 0 && added.some(name => name.startsWith('keys/')));
+    // The check refuses a ledger without one of the charges, with a smaller one, or with one that stands on the other row.
+    const [order, payment] = charges, less = { ...payment.parts, networkFeeOs: '17999999999' };
+    for (const [name, wrong] of Object.entries({ 'no order': [payment], 'no payment': [order], 'a third charge': [order, payment, payment],
+      'a smaller charge': [order, { ...payment, remaining: less, settlements: [{ how: 'executed', retained: less }] }], 'a smaller reservation': [order, { ...payment, parts: less, remaining: less, settlements: [{ how: 'executed', retained: less }] }],
+      'amounts on the other row': [{ ...payment, stage: 'anchor', sent: order.sent }, { ...order, stage: 'payment', sent: payment.sent }],
+      'transactions on the other row': [{ ...order, sent: payment.sent }, { ...payment, sent: order.sent }], 'no transaction': [order, { ...payment, sent: [] }] })) {
+      assert.throws(() => assertBothCharged(wrong, purchaseId), { code: 'ERR_ASSERTION' }, name);
+    }
   });
   for (const limit of ['unset', 'empty']) await t.test(`a purchase is refused when the daily limit is ${limit}`, async () => {
-    assert.deepEqual(await run('buy', limit), { isError: true, code: 'purchase_limit_invalid', isNamed: false, stateDir, links: 0, effects: NOTHING, reads: 0, parts: [], added: [], reserved: [] });
+    assert.deepEqual(await run('buy', limit), { isError: true, code: 'purchase_limit_invalid', isNamed: false, stateDir, links: 0, effects: NOTHING, reads: 0, parts: [], added: [], reserved: [], charges: [] });
   });
 });

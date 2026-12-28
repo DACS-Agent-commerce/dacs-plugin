@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
+import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
 import { OperationError } from '../src/operations.mjs';
 import { sha256Hex } from '../src/util/ids.mjs';
 import { createStopFileCheckSync } from '../src/stop-file.mjs';
@@ -173,7 +174,7 @@ test('T8: after KILL removal, suspended begin, context, retained stages and auto
   for (const [label, setup, expectedActions] of [
     ['challenge+bundle', () => {}, ['agreementContextAccept', 'agreementPlan']],
     ['resolved', (w) => w.saveThrough('resolved'), ['agreementPlan']],
-    ['verified unknown', (w) => w.write({ protocol: { contextAcceptance: { requestId: 'TEST-ctx' }, delegatedCommandHandoffs: { 'TEST-ctx': { stage: 'answered', answerClass: 'unknown', refusal: { status: 503, error: 'seller_unavailable', message: 'x' } } } } }), ['agreementPlan']],
+    ['verified unknown', (w) => w.write({ protocol: { contextAcceptance: { requestId: 'TEST-ctx' }, delegatedCommandHandoffs: { 'TEST-ctx': { route: DACS_SELLER_HTTP_PATHS.context, stage: 'answered', answerClass: 'unknown', refusal: { status: 503, error: 'seller_unavailable', message: 'x' } } } } }), ['agreementPlan']],
     ['saved plan', (w) => w.saveThrough('planned'), []],
   ]) {
     const s = await stopStagedWorld(t);
@@ -849,7 +850,7 @@ test("a refusal the seller gave to an earlier step is answered as the seller's b
     begin: ({ sessionBegin }, refusal) => ({ sessionBegin: { ...sessionBegin, refusal } }),
     delegation: ({ sessionDelegation }, refusal) => ({ sessionDelegation: { ...sessionDelegation, bootstrapRefusal: refusal } }),
     presentation: ({ sessionDelegation }, refusal) => ({ sessionDelegation: { ...sessionDelegation, identityRefusal: refusal } }),
-    context: (_p, refusal) => ({ contextAcceptance: { requestId: 'TEST-context' }, delegatedCommandHandoffs: { 'TEST-context': { stage: 'answered', answerClass: 'definite', refusal } } }),
+    context: (_p, refusal) => ({ contextAcceptance: { requestId: 'TEST-context' }, delegatedCommandHandoffs: { 'TEST-context': { route: DACS_SELLER_HTTP_PATHS.context, stage: 'answered', answerClass: 'definite', refusal } } }),
   };
   for (const [stage, refuse] of Object.entries(refusals)) for (const code of [...SELLER_CODES.filter(Boolean), 'bootstrap_disposition_invalid']) {
     const { world, suspendRow } = await stopStagedWorld(t);

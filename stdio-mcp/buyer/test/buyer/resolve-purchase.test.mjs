@@ -544,7 +544,7 @@ test('a request that was started for a cancelled write never frees its amount', 
   }
 });
 
-test('repair confirms the same verified order record twice and records its settlement once', async t => {
+async function interruptedOrder(t) {
   const w = await world(t), id = await w.buy('order', {anchor: SENT, bindAnchor: false});
   const operation = w.readers.operation(id), {signedProjection} = operation.state.protocol.agreement;
   await w.locked(owner => w.lanes.bindReservedWrite(owner, {...w.binding(id, 'anchor'), reservedWriteId: client.readAnchorReservedWriteId(operation)}));
@@ -552,6 +552,28 @@ test('repair confirms the same verified order record twice and records its settl
   const proof = {status: 'verified', operationId: id, stage: 'anchor', evidence}, sent = {...w.transport};
   w.answer = () => proof;
   await loseSettlement(w);
+  return {w, id, proof, operation, sent};
+}
+
+test('opening rechecks an interrupted order settlement with its own ID before offering any manual repair', async t => {
+  const {w, id, proof, sent} = await interruptedOrder(t);
+  const [{settlementId, historySeq, state}] = w.intents(id);
+  assert.deepEqual([settlementId, state], [`${id}:anchor:${historySeq}:executed`, 'open']);
+  w.answer = () => null;
+  noCall(await command(w, id), 'no verified receipt', {says: 'This purchase is held for another reason'});
+  assert.equal(w.intents(id)[0].state, 'closed-refused');
+  assert.deepEqual([w.record(id, 'anchor').settlements, w.charged(id, 'anchor')], [[], ceiling + STORAGE]);
+  w.answer = () => proof;
+  noCall(await command(w, id), 'the opening check completes the order settlement');
+  noCall(await command(w, id), 'the same order stays settled');
+  assert.deepEqual([w.record(id, 'anchor').settlements.map(row => row.id), w.charged(id, 'anchor'), w.transport], [[settlementId], ceiling + STORAGE, sent]);
+});
+
+test('repair confirms the same verified order record twice and records its settlement once', async t => {
+  const {w, id, proof, operation, sent} = await interruptedOrder(t);
+  const {evidence} = proof;
+  // Only an exact automatic ID is retried at opening. A separately named settlement still needs two proofs.
+  await w.edit(document => { document.settlementIntents[0].settlementId = `${id}:manual:executed`; });
   const [{settlementId, state}] = w.intents(id), retained = parts(0n, ceiling, STORAGE);
   assert.equal(state, 'open');
   for (const answer of [null, {...proof, stage: 'payment'}, {...proof, operationId: purchaseId('other')},
@@ -583,7 +605,7 @@ test('repair confirms the same verified order record twice and records its settl
 
 test("an order record's settlement is not repaired while no answer about it counts as proof", async t => {
   const w = await world(t), id = await w.buy('one', {anchor: SENT, named: true}), key = keyOf(id, 'anchor');
-  await w.edit(document => { document.settlementIntents = [{stage: 'anchor', key, purchaseId: id, intentId: 'cut', settlementId: `${id}:anchor:9:executed`, release: true, retained: text(parts(0n, ceiling, STORAGE)), historySeq: 9, expectedRevision: 1, state: 'open'}]; });
+  await w.edit(document => { document.settlementIntents = [{stage: 'anchor', key, purchaseId: id, intentId: 'cut', settlementId: `${id}:manual:executed`, release: true, retained: text(parts(0n, ceiling, STORAGE)), historySeq: 9, expectedRevision: 1, state: 'open'}]; });
   const {status, evidence} = w.verified(id), own = {status, stage: 'anchor', operationId: id, evidence};
   for (const [name, answer, accepted] of [['its own answer', own, [own]], ["the payment's answer", w.verified(id), []], ['no answer', undefined, []]]) {
     w.answer = () => answer;

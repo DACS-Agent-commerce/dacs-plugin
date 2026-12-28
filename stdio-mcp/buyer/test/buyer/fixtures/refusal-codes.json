@@ -222,6 +222,7 @@
         "wallet_auth_required",
         "wallet_auth_stale",
         "wallet_settlement_evidence_invalid",
+        "wallet_close_unproven",
         "wallet_source_unavailable",
         "write-fee-cap"
       ]
@@ -477,6 +478,7 @@
     "dacs_purchase_status",
     "dacs_search",
     "encoding_invalid",
+    "handoff_nonce_consumed",
     "http_status",
     "job_id",
     "json_invalid",
@@ -491,6 +493,8 @@
     "origin_mismatch",
     "origin_refused",
     "origin_required",
+    "payment_close_checked",
+    "payment_nonce_used",
     "peer_expired",
     "peer_request_replayed",
     "protocol_agreement",

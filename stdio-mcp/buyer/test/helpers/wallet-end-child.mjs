@@ -39,7 +39,9 @@ process.on('message', async action => {
     const protocol = createProtocolPurchases({ ...options, dacsProtocol });
     return createPurchaseService({ ...service, protocol }).cancel(request);
   });
-  if (action === 'commit') world.on('journal.updateUnderOwner', () => {
+  // Stop after the client's cancellation commits, before reconciliation marks the payment.
+  if (action === 'commit') world.on('reconciliation.endWallet', async run => {
+    await run();
     process.send(result('committed'), () => process.kill(process.pid, 'SIGKILL'));
     return new Promise(() => {});
   });

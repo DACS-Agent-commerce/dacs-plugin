@@ -216,14 +216,20 @@ export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
       if ((marks?.plain === true || marks?.resume === true) && descriptor.mayRecheckBindingChanged?.(args) === true) return undefined;
     }
     if (held.has(args?.operationId) && !releases(args.effect, args.operationId, provenUnfetched)) {
-      const nodeChanged = cause === 'recovery_binding_changed' && descriptor.isNodeChangedReadback?.(args) === true;
-      let proof;
-      const checkCancel = !purchasePathHeld() && (nodeChanged || cause === 'recovery_readback_only');
-      try { proof = descriptor.readRestartProof?.(args?.operationId, { checkCancel, nodeChanged }); } catch { proof = undefined; }
-      throw new OperationError('recovery_held', restartHeldText({ ...proof, nodeChanged }), { cause });
+      throw restartRefusal(descriptor, args, cause);
     }
     return descriptor.reserveEffectIds(args);
   };
+}
+
+// The portal also checks the hold before returning saved Agreement progress. Reading the refusal reserves no IDs.
+export function restartRefusal(descriptor, args, cause) {
+  if (cause === 'recovery_row_missing') return rowMissing();
+  const nodeChanged = cause === 'recovery_binding_changed' && descriptor.isNodeChangedReadback?.(args) === true;
+  let proof;
+  const checkCancel = !purchasePathHeld() && (nodeChanged || cause === 'recovery_readback_only');
+  try { proof = descriptor.readRestartProof?.(args?.operationId, { checkCancel, nodeChanged }); } catch { proof = undefined; }
+  return new OperationError('recovery_held', restartHeldText({ ...proof, nodeChanged }), { cause });
 }
 
 /** Subscribes to final status changes and returns the unsubscribe function. Startup repairs failed writes. */

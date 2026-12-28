@@ -342,7 +342,7 @@ test('Start submit attaches a refusal code when the prepared write is claimed be
   const world = await createPayWorld(t, { serviceMethods: { acknowledgePaidOrders() {} } });
   world.on('service.prepare', async run => ({ ...await run(), openPaidOrders: [] }));
   let claimBefore = 0, retainedBefore = 0, triggered = false;
-  world.on('bridgeWallet.request', (run, req) => {
+  world.on('bridgeWallet.request', run => {
     if (!triggered) {
       triggered = true;
       claimBefore = world.count('guard.claimPreparedWrite');

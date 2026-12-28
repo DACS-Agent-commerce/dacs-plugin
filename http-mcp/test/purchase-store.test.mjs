@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { PURCHASE_STATE_SCHEMA, createCoordinateStore } from '@kynesyslabs/dacs-client';
-import { openDatabase, transaction, isUniqueViolation } from '../src/store/database.mjs';
+import { SCHEMA_VERSION, openDatabase, transaction, isUniqueViolation } from '../src/store/database.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { createAccountService } from '../src/accounts.mjs';
 
@@ -259,6 +259,13 @@ test('a schema-version-3 database file in rollback-journal mode and in WAL mode 
     assert.equal(connection.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE name = 'operations'").get().n, 0);
     connection.close();
   }
+});
+
+// When the client's schema changes, raise SCHEMA_VERSION and update both values here, so that a file made with the
+// older schema is refused as an unsupported version and not as a schema mismatch.
+test('the schema version belongs to this exact text of the client\'s purchase schema', () => {
+  const schemaSha256 = createHash('sha256').update(PURCHASE_STATE_SCHEMA).digest('hex');
+  assert.deepEqual({ version: SCHEMA_VERSION, schemaSha256 }, { version: 5, schemaSha256: '8352f0129a1aa78fcfcd665bdc2456b06bfde8556fcc9c356141dc1ad411e383' });
 });
 
 test('a new database file is created from PURCHASE_STATE_SCHEMA and the plugin tables in one transaction, and a crash during creation leaves an empty file that the next open creates', async (t) => {

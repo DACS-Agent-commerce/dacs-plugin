@@ -11,6 +11,7 @@ import { inflateSync } from 'node:zlib';
 import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
 import { AGREEMENT_PROFILE } from '../src/sdk/purchase-hold.mjs';
 import { openDatabase, transaction } from '../src/store/database.mjs';
+import { failureProof, saveFailureCheck } from './helpers/payment-failure-proof.mjs';
 import { seedPurchase } from './helpers/relay-world.mjs';
 
 const schema = db => db.prepare('SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY name').all();
@@ -144,7 +145,9 @@ function failedPayment(db) {
   savedPayment(db);
   db.prepare(`UPDATE signed_relay_grants SET lane_stage='signed',first_signed_phase='bind',signed_at=1,
     lease_hash=?,confirmed_hash=?,confirmed_canonical_hash=?`).run(key, key, key);
-  db.prepare('UPDATE write_coordinates SET reported_tx_hash=?,observation=?').run(key, JSON.stringify({ txHash: key, txStatus: 'failed' }));
+  const proof = failureProof(key);
+  db.prepare('UPDATE write_coordinates SET reported_tx_hash=?,observation=?').run(key, JSON.stringify(proof));
+  saveFailureCheck(db, id, at, proof);
 }
 
 test('direct cancellation of a failed payment checks the admission order and accepts a retained lease after cleanup', t => {

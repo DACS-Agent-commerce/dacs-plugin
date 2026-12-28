@@ -2,6 +2,7 @@
 // `BASES` are the records that may end as cancelled; `CASES` each differ from one of them in one thing and may not.
 import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
 import { AGREEMENT_PROFILE } from '../../src/sdk/purchase-hold.mjs';
+import { failureProof } from './payment-failure-proof.mjs';
 import { seedPurchase } from './relay-world.mjs';
 
 export const ID = 'purchase', WALLET = '0x' + '3'.repeat(64), PAYEE = '0x' + '4'.repeat(64), KEY = '5'.repeat(64), LEASE = '6'.repeat(64);
@@ -22,10 +23,11 @@ export function savePurchase(db, { id = ID, wallet = WALLET } = {}) {
 }
 
 /** Writes the events `types`, numbered from 1 or by `[seq, type]`. */
-export function saveEvents(db, types, id = ID) {
+export function saveEvents(db, types, id = ID, proof = {}) {
   types.forEach((entry, index) => {
     const [seq, type] = Array.isArray(entry) ? entry : [index + 1, entry];
-    insert(db, 'operation_events', { operation_id: id, seq, at: AT, type, data: type === 'payment_handout_marked' ? '{"markId":"mark"}' : '{}' });
+    const data = type === 'payment_handout_marked' ? { markId: 'mark' } : type === 'payment_failure_checked' ? proof : {};
+    insert(db, 'operation_events', { operation_id: id, seq, at: AT, type, data: JSON.stringify(data) });
   });
 }
 
@@ -43,6 +45,7 @@ export function saveAdmissions(db, phases, key = KEY) {
 
 const signed = { lane_stage: 'signed', first_signed_phase: 'bind', signed_at: 1 };
 const HANDED = ['created', 'payment_handoff'], CLOSED = [...HANDED, 'payment_close_checked'];
+const CHECKED = [...HANDED, 'payment_failure_checked'];
 const FAILED = { ...signed, lease_hash: LEASE, confirmed_hash: LEASE, confirmed_canonical_hash: LEASE };
 const SENT = ['bind', 'signature', 'confirmTx', 'broadcast', 'broadcastTx'];
 
@@ -50,15 +53,16 @@ const SENT = ['bind', 'signature', 'confirmTx', 'broadcast', 'broadcastTx'];
 export const BASES = {
   unsigned: { events: HANDED, grants: [{}], admissions: [] },
   closed: { events: CLOSED, grants: [signed], admissions: ['bind', 'signature'], close: true },
-  failed: { events: HANDED, grants: [FAILED], admissions: SENT, failed: true },
-  aged: { events: HANDED, grants: [FAILED], admissions: [], failed: true },
+  failed: { events: CHECKED, grants: [FAILED], admissions: SENT, failed: true },
+  aged: { events: CHECKED, grants: [FAILED], admissions: [], failed: true },
   ungranted: { events: ['payment_handout_marked', 'payment_handoff', 'payment_handout_closed'], grants: [], admissions: [] },
 };
 
 const report = fields => db => insert(db, 'purchase_wallet_reports', { operation_id: ID, seq: 1, report_digest: KEY, recorded_at: AT, ...fields });
 const later = () => Date.now() + 3_600_000;
 
-/** `[name, base, changes]`. `changes` replaces parts of the base, and `also(db)` writes one more row. */
+/** `[name, base, changes, trigger]`. The refusing trigger defaults to native_payment_record.
+ * `changes` replaces parts of the base, and `also(db)` writes one more row. */
 export const CASES = [
   // The purchase events.
   ['the first event number is missing', 'unsigned', { events: [[2, 'created'], [3, 'payment_handoff']] }],
@@ -97,6 +101,8 @@ export const CASES = [
   ['a claimed send without a lease', 'closed', { admissions: ['bind', 'signature', 'broadcast'] }],
   ['a send without a lease', 'closed', { admissions: ['bind', 'signature', 'broadcastTx'] }],
   // A transaction that was read back as failed.
+  ['no failure check', 'failed', { events: HANDED }, 'native_payment_cancel_proven'],
+  ['another event after the failure check', 'failed', { events: [...CHECKED, 'handoff_refused'] }, 'native_payment_cancel_proven'],
   ['a lease that is no hash', 'failed', { grants: [{ ...FAILED, lease_hash: 'x' }] }],
   ['a confirmation that is no hash', 'failed', { grants: [{ ...FAILED, confirmed_hash: 'x' }], reported: 'x' }],
   ['a canonical confirmation that is no hash', 'failed', { grants: [{ ...FAILED, confirmed_canonical_hash: 'x' }] }],
@@ -112,11 +118,12 @@ export const CASES = [
 /** Writes the record of `base` with `changes` for a purchase that `savePurchase` wrote. */
 export function saveRecord(db, base, changes = {}) {
   const { events, grants, admissions, close, failed, reported = LEASE, also } = { ...BASES[base], ...(typeof changes === 'function' ? changes() : changes) };
-  saveEvents(db, events);
+  const proof = failed && failureProof(reported);
+  saveEvents(db, events, ID, proof);
   for (const grant of grants) saveGrant(db, grant);
   saveAdmissions(db, admissions, grants[0]?.capability_hash);
   if (close) db.exec("UPDATE signed_relay_grants SET expires_at=0 WHERE lane_stage='signed'");
-  if (failed) db.prepare('UPDATE write_coordinates SET reported_tx_hash=?,observation=?').run(reported, JSON.stringify({ txHash: reported, txStatus: 'failed' }));
+  if (failed) db.prepare('UPDATE write_coordinates SET reported_tx_hash=?,observation=?').run(reported, JSON.stringify(proof));
   also?.(db);
 }
 

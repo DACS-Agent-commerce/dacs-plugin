@@ -2,11 +2,12 @@
 // Tests that compare with the candidate need DACS_SDK_CANDIDATE_DIR (see docs/CI.md) and are skipped without it.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { CANDIDATE_DIR_ENV, installOffline, isolatedNpmEnv, lockedClosure, readCandidate, seedOfflineCache } from '../scripts/candidate-archives.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -14,11 +15,6 @@ const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const SDK_SCOPE = '@kynesyslabs/';
 const DEPENDENCY_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'overrides'];
-const CLIENT_NAMES = ['createSqlitePurchaseStore', 'PURCHASE_STATE_SCHEMA', 'sellerSessionTransitionState', 'OperationError', 'OutboundError', 'WalletFormatError', 'purchaseNext', 'networkIdentityLabel', 'PURCHASE_STATUS_HELP',
-  'rpcAuthRefusal', 'transferRefusal', 'DEVNET_NATIVE_RPC_PATH', 'DEVNET_NATIVE_BINDING_PATH', 'SellerRefusedError', 'SellerUnavailableError', 'createPurchaseService'];
-const NODE_WALLET_NAMES = ['isDevnetAgreementTransport', 'createHeldTransportFacade', 'createNodeWalletSession', 'passContext'];
-const JOURNAL_NAMES = ['openDurableWalletJournal'];
-const CORE_NAMES = ['canonicalize'];
 
 const candidateDir = process.env[CANDIDATE_DIR_ENV];
 const skip = candidateDir ? false : `${CANDIDATE_DIR_ENV} names no archive directory`;
@@ -109,7 +105,48 @@ test('the plugin lock and CI use the reviewed SDK source and matching archive ve
   });
 });
 
-test('every SDK name the plugin imports from the client root, its node-wallet and durable-journal entries and the core resolves from the installed interim candidate without loading better-sqlite3', { skip }, async () => {
+/**
+ * What the module texts `sources` import from the SDK: { entry: [names] }, each sorted. A name counts when an import or a
+ * re-export states it. An entry that is taken whole (a namespace, `export *` or an `import()` call) is listed with no name.
+ */
+function sdkImports(sources) {
+  const found = new Map();
+  const add = (specifier, names) => {
+    if (!specifier || !ts.isStringLiteralLike(specifier) || !specifier.text.startsWith(SDK_SCOPE)) return;
+    found.set(specifier.text, new Set([...found.get(specifier.text) ?? [], ...names]));
+  };
+  const named = (clause) => (clause?.elements ?? []).map((element) => (element.propertyName ?? element.name).text);
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node)) add(node.moduleSpecifier, [...node.importClause?.name ? ['default'] : [], ...named(node.importClause?.namedBindings)]);
+    else if (ts.isExportDeclaration(node)) add(node.moduleSpecifier, named(node.exportClause));
+    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0], []);
+    ts.forEachChild(node, visit);
+  };
+  for (const source of sources) visit(ts.createSourceFile('source.mjs', source, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS));
+  return Object.fromEntries([...found].sort(([a], [b]) => (a < b ? -1 : 1)).map(([entry, names]) => [entry, [...names].sort()]));
+}
+
+const pluginSources = () => ['bin', 'src'].flatMap((folder) => readdirSync(join(PACKAGE_ROOT, folder), { recursive: true })
+  .filter((file) => file.endsWith('.mjs')).map((file) => readFileSync(join(PACKAGE_ROOT, folder, file), 'utf8')));
+
+test('the SDK names the plugin imports are read from its source, whatever form the import has', () => {
+  assert.deepEqual(sdkImports([
+    "import { a, b as c } from '@kynesyslabs/dacs';\nimport whole, { d } from '@kynesyslabs/dacs/wire';",
+    "import {\n  a,\n  e,\n} from '@kynesyslabs/dacs';\nexport { f as g } from '@kynesyslabs/dacs-client';",
+    "import * as all from '@kynesyslabs/dacs-client/node-wallet';\nexport * from '@kynesyslabs/dacs/identity';\nawait import('@kynesyslabs/dacs-client/late');",
+    "// import { no } from '@kynesyslabs/dacs';\nconst text = \"import { no } from '@kynesyslabs/dacs'\";\nimport { no } from 'viem';",
+  ]), {
+    '@kynesyslabs/dacs': ['a', 'b', 'e'], '@kynesyslabs/dacs-client': ['f'], '@kynesyslabs/dacs-client/late': [],
+    '@kynesyslabs/dacs-client/node-wallet': [], '@kynesyslabs/dacs/identity': [], '@kynesyslabs/dacs/wire': ['d', 'default'],
+  });
+  const imports = sdkImports(pluginSources());
+  for (const [entry, name] of [['@kynesyslabs/dacs', 'canonicalize'], ['@kynesyslabs/dacs-client', 'createDirectoryClient'], ['@kynesyslabs/dacs-client', 'createPurchaseReadbackCache'],
+    ['@kynesyslabs/dacs-client/node-wallet', 'isDevnetAgreementTransport'], ['@kynesyslabs/dacs-client/wallet/durable-journal', 'openDurableWalletJournal']]) {
+    assert.ok(imports[entry]?.includes(name), `${entry} ${name}`);
+  }
+});
+
+test('every SDK name the plugin source imports resolves from the installed interim candidate without loading better-sqlite3', { skip }, async () => {
   const work = mkdtempSync(join(tmpdir(), 'candidate-pin-'));
   try {
     const seed = await seedOfflineCache({ archiveDir: candidateDir, lock, repoRoot: REPO_ROOT, env: isolatedNpmEnv(work) });
@@ -119,10 +156,14 @@ test('every SDK name the plugin imports from the client root, its node-wallet an
     await installOffline(seed, ['ci', '--omit=dev'], { cwd: project });
     const probe = join(project, 'candidate-exports.mjs');
     cpSync(new URL('./helpers/candidate-exports.mjs', import.meta.url), probe);
-    const names = [CLIENT_NAMES, NODE_WALLET_NAMES, JOURNAL_NAMES, CORE_NAMES];
-    const run = spawnSync(process.execPath, [probe, JSON.stringify(names)], { cwd: project, encoding: 'utf8' });
-    assert.equal(run.status, 0, run.stderr);
-    assert.deepEqual(JSON.parse(run.stdout), { missing: [], sqlite: 'absent' });
+    const check = (imports) => {
+      const run = spawnSync(process.execPath, [probe, JSON.stringify(imports)], { cwd: project, encoding: 'utf8' });
+      assert.equal(run.status, 0, run.stderr);
+      return JSON.parse(run.stdout);
+    };
+    assert.deepEqual(check(sdkImports(pluginSources())), { missing: [], sqlite: 'absent' });
+    assert.deepEqual(check({ '@kynesyslabs/dacs': ['canonicalize', 'noSuchName'], '@kynesyslabs/dacs/no-such-entry': [] }).missing,
+      ['@kynesyslabs/dacs noSuchName', '@kynesyslabs/dacs/no-such-entry (ERR_PACKAGE_PATH_NOT_EXPORTED)']);
   } finally {
     rmSync(work, { recursive: true, force: true });
   }

@@ -34,7 +34,8 @@ test('a repeated request of the client after the closing mark sends nothing', as
   assert.notEqual(again.code, null);
   assert.deepEqual([sentOf(effects), sentOf(world.effects())], [SIGNED_ONLY, SIGNED_ONLY]);
   await assertBlocksNext(world, id);
-  assert.deepEqual(await standing(world, id), held);
+  // The next purchase rechecks the blocking order. Its plan could not be retired.
+  assert.deepEqual(await standing(world, id), { ...held, heldStep: 'anchor-readback-unavailable' });
 });
 
 test('a resumed step after the closing mark sends nothing', async t => {

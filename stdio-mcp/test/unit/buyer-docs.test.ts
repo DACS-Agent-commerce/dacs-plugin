@@ -211,7 +211,7 @@ test('the buyer guide names the one way to continue a purchase, and says that it
     'Buying is still switched off (`STDIO_PURCHASE_ACTIVATION` is `held`), and so is continuing a purchase.',
     'A later `dacs_buy` with the `purchaseId` alone continues that purchase, as far as its saved records allow. Only the retry answer sets `next: \'resume\'`. A clock hold says it in its message.',
     'Only the retry answer after a temporary error before the payment is signed sets `next: \'resume\'` and `retry: \'resume\'`. A clock hold before the Pay page says in its message that you can call `dacs_buy` again.',
-    '`dacs_buy` with its `purchaseId` alone reads a payment that may be out on the network again and pays nothing for it.',
+    '`dacs_buy` with its `purchaseId` alone can read the network again for a payment that may be out, a superseded payment awaiting final resolution, or a due delivery, just like repeating the Listing. The buyer uses a saved final resolution without asking the client to resolve it again. None of these checks pays again.',
     'it continues no purchase. Only a `dacs_buy` with its `purchaseId` alone does that.',
     '| `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`), or `purchaseId` alone to continue one purchase;',
     'To continue one purchase, give `dacs_buy` its `purchaseId` alone, with no other field.',
@@ -309,6 +309,7 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
     'Repeat calls of the same Listing.',
     'Unconfirmed recorded orders.',
     'When the window closes.',
+    'At the wallet check.',
     'Starting a second purchase.',
     'Reading versus continuing.',
     'The seller receipt before Pay.',
@@ -318,17 +319,22 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   const repeatBullet = bullets.get('Repeat calls of the same Listing.');
   assert.equal(
     repeatBullet,
-    'Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status and does not continue the purchase. Only while its payment may be out does a repeat read the saved transaction on the network again. The purchase window lasts 30 minutes. After that, subject to the order hold below, each call for the same Listing, with or without `new_purchase: true`, first ends the purchases of that Listing whose saved records prove that nothing can still be paid for them, unless the daily limit refuses the call. That frees the amounts of such a purchase only if the records also prove that its order record was never given out for sending; all other amounts still count for their day. If a stop cut such a release off halfway, that call finishes it, once and on the same proof. A purchase that may still be paid, or whose records do not match for any other reason, stays as it is.',
+    "Calling `dacs_buy` again without `new_purchase: true` for the same `listingId`, `version` and `seller` returns the purchase that was started without it and its `purchaseId` without creating a second purchase. While that purchase is still open, a repeat starts nothing new. It usually answers `purchase_in_progress`, or `awaiting_approval` once the order is recorded. After a restart, a repeat still returns that `purchaseId` with its saved status and does not continue the purchase. A repeat can read the network for an uncertain payment, an issued payment marked `superseded` that still needs a final resolution, or a paid purchase whose delivery check is due. The purchase window lasts 30 minutes. After that, subject to the order hold below, each call for the same Listing, with or without `new_purchase: true`, first ends the purchases of that Listing whose saved records prove that nothing can still be paid for them, unless the daily limit refuses the call. That frees the amounts of such a purchase when the records also prove that its order record was never given out for sending. The wallet cancellation below has its own payment release. If a stop cut such a release off halfway, that call finishes it, once and on the same proof. A purchase that may still be paid, or whose records do not match for any other reason, stays as it is.",
   );
 
   assert.equal(
     bullets.get('Unconfirmed recorded orders.'),
-    "If the client cannot confirm the recorded order before the approval challenge, at handoff or at the wallet check, the wallet stays blocked for every Listing, including after a restart. Use `dacs_purchase_status` with the saved `purchaseId` to see the hold. Before the transfer is handed out, the message includes the UTC deadline. This also works for an order started with `new_purchase: true`. Both the order record and payment amounts count toward their original day's limit, even after the hold ends.",
+    "If the client cannot confirm the recorded order before the approval challenge, at handoff or at the wallet check, the wallet stays blocked for every Listing, including after a restart. Use `dacs_purchase_status` with the saved `purchaseId` to see the hold and UTC deadline. This also works for an order started with `new_purchase: true`. Status alone never ends the hold.",
   );
 
   assert.equal(
     bullets.get('When the window closes.'),
-    "Time alone leaves the hold in place. A new purchase of any Listing checks the saved records again. Before the transfer has been handed out, the client can end the order on proof that it cannot be paid. A repeat of the original Listing can also record expiry before approval. Only a saved ending shows `order_recorded_never_paid`. A stop, missing proof or unavailable store leaves the order on hold. At the wallet check the client has already handed out the transfer. This version cannot end the hold on this unconfirmed order. You can buy with another wallet. The refusal identifies the blocking purchase when its records are readable.",
+    "Time alone leaves the hold in place. A new purchase checks the saved records across Listings. Before handoff, the client can end the order on proof that it cannot be paid. A repeat of the original Listing can also record expiry before approval. Both amounts stay counted for these endings.",
+  );
+
+  assert.equal(
+    bullets.get('At the wallet check.'),
+    "When purchases are available, ask again with `dacs_buy` and the original `purchaseId` alone. After the deadline, the client can cancel a withdrawn payment only after checking the exact transfer, the wallet records and the unused transaction number. An unavailable answer leaves the order on hold. You can ask again. If a save fails and the hold remains, restart the server and ask again with the original `purchaseId`. If another transaction used that number, the hold can last indefinitely. You can buy with another wallet. After a restart, status says when the saved records have yet to be checked. Use the original `purchaseId` to ask again. Once the cancellation is saved and checked, the seller was not paid. The payment reservation is returned once to the UTC day that holds it. A settled order fee stays on its original day, and the purchase counts on both days when the payment reservation moves to a later day. If local cleanup is pending, the reservation can still count until the next successful check.",
   );
 
   const secondBullet = bullets.get('Starting a second purchase.');

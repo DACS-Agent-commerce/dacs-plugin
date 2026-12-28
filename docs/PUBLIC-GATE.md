@@ -19,7 +19,11 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
 
 - **Reading.** Paths come from a NUL-separated listing. Blob size, total bytes and object count are limited in
   `public-gate.config.json`; passing a limit makes the target unscannable and names the limit. Every git call has a byte
-  cap and a deadline. A symlink is its link text; a submodule and a path that is not valid UTF-8 are unscannable.
+  cap and a deadline. A symlink is its link text; a submodule and a path that is not valid UTF-8 are unscannable. In a partial
+  clone, git is told not to fetch a missing object from the remote (`GIT_NO_LAZY_FETCH`), so the run is refused (exit 2).
+  Git versions differ in the refusal: a failed tree listing gives `git-refused`; a listing with an unreadable blob size gives
+  `malformed-listing`. The setting needs upstream git 2.45 or later, or an older release with that change backported; any
+  other git ignores it and may download the object, so run the gate in a full clone there.
 - **Blobs.** A blob with a NUL byte or invalid UTF-8 is unscannable when its extension is in `textExtensions`; any other
   binary blob is unscannable unless `binaryDispositions` holds its exact path and SHA-256 with a reason. Binary blobs still
   get every rule, decoded as UTF-8 with U+FFFD for invalid bytes; UTF-16 text is not decoded.
@@ -31,7 +35,7 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   has a separate git directory) is refused as `private-list-in-repo` (exit 2). Exception: when the git directory is not the
   `.git` folder at the top of the main worktree (`--separate-git-dir` or a submodule), git may not name the main worktree from
   a linked worktree or from that git directory. A list there may be read, so run with `--repo` in the main worktree. Listing the worktrees needs git 2.36 or later;
-  when git finds the repository but refuses that listing, the run is refused as `git-refused`.
+  when git finds the repository but refuses that listing, the run is refused as `worktree-list-refused`, and the printed text names that version.
 - **Wording list.** `--wording-list` (complete scope only; refused in generic scope, required in complete scope) names a second list, read
   exactly as the private list is, with its own limits (`maxWordingListBytes`, `maxWordingEntries`) and causes (`wording-list-in-repo`,
   `-unreadable`, `-malformed`, `-empty`). Its vocabulary is never in the repository: it holds the prohibited terms and the internal
@@ -56,7 +60,7 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   `stale-lockfile-disposition` (exit 2), so a later lockfile change needs a new review; a thirteenth link or a wildcard needs a new owner decision.
 - **Wording (`R-WORDING`, complete scope).** In every text blob that is not source code (the `R-EVAL` extensions and `.css` and `.sh`; a `.json`
   manifest by every string in it, keys and repeated keys included, every other file, Markdown and HTML included, as text), paragraphs (runs of non-blank lines, wrapped lines joined,
-  emphasis marks and invisible characters removed, white space collapsed, the entries normalised the same way) are read in three views: as
+  the characters `*`, `_` and backtick and every Unicode format character (category `Cf`, no other invisible character) removed, white space collapsed, the entries normalised the same way) are read in three views: as
   written with only `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;` and `&nbsp;` decoded, with markup erased, and with each markup token one space.
   Markup is HTML comments and tags (attributes included), Markdown link destinations, reference labels and definitions, link brackets, block-quote
   marks, escaping backslashes and character references; any other character reference fails (write the character).
@@ -68,7 +72,8 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   that starts with a legacy name is still read as a reference and checked, so it fails: a YAML anchor named `eth_mainnet` or `params`, a query key `region=eu` and the word `ETH` after an ampersand all start with `eth`, `para`, `reg` or `ETH`;
   the same holds for query strings in JSON and in Markdown links. A list entry fails unless it
   lies wholly inside the approved clause or a disclaimer of the same view; the body of a closed fence whose language is a shell may hold entries.
-  In a status phrase, white space, a Unicode dash (`Pd`), invisible format characters and `_`, `*` or a backtick between the words count as a gap (a camelCase name has none).
+  The status check does not use the list. It looks for two phrases only, `security` or `external` followed by a gap and `review`, so other wording about the status is not checked.
+  In a status phrase, and after the `not` of a disclaimer, white space, a Unicode dash (`Pd`), invisible format characters and `_`, `*` or a backtick between the words count as a gap (a camelCase name has none).
   A sentence about the review's status (in the erased and spaced views and in each markup token, read with the six references decoded and escaping backslashes dropped; a token is a comment, a tag with its attributes, a link destination, title or label, so a URL or file name holding the words fails as it does in plain text) passes only as the approved clause
   (case-insensitive, no reason added; never inside a token) or a negative disclaimer; clauses end at sentence ends, semicolons and parentheses. In history mode the list is also matched, with no exemption and no status check, in commit
   and tag messages and headers (continuation lines joined to their header) as written and in `--pr-text` in all three views (the first with the six references decoded; any other character reference there fails, as in a blob).
@@ -199,6 +204,9 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   `<commit>:<position>`, the entry's 1-based position in the commit's listing. `--private-evidence` (mode `0600`, written
   only after the report) maps each location to its exact path, or `hex:<bytes>` for a name that is not UTF-8. The two
   writes are not atomic together: a crash between them leaves a report without evidence.
+- **Rule status.** `not-run`: the rule needs complete scope and the run is generic. `findings`: the rule listed at least one finding.
+  `unscannable`: the rule listed none, but at least one entry of the target is unscannable for any rule, so nothing is shown to be clean.
+  `passed`: the rule listed none and every entry could be read. A rule with `findings` keeps that status when an entry is unscannable too.
 - **Diagnostics.** stderr holds one line: a cause and its fixed text, never a path, a list entry or git's own output.
 - **Scan limit.** The matcher reads each text once whatever the number of entries, with at most one state per code point
   of the list (so at most `maxPrivateListBytes`). On one runner, a full-size tree (`maxTotalBlobBytes`) took about 12 s for
@@ -356,8 +364,8 @@ overwrites a file, and there is no `--private-evidence`.
   and `withheld` for a name that holds a list entry), the object id the ref points to (the tag object for an annotated tag, not
   the commit) and the commit it peels to, so two tags on one commit give two different reports. Each finding and
   each `unscannable` item also holds its `commit`, except findings of `--pr-text`. `scanner` holds `gateRevision`,
-  `configSha256`, the scanner identity of Secret scan (`scannerVersion`, `scannerSha256`, `scannerPolicySha256`, `secretExceptionsSha256`) and
-  `expectedRoot`, and adds `prTextSha256` when the file is given.
+  `configSha256`, the scanner identity of Secret scan (`scannerVersion`, `scannerSha256`, `scannerPolicySha256`, `secretExceptionsSha256`),
+  `expectedRoot` and `wordingListSha256`, and adds `prTextSha256` when the file is given.
 
 ## Bounded downloads, subprocesses and the gitleaks installer
 
@@ -395,5 +403,5 @@ order, a failed step failing the job and skipping the rest:
 5. the upload of that report as the artifact `public-gate-report`, which runs even when an earlier step failed and replaces
    the report of an earlier attempt when the job is re-run.
 
-The job runs the generic scope, so `R-PRIVATE` is `not-run` and its pass is never a complete pass. Actions runs it only once the
+The job runs the generic scope, so `R-PRIVATE` and `R-WORDING` are `not-run` and its pass is never a complete pass. Actions runs it only once the
 repository is public; until then the same commands are run by hand.

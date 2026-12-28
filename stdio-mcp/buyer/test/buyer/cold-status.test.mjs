@@ -132,10 +132,13 @@ test('the saved purchases are read as the client itself reads them, through one 
   await statusOf(w)(id);
   const [{statements, ...handle}, ...others] = databases.all();
   assert.deepEqual([handle, others], [{path: w.keystoreRealPath + STORE, waitsMs: 1_000, takesWrites: false, closed: 1}, []]);
-  assert.equal(statements.length, 3);
+  assert.equal(statements.length, 4);
+  const linkEnd = "SELECT handoff_expires_at AS end FROM operations WHERE account_id = ? AND id = ? AND kind = 'purchase'";
+  assert.equal(statements.filter(sql => sql === linkEnd).length, 1);
   for (const sql of statements) {
     assert.match(sql, /^SELECT /);
-    assert.doesNotMatch(sql, /handoff|\*/);
+    assert.doesNotMatch(sql, /handoff_(?:token|secret)|\*/);
+    if (sql !== linkEnd) assert.doesNotMatch(sql, /handoff/);
   }
   assert.deepEqual([rowsOf(w), filesOf(w.dir)], before);
 
@@ -233,8 +236,8 @@ test('a status read needs no permission to buy: a stop, the hold and missing set
   const config = new Proxy({keystorePath: w.keystorePath, chainRpcUrl: HTTPS, writesEnabled: false, recipientAllowlist: [], dailyCapOs: undefined}, {get(target, name) { asked.add(name); return target[name]; }});
   const status = createColdStatus(config, () => null);
   assert.deepEqual(await status(id), expected);
-  // No setting of a purchase is looked at.
-  assert.deepEqual([...asked].sort(), ['chainRpcUrl', 'keystorePath']);
+  // Only the endpoint and local wallet and claim-mark paths, never permission to buy.
+  assert.deepEqual([...asked].sort(), ['chainRpcUrl', 'keystorePath', 'stateDir']);
 
   const set = (column, value) => db.prepare(`UPDATE operations SET ${column} = ? WHERE id = ?`).run(value, id);
   for (const column of ['terms', 'state']) {
@@ -341,7 +344,7 @@ test('the saved view forwards its heldStep lookup unchanged to the view mapper',
   const src = new URL('../../src/', import.meta.url);
   fs.symlinkSync(fileURLToPath(new URL('../../node_modules', import.meta.url)), join(dir, 'node_modules'), 'dir');
   fs.copyFileSync(fileURLToPath(new URL('cold-status.mjs', src)), join(dir, 'cold-status.mjs'));
-  for (const name of ['journal.mjs', 'keystore-address.mjs', 'outcomes.mjs', 'purchase-id.mjs', 'purchase-store.mjs']) {
+  for (const name of ['claim-mark.mjs', 'journal.mjs', 'keystore-address.mjs', 'outcomes.mjs', 'purchase-id.mjs', 'purchase-store.mjs']) {
     fs.writeFileSync(join(dir, name), `export * from ${JSON.stringify(new URL(name, src).href)};\n`);
   }
   fs.writeFileSync(join(dir, 'buyer-adapter.mjs'),

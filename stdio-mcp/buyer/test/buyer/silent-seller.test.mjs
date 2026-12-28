@@ -195,18 +195,22 @@ test('a close during an opening ends the open request to the node, and the next 
 /** The limits of a close, on a clock that stands still. `pass(ms)` ends each limit that is still open and not longer than `ms`. */
 function stillClock() {
   const limits = [], open = () => limits.filter(limit => limit.isOpen);
+  // Opening now gives each seller a shorter answer deadline. Observe the actual
+  // drain timer even when it closes before another hundred event-loop turns.
+  let noteDrain;
+  const drain = new Promise(resolve => { noteDrain = resolve; });
   const partDelay = (ms, signal) => new Promise((resolve, reject) => {
     const limit = { ms, isOpen: true, end: resolve };
     limits.push(limit);
+    if (ms === PURCHASE_CLOSE_DRAIN_MS) noteDrain(limit);
     signal.addEventListener('abort', () => { limit.isOpen = false; reject(signal.reason); }, { once: true });
   });
-  /** Resolves with the one limit that stays open while everything else has closed. */
-  async function lastOpen() {
-    let limit, turns = 0;
-    while (turns < 100) { await turn(); const [now] = open(); turns = now && now === limit ? turns + 1 : 0; limit = now; }
+  async function openingDrain(ended) {
+    const limit = await Promise.race([drain, ended.then(() => assert.fail('closed without the opening drain timer'))]);
+    assert.deepEqual(open(), [limit]);
     return limit;
   }
-  return { partDelay, lastOpen, pass(ms) { for (const limit of open()) if (limit.ms <= ms) limit.end(); } };
+  return { partDelay, openingDrain, pass(ms) { for (const limit of open()) if (limit.ms <= ms) limit.end(); } };
 }
 
 /**
@@ -244,7 +248,7 @@ test('a close during an opening waits for a silent seller as long as during a re
   const proc = Object.assign(new EventEmitter(), { exitCode: undefined, written: '', stdout: new EventEmitter() });
   proc.stderr = Object.assign(new EventEmitter(), { write(text) { proc.written += text; } });
   const { shutdown } = wireEntryShutdown({ stdin: new EventEmitter(), transport: { async close() {} }, proc, close: () => factory.close(), onDone() {} });
-  const ended = settle(shutdown()), { ms } = await clock.lastOpen();
+  const ended = settle(shutdown()), { ms } = await clock.openingDrain(ended);
   // The seller is silent for its whole time to answer, and the client then ends the request.
   clock.pass(PAYMENT_SELLER_ANSWER_MS);
   await turn();

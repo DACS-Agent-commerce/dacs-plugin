@@ -928,8 +928,8 @@ async function purchaseFlow(id) {
     needWallet({ writes: 'payment' });
     needPaymentNetwork(t);
     const sameWallet = sameSigner(t, true);
-    needBoundWallet(t);
     const reviewed = lastView;
+    needBoundWallet(t);
     let planned = await savedPlan();
     needStepByStep(t);
     if (planned === false) return;

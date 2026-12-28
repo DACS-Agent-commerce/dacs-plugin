@@ -2258,13 +2258,51 @@ test('each durable transition is its own short readwrite transaction that checks
     const store = storeOver(idb);
     await store.append(LANE, 0, signedRecord());
     assert.equal(idb.opens, 1);
-    idb.closeConnectionsAsBrowser();
+    await idb.closeConnectionsAsBrowser();
     assert.equal((await store.head(LANE)).revision, 1);
     assert.equal(idb.opens, 2);
-    idb.closeConnectionsAsBrowser();
+    await idb.closeConnectionsAsBrowser();
     await store.append(LANE, 1, laneRecord('observed', 'pass-a'));
     assert.deepEqual(idb.committedRecords(LANE).map((record) => record.kind), ['signed', 'observed']);
     assert.equal(idb.opens, 3);
+  });
+
+  await t.test('a connection the browser closes in the middle of an append refuses that append, keeps nothing of it, and reports the close afterwards', async () => {
+    const idb = createFakeIndexedDb();
+    const store = storeOver(idb);
+    await store.append(LANE, 0, signedRecord());
+    const [opened] = idb.connections, events = [];
+    const { onclose } = opened;
+    opened.onclose = () => { events.push('close'); onclose(); };
+    const { transaction } = opened;
+    let closing;
+    opened.transaction = (...args) => {
+      const tx = transaction(...args), { objectStore } = tx;
+      // The browser closes the connection from inside the append's first answer, before the append writes.
+      tx.objectStore = (name) => {
+        const target = objectStore(name);
+        if (name !== 'heads') return target;
+        return { ...target, get: (wanted) => {
+          const request = target.get(wanted);
+          queueMicrotask(() => { closing ??= idb.closeConnectionsAsBrowser(); });
+          return request;
+        } };
+      };
+      return tx;
+    };
+    await assert.rejects(store.append(LANE, 1, laneRecord('observed', 'pass-a')).finally(() => events.push('append')), (error) => {
+      assert.equal(error.code, 'eb_persist_failed');
+      assert.equal(error.cause.name, 'AbortError');
+      return true;
+    });
+    assert.deepEqual(events, ['append'], 'the transaction aborts before the close event');
+    assert.equal(idb.openTransactionCount(), 0);
+    await closing;
+    assert.deepEqual(events, ['append', 'close']);
+    assert.deepEqual(idb.committedRecords(LANE).map((record) => record.kind), ['signed']);
+    await store.append(LANE, 1, laneRecord('observed', 'pass-a'));
+    assert.deepEqual(idb.committedRecords(LANE).map((record) => record.kind), ['signed', 'observed']);
+    assert.equal(idb.opens, 2);
   });
 
   await t.test('a lane head that counts a record the lane lacks is refused eb_lane_corrupt', async () => {

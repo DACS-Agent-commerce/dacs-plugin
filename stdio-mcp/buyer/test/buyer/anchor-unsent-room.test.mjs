@@ -41,9 +41,9 @@ test('a full history refuses a new purchase on the day of the reservation and sa
   assert.deepEqual([[readFileSync(world.journalFile, 'utf8'), world.history(id)], debitsOf(world, id), sentOf(world.effects())], [before, charged, ONE_CREATE]);
   const later = world.clock.now();
   await world.close();
-  // The next start finds it in the archive and holds nothing for it.
+  // The archive preserves the amounts. With no lane proof the restart cannot certify that nothing was sent.
   const restarted = await createStartWorld(t, { home, startAt: later, ...REAL });
-  assert.deepEqual([restarted.reconciliation.heldStep(id), (await restarted.saved(id)).held, sentOf(restarted.effects())], [null, BOTH, NOTHING]);
+  assert.deepEqual([restarted.reconciliation.heldStep(id), (await restarted.saved(id)).held, sentOf(restarted.effects())], ['anchor-readback-unavailable', BOTH, NOTHING]);
 });
 
 test('only a closed purchase that sent nothing may leave with reserved amounts, and only its own stages are asked about', async t => {

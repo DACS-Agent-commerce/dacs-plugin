@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createFactoryWorld } from '../helpers/factory-world.mjs';
-import { unsentText } from '../helpers/start-answers.mjs';
+import { unknownDispatchText, unsentText } from '../helpers/start-answers.mjs';
 
 const { KEPT } = await import('../../src/outcomes.mjs');
 const { closeSlots } = await import('../../src/approval-records.mjs');
@@ -15,7 +15,7 @@ test('a server that has just started says that an order record is not known yet 
   const w = await createFactoryWorld(t, { answer: ({ number }) => { isShown ||= number === 2; return 'approve'; },
     chain: name => isShown && name === 'getLastBlockNumber' ? new Response('', { status: 503 }) : null });
   const asking = call => async (name, input) => JSON.parse((await call(name, input)).content[0].text), first = asking(await w.serverTools()), { purchaseId } = await first('dacs_buy', w.request);
-  const notSent = `${unsentText(purchaseId)} ${KEPT}`, unchecked = `Purchase ${purchaseId} has ended. The seller was not paid. It is not known yet whether its order record was sent to the network. ${KEPT}`;
+  const notSent = `${unsentText(purchaseId)} ${KEPT}`, unchecked = unknownDispatchText(purchaseId) + ' ' + KEPT;
   const status = async ask => { const { status: state, message } = await ask('dacs_purchase_status', { purchaseId }); return [state, message]; };
   assert.deepEqual(await status(first), ['cancelled', notSent]);
   await w.closeServer();

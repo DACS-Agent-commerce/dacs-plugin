@@ -944,12 +944,12 @@ test('every write a run can cause is on the list, and only a run releases a paym
     'savedPurchases.getPurchase': READ, 'savedPurchases.savePurchase': 'the purchase row for a proven order',
     'journal.releaseIssuedAnchor': 'release after the order settlement',
     'journal.archiveApprovals': 'move closed paid approvals after settlement', 'lane.releasedStages': READ,
-    'journal.updateUnderOwner': 'withheld confirmation proof and its review; the entry of an order that the client has a receipt for',
+    'journal.updateUnderOwner': 'withheld confirmation proof and its review; the entry of a proven order and a failed payment after wallet ending proof',
     'journal.updateApprovals': 'the closing mark of an unsent order record, and its close; the close of the approvals of a paid purchase', 'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
   const text = source('reconcile.mjs');
   assert.deepEqual([...new Set([...text.matchAll(/\b((?:lane|journal|ledger|savedPurchases)\.\w+)\(/g)].map(([, name]) => name))].sort(), Object.keys(calls).sort());
   assert.equal(text.match(/savedPurchases\.savePurchase\(/g).length, 2);
-  assert.equal(text.match(/journal\.updateUnderOwner\(/g).length, 3);
+  assert.equal(text.match(/journal\.updateUnderOwner\(/g).length, 4);
   assert.deepEqual(text.match(/ledger\.release\([^)]*\)/g), ["ledger.release('')"]);
   assert.ok(text.indexOf('await lane.settleStage(') < text.indexOf('await journal.releaseIssuedPayment('));
   assert.deepEqual(Object.keys(reconcileModule).sort(), ['SETTLEMENT_RETRY_LIMIT', 'createReconciliation', 'createSettlementEvidence', 'withSettlementHistory']);

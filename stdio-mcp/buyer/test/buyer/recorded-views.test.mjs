@@ -7,6 +7,7 @@ const { OperationError, PURCHASE_STATUS_HELP } = await import('@kynesyslabs/dacs
 const { sayStart, ownStartTexts } = await import('../../src/outcomes.mjs');
 const id = 'pur_0000000000000001';
 const pending = 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.';
+const issuedEntry = 'The payment outcome is unknown. This wallet stays blocked. The reserved amount still counts toward the daily limit. Keep the saved records and check again with dacs_buy and this purchase ID. Do not pay again. You can buy other items with another wallet.';
 const unknown = 'The payment status is unknown. All reserved amounts stay held.';
 const view = { purchaseId: id, status: 'order_recorded_never_paid', labels: { status: 'Order recorded' },
   outcome: { class: 'unknown', code: 'purchase_release_unproven' } };
@@ -24,7 +25,7 @@ for (const state of ['missing', 'approved', 'issued', 'entry']) test(`Recorded o
   } }));
   assert.equal(result.status, operation.status);
   assert.equal(result.labels.status, PURCHASE_STATUS_HELP[operation.status]);
-  assert.equal(result.message, ['issued', 'entry'].includes(state) ? unknown : pending);
+  assert.equal(result.message, state === 'entry' ? issuedEntry : state === 'issued' ? unknown : pending);
   assert.deepEqual(ownStartTexts(result), [result.message]);
 });
 

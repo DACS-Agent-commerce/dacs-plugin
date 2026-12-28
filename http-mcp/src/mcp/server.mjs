@@ -281,6 +281,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       return { structuredContent: profile, content: text(JSON.stringify(profile)), isError: false };
     }));
 
+    // Account rows have no handoff token. Only a portal snapshot can ask for Agreement evidence.
+    const purchaseDisplay = operation => services.shownPurchase?.({ accountId: operation.accountId, operationId: operation.id, status: operation.status });
     server.registerTool('get_account_status', {
       title: 'Get DACS account status',
       description: 'Use this to see the signed-in account\'s linked wallets, registered agents and recent purchases.',
@@ -304,7 +306,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         accountId: account.id,
         wallets: services.accounts.listWallets(account.id),
         agents: services.agents.list(account.id).map(({ agent, operation }) => ({ agentId: agent.id, listingId: agent.listingId, status: agent.status, publicationStatus: operation?.status ?? null })),
-        purchases: services.ops.list(account.id, 20).filter((o) => o.kind === 'purchase').map((o) => ({ operationId: o.id, status: shownAs(o).status, listingId: o.terms.listing.listingId, amount: priceForAccount(`${o.terms.price.amount} DEM`), updatedAt: o.updatedAt })),
+        purchases: services.ops.list(account.id, 20).filter((o) => o.kind === 'purchase').map((o) => ({ operationId: o.id, status: purchaseDisplay(o)?.status ?? o.status, listingId: o.terms.listing.listingId, amount: priceForAccount(`${o.terms.price.amount} DEM`), updatedAt: o.updatedAt })),
         authMode: config.authMode,
       };
       return ok(out, `${out.wallets.length} wallet(s), ${out.agents.length} agent(s), ${out.purchases.length} purchase(s).`);
@@ -434,13 +436,13 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     });
     // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request,
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
-    const shownAs = (operation, shown = services.shownPurchase?.({ accountId: operation.accountId, operationId: operation.id, status: operation.status })) => {
+    const shownAs = (operation, shown = purchaseDisplay(operation), evidence) => {
       const { id, status, state, terms } = operation;
       const held = purchasePathHeld(), stopNow = () => !held && Boolean(services.stopGuard?.stoppedNow());
       const deliveryPaused = shown?.linkReadbackOnly && status === 'settled_verified' && Boolean(state?.protocol?.sellerSuspension || services.stopGuard?.isSuspended(id));
       if (shown?.paymentReview) return { status, ...shown, deliveryPaused, told: { next: shown.paymentReview } };
       const projected = status === 'agreement_pending' && state?.protocol?.stage === 'agreement-signing'
-        ? services.purchases.portalEvidence(operation).protocol : null;
+        ? (evidence ?? services.purchases.portalEvidence(operation)).protocol : null;
       const progress = agreementProgress(state?.protocol, { status, ...shown, jobId: terms?.protocol?.jobId ?? null,
         stage: projected?.stage, revision: projected?.revision, history: services.ops?.history && (() => services.ops.history(id)) });
       const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held, canDecline: false })} ` : ''}${shown.paymentUnknown ? paymentOutcomeUnknownText(id) : outcomeUnknownText(id, shown.timeOver, { request: shown.request, chat: true, provable: shown.provable })}` }
@@ -452,7 +454,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
           ? { next: suspendedPurchaseText({ ...shown?.suspendedProof, held: held || Boolean(shown?.held), stopped: stopNow() }) }
           : progress.agreementSignatureUnknown ? { next: AGREEMENT_SIGNATURE_UNKNOWN }
           : shown?.delivery === 'waiting' && progress.agreementSignatureSaved && state.protocol.walletAnchorClaimed === true && projected?.next ? { next: projected.next }
-          : progress.advice ? { next: progress.advice } : null;
+          // After anchoring, verify_deal must still explain the independent commitment finality hold.
+          : progress.advice && !['seller-committed', 'agreement-anchored'].includes(state.protocol.stage) ? { next: progress.advice } : null;
       return { status, ...shown, deliveryPaused, told, agreementSigningRevision: progress.agreementSigningRevision };
     };
     // `verification` is what this call read. Beside an answer of the node the text does not say that nothing was checked.
@@ -654,7 +657,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const { account, denied } = principal(ctx, SCOPES.PURCHASES_WRITE);
       if (denied) return denied;
       const r = await services.purchases.verifyDeal({ accountId: account.id, operationId: id, txHash }).catch((error) => unprovenPayment(error, account.id, id));
-      const shown = shownAs(r.operation), out = { ...summarize(r.operation, null, r.verification?.chainMode, shown, r.linkClosed ? services.purchases.portalEvidence(r.operation) : undefined), verification: r.verification ?? {} };
+      const evidence = r.linkClosed || r.operation.terms.protocol || config.showcaseLedger ? services.purchases.portalEvidence(r.operation) : null;
+      const shown = shownAs(r.operation, undefined, evidence);
+      const out = { ...summarize(r.operation, null, r.verification?.chainMode, shown, evidence), verification: r.verification ?? {} };
       const stage = r.operation.state?.protocol?.stage;
       if (!shown.told && (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage)))) {
         out.next = HELD_PAYMENT_TEXT;

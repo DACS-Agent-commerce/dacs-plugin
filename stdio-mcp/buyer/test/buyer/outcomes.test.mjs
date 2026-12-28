@@ -18,7 +18,7 @@ import { PURCHASE_HANDOFF_TTL_MS } from '../../src/purchase-store.mjs';
 import { createReconciliation, createSettlementEvidence } from '../../src/reconcile.mjs';
 import { createReservationLane } from '../../src/reservation-lane.mjs';
 import { markRefusalProof } from '../../src/seller-output.mjs';
-import { CLAIMED_TEXT, unclaimedText, unknownText, unsentText } from '../helpers/start-answers.mjs';
+import { CLAIMED_TEXT, OPEN_CLAIM_TEXT, unclaimedText, unknownText, unsentText } from '../helpers/start-answers.mjs';
 
 const NOW = 1_900_000_000_000, id = 'pur_' + '1'.repeat(16), STOP_CODES = ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
 const none = { possibleDispatch: false, retainedWork: false }, some = { possibleDispatch: true, retainedWork: true };
@@ -592,7 +592,7 @@ test('an ended purchase with a recorded suspension shows its end and offers no r
 const RECORD = '1:anchor-create', PAY = '2:payment', LATER = NOW + 60_000;
 /** The answer about a purchase after `change` changed one of its saved records. */
 async function told(given, records, change = () => {}, view = saved(given).view()) {
-  const { operation } = saved(given), read = { operation, history: given.history, snapshot: structuredClone(records) };
+  const { operation } = saved(given), read = { operation, heldStep: null, history: given.history, snapshot: structuredClone(records) };
   change(read, read.snapshot, operation.state.protocol);
   const answer = await sayStart(view, async () => { if (read.isLost) throw local('purchase_journal_unreadable'); return read; });
   assert.deepEqual([{ ...answer, message: view.message }, ownStartTexts(answer), ownStartTexts({ ...answer })], [view, answer === view ? [] : [answer.message], []]);
@@ -605,11 +605,10 @@ test('an unfinished Start says that nobody was paid only while no saved record s
   assert.equal(view.message, KEPT);
   assert.equal(await after(), unclaimedText(LATER));
   assert.equal(await after((_read, snapshot) => clear(snapshot)), unclaimedText(LATER));
-  const claimedRestart = CLAIMED_TEXT.replace(KEPT, `If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. ${KEPT}`);
   for (const [name, change, expected = CLAIMED_TEXT] of [
     ['the client has the record as claimed', (_read, _snapshot, protocol) => { protocol.walletAnchorClaimed = true; }],
     ['the client has an Agreement', (_read, _snapshot, protocol) => { protocol.agreement = {}; }],
-    ['the journal has the record as issued', (_read, { useIntents }) => { useIntents[id][RECORD].writeState = 'issued'; }, claimedRestart],
+    ['the journal has the record as issued', (_read, { useIntents }) => { useIntents[id][RECORD].writeState = 'issued'; }, OPEN_CLAIM_TEXT],
     ['the entry has the record as issued', (_read, { entries }) => { entries[id].agreementAnchor = 'issued'; }],
     ['the saved end is no whole time', ({ operation }) => { operation.expiresAt = 'soon'; }],
     ['the saved end has another form', ({ operation }) => { operation.expiresAt = operation.expiresAt.replace('Z', '+00:00'); }],
@@ -650,13 +649,18 @@ test('an ended purchase whose claimed order record the journal has as never sent
   assert.equal(kept.message, `${unknownText(id)} ${KEPT}`);
   assert.deepEqual(await both(), [unsentText(id), `${unsentText(id)} ${KEPT}`]);
   assert.deepEqual(await both((_read, { useIntents }) => { useIntents[id][RECORD].closed = true; }), [unsentText(id), `${unsentText(id)} ${KEPT}`]);
+  const blocked = `Purchase ${id} has ended. The seller was not paid. It is not known whether its order record was sent to the network. If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. You can buy with another wallet.`;
+  for (const change of [
+    (_read, { useIntents }) => { useIntents[id][RECORD].writeState = 'claimed'; },
+    (read, { useIntents }) => { useIntents[id][RECORD].closed = true; read.heldStep = 'anchor-readback-unavailable'; },
+    read => { read.isUnchecked = true; },
+  ]) assert.deepEqual(await both(change), [blocked, `${blocked} ${KEPT}`]);
   for (const [name, change] of Object.entries({
-    ...Object.fromEntries(['approved', 'claimed', 'issued', undefined].map(state => [`the record as ${state}`, (_read, { useIntents }) => { useIntents[id][RECORD].writeState = state; }])),
+    ...Object.fromEntries(['approved', 'issued', undefined].map(state => [`the record as ${state}`, (_read, { useIntents }) => { useIntents[id][RECORD].writeState = state; }])),
     'no record': (_read, { useIntents }) => { delete useIntents[id]; },
     'the record of another purchase': (_read, { useIntents }) => { useIntents['pur_' + '2'.repeat(16)] = useIntents[id]; delete useIntents[id]; },
     'the client has an Agreement': (_read, _snapshot, protocol) => { protocol.agreement = {}; },
     'the client has a receipt of the record': (_read, _snapshot, protocol) => { protocol.walletAnchorReceipt = {}; },
-    'the closed record is held again': (read, { useIntents }) => { useIntents[id][RECORD].closed = true; read.heldStep = 'anchor-readback-unavailable'; },
     'unreadable records': read => { read.isLost = true; },
   })) assert.deepEqual(await both(change), [unknownText(id), `${unknownText(id)} ${KEPT}`], name);
 });
@@ -670,10 +674,15 @@ test('a purchase that ended as agreement_rejected says on the same two proofs th
   assert.deepEqual(await both(), said);
   assert.deepEqual(await both((_read, _snapshot, protocol) => { delete protocol.walletAnchorClaimed; }, freed), said);
   const withEvent = type => read => { read.history = [...read.history, ...events(type)]; };
+  const blocked = `Purchase ${id} has ended. The seller was not paid. It is not known whether its order record was sent to the network. If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked. You can buy with another wallet.`;
+  for (const change of [
+    (_read, { useIntents }) => { useIntents[id][RECORD].writeState = 'claimed'; },
+    (read, { useIntents }) => { useIntents[id][RECORD].closed = true; read.heldStep = 'anchor-readback-unavailable'; },
+    read => { read.isUnchecked = true; },
+  ]) assert.deepEqual(await both(change), [blocked, `${blocked} ${KEPT}`]);
   for (const [name, change] of Object.entries({
-    ...Object.fromEntries(['approved', 'claimed', 'issued', undefined].map(state => [`the record as ${state}`, (_read, { useIntents }) => { useIntents[id][RECORD].writeState = state; }])),
+    ...Object.fromEntries(['approved', 'issued', undefined].map(state => [`the record as ${state}`, (_read, { useIntents }) => { useIntents[id][RECORD].writeState = state; }])),
     'no record': (_read, { useIntents }) => { delete useIntents[id]; },
-    'the closed record is held again': read => { read.heldStep = 'anchor-readback-unavailable'; },
     'the client has no order record': (_read, _snapshot, protocol) => { delete protocol.walletAnchor; },
     'the client has an Agreement': (_read, _snapshot, protocol) => { protocol.agreement = {}; },
     'the client has a receipt of the record': (_read, _snapshot, protocol) => { protocol.walletAnchorReceipt = {}; },

@@ -173,7 +173,7 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
       w.tx = w.unsigned = tx;
       const signed = await super.sign(tx, options);
       w.signed = structuredClone(signed);
-      w.afterSign?.(signed);
+      await w.afterSign?.(signed);
       return signed;
     }
     // Other profiles post through the runtime's own client, so they keep the same answers as doubles.

@@ -8,13 +8,12 @@ function order() {
   const wallet = '0x' + 'd'.repeat(64), jobId = 'order';
   const agreement = {
     hash: agreementHash,
-    anchorReceipt: { state: 'finalized', nonce: '8', observationDisposition: 'established', transactionRef: { value: hash }, contentHash: agreementHash },
-    signedProjection: { hash, content: { type: 'storageProgram', nonce: 8, from: wallet, data: ['storageProgram', { operation: 'CREATE_STORAGE_PROGRAM', metadata: { artifactKind: 'Agreement' }, data: { jobId } }] } },
+    anchorReceipt: { state: 'finalized', observationDisposition: 'established', transactionRef: { value: hash }, contentHash: agreementHash },
+    signedProjection: { hash, content: { from: wallet, data: ['storageProgram', { data: { jobId } }] } },
   };
   const sellerReceipt = { agreementHash };
   const operation = { id, terms: { buyer: { wallet }, protocol: { jobId } }, state: { protocol: { agreement, sellerReceipt } } };
-  const record = { hash, operationId: id, purchaseId: id, status: 'finalized', observation: 'native-read-visible',
-    wallet, jobId, nonce: 8, agreementHash };
+  const record = { hash, operationId: id, purchaseId: id };
   const protocol = {
     supportsMode: () => true,
     readIssued: async () => ({ status: 'readback-only', noResend: true, records: [record] }),

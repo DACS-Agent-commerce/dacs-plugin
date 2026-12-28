@@ -46,12 +46,12 @@ test('the daily limits hold through the change of day and year', async t => {
   clock.move(1_000);
   assert.deepEqual([w.clock.now(), budgets()], [NEW_YEAR, oldDay]);
 
-  // The open purchase goes on. Both of its amounts move to the new day once, and it is paid once.
+  // The open purchase goes on. The executed order stays on the old day. Only the payment moves, once.
   clock.go();
-  const { value: paid, error: refused } = await settle(adapter.resume({ purchaseId: id })), moved = [[NEW_DAY, [[OLD_DAY, NEW_DAY]]], [NEW_DAY, [[OLD_DAY, NEW_DAY]]]];
+  const { value: paid, error: refused } = await settle(adapter.resume({ purchaseId: id })), moved = [[OLD_DAY, []], [NEW_DAY, [[OLD_DAY, NEW_DAY]]]];
   await Promise.allSettled(w.visits);
   assert.deepEqual([paid?.purchaseId, paid?.status, count()], [id, 'settled_verified', [4, 13, 2, 2, 2]], refused?.stack ?? JSON.stringify(paid));
-  assert.deepEqual([days(), countedOf(w, id), journalOf(w).moves.map(({ stage, state }) => [stage, state])], [moved, [['anchor', false, true], ['payment', true, true]], [['anchor', 'done'], ['payment', 'done']]]);
+  assert.deepEqual([days(), countedOf(w, id), journalOf(w).moves.map(({ stage, state }) => [stage, state])], [moved, [['anchor', true, true], ['payment', true, true]], [['payment', 'done']]]);
   const [paidBudget, untouched] = budgets();
   assert.equal(untouched, oldDay[1], 'the other purchases of the old day stay with it');
   assert.equal((await settle(adapter.resume({ purchaseId: id }))).value?.status, 'settled_verified');

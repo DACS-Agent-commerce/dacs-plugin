@@ -11,7 +11,7 @@ import { countedOf, movableClock } from './purchase-rows.mjs';
 import { requests } from './seller-connector-hook.mjs';
 
 const DELIVERED = () => ({ status: 'settled', delivery: { status: 'delivered' }, evidenceAddress: null, evidenceHash: null });
-export const PAID = [['anchor', false, true], ['payment', true, true]];
+export const PAID = [['anchor', true, true], ['payment', true, true]];
 
 /**
  * Buy once. `change(own, others)` gives the seller's answer to the request `name`: `own()` makes the seller's own one, and `others` has its earlier answers by

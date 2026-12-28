@@ -192,7 +192,7 @@ export function paymentRecheckFrom({ readers, accountId, paymentService, deliver
 
 /** Shared window for starting node reads on one opening or repeat. */
 export const PAYMENT_READS_MS = 42_000;
-/** A seller answer and ordinary reads fit under a minute. A selected passive read can outlast the shared window. */
+/** A seller answer and ordinary reads fit under a minute. A selected passive read can outlast the shared time limit. */
 export const PAYMENT_SELLER_ANSWER_MS = 16_000;
 /** All seller answers during one opening share this part of the node read budget. */
 const OPENING_SELLER_MS = 8_000;
@@ -256,7 +256,7 @@ async function passiveAnswer(work, signal, full, paymentMs) {
  * startRound(owner, opening) sets one node deadline under this lock and a separate seller deadline on opening.
  * read(work, owner, answerMs) reserves time for a delivery answer. Node reads can continue after the seller deadline.
  * Earlier passive reads share the time left with the matches still waiting. Only the selected last read
- * can run for a minute, starting inside the normal window. An explicit limit always bounds the entire round.
+ * can run for a minute, starting inside the normal time limit. An explicit limit always bounds the entire round.
  */
 export function createPaymentReads(closeSignal, limitMs) {
   const windowMs = limitMs === undefined ? PAYMENT_READS_MS : limitMs;
@@ -286,7 +286,7 @@ export function createPaymentReads(closeSignal, limitMs) {
         if (full) ownRound.used = true;
         ownRound.active = over;
       }
-      // Only a shared read has a deadline inside the window. Any other timeout ends the round even if its timer fires early.
+      // Only a shared read has a deadline inside the time limit. Any other timeout ends the round even if its timer fires early.
       const timer = duration === null ? undefined : setTimeout(() => { if (!shared) ownRound.endsAt = 0; over.abort(); }, duration);
       const signal = AbortSignal.any([closeSignal, over.signal]);
       if (singleCheck) stopOnReadError.set(signal, over);

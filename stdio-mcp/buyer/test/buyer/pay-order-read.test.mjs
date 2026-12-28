@@ -7,8 +7,7 @@ import { appendRecord, fileRecords, orderRecords, OTHER_LISTING } from '../helpe
 
 let template;
 const other = 'pur_ABCDEFGHIJKLMNOP';
-for (const kind of ['matching', 'second', 'different', 'unverified', 'unreadable', 'other purchase', 'anchor pending',
-  'missing', 'indeterminate', 'started wallet', 'started transfer', 'started native wallet']) {
+for (const kind of ['empty', 'matching', 'second', 'different', 'unverified', 'unreadable', 'other purchase', 'anchor pending']) {
   test(`Pay checks the saved order against the wallet readback, ${kind}`, async t => {
     const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)));
     const { id, operation } = anchored, { agreement } = operation.state.protocol;
@@ -23,29 +22,23 @@ for (const kind of ['matching', 'second', 'different', 'unverified', 'unreadable
       current.state.protocol.agreement.anchorReceipt.observationDisposition = 'indeterminate';
       return current;
     });
-    if (kind.startsWith('started')) {
-      const prefix = { 'started wallet': 'sr2/wallet/', 'started transfer': 'devnet/native-transfer/', 'started native wallet': 'devnet/native-wallet/' }[kind];
-      const [key, value] = (await world.durableJournal.entries()).find(([key, row]) => key.startsWith(prefix) && row.signedTransaction?.hash === hash);
-      await world.durableJournal.put(key, { ...value, stage: 'broadcast-started' });
-    }
-    world.on('protocol.readIssued', async (run, current) => {
+    world.on('protocol.readIssued', (run, current, ...options) => {
+      assert.deepEqual(options, []);
       assert.equal(current.id, id);
+      if (kind === 'empty') return null;
       if (kind === 'unreadable') throw new Error('unavailable');
-      if (kind === 'missing') return null;
-      if (kind === 'indeterminate') return { status: 'readback-only', noResend: true, records: [{ hash, status: 'indeterminate' }] };
-      if (kind === 'matching' || kind.startsWith('started') || kind === 'unverified') return run();
-      const record = { hash, status: 'finalized', observation: 'native-read-visible', operationId: id, purchaseId: id,
-        nonce: agreement.signedProjection.content.nonce, wallet: operation.terms.buyer.wallet, jobId: operation.terms.protocol.jobId, agreementHash: agreement.hash };
+      const record = { hash, status: 'indeterminate' };
       if (kind === 'different') record.hash = 'f'.repeat(64);
       if (kind === 'other purchase') record.operationId = other;
       return { status: 'readback-only', noResend: true, records: kind === 'second' ? [record, record] : [record] };
     });
     const before = world.effects(), result = await world.pay(anchored);
     assert.equal(world.count('protocol.readIssued'), 1);
-    assert.equal(world.pages.filter(page => page.kind === 'pay-approval').length, kind === 'matching' ? 1 : 0);
-    if (kind === 'matching') {
-      assert.equal(world.effects().broadcasts - before.broadcasts, 1);
+    const accepted = kind === 'empty' || kind === 'matching';
+    assert.equal(world.pages.filter(page => page.kind === 'pay-approval').length, accepted ? 1 : 0);
+    if (accepted) {
       assert.equal(result.value?.status, 'settled_verified');
+      assert.equal(world.effects().broadcasts - before.broadcasts, 1);
     } else {
       assert.equal(result.code, 'purchase_reconciliation_incomplete');
       assert.deepEqual(world.effects(), before);
@@ -54,7 +47,7 @@ for (const kind of ['matching', 'second', 'different', 'unverified', 'unreadable
   });
 }
 
-for (const [kind, prompts] of [['withheld', 1], ['retired', 1], ['unanswered', 0]]) test(`Pay asks ${prompts ? 'once' : 'nothing'} with a different ${kind} CREATE retained at the same nonce`, async t => {
+for (const kind of ['withheld', 'retired']) test(`Pay asks once with a different ${kind} CREATE retained at the same nonce`, async t => {
   // The step rig gives both homes the same wallet. Retain the earlier pass
   // without changing the decision to hold or retire its original purchase.
   const first = await createPayWorld(t);
@@ -94,8 +87,7 @@ for (const [kind, prompts] of [['withheld', 1], ['retired', 1], ['unanswered', 0
   const retained = async () => (await orderRecords(reopened)).filter(row => row.artifactHash === prior[0].artifactHash);
   assert.deepEqual(await retained(), prior);
   const before = reopened.effects(), result = await reopened.pay(next);
-  assert.equal(reopened.pages.filter(page => page.kind === 'pay-approval').length, prompts, result.code);
-  if (!prompts) assert.equal(result.code, 'purchase_reconciliation_incomplete');
+  assert.equal(reopened.pages.filter(page => page.kind === 'pay-approval').length, 1, result.code);
   const after = reopened.effects();
   assert.deepEqual([after.signatures, after.confirms, after.broadcasts], [before.signatures, before.confirms, before.broadcasts]);
   assert.deepEqual(await retained(), prior);

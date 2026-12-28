@@ -169,10 +169,11 @@ export function createDelegatedSeller({ clock, node, getAdmission, origin = `htt
   const requests = [];
   const sessionsByJob = new Map();
   const sessionsByCap = new Map();
-  let sellerBinding = null;
+  let sellerBinding = null, boundAdmission;
   async function getSellerBinding() {
-    const local = getAdmission().currentLocal();
-    if (!sellerBinding) {
+    // The restarted app owns a new connection. Bind the test seller to that admission before its next command.
+    const admission = getAdmission(), local = admission.currentLocal();
+    if (admission !== boundAdmission) {
       sellerBinding = await bindTp1Profile({
         record: TP1_APPROVED_IDENTITY_RECORD,
         local,
@@ -184,6 +185,7 @@ export function createDelegatedSeller({ clock, node, getAdmission, origin = `htt
           participants: scope.participants.map((claim) => ({ claim, profile: sellerBinding.profile, modules: TESTNET_PROFILE_TP1.tuple })),
         }),
       });
+      boundAdmission = admission;
     }
     return { binding: sellerBinding, local };
   }

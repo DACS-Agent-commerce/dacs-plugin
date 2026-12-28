@@ -328,7 +328,7 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
       terms: input.view.terms,
       termsHash: input.view.termsHash,
       expiresAt,
-      state: { protocol: { stage: 'agreement-signing', planned: { draft, plan, agreementMessage }, signatures: { agreement } } },
+      state: { protocol: { stage: 'agreement-signing', revision: 8, planned: { draft, plan, agreementMessage }, signatures: { agreement } } },
     });
     const id = operation.id;
     const handoffExpiresAt = new Date(Math.max(clock.now(), Date.now()) + HOUR).toISOString();

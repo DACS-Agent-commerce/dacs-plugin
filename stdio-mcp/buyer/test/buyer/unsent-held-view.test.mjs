@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { unknownText, unsentText } from '../helpers/start-answers.mjs';
+import { unknownDispatchText, unsentText } from '../helpers/start-answers.mjs';
 import { NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
 import { FAULTS, fileRecords, newHome, REAL, released, standing } from '../helpers/unsent-anchor.mjs';
@@ -28,7 +28,8 @@ function lateAtKey(world) {
   });
 }
 
-for (const [status, fault, heldText] of [['cancelled', FAULTS.connection, id => `${unknownText(id)} ${KEPT}`], ['agreement_rejected', lateAtKey, () => KEPT]]) {
+const heldText = id => unknownDispatchText(id) + ' ' + KEPT;
+for (const [status, fault] of [['cancelled', FAULTS.connection], ['agreement_rejected', lateAtKey]]) {
   test(`a purchase that ended as ${status} says that its order record was not sent, and no longer while the wallet history has an answer to its request`, async t => {
     // The journal keeps the bytes of the record only until it is closed, so they are read right after the claim.
     let claimed;

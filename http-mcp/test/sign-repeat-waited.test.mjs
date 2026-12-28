@@ -143,7 +143,8 @@ test('a pause saved while the wallet journal is read refuses the call before the
 
 test('a call gives up after the limit of its wait and changes nothing, and the call after it still waits its turn', async t => {
   const w = await installedStart(t, { askWaitMs: 150 });
-  await undecided(w);
+  // The repeated sign can join the queue only when the saved claim is unambiguous.
+  await challenged(w);
   const before = await facts(w), calls = asked(w), other = running(w);
   let answer;
   async function check(name, expected, rows) {
@@ -168,6 +169,19 @@ test('a call gives up after the limit of its wait and changes nothing, and the c
     // A call that did not give up ends now, so the file ends with it.
     await answer;
   }
+});
+
+test('a duplicate claim refuses a step-by-step signature even while another call is running', async t => {
+  const w = await installedStart(t, { askWaitMs: 150 });
+  await undecided(w);
+  const before = await facts(w), calls = asked(w), other = running(w);
+  try {
+    const { http, error, message } = await WAYS['step-by-step sign'](w);
+    assert.deepEqual([http, error, message], [409, 'invalid_state',
+      'The Agreement signature status is unknown. This purchase stays on hold. Check the saved purchase. Do not sign again.']);
+    assert.deepEqual([await facts(w), pauseRows(w), asked(w), w.ended], [before, [], calls, []]);
+    assert.equal((await w.fetchRequest()).error, 'claim_conflict');
+  } finally { await other.end(); }
 });
 
 test('the wait has a limit of 30 seconds, and a call that gave up lets no later one overtake the first', async t => {

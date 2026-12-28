@@ -16,6 +16,18 @@ const hookWords = /registerHooks|module\.register|\{[^}]*\bregister\b[^}]*\}\s*f
 // `replaces` says which. `names` is every string its hook works with, and
 // `preloads` is every module it hands to a child process.
 const allowed = {
+  'test/buyer/delivery-repeats.test.mjs': {replaces: 'delivery and native evidence reads for the purchase protocol',
+    names: ['../fixtures/delivery-reads.mjs', './dem-delivery-consumer.mjs', './native-payment-evidence-consumer.mjs', '/protocol-purchases.mjs'], preloads: []},
+  'test/buyer/passive-budget.test.mjs': {replaces: 'factory dependencies for the passive budget tests',
+    names: ['../dist/amount.js', '../dist/config.js', './delivery-readback.mjs', './fixtures/passive-ports.mjs', './payee.mjs', './runtime-floor.mjs', '?passive-budget', 'node:'], preloads: []},
+  'test/buyer/payment-client.test.mjs': {replaces: 'the factory client bindings for payment',
+    names: ['../../src/runtime.mjs', '@kynesyslabs/dacs-client', '@kynesyslabs/dacs-client/node-wallet'], preloads: []},
+  'test/buyer/retained-service.test.mjs': {replaces: 'the factory store and wallet for retained payments',
+    names: ['../../src/runtime.mjs', './purchase-store.mjs', '@kynesyslabs/dacs-client/node-wallet'], preloads: []},
+  'test/buyer/saved-delivery.test.mjs': {replaces: 'client and cold reads of saved delivery',
+    names: ['../../src/cold-status.mjs', '../../src/purchase-store.mjs', './journal.mjs', './keystore-address.mjs', '@kynesyslabs/dacs-client'], preloads: []},
+  'test/helpers/issuance-client.mjs': {replaces: 'the store client for issuance reads',
+    names: ['../../src/purchase-store.mjs', './issuance-exports.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   'test/helpers/activation-hook.mjs': {replaces: 'src/activation.mjs',
     names: ['../../src/activation.mjs', '../fixtures/activation-*.mjs'], preloads: []},
   'test/helpers/client-hold-hook.mjs': {replaces: "the installed client's purchase switch",

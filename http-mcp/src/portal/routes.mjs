@@ -194,7 +194,7 @@ function sameSecret(expected, given) {
 export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, requestAccount = null, operations = null, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null, journal = null,
   nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null, busyWaitMs,
   stopped = null, stopSync = null, stopGuard = null, purchaseReportRecorder = null, restartCheck = null,
-  startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null, shownPurchase = null, signedLane = null }) {
+  startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, bindingState = null, agreementHold = null, endPurchase = null, shownPurchase = null, signedLane = null }) {
   const router = express.Router();
   const purchasePoll=createPurchasePoll({ now }),signTimes=new Map();
   router.drainPurchasePolls=(options)=>purchasePoll.drain(options);
@@ -1010,7 +1010,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (restartCheck?.isHeld(operation.id)) return true;
     try { return purchases.status?.(operation.accountId, operation.id)?.recoveryHeld === true; } catch { return false; }
   };
-  const checkRecovery = (operation) => {
+  // Plan and sign can answer from saved progress before dispatch. Preserve the service's admission order there too.
+  const checkAgreement = (operation, name) => {
+    if (endPurchase) assertAgreementMode(name, { operation });
+    if (config.sdkPurchases === 'on') assertPurchasePathOpen(name);
+    const refusal = agreementHold?.(operation.id);
+    if (refusal) throw refusal;
     if (isRecoveryHeld(operation)) throw new OperationError('recovery_held', 'This purchase is on hold after a restart.');
   };
   let recoveryRows;
@@ -1122,14 +1127,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return purchaseView(r.operation, { signRequest: { kind: 'identity-presentation', message: r.message, ...(r.delegation ? { delegation: r.delegation } : {}) } });
   }));
   router.post('/portal/api/purchase/:id/agreement/plan', json, api(async (req, _res, callClient) => {
+    const signed = Object.hasOwn(req.body ?? {}, 'signature') || Object.hasOwn(req.body ?? {}, 'delegationSignature');
+    if (signed) checkSignature(req, 'agreement/plan');
     const before = actionPurchase(req);
-    if (before) checkRecovery(before);
+    if (before) checkAgreement(before, 'agreementPlan');
     if (before?.status === 'agreement_pending') {
       const progress = agreementState(before);
       if (progress.agreementSignatureSaved || progress.agreementSignatureUnknown) return purchaseView(before);
     }
-    const signed = Object.hasOwn(req.body ?? {}, 'signature') || Object.hasOwn(req.body ?? {}, 'delegationSignature');
-    const resume = signed ? checkSignature(req, 'agreement/plan') : resumeExplicit(req, 'agreement/plan');
+    const resume = signed ? null : resumeExplicit(req, 'agreement/plan');
     let r;
     try {
       r = await callClient(id(req), token(req), () => purchases.agreementPlan({ operationId: id(req), token: token(req), signature: sig(req.body?.signature), delegationSignature: req.body?.delegationSignature === undefined ? undefined : sig(req.body.delegationSignature) }));
@@ -1149,11 +1155,14 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return { ...view, signRequest: { kind: 'agreement', ...r.request } };
   }));
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req, _res, callClient) => {
+    // The disabled service has no passive reader. Refuse the action before trying to read its signing revision.
+    if (config.sdkPurchases === 'off') throw new OperationError('sdk_purchases_off', 'SDK purchases are off on this server, so this purchase action is refused');
+    if (bindingState?.state === 'refused') throw new OperationError(bindingState.code, 'the TP-1 binding at startup failed, so purchase actions are refused until the server restarts');
     let expected = req.body?.revision, saved = false;
     const check = () => {
       checkSignature(req, 'agreement/sign');
       const current = purchases.portalOperation(id(req), token(req));
-      checkRecovery(current);
+      checkAgreement(current, 'agreementSubmit');
       const shown = shownAs(current, current.status);
       const { agreementSignatureSaved, agreementSigningRevision: revision } = agreementState(current, shown);
       if (saved && agreementSignatureSaved && current.status === 'agreement_pending' && shown.status === 'expired' && !shown.outcomeUnknown) {

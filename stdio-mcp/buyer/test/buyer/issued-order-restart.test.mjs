@@ -69,7 +69,7 @@ test('the purchase names its next check and both linked amounts on their origina
     const snapshot = await w.check(false), held = await message(snapshot);
     assert.match(held, /unknown/i);
     assert.match(held, /wallet .*blocked/i);
-    assert.match(held, /check again when you ask to buy again with (its|this) purchase ID or after a restart/i);
+    assert.match(held, /Check again with dacs_buy and this purchase ID[.] You can buy with another wallet[.]/);
     assert.match(held, /both .*amounts .*count .*UTC day .*reserved/i);
     for (const stage of ['anchor', 'payment']) {
       const reservations = snapshot.reservations.filter(row => row.stage !== stage);

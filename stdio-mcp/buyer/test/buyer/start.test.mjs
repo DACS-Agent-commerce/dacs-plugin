@@ -275,8 +275,13 @@ test('a closed unsent order keeps both amounts without another cleanup lock', as
   assert.deepEqual((await world.saved(id)).held, BOTH);
   // A new purchase still checks the wallet and journal capacity under their lock.
   assert.equal(world.count('journal.withLock'), before + 1);
+  // A repeat checks the closed order slot under one lock, without running cleanup.
+  const cleanups = () => world.names('reconciliation.run', 'lane.releaseUnsentStart');
+  const prior = cleanups();
   await world.buy();
-  assert.equal(world.count('journal.withLock'), before + 1);
+  assert.equal(world.count('journal.withLock'), before + 2);
+  assert.deepEqual(cleanups(), prior);
+  assert.deepEqual((await world.saved(id)).held, BOTH);
 
   for (const missing of ['approval', 'order', 'state']) {
     world.on('journal.read', async read => {

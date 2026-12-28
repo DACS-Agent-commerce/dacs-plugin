@@ -182,7 +182,7 @@ function savedDeliveryOf(protocol) {
  */
 export function createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs, outcomeOf, heldStep, hasPaymentBinding: boundOf }) {
   needFunctions(heldStep);
-  return function mapPurchaseView(operation, { historyMark, clientResult: result, isEnding = false, isHeldBack = false, paymentBound = boundOf?.(operation.id) } = {}) {
+  return function mapPurchaseView(operation, { historyMark, clientResult: result, isEnding = false, isHeldBack = false, paymentBound } = {}) {
     const clientResult = isHeldBack ? { code: STOPPED } : result;
     const { id: purchaseId, status, createdAt } = operation, protocol = operation.state?.protocol ?? {}, history = historyOf(readers, purchaseId);
     const whole = earlierAttemptsOf(history), isUntouched = !whole.possibleDispatch, isAgreeing = status === 'agreement_pending';
@@ -219,9 +219,10 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     };
     const isUnmatched = answered.class === 'held' && answered.code === 'purchase_held_unmatched' && answered.transportInvoked === null;
     const isStoppedAnswer = Boolean(clientResult && answered.code === 'writes_stopped');
-    const heldHandoff = !isUnmatched && !isStoppedAnswer && status === 'cancelled' && !protocol.nativePaymentLaneIssued
-      && Array.isArray(history) && history.some(row => row?.type === 'payment_handoff')
-      && (paymentBound === false || paymentBound === null || step === 'payment-readback-unavailable');
+    const cancelledHandoff = !isUnmatched && !isStoppedAnswer && status === 'cancelled' && !protocol.nativePaymentLaneIssued
+      && Array.isArray(history) && history.some(row => row?.type === 'payment_handoff');
+    if (cancelledHandoff && paymentBound === undefined) paymentBound = boundOf?.(purchaseId);
+    const heldHandoff = cancelledHandoff && (paymentBound === false || paymentBound === null || step === 'payment-readback-unavailable');
     const pendingEnd = canReadIssuance && protocol.agreement?.anchorReceipt && clientResult?.code === UNPROVEN;
     const ending = heldHandoff || isUnmatched || pendingEnd || isStoppedAnswer ? null : endingOf(operation, history);
     const meant = heldHandoff ? kept('unknown', status, 'none', null) : isUnmatched ? answered : ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
@@ -810,19 +811,18 @@ const beforeSigning = error => markLocal(error, 'before-signing');
 export function createBuyerAdapter({ accountId, stateDir, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts = () => [], isSellerAdmitted, requirePassword = () => {} }) {
   needFunctions(requirePassword, purchasesOf, openStarts, isSellerAdmitted, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge, guard?.paymentClockReady);
-  demand(isObject(binding), 'buyer_operation_refused');
+  demand(isObject(binding) && isObject(journal), 'buyer_operation_refused');
   if (stateDir !== undefined) journal = withClaimMark(journal, stateDir, accountId.slice('local:'.length));
   if (journal.claimMark) guard = journal.claimMark.protect(guard);
   const gates = createPurchaseGates({ service, journal, assertPayeeAllowed, lane });
   const hasPaymentBindingOf = purchaseId => { try { return hasPaymentBinding(journal.liveView(), purchaseId); } catch { return undefined; } };
   const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: id => reconciliation.heldStep(id), hasPaymentBinding: hasPaymentBindingOf });
   const mapWithBinding = async (operation, options) => {
-    if (hasPaymentBindingOf(operation.id) !== undefined) return mapPurchaseView(operation, options);
     let paymentBound;
     if (operation.status === 'cancelled' && !operation.state?.protocol?.nativePaymentLaneIssued
       && historyOf(readers, operation.id)?.some(row => row?.type === 'payment_handoff')) {
       // null: the records could not be read.
-      try { paymentBound = hasPaymentBinding(await journal.read(), operation.id) ?? null; } catch { paymentBound = null; }
+      try { paymentBound = hasPaymentBindingOf(operation.id) ?? hasPaymentBinding(await journal.read(), operation.id) ?? null; } catch { paymentBound = null; }
     }
     return mapPurchaseView(operation, paymentBound === undefined ? options : { ...options, paymentBound });
   };

@@ -276,6 +276,17 @@ async function purchase(t, scenario) {
           assert.deepEqual([continued.outcome.code, continued.outcome.cause], ['writes_stopped', 'stop_check_failed']);
           assert.ok(checks > 0, 'the client checked the stop');
           assert.deepEqual(counts(), { ...before, pages: 3 }, 'a failed stop check leaves payment unsigned and unsent');
+          // Only the already executed order settles during the continuation.
+          const order = reserved.find(row => row.purchaseId === id && row.stage === 'anchor');
+          const journal = JSON.parse(readFileSync(w.keystorePath + '.purchases.json', 'utf8'));
+          const intents = journal.settlementIntents.filter(row => row.key === order.key);
+          assert.equal(intents.length, 1);
+          const [{ settlementId, historySeq, state, release }] = intents;
+          assert.deepEqual([settlementId, state, release], [id + ':anchor:' + historySeq + ':executed', 'done', true]);
+          assert.deepEqual([order.released, order.settlements], [false, []]);
+          order.released = true;
+          order.revision++;
+          order.settlements.push({ id: settlementId, prior: order.remaining, retained: order.parts, released: true, revision: order.revision });
           assert.deepEqual(w.reserved(), reserved);
         } else {
           assert.deepEqual([continued.purchaseId, continued.status], [id, 'settled_verified']);
@@ -311,8 +322,8 @@ async function purchase(t, scenario) {
         const view = await call('resume', byId);
         assert.deepEqual([view.purchaseId, view.status, view.outcome.class], [id, saved.status, 'unknown']);
         assert.deepEqual(counts(), before, 'expired handoff has no active calls');
-        // Reconciliation can still read the chain for an unconfirmed payment.
-        assert.deepEqual(nodeCalls.slice(requests).filter(name => !/^get[A-Z]/.test(name)), [], 'only passive node reads');
+        // The passive check also reads the executed order's storage program once.
+        assert.deepEqual(nodeCalls.slice(requests).filter(name => !/^get[A-Z]/.test(name)), ['storage-program'], 'only passive node reads');
         assert.equal(w.factory.heldStep(id), hold);
         assert.equal(issued(), 'issued');
         assert.deepEqual(w.reserved(), reserved);
@@ -356,7 +367,8 @@ async function purchase(t, scenario) {
     const result = [['get', accountId, id], ['history', id]];
     // For an open approval the adapter first reads its history, to see whether a check holds it. The client reads the handoff token
     // for the link, and the adapter discards the link.
-    assert.deepEqual(repeats, { open: [...reads([['history', id]]), ['handoffTokenFor', id], ...result], settled: [...reads([]), ...result] });
+    // Only the open order needs the additional saved operation and history for its next step.
+    assert.deepEqual(repeats, { open: [...reads([['history', id]]), ['handoffTokenFor', id], ...result, ...result], settled: [...reads([]), ...result] });
   }
 }
 

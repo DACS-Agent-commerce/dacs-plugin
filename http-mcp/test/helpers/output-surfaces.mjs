@@ -21,6 +21,7 @@ import { GITHUB_VET_STATUS } from '../../src/identity-signals/github.mjs';
 import { AccountError } from '../../src/accounts.mjs';
 import { OperationError } from '../../src/operations.mjs';
 import { OutboundError } from '../../src/util/http.mjs';
+import { AGREEMENT_PROFILE } from '../../src/sdk/purchase-hold.mjs';
 import { FIXTURE_PROFILE } from '../../public/portal-intent/intent.mjs';
 import { sellerData } from '../../src/mcp/seller-content.mjs';
 import { setup, ctx, logger, cases } from '../fixtures/mcp-seller-content.mjs';
@@ -66,7 +67,7 @@ const words = text => text.split(' ').filter(Boolean);
 const expand = (prefix, fields) => words(fields).map(key => prefix + key);
 const envelope = path => expand(path + '.', 'label text truncated');
 const terms = 'network rail buyer.wallet seller.claim seller.payee listing.listingId listing.version listing.contentHash price.amount price.amountOs approvalExpiresAt protocol.profile protocol.jobId domain.mode';
-const protocol = 'stage profile next lastAttempt.at lastAttempt.step lastAttempt.outcome lastAttempt.reason layers.service delivery.evidencePublication delivery.evidenceHold.status delivery.evidenceHold.reason delivery.status delivery.fulfilmentId delivery.deliverableRef.anchor.kind delivery.deliverableRef.anchor.locator delivery.deliverableRef.contentHash delivery.anchorReceipt.nativeAddress delivery.anchorReceipt.blockRef.id delivery.anchorReceipt.blockRef.height delivery.anchorReceipt.blockRef.timestamp';
+const protocol = 'stage revision profile next lastAttempt.at lastAttempt.step lastAttempt.outcome lastAttempt.reason layers.service delivery.evidencePublication delivery.evidenceHold.status delivery.evidenceHold.reason delivery.status delivery.fulfilmentId delivery.deliverableRef.anchor.kind delivery.deliverableRef.anchor.locator delivery.deliverableRef.contentHash delivery.anchorReceipt.nativeAddress delivery.anchorReceipt.blockRef.id delivery.anchorReceipt.blockRef.height delivery.anchorReceipt.blockRef.timestamp';
 const identity = 'identities.github[].';
 const repositories = identity + 'signals.stars.top[].';
 const identityMetadata = words('status label otherAssociations unrecognizedEntries identities.x identities.domains evidence.network evidence.mode evidence.rpcOrigin evidence.observedAt evidence.note evidence.readLimits.source evidence.readLimits.authority evidence.readLimits.freshness evidence.readLimits.projection')
@@ -1299,13 +1300,16 @@ async function compose(env, mounted, kind) {
       if (fixture.router) return fixture.router(req, res, next);
       next();
     });
-    const build = more => createPortalRouter({ ...options, purchases, identityActions, sellerIdentities, shownPurchase, restartCheck,
+    // This router has a test purchase service. The outer harness's disabled SDK has no such service.
+    const config = { ...options.config };
+    delete config.sdkPurchases;
+    const build = more => createPortalRouter({ ...options, config, purchases, identityActions, sellerIdentities, shownPurchase, restartCheck,
       createDelivery: { ...options.createDelivery, forOperation: () => fixture.delivery, releaseRecord: () => ({ complete: true, delivery: fixture.signedCreate ? { state: 'claimed' } : null }), onlyBound: () => false, unsignedRequest: fixture.unsignedRequest, signedCreate: () => ({ provenSigned: fixture.signedCreate, mayBeSigned: fixture.signedCreate }), wasFetched: () => fixture.signedCreate },
       startIntents: options.startIntents && createStartIntents({ ...options, purchases }), ...more });
     const built = [build()];
     // The same router with other switches; relayAccess is present when a server has the payment relay.
     fixture.useRouter = (switches, relay) => {
-      built.push(fixture.router = build({ config: { ...options.config, ...switches }, relayAccess: relay ? { mint: () => ({ capability: 'fixture', expiresAt: 'fixture' }) } : null,
+      built.push(fixture.router = build({ config: { ...config, ...switches }, relayAccess: relay ? { mint: () => ({ capability: 'fixture', expiresAt: 'fixture' }) } : null,
         stopGuard: { ...options.stopGuard, isSuspended: id => fixture.paused || options.stopGuard.isSuspended(id), stoppedNow: () => fixture.stopped || options.stopGuard.stoppedNow() },
         startIntents: switches.portalAutoAdvance === 'on' ? null : { mount() {}, restarted: () => fixture.restarted },
         endPurchase: async () => {
@@ -1351,7 +1355,14 @@ async function compose(env, mounted, kind) {
     };
     // The wallet link's cookie, kept as the page's browser keeps it.
     const jar = new CookieJar();
-    const request = async (path, params, status = 200, method = 'POST') => {
+    const request = async (path, ...args) => {
+      if (path !== planPath && path !== purchase + 'agreement/sign') return ask(path, ...args);
+      // The intent fixture and the Agreement actions belong to distinct purchase profiles.
+      const { protocol } = operation.terms, { profile } = protocol;
+      protocol.profile = AGREEMENT_PROFILE;
+      try { return await ask(path, ...args); } finally { protocol.profile = profile; }
+    };
+    const ask = async (path, params, status = 200, method = 'POST') => {
       const url = path.replace(':id', operation.id);
       const response = await freshFetch(origin + url, { method, headers: { origin, 'content-type': 'application/json', cookie: jar.header(origin + url) },
         ...(method === 'GET' ? {} : { body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, page: 'agreement' }) }) });

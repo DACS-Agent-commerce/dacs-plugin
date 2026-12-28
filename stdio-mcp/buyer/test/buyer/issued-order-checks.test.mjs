@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {BOTH, NOTHING, runStart, sentOf} from '../helpers/start-checks.mjs';
 import {createStartWorld, HOUR, START} from '../helpers/start-world.mjs';
-import {assertBlocksNext, assertBuysNext, newHome, orderRecords, REAL} from '../helpers/unsent-anchor.mjs';
+import {assertBlocksNext, assertBuysNext, fileRecords, newHome, orderRecords, REAL} from '../helpers/unsent-anchor.mjs';
 
 const {sha256Hex} = await import('@kynesyslabs/dacs');
 const {LISTING} = await import('../helpers/admitted-inputs.mjs');
@@ -41,7 +41,7 @@ async function setupClaimedOrder(t) {
     release: () => journal.withLock(owner => run.release(owner, id))};
 }
 
-const ENDED_RESTART_STEP = 'We will check again when you ask to buy again with its purchase ID or after a restart.';
+const ENDED_RESTART_STEP = 'Check again with dacs_buy and this purchase ID. You can buy with another wallet.';
 
 // A claimed write with no conclusive answer stays pending in the current client.
 // Also exercise the saved rejection that an opening can encounter in an existing store.
@@ -75,7 +75,8 @@ async function assertRestartViews(t, home, purchaseId, expectedWriteState, expec
 }
 
 for (const withheld of [false, true]) {
-  test(`an ${withheld ? 'ended withheld' : 'open claimed'} order names its restart step across views and frees the wallet after restart`, async t => {
+  test(withheld ? 'an ended withheld order names its next check and stays held when the client refuses retirement'
+    : 'an open claimed order names its restart step and frees the wallet with proof after restart', async t => {
     const home = newHome(t);
     const {world, id: purchaseId, saved, effects} = await runStart(t, {home, ...REAL, before(given) {
       if (withheld) {
@@ -108,6 +109,17 @@ for (const withheld of [false, true]) {
     await assertRestartViews(t, home, purchaseId, withheld ? 'issued' : 'claimed',
       withheld ? 'agreement_rejected' : 'agreement_pending',
       withheld ? ENDED_RESTART_STEP : RESTART_STEP);
+    if (!withheld) {
+      // A new process cannot rely on a missing request as proof that no signature left the wallet.
+      const first = await createStartWorld(t, {home, ...REAL, startAt: START + 2 * HOUR});
+      const held = await first.saved(purchaseId);
+      assert.deepEqual([held.writeState, held.approval1.closed, held.held, held.debits], ['claimed', false, BOTH, saved.debits]);
+      assert.equal(first.reconciliation.heldStep(purchaseId), 'anchor-readback-unavailable');
+      await assertBlocksNext(first, purchaseId);
+      assert.deepEqual(sentOf(first.effects()), NOTHING);
+      await fileRecords(first, purchaseId, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
+      await first.close();
+    }
     let retirement;
     const next = await createStartWorld(t, {home, ...REAL, startAt: START + 2 * HOUR, hooks: {
       async 'service.retireUnsentAgreementPlan'(run) {
@@ -121,13 +133,16 @@ for (const withheld of [false, true]) {
       assert.deepEqual(result.held, BOTH);
       assert.deepEqual(result.debits, saved.debits);
       assert.deepEqual(sentOf(next.effects()), NOTHING);
-      if (!result.approval1.closed) {
-        await assertBlocksNext(next, purchaseId);
-        const after = await next.saved(purchaseId);
-        assert.deepEqual(after.debits, saved.debits);
-        assert.deepEqual(sentOf(next.effects()), NOTHING);
-        t.diagnostic(JSON.stringify({ held: after.held, wallet: 'blocked', ...sentOf(next.effects()) }));
-      }
+      // Alpha.3 keeps its issued plan after the key was called, even with a withheld confirmation.
+      assert.equal(retirement, 'agreement_handoff_issued the Agreement handoff has already been issued');
+      assert.deepEqual([result.approval1.closed, result.slots['1:anchor-create'].closed], [false, false]);
+      assert.equal(next.reconciliation.heldStep(purchaseId), 'anchor-readback-unavailable');
+      await assertBlocksNext(next, purchaseId);
+      const after = await next.saved(purchaseId);
+      assert.deepEqual([after.held, after.debits], [BOTH, saved.debits]);
+      assert.deepEqual(sentOf(next.effects()), NOTHING);
+      await next.close();
+      return;
     }
     assert.equal(result.approval1.closed, true, retirement);
     assert.equal(result.slots['1:anchor-create'].closed, true);

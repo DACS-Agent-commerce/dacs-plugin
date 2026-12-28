@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createPurchaseService, createSqlitePurchaseStore, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { signingProtocol } from './helpers/saved-agreement.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createOperationStore } from '../src/operations.mjs';
@@ -100,7 +101,23 @@ test('each listed action is invoked once, its Promise is awaited before renderin
   for (const [method, path, body] of ACTIONS) {
     // Resolved later than the call: the answer shows the resolved operation, so the route waited for it.
     const settled = purchaseOperation('op-relay', 'payment_handoff');
-    const resolving = purchaseService({ answers: { [method]: () => new Promise((resolve) => setImmediate(() => resolve({ operation: settled, payload: { hash: 'f5'.repeat(32) }, request: {}, message: 'sign this' }))) } });
+    const operation = purchaseOperation();
+    if (method === 'agreementSubmit') {
+      const protocol = signingProtocol();
+      operation.status = 'agreement_pending';
+      operation.state = { protocol };
+      operation.terms.protocol = { jobId: protocol.planned.draft.jobId };
+    }
+    const resolving = purchaseService({ operation, answers: { [method]: () => new Promise((resolve) => setImmediate(() => resolve({ operation: settled, payload: { hash: 'f5'.repeat(32) }, request: {}, message: 'sign this' }))) } });
+    // The plan route re-reads the saved operation after its awaited call.
+    if (method === 'agreementPlan') {
+      const plan = resolving.service.agreementPlan;
+      resolving.service.agreementPlan = async args => {
+        const result = await plan(args);
+        Object.assign(operation, result.operation);
+        return result;
+      };
+    }
     let portal = await startPortal({ db, purchases: resolving.service, relayAccess });
     const answer = await portal.post(path, body);
     await portal.close();
@@ -110,7 +127,7 @@ test('each listed action is invoked once, its Promise is awaited before renderin
 
     const original = new SellerUnavailableError('the seller did not answer', 'timeout');
     const before = count(db, 'relay_capabilities');
-    const rejecting = purchaseService({ answers: { [method]: () => Promise.reject(original) } });
+    const rejecting = purchaseService({ operation, answers: { [method]: () => Promise.reject(original) } });
     portal = await startPortal({ db, purchases: rejecting.service, relayAccess });
     const refused = await portal.post(path, body);
     await portal.close();

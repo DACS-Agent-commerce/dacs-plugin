@@ -128,10 +128,7 @@ export async function nextPurchase(w) {
   const asked = w.requests;
   const refused = await w.second.submit().then(() => w.second.read().state.protocol.attempts.at(-1).reason, ({ code }) => code);
   if (w.requests > asked) return 'nothing';
-  if (refused === 'unresolved_payment') return 'payment';
-  const hash = (await w.createPlan())?.authorizedTransaction?.hash;
-  const detail = hash ? 'its transaction is ' + hash : 'the hash of its transaction is unknown';
-  return refused === 'agreement-anchor: wallet anchor: wallet-fenced: another unresolved wallet handoff owns the nonce lane; ' + detail ? 'create' : refused;
+  return { 'agreement-anchor: wallet anchor: wallet-fenced: another unresolved wallet handoff owns the nonce lane': 'create', unresolved_payment: 'payment' }[refused] ?? refused;
 }
 
 /**

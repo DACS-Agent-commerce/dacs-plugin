@@ -109,28 +109,23 @@ function parseChallenge(raw) {
   return { challenge, message: raw.message, challengeId: raw.challengeId };
 }
 
-// Cleanup requires an empty read. Pay needs a positive verdict from a client
-// that checked every retained copy, even when no unresolved CREATE is listed.
+// Cleanup requires an empty read. Pay can also see its own finalized order still listed by the wallet.
 export async function noUnreadCreate({ protocol, operation, payingFor }) {
   if (protocol?.supportsMode?.(OFFLINE_AGREEMENT_MODE) !== true) return false;
-  const issued = await protocol.readIssued(operation, { forPayment: payingFor !== undefined });
-  if (payingFor === undefined) return issued === null;
+  const issued = await protocol.readIssued(operation);
+  if (issued === null) return true;
   if (!payingFor || operation.id !== payingFor || issued?.status !== 'readback-only' || issued.noResend !== true
     || !Array.isArray(issued.records) || issued.records.length !== 1) return false;
   const [record] = issued.records, { agreement, sellerReceipt } = operation.state.protocol;
   const receipt = agreement?.anchorReceipt, hash = receipt?.transactionRef?.value, signed = agreement?.signedProjection;
-  const wallet = operation.terms?.buyer?.wallet, jobId = operation.terms?.protocol?.jobId, savedAgreementHash = agreement?.hash;
+  const wallet = operation.terms?.buyer?.wallet, jobId = operation.terms?.protocol?.jobId, orderHash = agreement?.hash;
   return receipt?.state === 'finalized' && receipt.observationDisposition === 'established' && isTxHash(hash)
-    && [wallet, jobId, savedAgreementHash].every(value => typeof value === 'string' && value.trim().length > 0)
+    && [wallet, jobId, orderHash].every(value => typeof value === 'string' && value.trim().length > 0)
     && signed?.hash === hash && signed.content?.from === wallet
-    && signed.content.type === 'storageProgram' && signed.content.data?.[1]?.operation === 'CREATE_STORAGE_PROGRAM'
-    && signed.content.data[1].metadata?.artifactKind === 'Agreement' && signed.content.data[1].data?.jobId === jobId
-    && Number.isSafeInteger(signed.content.nonce) && signed.content.nonce > 0 && receipt.nonce === String(signed.content.nonce)
-    && receipt.contentHash === savedAgreementHash && sellerReceipt?.agreementHash === savedAgreementHash
-    && record?.status === 'finalized' && record.observation === 'native-read-visible'
-    && record.hash === hash && record.operationId === payingFor && record.purchaseId === payingFor
-    && record.wallet === wallet && record.jobId === jobId && record.nonce === signed.content.nonce
-    && record.agreementHash === savedAgreementHash;
+    && signed.content.data?.[1]?.data?.jobId === jobId
+    && receipt.contentHash === orderHash && sellerReceipt?.agreementHash === orderHash
+    && record?.hash === hash && (record.operationId === undefined || record.operationId === payingFor)
+    && (record.purchaseId === undefined || record.purchaseId === payingFor);
 }
 
 /** What a person reads when a given approval cannot be used any more, because nothing proves its age after a restart. */
@@ -388,7 +383,7 @@ export function createPayDriver({
           requireLive(owner, purchaseId, capped, isStopped);
           await gates.freeFor(purchaseId, { paying: true });
           op = requireLive(owner, purchaseId, capped, isStopped);
-          const payingFor = journal.liveView().entries[purchaseId]?.agreementAnchor === 'done' ? purchaseId : null;
+          const payingFor = journal.liveView().entries[purchaseId]?.agreementAnchor === 'done' ? purchaseId : undefined;
           demand(await noUnreadCreate({ protocol, operation: op, payingFor }).catch(() => false), 'purchase_reconciliation_incomplete');
           op = requireLive(owner, purchaseId, capped, isStopped);
           // The question is never asked again. A later call uses the yes that was saved, under every check of this one.

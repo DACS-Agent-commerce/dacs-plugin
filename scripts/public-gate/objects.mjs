@@ -39,10 +39,13 @@ function abortCause(error, { reason }, callerSignal) {
   return new GateInputError('git-unavailable', `git could not run (${error.code ?? error.name})`);
 }
 
-/** The environment of every git run: the caller's, without any GIT_ variable, so git finds the repository from `--repo` alone. */
+/**
+ * The environment of every git run: the caller's, without any GIT_ variable, so git finds the repository from `--repo` alone.
+ * In a partial clone git may not fetch a missing object from the remote: it refuses the read instead.
+ */
 export function gitEnvironment() {
   const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'));
-  return { ...Object.fromEntries(inherited), GIT_NO_REPLACE_OBJECTS: '1', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
+  return { ...Object.fromEntries(inherited), GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
 }
 
 /** Runs git with a byte cap and a deadline; resolves { status, stdout, stderr } whatever the exit status. */

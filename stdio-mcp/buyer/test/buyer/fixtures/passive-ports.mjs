@@ -9,6 +9,8 @@ export const readAnchorReservedWriteId = operation => operation.write;
 export const isPurchaseId = id => typeof id === 'string' && id.length > 0;
 export const purchaseRecords = () => ({slots: {}, records: {}});
 export const registerClosureCheck = () => {};
+// All journal entries in these fixtures are live.
+export const isArchivedEntry = () => false;
 export const retiredOrder = () => false;
 export const recheckReason = () => null;
 export const paymentIssued = () => false;

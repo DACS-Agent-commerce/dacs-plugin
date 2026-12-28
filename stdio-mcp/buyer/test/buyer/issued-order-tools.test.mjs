@@ -21,7 +21,7 @@ async function saved(t, status, retire) {
   assert.equal(state.attempts, 1);
   await w.check(false);
   const buyer = createBuyerAdapter({
-    ...ports, accountId, journal: w.journal, reconciliation: w.run, getListing: assert.fail,
+    ...ports, guard: {...ports.guard, paymentClaimFailure: () => null}, accountId, journal: w.journal, reconciliation: w.run, getListing: assert.fail,
     guards: {effectsStopped: () => false, effectsStoppedReason: () => null}, clock: Date,
     purchasesOf: () => [operation], ledger: {...ports.ledger, keyedAll: () => state.before},
     readers: {...ports.readers, operation: key => key === id ? operation : null,
@@ -60,6 +60,6 @@ for (const retired of [false, true]) {
     await check(retired);
     assert.equal(view.outcome.code, 'agreement_rejected');
     assert.match(view.message, retired ? /seller was not paid/i : /unknown.*check again/i);
-    assert.match(view.message, retired ? /this purchase no longer blocks the wallet/i : /buy again with its purchase ID or after a restart/i);
+    assert.match(view.message, retired ? /this purchase no longer blocks the wallet/i : /Check again with dacs_buy and this purchase ID. You can buy with another wallet[.]/);
   });
 }

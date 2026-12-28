@@ -1,5 +1,6 @@
 // A seller refusal always answers HTTP 409 with this server's fixed sentence. The seller's code stands beside it as `cause`
 // when it is a plain code, and the seller's message is not repeated, whether the refusal was just answered or is saved.
+import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
 import { refused, stagedWorld } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +17,7 @@ const PLACES = [
   ['begin', ({ sessionBegin }, refusal) => ({ sessionBegin: { ...sessionBegin, refusal } })],
   ['delegation', ({ sessionDelegation }, refusal) => ({ sessionDelegation: { ...sessionDelegation, bootstrapRefusal: refusal } })],
   ['presentation', ({ sessionDelegation }, refusal) => ({ sessionDelegation: { ...sessionDelegation, identityRefusal: refusal } })],
-  ['context', (_p, refusal) => ({ contextAcceptance: { requestId: 'TEST-context' }, delegatedCommandHandoffs: { 'TEST-context': { stage: 'answered', answerClass: 'definite', refusal } } })],
+  ['context', (_p, refusal) => ({ contextAcceptance: { requestId: 'TEST-context' }, delegatedCommandHandoffs: { 'TEST-context': { route: DACS_SELLER_HTTP_PATHS.context, stage: 'answered', answerClass: 'definite', refusal } } })],
 ];
 const ACTIONS = { begin: 'agreementBeginAccept', delegation: 'agreementDelegation', presentation: 'agreementIdentityAccept', context: 'agreementContextAccept' };
 

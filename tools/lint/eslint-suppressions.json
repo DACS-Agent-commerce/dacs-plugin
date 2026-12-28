@@ -342,11 +342,6 @@
       "count": 1
     }
   },
-  "stdio-mcp/src/onboard.ts": {
-    "no-useless-assignment": {
-      "count": 2
-    }
-  },
   "stdio-mcp/src/server.ts": {
     "no-useless-assignment": {
       "count": 3

@@ -36,6 +36,7 @@ test('a passive read stops at the journal, explicit resume saves the Agreement a
   assert.equal(unpaid(w.app, order.id), true);
   await settled();
   const { seller, ...rest } = w.effects(), { seller: before, ...same } = effects;
+  assert.equal(commits({ seller: before }), 0);
   assert.equal(commits({ seller }), 1);
   assert.deepEqual(rest, same, 'nothing more is signed, confirmed or broadcast');
   // As every purchase that waits for its payment, it is held after another restart, and a click changes nothing.
