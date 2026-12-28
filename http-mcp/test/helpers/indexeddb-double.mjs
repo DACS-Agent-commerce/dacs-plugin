@@ -15,9 +15,20 @@ function keyOf(keyPath, value) {
 export function createFakeIndexedDb({ strictDurability = true, data = new Map() } = {}) {
   const idb = {
     data, dead: false, transactions: [], connections: [], cut: null, abortRule: null, opens: 0,
-    // The browser closes every open connection on its own: each stops taking transactions and gets a `close` event.
+    // The browser closes every open connection on its own: each stops taking transactions at once, its unfinished ones
+    // abort, and its `close` event comes in a later task. Resolves once every `close` event has been delivered.
     closeConnectionsAsBrowser() {
-      for (const opened of idb.connections.filter((candidate) => !candidate.closed)) { opened.closed = true; opened.onclose?.(); }
+      const closing = idb.connections.filter((candidate) => !candidate.closed);
+      for (const opened of closing) {
+        opened.closed = true;
+        for (const tx of idb.transactions.filter((candidate) => candidate.connection === opened)) abort(tx, new DOMException('the browser closed the connection', 'AbortError'));
+      }
+      return new Promise((resolve) => {
+        setImmediate(() => {
+          if (!idb.dead) for (const opened of closing) opened.onclose?.();
+          resolve();
+        });
+      });
     },
     // Kill the process at the next commit whose `records` writes satisfy `match`.
     cutAt(match, when) { idb.cut = { match, when }; },
@@ -47,7 +58,10 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
     const cut = tx.mode === 'readwrite' && idb.cut?.match(written) ? idb.cut : null;
     if (cut?.when === 'before') { idb.dead = true; return; }
     if (cut) { commit(tx); idb.dead = true; return; }
-    if (tx.mode === 'readwrite' && idb.abortRule?.match(written)) {
+    const aborts = tx.mode === 'readwrite' && idb.abortRule?.match(written);
+    // The rule itself may have closed the connection, which has then aborted this transaction.
+    if (tx.state !== 'active') return;
+    if (aborts) {
       if (idb.abortRule.stored) commit(tx);
       tx.error = idb.abortRule.error;
       tx.state = 'aborted';
@@ -123,7 +137,7 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
       transaction(storeNames, mode, options) {
         if (opened.closed) throw new DOMException('the connection is closed', 'InvalidStateError');
         const tx = {
-          dbName, mode, state: 'active', pending: 0, creationWindow: true, inCallback: false, working: new Map(), writes: [], error: null,
+          connection: opened, dbName, mode, state: 'active', pending: 0, creationWindow: true, inCallback: false, working: new Map(), writes: [], error: null,
           durability: strictDurability ? (options?.durability ?? 'default') : 'default',
           oncomplete: null, onabort: null, onerror: null,
           objectStore: (name) => objectStore(tx, name),
