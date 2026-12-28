@@ -48,7 +48,7 @@ const stepIndex = (steps, marker) => {
 
 /** The steps of the workflow `text` that use `action`. Fails when the split into steps misses one, so that no check over them passes unseen. */
 function stepsUsing(text, action, file) {
-  const uses = [...text.matchAll(/^\s*(?:- )?uses: (\S+)@/gm)].filter((match) => match[1] === action).length;
+  const uses = [...text.matchAll(/^\s*(?:- +)?uses: +(\S+)@/gm)].filter((match) => match[1] === action).length;
   const steps = stepsOf(text).filter((step) => new RegExp(`^(?: {8})?uses: ${action}@`, 'm').test(step));
   assert.equal(steps.length, uses, `${file}: found ${steps.length} of its ${uses} ${action} steps`);
   return steps;
@@ -58,7 +58,7 @@ test('every action is pinned by SHA, contents are read-only, checkouts keep no c
   const all = workflows();
   assert.ok(all.some(({ file }) => file === GATE_WORKFLOW));
   for (const { file, text } of all) {
-    const uses = [...text.matchAll(/^\s*(?:- )?uses: (.+)$/gm)].map((match) => match[1]);
+    const uses = [...text.matchAll(/^\s*(?:- +)?uses: +(.+)$/gm)].map((match) => match[1]);
     assert.ok(uses.length > 0, `${file} uses an action`);
     for (const reference of uses) assert.match(reference, PINNED_ACTION, `${file}: ${reference}`);
     assert.match(text, /^permissions:\n {2}contents: read\n/m, file);
@@ -101,6 +101,7 @@ test('the Node release check reads every matrix and whole lines, and refuses a w
   assert.throws(check(workflow([exact], [`          # ${fromMatrix.trim()}`, '          node-version: 22'])), /node-version is not an exact release/);
   assert.throws(check(workflow(["        node-version: ['22']"], [fromMatrix])), /the node-version matrix is not exact releases/);
   assert.throws(check(workflow([exact], [fromMatrix]).replaceAll(/^ {6}- /gm, '        - ')), /found 0 of its 1 actions\/setup-node steps/);
+  assert.throws(check(workflow([exact], [fromMatrix]).replace('- uses: ', '-  uses: ')), /found 0 of its 1 actions\/setup-node steps/);
 });
 
 test('the gate job is named public-gate, runs on every pull request and push with no path filter and full history, installs root dependencies and gitleaks through the bounded installer, runs generic scope and npm test, and uploads the report under a fixed name even on failure', () => {
