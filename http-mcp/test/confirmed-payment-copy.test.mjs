@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import './helpers/lift-purchase-hold.mjs';
+import { failureProof, saveFailureCheck } from './helpers/payment-failure-proof.mjs';
 
 const { sha256Hex } = await import('@kynesyslabs/dacs');
 const { createConfirmedCopyReader, createPaymentClose, createSignedLaneReader, transferDigest } = await import('../src/wallet/signed-relay-admission.mjs');
@@ -258,14 +259,16 @@ test('a confirmed payment with another reported hash refuses a cancel, and the p
   const { p } = await confirmWithoutBroadcast(s);
 
   const otherHash = 'e'.repeat(64);
+  const proof = failureProof(otherHash, p.tx.content.nonce);
   const at = new Date(s.clock.now()).toISOString();
   s.w.db.prepare("UPDATE operations SET status='payment_uncertain' WHERE id='purchase'").run();
   s.w.db.prepare('UPDATE write_coordinates SET reported_tx_hash=?, reported_at=?, observation=? WHERE operation_id=?').run(
     otherHash,
     at,
-    JSON.stringify({ txHash: otherHash, txStatus: 'failed', status: 'failed' }),
+    JSON.stringify(proof),
     'purchase',
   );
+  saveFailureCheck(s.w.db, 'purchase', at, proof);
 
   // Cancel stays refused by both the store trigger and createPaymentClose.
   assert.throws(
