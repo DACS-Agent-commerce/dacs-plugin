@@ -1474,6 +1474,7 @@ test('a browser that clears wallet storage mid-send or lacks strict durability k
     ['relay signature step, before the key is used', (w, clear) => { w.phase = (p) => { if (p === 'signature') clear(); }; }, 'eb_persist_failed', true],
     ['relay refuses the signature step', (w, clear) => { w.phase = (p) => { if (p === 'signature') { clear(); return Response.json({ error: 'payment_cancelled' }, { status: 409 }); } }; }, 'payment_cancelled', false],
     ['right after the signature', (w, clear) => { w.afterSign = clear; }, 'eb_persist_failed', true],
+    ['right after the signature, before the wallet hears of the close', (w, clear) => { w.afterSign = () => { clear(); }; }, 'outcome_unknown', true],
     ['node asked to confirm, answer good', (w, clear) => { w.confirm = clear; }, 'outcome_unknown', true],
     ['node asked to confirm, answer lost', (w, clear) => { w.confirm = () => { clear(); throw new Error('TEST lost'); }; }, 'outcome_unknown', true],
     ['relay refuses the broadcast', (w, clear) => { w.phase = (p) => { if (p === 'broadcast') { clear(); return Response.json({ error: 'payment_cancelled' }, { status: 409 }); } }; }, 'outcome_unknown', true],
@@ -1487,7 +1488,7 @@ test('a browser that clears wallet storage mid-send or lacks strict durability k
         arrange(w, () => {
           w.shared.removeItem('dacs:payment:purchase');
           w.indexedDB.data.delete(EFFECT_RECORDS_DB_NAME);
-          w.indexedDB.closeConnectionsAsBrowser();
+          return w.indexedDB.closeConnectionsAsBrowser();
         });
         const { reply, text, log } = await runPage(w, report);
         assert.equal(reply.error.code, expectedCode, `${label} (${serverName})`);
