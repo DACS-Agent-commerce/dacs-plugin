@@ -22,13 +22,16 @@ function setup(t) {
   return dir;
 }
 
+// Keeps Node's own warnings, such as the one for proxy variables in the caller's environment, out of the stderr the runner reads.
+const QUIET_NODE = { NODE_OPTIONS: '', NODE_NO_WARNINGS: '1' };
+
 async function run(dir, files, { known, expected, timeout = 10, cwd = root, env = {} } = {}) {
   const out = join(dir, 'results.jsonl'), knownPath = join(dir, 'known.json'), expectedPath = join(dir, 'expected.json');
   if (known !== undefined) writeFileSync(knownPath, JSON.stringify(known));
   if (expected !== undefined) writeFileSync(expectedPath, JSON.stringify(expected));
   const args = [runner, cwd, out, String(timeout), ...(known === undefined ? [] : ['--known', knownPath]), ...(expected === undefined ? [] : ['--expected', expectedPath]), ...files];
   const result = await new Promise((done) => {
-    const child = spawn(process.execPath, args, { env: { ...process.env, GITHUB_STEP_SUMMARY: '', GITHUB_ACTIONS: 'false', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, args, { env: { ...process.env, ...QUIET_NODE, GITHUB_STEP_SUMMARY: '', GITHUB_ACTIONS: 'false', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     child.stdout.on('data', (chunk) => { stdout += chunk; });
     child.stderr.on('data', (chunk) => { stderr += chunk; });
