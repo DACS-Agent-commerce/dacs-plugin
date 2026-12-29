@@ -123,7 +123,10 @@ for (const [moment, changes] of [['entry', UNPROVEN], ['row', HALF_SAVED]]) test
     await w.closeServer();
     // With the entry there it is the client that refuses. The answer then names the open purchase, but not one with a trace of a payment.
     const isUnnamed = UNREADABLE.includes(name) || (hasEntry && name === 'a trace of a payment');
-    assert.deepEqual([code, blockingPurchaseId], isUnnamed ? ['buyer_operation_refused', undefined] : [hasEntry ? 'purchase_in_progress' : 'purchase_wallet_blocked', id], name);
+    // Changing the program changes the saved request hash, but the separate claim mark still names the original.
+    const expected = name === 'an order whose content hash is no hash' ? ['purchase_files_older', undefined]
+      : isUnnamed ? ['buyer_operation_refused', undefined] : [hasEntry ? 'purchase_in_progress' : 'purchase_wallet_blocked', id];
+    assert.deepEqual([code, blockingPurchaseId], expected, name);
     assert.deepEqual([journalOf(w).entries, stateOf(w, id), rowOf(w, id)], [hasEntry ? journal.entries : {}, 'issued', hasEntry ? row : null], name);
     assert.deepEqual([w.effects(), w.links], [nothingMore(w), []], name);
     writeFileSync(`${w.keystorePath}.purchases.json`, keptJournal);

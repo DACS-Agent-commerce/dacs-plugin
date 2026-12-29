@@ -24,7 +24,8 @@ export const canReadIssuance = true;
 
 // Unused imports of the three modules. Fail if the test starts depending on an unmodelled call.
 export {
-  fail as canonicalize, fail as fixedPriceAgreementLogicalAddress, fail as sha256Hex,
+  fail as canonicalize, fail as fixedPriceAgreementLogicalAddress, fail as logicalToStorageProgramName, fail as sha256Hex,
+  fail as walletLaneKey, fail as beforeKey, fail as calledKey, fail as unsignedOrder,
   fail as agreementRequestHash, fail as PAID_WRITE_FEE_CEILING_OS, fail as classifyDispatchHistory,
   fail as deriveStorageAddress, fail as closeOpenApprovals, fail as closeSlots, fail as endClaim,
   fail as operationIsOver, fail as readKeptRequest, fail as withheldOrder, fail as recordedEnd,
