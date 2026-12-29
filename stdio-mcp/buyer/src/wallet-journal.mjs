@@ -5,6 +5,7 @@ import {isAbsolute} from 'node:path';
 import * as client from '@kynesyslabs/dacs-client';
 import {openDurableWalletJournal, walletLaneKey} from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import {nativeWalletLaneKey} from '@kynesyslabs/dacs-client/wallet/effect-history';
+import {beforeKey, calledKey} from './approval-records.mjs';
 
 const RECONCILE = 'purchase_wallet_journal_missing_reconciliation_required';
 const refusal = (code, details, cause) => Object.assign(new Error(code, cause && {cause}), {code}, details && {details});
@@ -70,23 +71,6 @@ export function createWalletRows({durableJournal, walletIdentity: {network, chai
 export function createWalletRecords({durableJournal, walletIdentity: {network, chainIdentity, address}}) {
   const lane = nativeWalletLaneKey({network, chainIdentity}, address);
   return async () => (await durableJournal.entries()).map(([, record]) => record).filter(record => record?.lane === lane && isText(record.artifactHash));
-}
-
-const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-
-/** The pinned client's key call records the finalized transaction, including its reference block. */
-export function calledKey(row) {
-  return row?.stage === 'key-called' && Object.keys(row).length === 6 && digest(row.requestHash) && digest(row.hash)
-    && isText(row.requestId) && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(row.requestId)
-    && Number.isSafeInteger(row.nonce) && row.nonce > 0 && Number.isSafeInteger(row.referenceBlock) && row.referenceBlock >= 0;
-}
-
-/** The two client key rows that precede or exclude a call. Unknown fields or a partial row prove nothing. */
-export function beforeKey(row) {
-  if (!digest(row?.requestHash)) return false;
-  if (row.stage === 'key-closed') return Object.keys(row).length === 2;
-  return row.stage === 'request-taken' && Object.keys(row).length === 4 && Number.isSafeInteger(row.nonce) && row.nonce > 0
-    && isText(row.requestId);
 }
 
 /** A stop can leave the key call as the only evidence of signing. Only a missing row or this very request before the key answers false. */

@@ -846,3 +846,18 @@ export function operationIsOver(operation) {
   if (!protocol) return !operation.terms?.protocol;
   return REJECTED.includes(protocol.stage) || (protocol.stage === 'completed' && protocol.bundle?.buyerCopyReadBack === true);
 }
+
+/** The pinned client's key call records the finalized transaction, including its reference block. */
+export function calledKey(row) {
+  return row?.stage === 'key-called' && Object.keys(row).length === 6 && hex(row.requestHash) && hex(row.hash)
+    && string(row.requestId) && row.requestId.length > 0 && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(row.requestId)
+    && Number.isSafeInteger(row.nonce) && row.nonce > 0 && Number.isSafeInteger(row.referenceBlock) && row.referenceBlock >= 0;
+}
+
+/** The two client key rows that precede or exclude a call. Unknown fields or a partial row prove nothing. */
+export function beforeKey(row) {
+  if (!hex(row?.requestHash)) return false;
+  if (row.stage === 'key-closed') return Object.keys(row).length === 2;
+  return row.stage === 'request-taken' && Object.keys(row).length === 4 && Number.isSafeInteger(row.nonce) && row.nonce > 0
+    && string(row.requestId) && row.requestId.length > 0;
+}

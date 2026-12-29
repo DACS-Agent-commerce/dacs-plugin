@@ -1990,6 +1990,14 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/reconcile.mjs",
       "kind": "computed-member-read",
+      "detail": "doc.useIntents[purchaseId][ANCHOR_SLOT]",
+      "count": 1,
+      "reason": "Read the order slot again under the owner lock, and compare it with the one already checked, before saving the settled refusal."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
       "detail": "entries[purchaseId]?.[stage === 'payment' ? 'payment' : 'agreementAnchor']",
       "count": 1,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
@@ -2337,6 +2345,14 @@
       "detail": "view.entries[id]",
       "count": 1,
       "reason": "Read the current payment entry alongside the two saved approvals for the operation."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-ending.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/storage_tx.js",
+      "count": 1,
+      "reason": "Built file. The import check leaves the compiled storage address helper in stdio-mcp/dist and omits the buyer/dist staging copy."
     },
     {
       "plugin": "stdio-mcp",

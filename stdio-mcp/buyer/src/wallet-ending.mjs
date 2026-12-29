@@ -3,9 +3,8 @@ import {canonicalize, contentHash, fixedPriceAgreementLogicalAddress, logicalToS
 import {agreementRequestHash, purchaseApprovalChallengeText, readAnchorReservedWriteId} from '@kynesyslabs/dacs-client';
 import {nativeWalletLaneKey, withCheckedOperationHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {deriveStorageAddress} from '../dist/storage_tx.js';
-import {purchaseRecords} from './approval-records.mjs';
+import {beforeKey, calledKey, purchaseRecords} from './approval-records.mjs';
 import {savedApprovalSection} from './journal.mjs';
-import {beforeKey, calledKey} from './wallet-journal.mjs';
 
 // The wallet recheck and the client's checked close identify this cancellation across restarts.
 export function needsWalletProof(operation, history) {
