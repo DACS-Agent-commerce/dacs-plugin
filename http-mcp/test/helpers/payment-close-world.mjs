@@ -174,7 +174,12 @@ export async function stoppedPayment(t) {
  * purchase has: its domain and profile, the terms' own hash and its recovery row.
  */
 export async function relayPayment(t) {
-  const s = await signedWorld(t), create = await sendCreate(s), p = await payable(s, create), { db } = s.w, id = 'purchase';
+  const s = await signedWorld(t), create = await sendCreate(s), p = await payable(s, create);
+  return { s, p, ...prepareRelayClose(s) };
+}
+
+export function prepareRelayClose(s) {
+  const { db } = s.w, id = 'purchase';
   const { terms: text } = db.prepare('SELECT terms FROM operations WHERE id=?').get(id);
   const terms = JSON.parse(text), full = { ...terms, domain: { network: terms.network, mode: 'public-chain-read', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity },
     protocol: { ...terms.protocol, profile: AGREEMENT_PROFILE } };
@@ -182,5 +187,5 @@ export async function relayPayment(t) {
   db.prepare('UPDATE operations SET terms=? WHERE id=?').run(JSON.stringify(full), id);
   const state = { binding: BINDING_DIGEST }, parts = () => closeParts(s.w.db, { now: s.clock.now, state }), { accounts, rows } = parts();
   rows.create({ operationId: id, accountId: 'acct-relay', wallet: s.wallet.address, accounts, currentBindingDigest: () => state.binding });
-  return { s, p, id, parts, input: () => closeInput(s.w.db, id) };
+  return { id, parts, input: () => closeInput(s.w.db, id) };
 }

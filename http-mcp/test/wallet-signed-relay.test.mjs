@@ -59,7 +59,7 @@ const refusals = (s) => s.logger.lines.map((line) => JSON.parse(line)).filter(({
  * signed phases that left the page, `at(name, send)` may answer one of them instead of the router (`send(changes)`
  * forwards it), and `reopen()` starts a new page over the same browser stores.
  */
-async function purchase(t) {
+async function purchase(t, DemosCtor = Demos) {
   const buyer = new Demos(), mnemonic = buyer.newMnemonic();
   await buyer.connectWallet(mnemonic, { algorithm: 'ed25519' });
   const address = buyer.getAddress();
@@ -99,7 +99,7 @@ async function purchase(t) {
     indexedDB = indexedDB.restart();
     // The page is served by the router's own origin, which changes with a restart of the server.
     globalThis.location = new URL(s.w.origin + '/');
-    p.session = createSdkWalletSession({ DemosCtor: Demos, validateMnemonic, transactionTransport: transport(location.origin), anchorJournal: p.journal,
+    p.session = createSdkWalletSession({ DemosCtor, validateMnemonic, transactionTransport: transport(location.origin), anchorJournal: p.journal,
       approve: () => { p.onApprove?.(); return true; }, indexedDB, locks: createFakeLocks(), clock: createFakeClock() });
     await p.session.importMnemonic(mnemonic);
     if (p.capability) p.session.setRelayAccess(p.capability);
@@ -159,6 +159,7 @@ async function purchase(t) {
     const { payload } = s.w.db.prepare("SELECT payload FROM write_coordinates WHERE operation_id='purchase'").get();
     p.sending = JSON.parse(payload);
     use(issue(s.w, 'pay', undefined, proof));
+    p.beforePayment?.(s);
     p.requests.length = 0;
     return request(p.sending);
   };
@@ -294,13 +295,40 @@ for (const [text, answer, leased] of [
 });
 
 test('a payment without its saved Agreement record is refused and nothing is sent', limited, async (t) => {
-  const p = await purchase(t);
+  const { prepareRelayClose, copies, closeInput, endCancelled } = await import('./helpers/payment-close-world.mjs');
+  let keyCalls = 0;
+  class Recorded extends Demos {
+    async connectWallet(...args) {
+      await super.connectWallet(...args);
+      const sign = this.crypto.sign.bind(this.crypto);
+      this.crypto.sign = (...args) => {
+        if (!this.authenticating) keyCalls++;
+        return sign(...args);
+      };
+    }
+    // RPC authentication also uses the primitive, but never signs a transaction.
+    async signMessage(message, options) {
+      this.authenticating = options?.raw === true;
+      try { return await super.signMessage(message, options); } finally { this.authenticating = false; }
+    }
+  }
+  const p = await purchase(t, Recorded);
   assert.equal((await p.create()).success, true);
+  assert.equal(keyCalls, 1);
+  keyCalls = 0;
+  p.beforePayment = prepareRelayClose;
   const [calls, confirms, broadcasts] = p.effects();
   const answer = await p.pay();
-  assert.deepEqual([answer.success, answer.error?.code, answer.data.state], [false, 'outcome_unknown', 'unknown']);
-  assert.deepEqual(refusals(p.s), [{ phase: 'confirmTx', cause: 'signed_relay_create_unreadable' }]);
-  assert.deepEqual([p.names(), registered.calls.slice(calls), p.grant().confirmed_hash], [['bind', 'signature', 'confirmTx'], ['bind', 'signature'], null]);
+  assert.equal(keyCalls, 0);
+  assert.deepEqual(p.effects().slice(1), [confirms, broadcasts]);
+  assert.equal(answer.data.lease, 'ended');
+  // Close a snapshot so the same page and a reopened one still see the original refusal below.
+  const parts = copies(t, p.s.w.db, p.s.clock)(), input = await closeInput(parts.db, 'purchase');
+  assert.equal(parts.closePayment(input), 'closed');
+  assert.equal(endCancelled(parts, input).status, 'cancelled');
+  assert.deepEqual([answer.success, answer.error?.code, answer.data.state], [false, 'eb_lease_unknown', 'withheld']);
+  assert.deepEqual(refusals(p.s), [{ phase: 'saveKey', cause: 'signed_relay_create_unreadable' }]);
+  assert.deepEqual([p.names(), registered.calls.slice(calls), p.grant().confirmed_hash], [['bind', 'signature'], ['bind', 'signature'], null]);
   const requests = p.requests.length;
   for (const reopened of [false, true]) {
     if (reopened) await p.reopen();
@@ -347,16 +375,18 @@ test('restart and a lost claim answer only read back the retained hash', limited
   // Where the page or its answer is lost, by the request at which it happens and whether the router got that request.
   const cuts = { 'before the claim': ['broadcast', false], 'before the claim is answered': ['broadcast', true], 'before the broadcast': ['broadcastTx', false], 'with a dropped claim answer': ['broadcast', 'dropped'] };
   for (const kind of ['create', 'pay']) for (const [name, [cut, forwarded]] of Object.entries(cuts)) {
-    const p = await purchase(t), reached = Promise.withResolvers();
+    const p = await purchase(t);
+    let signal;
+    const reached = new Promise(resolve => { signal = resolve; });
     p.at = async (phase, send) => {
       if (phase !== cut) return undefined;
       if (forwarded) assert.equal((await send()).status, 200);
-      reached.resolve();
+      signal();
       if (forwarded === 'dropped') throw new TypeError('connection reset');
       return new Promise(() => {});
     };
     const sending = p.send(kind);
-    await Promise.race([reached.promise, sending]);
+    await Promise.race([reached, sending]);
     assert.equal(p.names().at(-1), cut, `${kind} ${name}`);
     if (forwarded === 'dropped') assert.equal((await sending).error.code, 'outcome_unknown');
     const { hash } = p.requests.find(({ name: phase }) => phase === 'confirmTx').body.params[0].data;

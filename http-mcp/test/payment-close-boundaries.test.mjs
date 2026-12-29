@@ -8,15 +8,15 @@ const { Demos } = await import('../public/portal/embedded-wallet/demos-runtime.m
 const { openInstalledPurchases } = await import('./helpers/installed-purchases.mjs');
 
 test('a cancel during payment signing keeps the lease and the wallet held', async t => {
-  const w = await startToDeliveryWorld(t), order = await w.handedOut('first'), p = await pageWallet(w);
+  const w = await startToDeliveryWorld(t), order = await w.handedOut('first');
   const grant = () => w.h.app.db.prepare("SELECT lane_stage, lease_hash, expires_at FROM signed_relay_grants WHERE kind='pay' AND operation_id=?").get(order.id);
-  const sign = Demos.prototype.sign, during = [];
+  const during = [];
   assert.deepEqual([w.node.confirms.length, w.node.broadcasts.length], [1, 1]);
-  t.mock.method(Demos.prototype, 'sign', async function (...args) {
+  duringPaymentKey(t, w, order, async () => {
     const before = grant(), answer = await w.cancelTool(order);
     during.push({ before, answer, after: grant(), calls: p.nodeCalls() });
-    return sign.apply(this, args);
   });
+  const p = await pageWallet(w);
   const result = await p.pay(order);
   assert.equal(during.length, 1, JSON.stringify([result.error, p.requests()]));
   const [{ before, answer, after, calls }] = during;
@@ -57,4 +57,38 @@ test('a second purchase at the cancelled nonce and price receives no payment han
   assert.deepEqual(second.history('handoff_refused'), [{ reason: 'payment_terms_cancelled', expectedNonce: payload.content.nonce }]);
   assert.equal(opened.db.prepare("SELECT count(*) AS n FROM signed_relay_grants WHERE kind='pay' AND operation_id=?").get(second.id).n, 0);
   assert.equal(purchase.status(), 'cancelled');
+});
+
+// Invoke the original key after admission and hold its reply while cancelling.
+// The outer Demos.sign starts before saveKey and can still be refused there.
+function duringPaymentKey(t, w, order, cancel) {
+  const marked = w.h.app.db.prepare(`SELECT tx_hash FROM signed_relay_keys JOIN signed_relay_grants USING (capability_hash)
+    WHERE kind='pay' AND operation_id=?`);
+  const connect = Demos.prototype.connectWallet;
+  t.mock.method(Demos.prototype, 'connectWallet', async function (...args) {
+    await connect.apply(this, args);
+    const sign = this.crypto.sign.bind(this.crypto);
+    this.crypto.sign = async (algorithm, bytes) => {
+      const signed = sign(algorithm, bytes);
+      if (marked.get(order.id)?.tx_hash === Buffer.from(bytes).toString()) await cancel();
+      return signed;
+    };
+  });
+}
+
+test('a cancel before the payment key is admitted prevents signing', async t => {
+  const w = await startToDeliveryWorld(t), order = await w.handedOut('first'), p = await pageWallet(w);
+  const sign = Demos.prototype.sign, answers = [];
+  t.mock.method(Demos.prototype, 'sign', async function (...args) {
+    answers.push(await w.cancelTool(order));
+    return sign.apply(this, args);
+  });
+  const result = await p.pay(order);
+  assert.deepEqual(answers.map(answer => answer.cancelled), [false]);
+  assert.equal(result.success, false);
+  assert.equal(p.signatures(), 0);
+  assert.deepEqual(p.nodeCalls(), { confirmTx: 0, broadcastTx: 0 });
+  assert.deepEqual(w.ledger(), []);
+  assert.deepEqual(w.events(order, 'web_key_issued_pay'), []);
+  await assert.rejects(w.prepare('next'), error => error.code === 'unresolved_payment' && error.details.operationId === order.id);
 });

@@ -1545,7 +1545,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
             body: JSON.stringify({ method: 'saveKey', lane: context.lane, leaseId, hash, referenceBlock, content }),
           }, pin, clock);
           stillCurrent(started);
-          if (!httpOk || result.error !== undefined || result.saved !== true || result.hash !== hash || result.referenceBlock !== referenceBlock
+          if (!httpOk || result.error !== undefined || result.saved !== true || JSON.stringify(result.content) !== text || result.hash !== hash || result.referenceBlock !== referenceBlock
             || !Number.isSafeInteger(result.validForMs) || result.validForMs <= 0
             || result.lane !== context.lane || result.leaseHash !== await sha256HexOfText(leaseId)) throw refuse('eb_lease_unknown');
           // Start the server's remaining lifetime at request departure, charging the full round trip.

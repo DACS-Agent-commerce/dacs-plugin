@@ -585,10 +585,11 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   function saveKey({ access, rawBody, body, leaseMs }) {
     requireRelay(!db.isTransaction && validAccess(access) && rawBody != null && object(body)
       && body.method === 'saveKey' && Object.keys(body).length === 6);
-    const { lane, leaseId, hash, referenceBlock, content } = body;
+    const { lane, leaseId, content } = body;
+    const hash = object(content) && sha256Hex(JSON.stringify(content)), referenceBlock = content?.reference_block;
     requireRelay(typeof leaseId === 'string' && /^[a-f0-9]{32}$/.test(leaseId)
-      && object(content) && isHash(hash) && sha256Hex(JSON.stringify(content)) === hash
-      && Number.isSafeInteger(referenceBlock) && referenceBlock >= 0 && referenceBlock === content.reference_block);
+      && isHash(hash) && body.hash === hash
+      && Number.isSafeInteger(referenceBlock) && referenceBlock >= 0 && referenceBlock === body.referenceBlock);
     const leaseHash = sha256Hex(leaseId);
     return transaction(db, () => {
       const { grant, row } = live(access, true);
@@ -603,10 +604,15 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       // Include the eventual signature's size when checking the CREATE journal bound.
       const signature = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
       compare({ transaction: { content, hash, signature, status: '', blockNumber: null } }, grant, row);
+      const { capability_hash: capabilityHash, operation_id: id } = grant, keyCalledAt = now(), { nonce } = content;
+      const mark = { source: 'host-issued-content', contentHash: hash, referenceBlock, capabilityHash, leaseHash, nonce, keyCalledAt };
       requireRelay(db.prepare(`INSERT INTO signed_relay_keys
         (capability_hash,lease_hash,tx_hash,reference_block,nonce,key_called_at) VALUES (?,?,?,?,?,?)`)
-        .run(grant.capability_hash, leaseHash, hash, referenceBlock, content.nonce, now()).changes === 1);
-      return { saved: true, hash, referenceBlock, lane, leaseHash, validForMs };
+        .run(capabilityHash, leaseHash, hash, referenceBlock, nonce, keyCalledAt).changes === 1);
+      requireRelay(db.prepare(`INSERT INTO operation_events (operation_id,seq,at,type,data)
+        SELECT ?,COALESCE(MAX(seq),0)+1,?,?,? FROM operation_events WHERE operation_id=?`)
+        .run(id, new Date(keyCalledAt).toISOString(), 'web_key_issued_' + grant.kind, JSON.stringify(create ? mark : { ...mark, content }), id).changes === 1);
+      return { saved: true, hash, content, referenceBlock, lane, leaseHash, validForMs };
     });
   }
 
