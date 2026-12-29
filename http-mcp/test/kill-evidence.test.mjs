@@ -14,6 +14,7 @@ import { openDatabase } from '../src/store/database.mjs';
 import { createAccountService } from '../src/accounts.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { createChallengeService } from '../src/wallet/challenges.mjs';
+import { createRelayAccess } from '../src/wallet/relay-access.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.mjs';
 import { createStopGuard } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
@@ -150,7 +151,7 @@ function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, pro
     identityActions: {}, sellerIdentities: null, linkSecret: 'l'.repeat(40),
     logger: SILENT_LOGGER, authenticateProbeBearer: null, chain: null, now,
     stopped: createStopFileCheck({ dataDir, logger: SILENT_LOGGER }),
-    stopSync, stopGuard, purchaseReportRecorder,
+    stopSync, stopGuard, purchaseReportRecorder, relayAccess: createRelayAccess({ db, now }),
   });
   const app = express();
   app.use(router);
