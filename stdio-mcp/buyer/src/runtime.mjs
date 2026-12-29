@@ -732,7 +732,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const { bridgeWalletFactory, getPublicAccount, getWriteProfile } = stepBridgeFor(draftRouter), router = Object.freeze({ signerFor: baseRouter.signerFor, withSession: draftRouter.withSession }), openerCloser = Object.freeze({ ...closer, trackStep: draftRouter.trackStep });
       if (!isFn(createAnchorPermitPort)) throw invalid('anchorPermit');
       const anchorPermit = createAnchorPermitPort({ feeCeilingOs, bridgeWalletFactory, getPublicAccount, getWriteProfile }), rpcUrl = sourceCapability.pins.endpoint;
-      const bridgeFor = () => createPurchaseWalletBridge({ walletFactory: () => ({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, requestWallet: anchorPermit.requestWallet, obtainPaidWritePermit: anchorPermit.obtainPaidWritePermit }) });
+      const bridgeWith = source => () => createPurchaseWalletBridge({ walletFactory: () => ({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability: source, requestWallet: anchorPermit.requestWallet, obtainPaidWritePermit: anchorPermit.obtainPaidWritePermit }) });
       const sessionPolicyFor = operation => {
         const now = clock.now(), expiresAt = typeof operation?.terms?.approvalExpiresAt === 'string' ? Date.parse(operation.terms.approvalExpiresAt) : NaN;
         if (!Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(expiresAt) || expiresAt <= now) throw new dacsClient.OperationError('seller_delegation_invalid', 'seller_delegation_invalid');
@@ -748,7 +748,7 @@ export function createPurchaseFactory(config, seams = {}) {
             paymentReads.opening?.deadline?.throwIfAborted();
             return delegated(operation);
           } }),
-        walletAgreement: Object.freeze({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, bridgeFor,
+        walletAgreement: Object.freeze({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, bridgeFor: bridgeWith(sourceCapability),
           readAgreementDelivery: request => reconciliation?.readAgreementDelivery(request) ?? { complete: false } }), nativeAgreementPayment: sourceCapability,
         nativePaymentEvidence: dacsClient.createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSourceCapability, fetchImpl: owner.fetchImpl, now: () => clock.now() }),
         nativeSellerCommitment: dacsClient.createDevnetNativeCommitmentCapability({ authority, binding }),
@@ -758,7 +758,12 @@ export function createPurchaseFactory(config, seams = {}) {
       const serviceOptions = { db, store, coordinates, admission: sdkAdmission, wallet: address, origin: config.approvalOrigin, stopped, chain: serviceChain, verifier, service: FIXED_TEXT_SERVICE,
         config: Object.freeze({ demAmountEncoding: 'os-string', publicOrigin: config.approvalOrigin }), dacsProtocol, buyerAccess, clock, feeCeilingOs,
         receiptFeeCeilings: Object.freeze({ payFeeCeilingOs: feeCeilingOs, anchorFeeCeilingOs: feeCeilingOs }), buyerMandateCapOs };
-      const builtService = buildPurchaseService({ ...serviceOptions, walletClose: true });
+      // Only the sending wallet can prove a refusal before signing. Keep all recovery on the keyless source.
+      const builtService = buildPurchaseService({ ...serviceOptions, walletClose: true, orderWallet() {
+        const source = draftRouter.orderSource();
+        if (source.journal !== durableJournal || !isDeepStrictEqual(source.transportBinding, sourceCapability.transportBinding)) throw invalid('orderSource');
+        return Object.freeze({ ...dacsProtocol.walletAgreement, sourceCapability: source, bridgeFor: bridgeWith(source) });
+      } });
       retainedPaymentService(builtService.service);
       if (builtService.accountId !== accountId) throw invalid('accountId');
       // The client sets the seller timeout at construction. Payment and delivery reads share the same records and have separate limits.
@@ -773,7 +778,7 @@ export function createPurchaseFactory(config, seams = {}) {
         reportWalletResult: request => paymentReads.read(() => paymentService().reportWalletResult(request)),
         protocolRecheck: request => paymentReads.read(() => paymentService().protocolRecheck(request)),
       });
-      const { service, protocol, readers, purchasesOf, openStarts } = builtService;
+      const { service, protocol, readers, purchasesOf, openStarts, submitOrder } = builtService;
       for (const name of ['operation', 'operationByKey', 'history', 'token']) if (!isFn(readers?.[name])) throw invalid(`readers.${name}`);
       const walletIdentity = { network: owner.getContext().network, chainIdentity: config.expectedChainIdentity, address };
       const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity, service, accountId, closeSignal });
@@ -791,7 +796,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const walletFor = createWalletFor({ lane, guard, openStepSession }), terminal = seams.terminal ?? (await import('./approval-terminal.mjs')).createApprovalTerminal();
       const getListing = seams.getListing ?? (await Promise.all([import('./chain-reader.mjs'), import('./listing.mjs')]).then(([{ createChainReader }, { createListingVerifier }]) =>
         createListingVerifier({ directory: createDirectoryClient({ origin: config.directoryOrigin, fetchImpl: directoryFetchImpl }), chain: createChainReader({ admission: nodeAdmission, rpcUrl: endpoint, fetchImpl: chainFetchImpl }), now: () => clock.now(), walletMode: 'keystore' }).getListing));
-      const adapter = createBuyerAdapter({ accountId, service, readback, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts, isSellerAdmitted,
+      const adapter = createBuyerAdapter({ accountId, service, submitOrder, readback, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts, isSellerAdmitted,
         requireSeparateFolders() { const error = purchaseFolderRefusal(config); if (error) throw error; },
         requirePassword: () => { passphraseOf(config); } });
       const resolution = Object.freeze({ journal, ledger, lane, settlementEvidence, readers: recoveryReaders, withSettlementHistory: (o, id, stage, work) => withSettlementHistory(settlementEvidence, o, id, stage, work) });

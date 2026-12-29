@@ -302,7 +302,7 @@ function readHandoffSecret(db) {
  * an issued payment whose stored link has expired on either clock. Throws TypeError('stop_seam_invalid') first,
  * then purchase_store_option_invalid with the `option`, the refusal of a missing handoff secret, or the client's own construction errors. */
 export function buildPurchaseService({db, store, coordinates, admission, wallet, origin, stopped, chain, verifier, service: listingService,
-  config, dacsProtocol, buyerAccess, clock, feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs, walletClose} = {}) {
+  config, dacsProtocol, buyerAccess, clock, feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs, walletClose, orderWallet} = {}) {
   if (Object.prototype.toString.call(stopped) !== '[object Function]') throw new TypeError('stop_seam_invalid');
   requireOptions({clock: typeof clock?.now === 'function', wallet: isText(wallet), origin: isText(origin)});
   const handoffSecret = readHandoffSecret(db), now = () => clock.now();
@@ -311,12 +311,17 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
   const challenges = createPurchaseChallenges({db, store, origin, purpose: APPROVAL_CHALLENGE_PURPOSE, ttlMs: APPROVAL_CHALLENGE_TTL_MS, now});
   const {handoffOps, late} = narrowHandoff({db, store, ops, clock});
   const shared = {db, store, coordinates, ops: handoffOps, admission, stopped, chain, now, feeCeilingOs};
-  const protocol = createProtocolPurchases({...shared, dacsProtocol, buyerAccess, listingVerifier: verifier, service: listingService, receiptFeeCeilings, buyerMandateCapOs});
-  const service = createPurchaseService({...shared, config, accounts, challenges, purposes: {APPROVE_PURCHASE: APPROVAL_CHALLENGE_PURPOSE}, protocol, verifier});
+  const protocolFor = sources => createProtocolPurchases({...shared, dacsProtocol: sources, buyerAccess, listingVerifier: verifier, service: listingService, receiptFeeCeilings, buyerMandateCapOs});
+  const serviceFor = protocol => createPurchaseService({...shared, config, accounts, challenges, purposes: {APPROVE_PURCHASE: APPROVAL_CHALLENGE_PURPOSE}, protocol, verifier});
+  const protocol = protocolFor(dacsProtocol), service = serviceFor(protocol);
+  // The client and its bridge must see the very same source. Never retain a step's service for another pass.
+  const submitOrder = orderWallet && (request => {
+    const walletAgreement = orderWallet();
+    return serviceFor(protocolFor({...dacsProtocol, walletAgreement, nativeAgreementPayment: walletAgreement.sourceCapability})).agreementSubmit(request);
+  });
   const walletEnding = walletClose && createWalletEnding({db, coordinates, ops, accountId, wallet, stopped, source: dacsProtocol.nativeAgreementPayment,
     cancel(hooks, request) {
-      const closing = createProtocolPurchases({...shared, dacsProtocol: {...dacsProtocol, ...hooks}, buyerAccess, listingVerifier: verifier, service: listingService, receiptFeeCeilings, buyerMandateCapOs});
-      return createPurchaseService({...shared, config, accounts, challenges, purposes: {APPROVE_PURCHASE: APPROVAL_CHALLENGE_PURPOSE}, protocol: closing, verifier}).cancel(request);
+      return serviceFor(protocolFor({...dacsProtocol, ...hooks})).cancel(request);
     }});
   // A service with a member nobody reviewed keeps no purchase open after its day.
   const reviewed = candidate => candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate) && Object.keys(candidate).every(name => PURCHASE_SERVICE_MEMBERS.includes(name) || name === 'acknowledgePaidOrders');
@@ -332,7 +337,7 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
   const purchasesOf = ({listingId, version, seller}) => db.prepare(OF_LISTING).all(accountId, listingId, version, seller);
   const ofOpenStarts = "SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND status IN ('agreement_pending', 'awaiting_approval') AND expires_at > ? ORDER BY rowid";
   const openStarts = () => db.prepare(ofOpenStarts).all(accountId, new Date(now()).toISOString());
-  return Object.freeze({service, protocol, accountId, purchasesOf, openStarts, useRetainedPayment, readers: Object.freeze({
+  return Object.freeze({service, protocol, accountId, purchasesOf, openStarts, useRetainedPayment, ...(submitOrder && {submitOrder}), readers: Object.freeze({
     linkEnded, ...(walletEnding && {walletEnding}), operation: id => ops.get(accountId, id), history: id => ops.history(id), token: id => ops.handoffTokenFor(id),
     operationByKey(key) {
       if (!isText(key)) throw refusal('buy_input_invalid');

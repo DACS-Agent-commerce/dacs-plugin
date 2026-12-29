@@ -440,7 +440,7 @@ export function startOwnTexts({ code, view, source } = {}) {
  * too, and its reservation stays. In every other case nothing is changed and nothing is sent again; reading back an issued CREATE is not
  * implemented here.
  */
-function createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock, isKept }) {
+function createStart({ accountId, service, submitOrder, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock, isKept }) {
   const isOver = purchaseId => ENDED.includes(readers.operation(purchaseId).status), codeOf = error => typeof error?.code === 'string' ? error.code : 'buyer_operation_refused';
   const slotOf = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT], isStopped = stopGuard(() => guards.effectsStopped());
   const anchorEventsOf = purchaseId => (historyOf(readers, purchaseId) ?? refuse(UNPROVEN)).filter(({ type }) => type.startsWith('protocol_wallet_anchor_'));
@@ -591,6 +591,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
             if (isOut) demand(slotOf(owner, purchaseId)?.writeState === 'approved', 'approval_write_spent');
             mark = markHistory();
           }
+          if (name === 'agreementSubmit' && submitOrder) return submitOrder(given);
           return service[name](given);
         };
         try {
@@ -816,7 +817,7 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  * `isSellerAdmitted({listingId, version, seller, contentHash}, {signal})` answers whether the node's signed operator list admits the seller for that
  * Listing now, true or false, and rejects when the list cannot be read or proven. Only a new purchase asks it, once, before it is prepared.
  */
-export function createBuyerAdapter({ accountId, stateDir, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts = () => [], isSellerAdmitted, requireSeparateFolders = () => {}, requirePassword = () => {} }) {
+export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts = () => [], isSellerAdmitted, requireSeparateFolders = () => {}, requirePassword = () => {} }) {
   needFunctions(requireSeparateFolders, requirePassword, purchasesOf, openStarts, isSellerAdmitted, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge, guard?.paymentClockReady);
   demand(isObject(binding) && isObject(journal), 'buyer_operation_refused');
@@ -836,7 +837,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, readback = se
   };
   const pages = { page, terminal, guards, clock, orderRequests, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
-  const { start, startWork, endUnsentStart, finish } = createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock, isKept: id => isKept(id) });
+  const { start, startWork, endUnsentStart, finish } = createStart({ accountId, service, submitOrder, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock, isKept: id => isKept(id) });
   const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
   const asking = new Set(), paying = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
   function openMoves(purchaseId, { moves = [] }) {
@@ -961,8 +962,8 @@ export function createBuyerAdapter({ accountId, stateDir, service, readback = se
     const over = new AbortController(), look = setInterval(() => { if (isStopped()) over.abort(); }, STOP_LOOK_MS);
     let isAdmitted = null, failure = null;
     try { isAdmitted = await isSellerAdmitted(listing, { signal: over.signal }); } catch (error) { failure = error; } finally { clearInterval(look); }
-    resuming.requireRunning();
     if (failure?.code === 'purchase_composition_closed') throw failure;
+    resuming.requireRunning();
     if (isAdmitted === true) return;
     const code = isAdmitted === false ? 'seller_not_admitted' : 'seller_check_unavailable';
     throw beforeApproval(new OperationError(code, code));

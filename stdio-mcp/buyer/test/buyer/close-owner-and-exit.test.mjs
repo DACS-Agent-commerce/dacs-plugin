@@ -34,7 +34,12 @@ function makeDelay() {
     assert.ok(timers.length > index, `expected close part timer ${index + 1}`);
     return timers[index];
   }
-  return { partDelay, timers, waitForTimer };
+  async function waitForDrain() {
+    const timer = await waitForTimer(1);
+    assert.deepEqual([timers[0].ms, timers[0].signal.aborted], [PURCHASE_CLOSE_PART_MS, true]);
+    return timer;
+  }
+  return { partDelay, timers, waitForTimer, waitForDrain };
 }
 
 function makeConfig(t) {
@@ -137,7 +142,7 @@ test('forced exit timer for a hanging factory construction starts only after clo
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const w = await createFactoryWorld(t);
   ownerCloseHook.reset();
-  const { partDelay, waitForTimer } = makeDelay();
+  const { partDelay, waitForDrain, waitForTimer } = makeDelay();
   const held = Promise.withResolvers();
   const exits = [];
   const factory = createPurchaseFactory(Object.freeze({ ...w.purchaseConfig }), {
@@ -166,12 +171,12 @@ test('forced exit timer for a hanging factory construction starts only after clo
     () => { closeSettled = true; },
     err => { closeSettled = true; throw err; },
   );
-  const firstTimer = await waitForTimer(0);
+  const firstTimer = await waitForDrain();
   assert.equal(firstTimer.ms, PURCHASE_CLOSE_DRAIN_MS);
   firstTimer.end();
 
   // Wait for factory close to enter portToEnd.close(), and verify the exit timer does not fire before close() settles.
-  const secondTimer = await waitForTimer(1);
+  const secondTimer = await waitForTimer(2);
   assert.equal(secondTimer.ms, PURCHASE_CLOSE_PART_MS);
   assert.equal(closeSettled, false);
   t.mock.timers.tick(1_000);
@@ -433,7 +438,7 @@ for (const retry of [false, true])
   });
 
 test('the factory ends after reporting a stuck connection whose setup finished during shutdown', async t => {
-  const { w, hold, reached, release } = await heldWorld(t), { partDelay, timers, waitForTimer } = makeDelay(), order = [];
+  const { w, hold, reached, release } = await heldWorld(t), { partDelay, timers, waitForDrain } = makeDelay(), order = [];
   const { factory } = w.openFactory({ seams: { partDelay, exit: code => order.push(code) } });
   t.mock.timers.enable({ apis: ['setTimeout'] });
   hold();
@@ -441,7 +446,7 @@ test('the factory ends after reporting a stuck connection whose setup finished d
   await Promise.race([reached, opening]);
   ownerCloseHook.onClose = NEVER;
   const ending = endProgram(() => factory.close(), order);
-  assert.equal((await waitForTimer()).ms, PURCHASE_CLOSE_DRAIN_MS);
+  assert.equal((await waitForDrain()).ms, PURCHASE_CLOSE_DRAIN_MS);
   release();
   assert.equal(await opening, 'purchase_composition_closed');
   isIncomplete((await runOut(timers, ending))?.value, 'listingPort');

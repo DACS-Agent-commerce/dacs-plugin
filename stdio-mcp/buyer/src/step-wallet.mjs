@@ -65,6 +65,8 @@ export function stepBridgeFor(router) {
     if (!c || closing.call(router) || c.wallet?.isLocked?.() !== false || !ok(c)) throw invalid(field);
     return c;
   };
+  // Only the factory's draft sees the transport, under the same live pass as its wallet.
+  router.orderSource = () => current('orderSource', c => isFunction(c.transport?.rpc)).transport;
   return Object.freeze({ bridgeWalletFactory: o => current('bridgeWalletFactory', c => isFunction(c.walletFactory)).walletFactory(o),
     getPublicAccount: () => current('getPublicAccount', c => isFunction(c.wallet?.getPublicAccount)).wallet.getPublicAccount(),
     getWriteProfile: () => current('getWriteProfile', c => isFunction(c.wallet?.getWriteProfile)).wallet.getWriteProfile() });

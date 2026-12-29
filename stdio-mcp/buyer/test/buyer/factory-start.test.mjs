@@ -615,7 +615,10 @@ test('a new block at both tries of an order record ends that purchase in the rea
   const claims = () => claimsOf(w);
   addBlocksAt(w, 2, 4);
   const first = await settle(adapter.buy(w.request));
-  assert.deepEqual([first.code, first.value?.status, first.value?.next, claims(), sent(), w.node.onMessage], [null, 'cancelled', 'none', ['unsent'], [0, 0, 0], null], first.message);
+  assert.deepEqual([first.code, first.value?.status, first.value?.next, claims(), sent(), w.node.onMessage], [null, 'agreement_rejected', 'none', ['unsent'], [0, 0, 0], null], first.message);
+  const { purchaseId, diagnostics } = first.value, slot = journalOf(w).useIntents[purchaseId]['1:anchor-create'];
+  assert.deepEqual(diagnostics, { ended: true, plan: 'retired', reservation: 'kept' });
+  assert.deepEqual([slot.closed, slot.unsigned?.purchaseId, slot.unsigned?.originalRequestHash], [true, purchaseId, slot.originalRequestHash]);
   assert.ok(first.value.message.includes(' Its order record was not sent to the network. ') && first.value.message.endsWith(KEPT), first.value.message);
   const next = await settle(adapter.buy({ ...w.request, newPurchase: true }));
   assert.deepEqual([next.code, next.value?.status, claims().sort(), sent()], [null, 'settled_verified', ['issued', 'unsent'], [2, 2, 2]], next.message);

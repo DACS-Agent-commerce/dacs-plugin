@@ -22,8 +22,12 @@ function makeDelay() {
     timers.push({ ms, signal, end: resolve, fail: reject });
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
   });
-  async function waitForTimer() {
-    for (let i = 0; i < 200 && !timers.length; i++) await turn();
+  async function waitForTimer({ afterReaders = false } = {}) {
+    for (let i = 0; i < 200 && timers.length < (afterReaders ? 2 : 1); i++) await turn();
+    if (afterReaders) {
+      const readers = timers.shift();
+      assert.deepEqual([readers?.ms, readers?.signal.aborted], [PURCHASE_CLOSE_PART_MS, true]);
+    }
     assert.equal(timers.length, 1, 'expected one close part timer');
     return timers[0];
   }
@@ -83,22 +87,20 @@ test('factory close() stops waiting for an in-flight construction at PURCHASE_CL
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const config = makeConfig(t);
   const { partDelay, waitForTimer } = makeDelay();
-  const held = Promise.withResolvers();
+  const held = Promise.withResolvers(), requested = Promise.withResolvers();
   const exits = [];
   const factory = createPurchaseFactory(config, {
     partDelay,
-    fetchImpl: () => held.promise,
+    fetchImpl() { requested.resolve(); return held.promise; },
     stepFeeCeilings,
     disconnect: new AbortController(),
     stopWithClient,
     exit: code => exits.push(code),
   });
   const getting = factory.get();
-  getting.catch(() => {});
-  // Let construct() enter its first await before calling close().
-  for (let i = 0; i < 10; i++) await turn();
+  await Promise.race([requested.promise, getting.then(() => assert.fail('expected a pending opening'))]);
   const closing = factory.close();
-  const timer = await waitForTimer();
+  const timer = await waitForTimer({ afterReaders: true });
   assert.equal(timer.ms, PURCHASE_CLOSE_DRAIN_MS);
   timer.end();
   await assert.rejects(closing, error => {
@@ -143,7 +145,7 @@ for (const heldThroughExit of [false, true]) test(`a Listing waits through facto
     };
     await createPurchaseJournal(config).open({ whileLocked: async () => {
       const closed = assert.rejects(factory.close(), { code: 'purchase_close_incomplete', details: { failed: ['factory'] } });
-      const timer = await purchase.waitForTimer();
+      const timer = await purchase.waitForTimer({ afterReaders: true });
       assert.equal(timer.ms, PURCHASE_CLOSE_DRAIN_MS);
       for (let ms = 0; ms <= timer.ms; ms += 1_000) t.mock.timers.tick(1_000);
       assert.deepEqual(exits, [], 'factory still closing');

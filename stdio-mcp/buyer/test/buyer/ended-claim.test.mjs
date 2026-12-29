@@ -1,18 +1,21 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
-import { BOTH, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { BOTH, coded, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { doubles } from '../helpers/purchase-doubles.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
-import { appendRecord, assertBlocksNext, assertBuysNext, buyNext, FAULTS, fileRecords, newHome, orderRecords, REAL, released, standing, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { appendRecord, assertBlocksNext, assertBuysNext, assertClientClaim, buyNext, FAULTS, fileRecords, newHome, orderRecords, REAL, released, standing, unlockKilled } from '../helpers/unsent-anchor.mjs';
 
 const slot = '1:anchor-create';
 
-async function ended(t, cut, status) {
+async function ended(t, cut, status, { clientClaim = false } = {}) {
   const home = newHome(t);
   const { world, id, saved } = await runStart(t, { home, ...REAL, before(w) {
-    if (cut === 'claimed') {
+    if (clientClaim) {
+      // The client saves the CREATE claim before asking the wallet for the signed bytes.
+      w.on('bridgeWallet.request', () => { w.stop('kill'); throw coded('writes_stopped'); });
+    } else if (cut === 'claimed') {
       w.on('guard.claimPreparedWrite', async run => {
         const result = await run();
         w.stop('kill');
@@ -52,7 +55,8 @@ async function ended(t, cut, status) {
   else await next.service.cancel(request);
   assert.equal(next.readers.operation(id).status, status);
   const stages = (await next.durableJournal.entries()).map(([, row]) => row?.stage).filter(Boolean);
-  assert.deepEqual(stages.sort(), cut === 'claimed' ? ['prepared'] : ['handoff-issued', 'key-called']);
+  assert.deepEqual(stages.sort(), clientClaim ? ['handoff-issued'] : cut === 'claimed' ? ['prepared'] : ['handoff-issued', 'key-called']);
+  if (clientClaim) assertClientClaim(next, id);
   assert.deepEqual(sentOf(world.effects()), { ...NOTHING, signatures: cut === 'claimed' ? 0 : 1 });
   await next.close();
   return { home, id, saved };
@@ -233,7 +237,7 @@ test('an earlier journal and an unreadable journal leave the saved claim held', 
 
 for (const repeat of ['purchase ID', 'different Listing']) {
   test(`an ended claim uses its saved wallet decision on a repeat by ${repeat}`, async t => {
-    const { home, id, saved } = await ended(t, 'claimed', 'cancelled');
+    const { home, id, saved } = await ended(t, 'claimed', 'cancelled', { clientClaim: true });
     const w = await createStartWorld(t, { home, ...REAL, startAt: START + HOUR });
     await fileRecords(w, id, ['a:signed']);
     const held = await w.buyer.resume({ purchaseId: id });
