@@ -16,7 +16,9 @@ const UNSAVED = { purchaseId: 'pur_' + 'a'.repeat(16) }, ACTIVATED = Object.keys
 /** A world with one purchase that was started and waits for its payment page, and no open factory. `hold` keeps the node's next answers back. */
 async function startedWorld(t) {
   const state = { isCut: true, hold: null };
-  const w = await createFactoryWorld(t, { async onRead(name, world) {
+  const w = await createFactoryWorld(t, { chain(name) {
+    if (!state.isCut && name === 'storage-program') throw new TypeError('order read unavailable');
+  }, async onRead(name, world) {
     if (state.isCut && name === 'getNetworkParameters' && world.sellers.some(({ requests }) => requests.includes(DACS_SELLER_HTTP_PATHS.commitments))) throw new TypeError('fetch failed');
     if (state.hold) { state.hold.reached.resolve(); await state.hold.released.promise; }
   } });
@@ -102,8 +104,9 @@ test('orders of both forms at the same time share one purchase factory, and a st
     // The purchase ID reaches the purchase itself, which is held with its amount.
     const continued = given[byForm.get(saved)], view = continued.structuredContent;
     expectResult(continued, view);
+    const RECORDED_HELD = 'The order was recorded. The seller was not paid. After the deadline, a request for the same Listing can end this purchase.';
     assert.deepEqual([view.purchaseId, view.status, view.verified, view.outcome, view.next, view.message],
-      [purchaseId, 'awaiting_approval', undefined, { class: 'unknown', code: 'purchase_reconciliation_incomplete', retry: 'none', transportInvoked: null }, 'none', KEPT], inspect(view));
+      [purchaseId, 'awaiting_approval', undefined, { class: 'unknown', code: 'purchase_reconciliation_incomplete', retry: 'none', transportInvoked: null }, 'none', `${RECORDED_HELD} ${KEPT}`], inspect(view));
     // A later order of each form uses the same factory again and gets the same answer.
     for (const each of order) assert.deepEqual(await call(...each), given[byForm.get(each)]);
     assert.deepEqual([added('createKeystoreWalletActions'), added('createBuyerAdapter')], [1, 1]);

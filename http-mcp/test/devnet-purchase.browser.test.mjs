@@ -62,11 +62,11 @@ test('Chrome (simulated): built-in wallet trusted approvals complete the purchas
   assert.equal(await uiUnlock(walletUi, password), address);
   await page.getByRole('button', { name: 'Connect wallet' }).click();
   await page.getByText(`Connected: ${address} (experimental embedded wallet)`, { exact: true }).waitFor({ timeout: 8000 });
-  await page.getByRole('heading', { name: /Review and sign the DACS Agreement/ }).waitFor({ timeout: 10000 });
+  await page.getByRole('heading', { name: /Review the DACS purchase/ }).waitFor({ timeout: 10000 });
   const pending = await page.locator('#dacs-devnet').innerText();
   for (const s of ['Demos Devnet', 'https://testnet-rpc.invalid', 'live execution held', 'not a trusted pin', 'Held: no trusted Demos Devnet chain identity pin']) assert.ok(pending.includes(s), `portal shows ${s}`);
   lag = Date.now() - chainStart + 30 * 1000;
-  await page.getByRole('button', { name: /Sign the DACS Agreement/ }).click();
+  await page.getByRole('button', { name: /Review the DACS purchase/ }).click();
   await approveDialog(['dacs-bundle-presentation:v1:']);
   await approveDialog(['dacs-payee-bound-agreement:v1:']);
   await approveDialog(['dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:']);

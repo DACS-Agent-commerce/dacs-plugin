@@ -12,11 +12,11 @@ export const SIGNED = 'after the signature', READ = 'while the node is read befo
 const UNCONFIRMED = ['signed', 'confirm-started', 'confirm-unknown'], UNSENT = ['signed', 'confirm-started', 'confirm-acknowledged', 'signed', 'dispatch-started', 'dispatch-unknown'];
 
 /** A world whose clock goes on by `ms` at `moment` of the write, once. `at` is the time that it gets with the answer to the page before. */
-async function cutWorld(t, { page, number, kind }, moment, { at, ms }) {
+async function cutWorld(t, { page, number, kind }, moment, { at, ms, onNode }) {
   const clock = movableClock(t), cuts = [];
   let w = null;
   const cut = () => { if (!cuts.length) { cuts.push(moment); clock.move(ms); clock.go(); } };
-  w = await createFactoryWorld(t, { startAt: MIDNIGHT - 120_000,
+  w = await createFactoryWorld(t, { startAt: MIDNIGHT - 120_000, onNode,
     onAnswer(_answer, shown) { if (shown === page) { clock.move(at - w.clock.now()); clock.stop(); } },
     onSigned(signed, count) { if (moment === SIGNED && signed === 'transaction' && count === number) cut(); },
     onRead(_name, world) { if (moment === READ && world?.node.confirms === number && world.node.broadcasts === number - 1) cut(); } });
@@ -32,7 +32,11 @@ async function cutWorld(t, { page, number, kind }, moment, { at, ms }) {
 export function dayChangeTests(what, write) {
   for (const [moment, [status, counts]] of Object.entries(write.ends)) test(`${what}: a change of day ${moment} sends nothing`, async t => {
     const coverage = t.mock.method(SpendLedger.prototype, 'egressSnapshot');
-    const { w, cuts, count } = await cutWorld(t, write, moment, { at: MIDNIGHT - 1_000, ms: 1_001 }), { adapter } = await w.factory.get(), { value: view, error } = await settle(adapter.buy(w.request));
+    let before;
+    const onNode = (event, world) => {
+      if (write.stage === 'payment' && event === 'confirmTx' && world.node.confirms === 1) before = world.reserved();
+    };
+    const { w, cuts, count } = await cutWorld(t, write, moment, { at: MIDNIGHT - 1_000, ms: 1_001, onNode }), { adapter } = await w.factory.get(), { value: view, error } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
     // The random ID gets a label in the diagnostic only.
     assert.deepEqual([cuts, view?.status, view?.outcome.class === 'settled'], [[moment], status, false], error?.stack ?? JSON.stringify(view).replaceAll(view.purchaseId, '<saved purchase>'));
@@ -42,7 +46,12 @@ export function dayChangeTests(what, write) {
     if (write.stage === 'payment' || moment === SIGNED) stages.push('payment', 'anchor');
     assert.deepEqual(refusals, stages.map(stage => [stage, 'purchase_reservation_day_changed']));
     assert.deepEqual(count(), counts, 'the write was signed and not sent');
-    const id = view.purchaseId, held = () => [countedOf(w, id), amountsOf(w, id).map(({ day }) => day)], kept = [BOTH_HELD, [FIRST_DAY, FIRST_DAY]];
+    const expected = write.stage === 'payment' ? [['anchor', true, true], ['payment', false, true]] : BOTH_HELD;
+    const id = view.purchaseId, kept = [expected, [FIRST_DAY, FIRST_DAY]];
+    const held = () => {
+      if (write.stage === 'payment') write.checkOrder(w, id, before, FIRST_DAY);
+      return [countedOf(w, id), amountsOf(w, id).map(({ day }) => day)];
+    };
     assert.deepEqual(held(), kept, 'both amounts still count toward their own day');
 
     const again = await settle(adapter.resume({ purchaseId: id }));

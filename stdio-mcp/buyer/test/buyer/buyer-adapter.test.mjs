@@ -427,7 +427,10 @@ test("status reports the client's readback state and never reports paid from loc
     // The history holds a reported payment here, and the journal a claimed one. Neither is a result.
     assert.deepEqual([row.purchaseId, row.status], [purchaseId, status]);
     assert.ok(['unknown', 'readback-only'].includes(row.class), `${status}: ${row.class}`);
-    assert.ok(row.retry === 'none' && row.transportInvoked === null && row.message === null, status);
+    const warned = ['agreement_rejected', 'cancelled', 'expired', 'payment_failed', 'payment_mismatch', 'terms_changed', 'superseded'].includes(status);
+    const warning = 'The payment outcome is unknown. This wallet stays blocked. The reserved amount still counts toward the daily limit. Keep the saved records and check again with dacs_buy and this purchase ID. Do not pay again. You can buy other items with another wallet.';
+    assert.deepEqual([row.retry, row.transportInvoked, row.message], ['none', null, warned ? warning : null], status);
+    if (warned) assert.equal(row.class, 'unknown', status);
   }
   assert.deepEqual([unknown.code, malformed.code], ['purchase_not_found', 'purchase_id_invalid']);
 });
@@ -629,8 +632,10 @@ test('the status of a held purchase says that it is held and changes nothing', a
   assert.equal(got.secondRunCode, null);
 
   // Neither pre-run nor post-run status took locks, ran reconciliation, read the node or changed any file.
-  assert.deepEqual(got.preMeta, { heldCalls: [idA, idB, idC, idD, idE], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
-  assert.deepEqual(got.postMeta, { heldCalls: [idA, idA, idA, idB, idB, idC, idC, idD, idD, idE, idE], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
+  // Unfinished purchases also check whether the payment needs a readback warning.
+  // C reads its cancellation evidence only before the run. The unmatched hold takes precedence afterwards.
+  assert.deepEqual(got.preMeta, { heldCalls: [idA, idA, idB, idB, idC, idC, idD, idE, idE], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
+  assert.deepEqual(got.postMeta, { heldCalls: [idA, idA, idA, idA, idA, idA, idB, idB, idB, idB, idC, idC, idD, idD, idE, idE, idE, idE], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
 
   // Activated, unstopped default buy of A, C, D and E replays saved state with the held answer and zero new work.
   for (const [repeat, pid, unheld] of [[got.repeatA, idA, preA], [got.repeatC, idC, preC], [got.repeatD, idD, preD], [got.repeatE, idE, savedE]]) {

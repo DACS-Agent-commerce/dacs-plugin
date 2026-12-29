@@ -85,8 +85,16 @@ export async function checkRestart(t, cut) {
       env: { ...process.env, DACS_TEST_FACTORY_SWITCH: setting }, signal: t.signal, timeout: 120_000, killSignal: 'SIGKILL',
     });
     assert.deepEqual(await world.records(), records, setting);
-    assert.deepEqual(world.reserved(), reserved, setting);
     const current = journal();
+    if (cut === 'order' && setting === 'admitted') {
+      // The seller is still suspended. A passive match cannot settle an issued order while its first approval stays open.
+      const order = reserved.find(row => row.purchaseId === purchaseId && row.stage === 'anchor');
+      const slot = current.useIntents[purchaseId]['1:anchor-create'];
+      assert.deepEqual([slot.writeState, slot.closed, current.approvals[purchaseId][1].closed], ['issued', false, false]);
+      assert.deepEqual(current.settlementIntents ?? [], []);
+      assert.deepEqual([order.released, order.settlements], [false, []]);
+    }
+    assert.deepEqual(world.reserved(), reserved, setting);
     for (const field of ['approvals', 'useIntents', 'reservations', 'entries'])
       assert.deepEqual(current[field], saved[field], setting + ' ' + field);
   }

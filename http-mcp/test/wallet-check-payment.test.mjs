@@ -62,6 +62,18 @@ test('the check of a payment refuses another purchase state, another token and a
   assert.deepEqual(await check(), [409, 'recovery_held']);
 });
 
+test('the last check before a payment ends with the payment window of the relay, before the Agreement deadline', async t => {
+  const { w, order, check, yes } = await world(t), { db, services: { ops } } = w.h.app;
+  const { terms, termsHash } = ops.get(w.buyer.accountId, order.id);
+  const signature = { id: order.id, wallet: terms.buyer.wallet, termsHash, contentHash: terms.listing.contentHash, step: 'payment', payload: order.payload };
+  // The relay ends a payment five minutes before the first saved end.
+  const expires = left => db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() + left).toISOString(), order.id);
+  expires(6 * 60_000);
+  assert.deepEqual(await check({ signature }), yes);
+  expires(5 * 60_000);
+  assert.deepEqual(await check({ signature }), [409, 'invalid_state']);
+});
+
 test('the passive payment refresh matches the exact saved handoff and original link', async t => {
   const { w, order, check, yes } = await world(t);
   const { terms, termsHash } = w.h.app.services.ops.get(w.buyer.accountId, order.id);

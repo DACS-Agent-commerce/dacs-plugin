@@ -5,6 +5,7 @@ import test from 'node:test';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle } from '../helpers/pay-world.mjs';
 
 const { endingTexts, KEPT } = await import('../../src/outcomes.mjs');
+const RECORDED_HELD = 'The order was recorded. The seller was not paid. After the deadline, a request for the same Listing can end this purchase.';
 let template = null;
 const open = async (t, opts) => openFromTemplate(t, await (template ??= createAnchoredTemplate(t)), opts);
 const resume = (world, input) => settle(world.payDriver.resume(input));
@@ -71,8 +72,8 @@ test('the buyer continues with the payment driver, and buy still takes no purcha
   assert.equal((await settle(world.buyer.buy({ purchaseId: id }))).code, 'buy_input_invalid');
   assert.deepEqual(callsOf(world, from), []);
   const held = await resume(world, { purchaseId: id }), { code, value } = await goOn(world, id);
-  assert.deepEqual([held.value.message, held.value.outcome.code], [null, 'purchase_release_unproven']);
-  assert.deepEqual([code, value], [null, { ...held.value, message: KEPT }]);
+  assert.deepEqual([held.value.message, held.value.outcome.code], [RECORDED_HELD, 'purchase_release_unproven']);
+  assert.deepEqual([code, value], [null, { ...held.value, message: `${RECORDED_HELD} ${KEPT}` }]);
   assert.deepEqual(await standing(world, id), before);
 });
 
@@ -98,7 +99,7 @@ test('an amount counts as reserved when the ledger cannot be read, unless nothin
   world.on('journal.read', async run => { const saved = structuredClone(await run()); saved.approvals = {}; saved.reservations = []; return saved; });
   assert.equal((await goOn(world, id)).value.message, null);
   ledger.keyedAll.mock.mockImplementation(keyedAll);
-  assert.equal((await goOn(world, id)).value.message, KEPT);
+  assert.equal((await goOn(world, id)).value.message, `${RECORDED_HELD} ${KEPT}`);
 });
 
 test('a purchase that ends in its continued payment gets the text that the first call gives', async t => {

@@ -1,3 +1,4 @@
+import { unsignedAgreement } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import { registerHooks } from 'node:module';
 import assert from 'node:assert/strict';
@@ -227,9 +228,8 @@ for (const pending of [0, 1]) test(`a report check that ends after ${pending} pe
 for (const fresh of [false, true]) test(`Start guards only an unchanged Agreement view (fresh ${fresh})`, async t => {
   connection(t);
   const pending = {
-    status: 'agreement_pending', canDecline: true,
+    ...unsignedAgreement('agreement-signing', { layers: {} }), canDecline: true,
     terms: { listing: {}, buyer: { wallet: '0xabc' }, seller: {}, price: {}, domain: { mode: 'simulated-fixture', network: 'test' } },
-    evidence: { protocol: { stage: 'agreement-signing', layers: {} } },
   };
   const { flow, button, requests } = await openPage(t, pending, action => {
     if (action === 'view') return fresh ? { status: 'cancelled' } : pending;

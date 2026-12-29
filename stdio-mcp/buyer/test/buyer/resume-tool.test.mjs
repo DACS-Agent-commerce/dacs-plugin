@@ -135,10 +135,11 @@ test('after a restart a payment that may be out is only read back, and closes on
   await first.close();
   const world = await createPayWorld(t, { home: first.home, startAt: START + 2 * MINUTE, allowAnchorHold: true }), { calls, resume } = await serve(t, world), before = await standing(world, id);
   world.on('service.protocolRecheck', unreachable);
+  const unread = `The payment outcome is unknown. Call dacs_buy with this purchaseId alone to check the saved result. Do not pay again. ${KEPT_AMOUNT_TEXT}`;
   for (const turn of [1, 2]) {
     const answer = await resume(id), view = answer.structuredContent;
     expectResult(answer, view);
-    assert.deepEqual([view.purchaseId, view.outcome.class, view.next, view.message, world.count('service.protocolRecheck')], [id, 'unknown', 'none', KEPT, turn]);
+    assert.deepEqual([view.purchaseId, view.outcome.class, view.next, view.message, world.count('service.protocolRecheck')], [id, 'unknown', 'none', unread, turn]);
     assert.deepEqual([await standing(world, id), actsOf(world)], [before, NO_ACTS], turn);
   }
   world.on('service.protocolRecheck');

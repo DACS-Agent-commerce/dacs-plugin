@@ -16,7 +16,7 @@ import {createApprovalTerminal} from '../../src/approval-terminal.mjs';
 const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 'kill-run', 'pty-prompt', 'terminal-live', 'signal-run', 'pty-signal', 'hold-lock'].includes(process.argv[2]);
 const test = isChild ? () => {} : nodeTest;
 // The fixture comes first: its loader hooks have to be there before anything loads the client.
-const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
+const {ceiling, client, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
 const {createPurchaseViewMapper} = isChild ? {} : await import('../../src/buyer-adapter.mjs'), {limitRefusal, outcomeOf} = isChild ? {} : await import('../../src/outcomes.mjs');
 const {createColdStatus} = isChild ? {} : await import('../../src/cold-status.mjs');
 const {stepFeeCeilings} = isChild ? {} : await import('../../src/fee-ceilings.mjs');
@@ -544,9 +544,68 @@ test('a request that was started for a cancelled write never frees its amount', 
   }
 });
 
+async function interruptedOrder(t) {
+  const w = await world(t), id = await w.buy('order', {anchor: SENT, bindAnchor: false});
+  const operation = w.readers.operation(id), {signedProjection} = operation.state.protocol.agreement;
+  await w.locked(owner => w.lanes.bindReservedWrite(owner, {...w.binding(id, 'anchor'), reservedWriteId: client.readAnchorReservedWriteId(operation)}));
+  const evidence = {txHash: signedProjection.hash, nonce: signedProjection.content.nonce, chainIdentity: operation.terms.domain.chainIdentity};
+  const proof = {status: 'verified', operationId: id, stage: 'anchor', evidence}, sent = {...w.transport};
+  w.answer = () => proof;
+  await loseSettlement(w);
+  return {w, id, proof, operation, sent};
+}
+
+test('opening rechecks an interrupted order settlement with its own ID before offering any manual repair', async t => {
+  const {w, id, proof, sent} = await interruptedOrder(t);
+  const [{settlementId, historySeq, state}] = w.intents(id);
+  assert.deepEqual([settlementId, state], [`${id}:anchor:${historySeq}:executed`, 'open']);
+  w.answer = () => null;
+  noCall(await command(w, id), 'no verified receipt', {says: 'This purchase is held for another reason'});
+  assert.equal(w.intents(id)[0].state, 'closed-refused');
+  assert.deepEqual([w.record(id, 'anchor').settlements, w.charged(id, 'anchor')], [[], ceiling + STORAGE]);
+  w.answer = () => proof;
+  noCall(await command(w, id), 'the opening check completes the order settlement');
+  noCall(await command(w, id), 'the same order stays settled');
+  assert.deepEqual([w.record(id, 'anchor').settlements.map(row => row.id), w.charged(id, 'anchor'), w.transport], [[settlementId], ceiling + STORAGE, sent]);
+});
+
+test('repair confirms the same verified order record twice and records its settlement once', async t => {
+  const {w, id, proof, operation, sent} = await interruptedOrder(t);
+  const {evidence} = proof;
+  // Only an exact automatic ID is retried at opening. A separately named settlement still needs two proofs.
+  await w.edit(document => { document.settlementIntents[0].settlementId = `${id}:manual:executed`; });
+  const [{settlementId, state}] = w.intents(id), retained = parts(0n, ceiling, STORAGE);
+  assert.equal(state, 'open');
+  for (const answer of [null, {...proof, stage: 'payment'}, {...proof, operationId: purchaseId('other')},
+    ...[{txHash: '0'.repeat(64)}, {nonce: evidence.nonce + 1}, {chainIdentity: 'different'}].map(change => ({...proof, evidence: {...evidence, ...change}}))]) {
+    w.answer = () => answer;
+    noCall(await command(w, id), 'order proof required', {says: UNCLEAR});
+  }
+  const original = w.ports.operation, changed = structuredClone(operation), txHash = '1'.repeat(64);
+  changed.state.protocol.agreement.anchorReceipt.transactionRef.value = txHash;
+  w.answer = () => proof;
+  noCall(await command(w, id, {lines: [NAME, () => {
+    w.ports.operation = () => changed;
+    w.answer = () => ({...proof, evidence: {...evidence, txHash}});
+    return id;
+  }]}), 'a different receipt at confirmation', {asked: 2, says: CHANGED});
+  w.ports.operation = original;
+  w.answer = () => proof;
+  const run = await command(w, id);
+  assert.equal(run.answer, 'resolved', run.shown);
+  assert.deepEqual(run.accepted, [proof, proof]);
+  assert.match(run.atPrompt[0].shown, /Part: Order record\n/);
+  assert.ok(run.atPrompt[0].shown.includes('The chain shows that this order record was written.'));
+  assert.ok(run.atPrompt[0].shown.endsWith(ASKS_NAME + '\n') && run.atPrompt[1].shown.endsWith(QUESTION + '\n'));
+  assert.deepEqual(run.calls, [{purchaseId: id, kind: 'replay-settlement', proof: {operatorId: NAME, assertedAt: AT, key: keyOf(id, 'anchor'),
+    stage: 'anchor', settlementId, retained, evidence: {kind: 'executed', feeOs: ceiling}}}]);
+  noCall(await command(w, id), 'already settled');
+  assert.deepEqual([w.record(id, 'anchor').settlements.map(row => row.id), w.charged(id, 'anchor'), w.transport], [[settlementId], ceiling + STORAGE, sent]);
+});
+
 test("an order record's settlement is not repaired while no answer about it counts as proof", async t => {
   const w = await world(t), id = await w.buy('one', {anchor: SENT, named: true}), key = keyOf(id, 'anchor');
-  await w.edit(document => { document.settlementIntents = [{stage: 'anchor', key, purchaseId: id, intentId: 'cut', settlementId: `${id}:anchor:9:executed`, release: true, retained: text(parts(0n, ceiling, STORAGE)), historySeq: 9, expectedRevision: 1, state: 'open'}]; });
+  await w.edit(document => { document.settlementIntents = [{stage: 'anchor', key, purchaseId: id, intentId: 'cut', settlementId: `${id}:manual:executed`, release: true, retained: text(parts(0n, ceiling, STORAGE)), historySeq: 9, expectedRevision: 1, state: 'open'}]; });
   const {status, evidence} = w.verified(id), own = {status, stage: 'anchor', operationId: id, evidence};
   for (const [name, answer, accepted] of [['its own answer', own, [own]], ["the payment's answer", w.verified(id), []], ['no answer', undefined, []]]) {
     w.answer = () => answer;

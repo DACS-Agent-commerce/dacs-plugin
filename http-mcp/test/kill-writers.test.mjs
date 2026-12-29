@@ -1,5 +1,6 @@
 // Guarded portal routes, passive readback, simulated and native relay stop behavior,
 // filesystem stop states, durable suspensions, explicit resume, /health and commit-failure recovery.
+import { requestFor, signingProtocol } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -81,6 +82,11 @@ function collectPurchaseRoutes(router) {
   return found;
 }
 
+function signingPurchase() {
+  const protocol = signingProtocol();
+  return { status: 'agreement_pending', state: { protocol }, jobId: protocol.planned.draft.jobId };
+}
+
 function makeMountedPortal(t, { portalAutoAdvance = 'off', intentApproval = 'off', purchasesOverride = {}, withRecorder = true, stopCallback, endPurchase = null, routerOptions = {} } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-portal-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
@@ -111,10 +117,11 @@ function makeMountedPortal(t, { portalAutoAdvance = 'off', intentApproval = 'off
     approvalExpiresAt: new Date(now() + HOUR).toISOString(),
     protocol: { profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', jobId: 'job-1' },
   };
-  const seed = (key, { status = 'awaiting_approval', state = { protocol: { stage: 'identity' } } } = {}) => {
+  const seed = (key, { status = 'awaiting_approval', state = { protocol: { stage: 'identity' } }, jobId } = {}) => {
+    const terms = jobId ? { ...baseTerms, protocol: { ...baseTerms.protocol, jobId } } : baseTerms;
     const { operation, handoffToken } = ops.createIdempotent({
       accountId: account.id, kind: 'purchase', idempotencyKey: key, request: { key },
-      status, terms: baseTerms, termsHash: contentHash(baseTerms), expiresAt: new Date(now() + HOUR).toISOString(), state,
+      status, terms, termsHash: contentHash(terms), expiresAt: new Date(now() + HOUR).toISOString(), state,
     });
     return { id: operation.id, token: handoffToken, accountId: account.id, wallet };
   };
@@ -928,12 +935,14 @@ test('a saved plan resumes on an accepted click without signature fields', async
     async agreementPlan(args) {
       calls.push([args.signature, args.delegationSignature]);
       if (!accept) throw new OperationError('wrong_wallet', 'Connect the wallet bound to this purchase.');
-      return { operation: world.purchases.portalOperation(args.operationId, args.token), request: { message: 'saved plan' } };
+      const operation = world.purchases.portalOperation(args.operationId, args.token);
+      return { operation, request: { ...requestFor(operation.state.protocol.planned), message: 'saved plan' } };
     },
   } });
   const server = await listenApp(world.app);
   t.after(() => server.close());
-  const p = world.seed('saved-plan', { status: 'agreement_pending', state: { protocol: { stage: 'agreement-signing', planned: { agreementMessage: 'saved plan' } } } });
+  const saved = signingPurchase();
+  const p = world.seed('saved-plan', saved);
   const plan = body => postRaw(server.origin, `/portal/api/purchase/${p.id}/agreement/plan`, { token: p.token, ...body });
   world.stopGuard.commitObservation({ operationId: p.id, route: 'view' });
   const changes = () => world.db.prepare('SELECT total_changes() AS n').get().n;
@@ -954,7 +963,8 @@ test('a saved plan resumes on an accepted click without signature fields', async
   accept = true;
   const accepted = await plan({});
   assert.equal(accepted.status, 200);
-  assert.deepEqual(accepted.body.signRequest, { kind: 'agreement', message: 'saved plan' });
+  const { plan: { agreementHash }, agreementMessage, anchorMessage } = saved.state.protocol.planned;
+  assert.deepEqual(accepted.body.signRequest, { kind: 'agreement', message: 'saved plan', agreementHash, agreementMessage, anchorMessage });
   assert.equal(accepted.body.writesSuspended, false);
   assert.equal(world.stopGuard.isSuspended(p.id), false);
   assert.deepEqual(calls, [['', undefined], ['', undefined]]);
@@ -1018,10 +1028,12 @@ test('a request of the buyer whose client call meets the stop saves the pause on
   let thrown = null;
   const refuse = async () => { throw thrown; };
   const world = makeMountedPortal(t, { purchasesOverride: Object.fromEntries(CLIENT_CALLS.map(([, method]) => [method, refuse])) });
-  const server = await listenApp(world.app), p = world.seed('stop-in-the-call');
+  const server = await listenApp(world.app), ordinary = world.seed('stop-in-the-call');
+  const signing = world.seed('stop-when-signing', signingPurchase());
   t.after(() => server.close());
   const rows = () => world.db.prepare('SELECT operation_id, route, cause FROM stop_suspensions').all().map((row) => ({ ...row }));
   for (const [route, , body] of CLIENT_CALLS) {
+    const p = route === 'agreement/sign' ? signing : ordinary;
     const send = (token) => postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token, ...body }, { origin: PUBLIC_ORIGIN });
     for (const code of ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']) {
       world.db.prepare('DELETE FROM stop_suspensions').run();
@@ -1061,7 +1073,8 @@ test("a seller's refusal on a step-by-step route is answered as the seller's wit
   let seeded = 0;
   const pauses = (id) => world.db.prepare('SELECT cause FROM stop_suspensions WHERE operation_id = ?').all(id).map(({ cause }) => cause);
   const ask = async (route, body, error, prepare = () => {}) => {
-    const setup = /^(?:agreement|protocol)\//.test(route) ? { status: 'agreement_pending', state: { protocol: { stage: 'identity', attempts: [] } } } : {};
+    const setup = route === 'agreement/sign' ? signingPurchase()
+      : /^(?:agreement|protocol)\//.test(route) ? { status: 'agreement_pending', state: { protocol: { stage: 'identity', attempts: [] } } } : {};
     const p = world.seed(`seller-code-${seeded++}`, route === 'report' ? { status: 'payment_handoff' } : setup);
     prepare(p);
     thrown = () => error(p);

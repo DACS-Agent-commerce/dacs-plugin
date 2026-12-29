@@ -18,8 +18,11 @@ test('an approved purchase whose order record was refused before its signature s
   assert.deepEqual([w.sigs.transactions, w.node.confirms, w.node.broadcasts], [0, 0, 0]);
   const slot = (await createPurchaseJournal({ keystorePath: w.keystorePath }).read()).useIntents[purchaseId]['1:anchor-create'];
   assert.equal(slot.writeState, 'unsent');
-  for (const [when, view] of [['the purchase', first], ['its status', await ask('dacs_purchase_status', { purchaseId })], ['a repeat', await ask('dacs_buy', { purchaseId })]]) {
-    assert.deepEqual([view.purchaseId, view.status, view.message], [purchaseId, 'cancelled', `${unsentText(purchaseId)} ${KEPT}`], when);
+  // A repeat finds the order plan still open, because the height cannot be read, so it also says that the wallet stays blocked.
+  const said = unsentText(purchaseId), blocked = 'This wallet stays blocked until the client closes the order plan. Check again with dacs_buy and this purchase ID. You can buy with another wallet.';
+  for (const [when, view, message] of [['the purchase', first, `${said} ${KEPT}`], ['its status', await ask('dacs_purchase_status', { purchaseId }), `${said} ${KEPT}`],
+    ['a repeat', await ask('dacs_buy', { purchaseId }), `${said} ${blocked} ${KEPT}`]]) {
+    assert.deepEqual([view.purchaseId, view.status, view.message], [purchaseId, 'cancelled', message], when);
   }
   assert.deepEqual(w.reserved().map(({ stage, released }) => [stage, released]).sort(), [['anchor', false], ['payment', false]]);
   assert.deepEqual([w.sigs.transactions, w.node.confirms, w.node.broadcasts], [0, 0, 0]);

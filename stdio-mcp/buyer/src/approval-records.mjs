@@ -1,5 +1,5 @@
 import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
-import {isPurchaseOperationId} from '@kynesyslabs/dacs-client';
+import {agreementRequestHash, isPurchaseOperationId} from '@kynesyslabs/dacs-client';
 
 /** The SDK's check of a purchase ID, shared with the journal: returns a boolean and never throws. */
 export {isPurchaseOperationId};
@@ -284,6 +284,14 @@ function checkOwner({kind, paid, round}, {request, material}, binding, current) 
  * before that. `unsent`: it never will. A claim that was saved as `issued` at once says neither.
  */
 const CLAIM_STATES = ['claimed', 'unsent'], WRITE_STEPS = {approved: ['issued', 'claimed'], claimed: ['issued', 'unsent']};
+/**
+ * What the process that ended an order record as `unsent` saves with the close when the key was never called for it. Only the shape is
+ * checked here. Whether it fits the purchase, the claim, the wallet, the network and the order's bytes is for the reconciliation to say.
+ */
+const proofFields = {purchaseId: string, bindingHash: hex, requestHash: hex, originalRequestHash: hex, storageAddress: string,
+  wallet: string, walletJournalId: string, network: string, chainIdentity: string};
+const unclaimedFields = {...proofFields, neverClaimed: value => value === true, clientRequestHash: hex};
+const unsignedProof = shape(proofFields), olderProof = shape(unclaimedFields), neverClaimedProof = shape({...unclaimedFields, nonce: positive});
 
 function readSlot(slot, intent, records, bindings) {
   const descriptor = parseSlot(slot);
@@ -306,10 +314,20 @@ function readSlot(slot, intent, records, bindings) {
     if (hasState) hashes.writeState = state;
   }
   if (closed) {
+    // Older closes lack the client's digest. They can still be read, but cannot prove an unsigned CREATE.
+    if (Object.hasOwn(intent, 'clientRequestHash')) {
+      requireValid(kind === 'anchor-create' && state === 'unsent' && hex(intent.clientRequestHash));
+      hashes.clientRequestHash = intent.clientRequestHash;
+    }
+    if (Object.hasOwn(intent, 'unsigned')) {
+      requireValid(kind === 'anchor-create' && state === 'unsent' && (unsignedProof(intent.unsigned) || olderProof(intent.unsigned) || neverClaimedProof(intent.unsigned)));
+      hashes.unsigned = intent.unsigned;
+    }
     requireValid(canonicalize(intent) === canonicalize(hashes));
     return null;
   }
   requireValid(!replaced && !record.closed && string(intent.request) && object(intent.material));
+  if (slot === '1:anchor-create' && CLAIM_STATES.includes(state) && hex(intent.settledRefusal)) hashes.settledRefusal = intent.settledRefusal;
   const decoded = {slot, request: JSON.parse(intent.request), material: mapValues(intent.material, JSON.parse)};
   if (paid) decoded.originalRequest = JSON.parse(intent.originalRequest);
   const {slot: encodedSlot, ...encoded} = keptRequest(decoded);
@@ -326,6 +344,7 @@ function inspectSection(section, selector) {
     requireValid(object(section) && Object.keys(section).every(key => ['approvals', 'useIntents'].includes(key)));
     const {approvals = {}, useIntents = {}} = section;
     requireValid(object(approvals) && object(useIntents));
+    requireValid(Object.values(useIntents).filter(slots => slots['1:anchor-create']?.settledRefusal).length <= 1);
     if (Object.keys(section).length < 2) encode({approvals, useIntents}, MAX_APPROVAL_SECTION_BYTES);
     const purchases = new Set([...Object.keys(approvals), ...Object.keys(useIntents)]);
     let result;
@@ -450,8 +469,9 @@ export function endClaim(section, {purchaseId, slot, writeState}) {
   return commitSection(section, purchaseId, records, {...slots, [slot]: {...current, writeState}});
 }
 
-function hashesOnly({version, bindingHash, requestHash, materialHashes, originalRequestHash, writeState}) {
+function hashesOnly({version, bindingHash, requestHash, materialHashes, originalRequestHash, writeState, originalRequest}) {
   return {version, closed: true, bindingHash, requestHash, materialHashes,
+    ...writeState === 'unsent' ? {clientRequestHash: agreementRequestHash(JSON.parse(originalRequest).params[0])} : {},
     ...originalRequestHash ? {originalRequestHash, writeState: writeState ?? 'issued'} : {}};
 }
 
@@ -535,16 +555,17 @@ export function replaceReapprovalRound(section, {purchaseId, binding}) {
   return commitSection(section, purchaseId, {...records, R: next}, closeOwned(slots, 'R', round));
 }
 
-/** Close a binding and remove its slot bodies once. Refuse missing bindings or invalid first revisions. */
-export function closeSlots(section, {purchaseId, approval, closedRevision}) {
+/** Close a binding and remove its slot bodies once. Refuse missing bindings or invalid first revisions. `unsigned` is the proof kept with an unsent order record. */
+export function closeSlots(section, {purchaseId, approval, closedRevision, unsigned}) {
   if (![1, 2, 'R'].includes(approval)) refuse(unknown);
   const {records, slots} = purchaseRecords(section, purchaseId);
   const binding = records[approval];
   if (!binding) refuse('approval_binding_missing');
   if (binding.closed) return section;
   if (!positive(closedRevision)) refuse(badBinding);
-  return commitSection(section, purchaseId, {...records, [approval]: {...binding, closed: true, closedRevision}},
-    closeOwned(slots, approval, binding.round));
+  const closed = closeOwned(slots, approval, binding.round);
+  if (unsigned) closed['1:anchor-create'] = {...closed['1:anchor-create'], unsigned};
+  return commitSection(section, purchaseId, {...records, [approval]: {...binding, closed: true, closedRevision}}, closed);
 }
 
 function checkBindings(before, after) {
@@ -569,7 +590,9 @@ function checkSlots(before, after, records) {
     const {approval, round, kind} = parseSlot(name);
     const binding = records[approval];
     if (binding.closed || (round && round < binding.round)) {
-      requireValid(same(next, hashesOnly(old)));
+      requireValid(same(next, {...hashesOnly(old), ...next.unsigned && {unsigned: next.unsigned}}));
+    } else if (!old.settledRefusal && next.settledRefusal) {
+      requireValid(old.writeState === 'claimed' && same(next, {...old, settledRefusal: next.settledRefusal}));
     } else if (WRITE_STEPS[old.writeState]?.includes(next.writeState)) {
       requireValid(same(next, {...old, writeState: next.writeState}));
     } else {
@@ -711,6 +734,38 @@ const without = (map = {}, ids) => Object.fromEntries(Object.entries(map).filter
 /** The seal covers only purchases that left the journal, so a move that was cut short does not look like damage. */
 const sealOf = moved => Object.keys(moved).length ? sha256Hex(archiveText(moved)) : undefined;
 
+// The journal and archive index plain JSON records by purchase ID. Only own data belongs to a purchase.
+const ownRecord = (records, id) => Object.getOwnPropertyDescriptor(records, id)?.value;
+const laneLists = ['reservations', 'moves', 'settlementIntents', 'resolutionAudit'];
+const stageKey = (id, stage) => JSON.stringify([id, stage]);
+const belongs = (name, id, row) => name === 'moves' ? row.key === stageKey(id, row.stage) : row.purchaseId === id;
+
+/** The exact rows to file, including refused attempts and the operator's proof. */
+export function purchaseAccounting(document, id) {
+  const account = {entry: ownRecord(document.entries, id)};
+  for (const name of laneLists) account[name] = document[name]?.filter(row => belongs(name, id, row)) ?? [];
+  return account;
+}
+
+// The old seal may already cover the approvals. Until the journal commits, exclude only the new
+// part of that record, and only if every row reads back exactly as it is in the journal.
+function partition(moved, document) {
+  const both = [], sealed = {...moved};
+  for (const [id, record] of Object.entries(moved)) {
+    if (record?.accounting && Object.hasOwn(document.entries ?? {}, id)) {
+      const {accounting, ...rest} = record;
+      if (!same(accounting, purchaseAccounting(document, id))) refuse('approval_archive_conflict');
+      sealed[id] = rest;
+    }
+    if (Object.hasOwn(document.approvals ?? {}, id)) {
+      if (!same(ownRecord(sealed, id), recordOf(document, id))) refuse('approval_archive_conflict');
+      both.push(id);
+      delete sealed[id];
+    }
+  }
+  return {sealed, both};
+}
+
 /**
  * Read an archive against its journal. `moved` is all it holds, `both` the purchases the journal still holds too, and
  * `sealed` the rest. Throws approval_archive_conflict if two copies differ and approval_archive_invalid without the journal's seal.
@@ -721,9 +776,9 @@ export function readApprovalArchive(text = archiveText({}), document) {
     requireValid(object(purchases) && archiveText(purchases) === text);
     return purchases;
   });
-  const both = Object.keys(moved).filter(id => Object.hasOwn(document.approvals ?? {}, id)), sealed = without(moved, both);
-  if (!both.every(id => same(moved[id], recordOf(document, id)))) refuse('approval_archive_conflict');
-  if (sealOf(sealed) !== document.approvalArchive) refuse('approval_archive_invalid');
+  const {sealed, both} = partition(moved, document);
+  if (sealOf(sealed) !== document.approvalArchive ||
+      Object.values(sealed).some(record => record?.accounting) !== (document.archivedAccounting === true)) refuse('approval_archive_invalid');
   return {moved, sealed, both};
 }
 
@@ -741,17 +796,29 @@ export function isUnsentOnly({useIntents = {}}, id) {
 }
 
 /** The archive text that adds purchases `ids`, and the journal members left after they moved. The archive only grows. */
-export function movedApprovals(document, {moved}, ids) {
-  const all = {...moved, ...Object.fromEntries(ids.map(id => [id, recordOf(document, id)]))}, approvals = without(document.approvals, ids);
-  return {text: archiveText(all), members: {approvals, useIntents: without(document.useIntents, ids),
-    approvalArchive: sealOf(without(all, Object.keys(approvals)))}};
+export function movedApprovals(document, {moved}, ids, groupId) {
+  const all = {...moved}, members = {approvals: without(document.approvals, ids), useIntents: without(document.useIntents, ids)};
+  for (const id of ids) all[id] ??= recordOf(document, id);
+  if (groupId !== undefined) {
+    all[groupId] = {...ownRecord(all, groupId), accounting: purchaseAccounting(document, groupId)};
+    members.archivedAccounting = true;
+    members.entries = without(document.entries, [groupId]);
+    for (const name of laneLists) if (document[name]) members[name] = document[name].filter(row => !belongs(name, groupId, row));
+  }
+  members.approvalArchive = sealOf(partition(all, {...document, ...members}).sealed);
+  return {text: archiveText(all), members};
 }
 
 /** Allow one deletion: closed purchases whose same copy is in the archive on disk, sealed in the same change. */
-export function checkApprovalMove(prev, next, archive) {
+export function checkApprovalMove(prev, next, archive, groupId) {
   const ids = archive.both.filter(id => !Object.hasOwn(next.approvals, id));
-  checked('approval_transition_invalid', () =>
-    requireValid(ids.length && ids.every(id => closedStages(prev, id)) && same(movedApprovals(prev, archive, ids).members, next)));
+  checked('approval_transition_invalid', () => {
+    requireValid((ids.length || groupId !== undefined) && ids.every(id => closedStages(prev, id)));
+    if (groupId !== undefined) requireValid(archive.moved[groupId]?.accounting);
+    const {members} = movedApprovals(prev, archive, ids, groupId);
+    const active = prev.active === groupId ? null : prev.active;
+    requireValid(same(groupId === undefined ? members : {...prev, ...members, active}, next));
+  });
 }
 
 /** What the SDK ends a purchase with, apart from `settled_verified`. A status or stage it adds later does not count as over. */
@@ -778,4 +845,19 @@ export function operationIsOver(operation) {
   const protocol = operation.state?.protocol;
   if (!protocol) return !operation.terms?.protocol;
   return REJECTED.includes(protocol.stage) || (protocol.stage === 'completed' && protocol.bundle?.buyerCopyReadBack === true);
+}
+
+/** The pinned client's key call records the finalized transaction, including its reference block. */
+export function calledKey(row) {
+  return row?.stage === 'key-called' && Object.keys(row).length === 6 && hex(row.requestHash) && hex(row.hash)
+    && string(row.requestId) && row.requestId.length > 0 && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(row.requestId)
+    && Number.isSafeInteger(row.nonce) && row.nonce > 0 && Number.isSafeInteger(row.referenceBlock) && row.referenceBlock >= 0;
+}
+
+/** The two client key rows that precede or exclude a call. Unknown fields or a partial row prove nothing. */
+export function beforeKey(row) {
+  if (!hex(row?.requestHash)) return false;
+  if (row.stage === 'key-closed') return Object.keys(row).length === 2;
+  return row.stage === 'request-taken' && Object.keys(row).length === 4 && Number.isSafeInteger(row.nonce) && row.nonce > 0
+    && string(row.requestId) && row.requestId.length > 0;
 }

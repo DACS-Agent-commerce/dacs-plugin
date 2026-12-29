@@ -182,7 +182,7 @@ test('portal render with both on: the identity panel stays in the Seller row and
     leaseNotice: null, cancelled: view => view.status === 'cancelled' && view.evidence && !view.evidence.outcomeUnknown,
     simulatedProfile: false, sim: (s) => s, simLabel: (s) => s, simulatedBanner: () => null, compact: (...nodes) => nodes.filter(Boolean),
     flow: (...nodes) => dom.app.replaceChildren(...nodes), modeText: (s) => s ?? 'TEST mode', action: () => new ReportNode('button'), recheckAction: () => new ReportNode('button') });
-  vm.runInContext(`${slice('const el = (tag', 'const log = (')}${slice('const details = (', '// ---------------- wallet provider')}${slice('const LAYER_TEXT = {', 'async function purchaseFlow(')}${PURCHASED_REPORT_SCRIPT}${slice('  let lastSellerIdentity;', '  async function pay(view)')}`, context);
+  vm.runInContext(`${slice('const el = (tag', 'const log = (')}${slice('const details = (', '// ---------------- wallet provider')}${slice('const LAYER_TEXT = {', 'async function purchaseFlow(')}${PURCHASED_REPORT_SCRIPT}${slice('  const unsignedAgreement =', '  async function savedPlan(')}${slice('  let lastSellerIdentity;', '  async function pay(view)')}`, context);
   const p = reportProjection();
   p.delivery.report.content.text = 'TEST report text: GitHub @made_up is verified'; rehash(p);
   const identity = { status: 'observed', identities: { github: [{ value: 'fixture-seller', url: 'https://github.com/fixture-seller', signals: { vetStatus: 'not-vet', label: `${PREFIX} TEST signals`, bindingStatus: 'bound', source: 'TEST', cache: 'fresh' } }], x: [], domains: [] },

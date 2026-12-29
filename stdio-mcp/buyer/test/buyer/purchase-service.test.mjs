@@ -321,7 +321,7 @@ test('the builder passes the verifier and service unchanged and reads a purchase
   assert.equal(options.dacsProtocol, input.dacsProtocol);
   assert.equal(options.buyerAccess, input.buyerAccess);
   assert.equal(Object.hasOwn(options.dacsProtocol, 'sellerEndpoint'), false);
-  assert.deepEqual(Object.keys(world.readers).sort(), ['history', 'operation', 'operationByKey', 'token']);
+  assert.deepEqual(Object.keys(world.readers).sort(), ['history', 'linkEnded', 'operation', 'operationByKey', 'token']);
 
   const {dacsProtocol} = input, agreement = changes => ({dacsProtocol: {...dacsProtocol, walletAgreement: {...dacsProtocol.walletAgreement, ...changes}}}), before = clientRows(world);
   const attempt = changes => prepare({...world, ...build(world, changes)}, 'missing');

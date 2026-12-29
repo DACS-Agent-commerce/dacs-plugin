@@ -271,7 +271,7 @@ const PHASES = {
     });
     return {shown, slots: paymentStates(savedSlots(w))};
   },
-  /** A claim refused before its save leaves the payment approved; in this step or on this connection it cannot refresh or claim again. */
+  /** Only a later step can refresh a proven refusal. A second claim in the same step leaves this connection holding the payment. */
   async claimRefused(w) {
     await pay(w, async (owner, input) => {
       const run = await refreshed(w, owner, input, 2);

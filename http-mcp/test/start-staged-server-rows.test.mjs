@@ -2,6 +2,7 @@
 // when the purchase, the wallet or the Start changed before or during its client step. The world is
 // test/helpers/staged-start-world.mjs; it lifts the purchase hold in this process.
 import { JOB, MINUTE, refusal, refused, SECRET, stagedWorld, until } from './helpers/staged-start-world.mjs';
+import { planFor } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';
@@ -86,15 +87,39 @@ test('an enabled Start and sign answer carry the TP-1 view and call no passive r
   assert.deepEqual([answer.status, answer.body.sellerIdentity], [200, { name: 'TEST seller' }]);
 
   // answerView carries the shown status from shownPurchase on both Start and sign.
-  const unknown = await stagedWorld(t, { routerOptions: {
-    shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops: unknown.ops,
-      delivery: { releaseRecord: () => ({ complete: true, delivery: { state: 'claimed' } }) }, accountId, operationId, status, now: () => unknown.clock.at }),
-  } });
-  unknown.saveThrough('signatures');
-  unknown.delivery = claimed;
-  unknown.write({ status: 'expired' });
-  const recoveryView = await unknown.start();
-  assert.deepEqual([recoveryView.status, recoveryView.body.status, recoveryView.body.start.resume.kind], [200, 'agreement_pending', 'create-recovery']);
+  for (const purchaseStatus of ['expired', 'agreement_pending']) {
+    let complete = true;
+    const recovery = await stagedWorld(t, { routerOptions: {
+      shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops: recovery.ops,
+        delivery: { releaseRecord: () => ({ complete, operationId, delivery: { ...claimed, requestHash: 'a'.repeat(64) } }) },
+        accountId, operationId, status, now: () => recovery.clock.at }),
+    } });
+    recovery.saveThrough('signatures');
+    recovery.delivery = claimed;
+    recovery.write({ status: purchaseStatus, protocol: { walletAnchorClaimed: true } });
+    const readOnlyStart = async () => {
+      const changes = () => recovery.db.prepare('SELECT total_changes() AS n').get().n;
+      const before = changes(), answer = await recovery.start();
+      recovery.quiet();
+      assert.equal(recovery.reads.passive, 0);
+      assert.equal(changes(), before);
+      return answer;
+    };
+    const recoveryView = await readOnlyStart();
+    assert.equal(recoveryView.status, 200, purchaseStatus);
+    assert.deepEqual([recoveryView.status, recoveryView.body.status, recoveryView.body.start.resume.kind], [200, 'agreement_pending', 'create-recovery']);
+    assert.deepEqual([recovery.record().stage, recovery.record().recovery, recoveryView.body.start.wallet.plannedNonce], ['recovery', true, null]);
+    assert.throws(() => recovery.starts.check(recovery.id, recovery.token, recovery.intent), { code: 'intent_refused' });
+    if (purchaseStatus === 'expired') {
+      complete = false;
+      assert.deepEqual(refused(await readOnlyStart()), REFUSED);
+      assert.equal(recovery.record(), null);
+      complete = true;
+      recovery.write({ protocol: { signatures: undefined } });
+      assert.deepEqual(refused(await readOnlyStart()), REFUSED);
+      assert.equal(recovery.record(), null);
+    }
+  }
   const signShown = await stagedWorld(t, { routerOptions: { shownPurchase: ({ status }) => ({ status: status === 'agreement_pending' ? 'shown_pending' : status }) } });
   assert.equal((await signShown.start()).body.status, 'shown_pending');
   await signShown.openStage('sign');
@@ -269,7 +294,11 @@ test('each Start route refuses malformed structure and scopes parser errors to t
   const draft = async (length) => {
     const planning = await stagedWorld(t);
     await planning.openStage('context');
-    planning.points['saved:planned'] = () => { const { planned } = planning.protocol(); planning.write({ protocol: { planned: { ...planned, draft: { ...planned.draft, padding: fill(length) } } } }); };
+    planning.points['saved:planned'] = () => {
+      const draft = structuredClone(planning.protocol().planned.draft);
+      draft.terms.deliverable.schemaUrl = fill(length);
+      planning.write({ protocol: { planned: planFor(draft) } });
+    };
     return { answer: await planning.stage('context'), stage: planning.record().stage };
   };
   const plan = 65_536 - Buffer.byteLength((await draft(0)).answer.text), whole = await draft(plan), over = await draft(plan + 1);

@@ -1,6 +1,7 @@
 // A clicked route that only reads back and takes nothing leaves the pause row untouched
 // without making another waiting click refuse with writes_suspended.
 import test from 'node:test';
+import { signingProtocol } from './helpers/saved-agreement.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -31,6 +32,7 @@ async function setup(t, { protocolRecheck, askClient, beforeRead } = {}) {
   const at = new Date(Date.now()).toISOString();
   const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
   const id = 'pur-readonly-click';
+  const protocol = askClient ? signingProtocol() : { stage: 'agreement-signing' };
   const token = ops.handoffTokenFor(id);
   const { createHash } = await import('node:crypto');
   const tokenHash = createHash('sha256').update(`dacs-handoff-hash:${token}`).digest('hex');
@@ -38,8 +40,8 @@ async function setup(t, { protocolRecheck, askClient, beforeRead } = {}) {
     VALUES (?, ?, 'purchase', 'k1', 'r1', 'agreement_pending', ?, '0000', ?, ?, ?, ?, ?, ?)`).run(
     id,
     account.id,
-    JSON.stringify({ buyer: { wallet: BUYER }, seller: { claim: 'did:demos:agent:seller' }, protocol: { jobId: 'job-1' } }),
-    JSON.stringify({ protocol: { stage: 'agreement-signing' } }),
+    JSON.stringify({ buyer: { wallet: BUYER }, seller: { claim: 'did:demos:agent:seller' }, protocol: { jobId: protocol.planned?.draft.jobId ?? 'job-1' } }),
+    JSON.stringify({ protocol }),
     tokenHash,
     expires,
     expires,
@@ -52,7 +54,7 @@ async function setup(t, { protocolRecheck, askClient, beforeRead } = {}) {
       if (!op) throw new OperationError('not_found', 'not found');
       return op;
     },
-    portalEvidence: () => ({}),
+    portalEvidence: () => ({ protocol: { stage: protocol.stage, revision: protocol.revision } }),
     status: (acctId, opId) => ({ operation: ops.get(acctId, opId), history: [] }),
     protocolRecheck: protocolRecheck ?? (async ({ operationId, token: tok }) => {
       await beforeRead?.();
@@ -62,7 +64,7 @@ async function setup(t, { protocolRecheck, askClient, beforeRead } = {}) {
   };
   const app = express();
   app.use(createPortalRouter({
-    config: { publicOrigin: PUBLIC_ORIGIN, mcpUrl: `${PUBLIC_ORIGIN}/mcp`, intentApproval: 'off', portalAutoAdvance: 'off', showcaseWalkthrough: 'off', sellerIdentities: 'off', sdkPurchases: 'off' },
+    config: { publicOrigin: PUBLIC_ORIGIN, mcpUrl: `${PUBLIC_ORIGIN}/mcp`, intentApproval: 'off', portalAutoAdvance: 'off', showcaseWalkthrough: 'off', sellerIdentities: 'off', ...(!askClient && { sdkPurchases: 'off' }) },
     db, authServer: null, accounts, challenges, purchases, identityActions: {}, sellerIdentities: null, linkSecret: Buffer.alloc(32, 7),
     logger: SILENT_LOGGER, chain: {}, stopGuard,
     ...(askClient ? { createDelivery: { forOperation: () => null, askClient } } : {}),

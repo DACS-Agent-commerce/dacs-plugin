@@ -12,7 +12,7 @@ const {walletLaneKey} = await import('@kynesyslabs/dacs-client/wallet/durable-jo
 const purchases = new URL('./purchases.mjs', import.meta.resolve('@kynesyslabs/dacs-client')), {PURCHASE_TERMINAL_STATUSES} = await import(purchases);
 const source = readFileSync(purchases, 'utf8');
 /** The quoted names of one constant in the client's source. The package does not export it. */
-const namesIn = constant => [...new RegExp(`const ${constant} = [^;]*;`).exec(source)[0].matchAll(/'([^']+)'/g)].map(([, name]) => name);
+const namesIn = (constant, text = source) => [...new RegExp(`const ${constant} = [^;]*;`).exec(text)[0].matchAll(/'([^']+)'/g)].map(([, name]) => name);
 
 const LINK_REFUSED = {name: 'OperationError', message: 'unknown or invalid approval link'};
 const SIGNATURE = `0x${'1'.repeat(128)}`, HASH = '2'.repeat(64), MINUTE = 60_000;
@@ -218,7 +218,12 @@ test('the store has one finish rule, and the client gets one narrowed adapter on
   const text = readFileSync(new URL('../../src/purchase-store.mjs', import.meta.url), 'utf8');
   assert.match(text, /^import \{operationIsOver\} from '\.\/approval-records\.mjs';$/m);
   assert.equal(text.split('PURCHASE_FINISHED_STATUSES').length, 2);
-  const rest = text.replace(/PURCHASE_FINISHED_STATUSES = [^;]*;/, '');
+  // The recorded-order proof checks the event hash and the matching final event separately.
+  const hashCheck = "!(['payment_failed', 'cancelled'].includes(type) && data?.txHash)";
+  const endCheck = "['cancelled', 'expired'].includes(operation.status) && history.at(-1)?.type === operation.status";
+  assert.equal(text.split(hashCheck).length, 2);
+  assert.equal(text.split(endCheck).length, 2);
+  const rest = text.replace(/PURCHASE_FINISHED_STATUSES = [^;]*;/, '').replace(hashCheck, '').replace(endCheck, '');
   assert.deepEqual([...PURCHASE_TERMINAL_STATUSES].filter(status => rest.includes(`'${status}'`)), ['settled_verified']);
 
   const world = await createWorld(t);
@@ -298,6 +303,8 @@ test('a paid purchase keeps its handoff value past 24 hours and a restart, and n
       ...Object.fromEntries(readers.map(name => [name, 'open']))};
     assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name => [name, found[name]])), expected);
     assert.ok(!Object.values(found).includes('not_found'));
+    assert.equal(world.readers.operation(world.id).state.protocol.nativePaymentLaneIssued, true);
+    assert.equal(issued(world), 3);
   }
   // The wallet never answered. Its own journal names the payment, and the chain settles it.
   silent.land();
@@ -352,6 +359,7 @@ test('an unpaid purchase is closed at 24 hours on either clock, also after the c
   });
 });
 
+const passive = namesIn('PASSIVE_PROTOCOL_METHODS', readFileSync(new URL(import.meta.resolve('@kynesyslabs/dacs-client')), 'utf8'));
 const PROTOCOL_MEMBERS = ['holdChainReadback', 'chainReadback', 'readIssuedPayment', 'readIssuedPaymentForHandoff', 'observeReportedPayment',
   'assertSellerReceiptReservation', 'readIssued', 'assertBuyerAccess', 'supportsMode', 'prepareTerms', 'sessionBeginRequest', 'sessionBeginAccept', 'identityRequest',
   'agreementDelegation', 'sessionIdentityAccept', 'sessionContextAccept', 'planRequest', 'runningPlan', 'planRunning', 'planFlightsRunning', 'signRequest', 'submitAgreement',
@@ -362,7 +370,9 @@ const PROTOCOL_MEMBERS = ['holdChainReadback', 'chainReadback', 'readIssuedPayme
 test('the list of what a handoff value opens names every member of the service', async t => {
   const world = await createWorld(t);
   await world.open();
+  assert.deepEqual(passive.filter(name => !PROTOCOL_MEMBERS.includes(name)), []);
   assert.equal(PURCHASE_SERVICE_MEMBERS.length, 29);
+  assert.equal(namesIn('TOKEN_ACTIONS').includes('settleRetainedPayment'), false);
   assert.deepEqual(Object.keys(world.service).sort(), [...PURCHASE_SERVICE_MEMBERS].sort());
   assert.deepEqual(namesIn('TOKEN_ACTIONS').filter(name => !PURCHASE_SERVICE_MEMBERS.includes(name)), []);
   // No member of the protocol factory takes the value, and only the two passive readers are called outside the client.

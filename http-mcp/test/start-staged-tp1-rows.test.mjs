@@ -2,6 +2,7 @@
 // create-recovery, start fence ordering, stage-3 polling and timeout, boundedJson per-route
 // validators, sellerTextLine display points, page boot profile classification, purchases-off
 // behaviour, fee ceiling forwarding, wire vectors and approval driver unit checks.
+import { unsignedAgreement } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -492,7 +493,7 @@ test('boundedJson validators check every route shape, decode 409 write-fee-cap a
       onStage: async (stage) => (stage === failStage ? { status: 409, json: { error: 'write-fee-cap', message: 'fee exceeds 18 DEM' } } : fx.answers[stage]),
     });
     const h = portalHarness(
-      { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+      unsignedAgreement('identity'),
       async () => ({ ok: true, data: {} }),
       { page: 'plain', pageSdk: false },
     );
@@ -733,7 +734,7 @@ test('mounted page sets sdk: true only for exact approved 8-member TP-1 boot ans
 
   async function bootPage(profileResponse) {
     const h = portalHarness(
-      { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+      unsignedAgreement('identity'),
       async (path) => (path.endsWith('/embedded-wallet/profile') ? profileResponse : { ok: true, data: {} }),
       { page: 'hooked', pageSdk: 'boot' },
     );
@@ -802,7 +803,7 @@ test('mounted page sets sdk: true only for exact approved 8-member TP-1 boot ans
         }
         : null;
       const h = portalHarness(
-        { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+        unsignedAgreement('identity'),
         async (path, body, enrich) => (path.endsWith('/embedded-wallet/profile') ? { ok: true, data: validTp1 } : answerFn(path, body, enrich)),
         { page: 'hooked', pageSdk: 'boot', transport },
       );

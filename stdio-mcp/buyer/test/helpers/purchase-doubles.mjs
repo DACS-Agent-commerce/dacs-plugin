@@ -2,7 +2,15 @@
 // the seller's commitment. It also records what the purchase store builds on the client. Import this module, then load the client
 // with a dynamic import.
 import assert from 'node:assert/strict';
+import {statSync} from 'node:fs';
 import {registerHooks} from 'node:module';
+
+// The pinned client reads the body via chain.getTransaction. Newer clients keep it on this observation.
+export async function loadWithTransaction() {
+  const url = new URL('./dacs/transfer-record.mjs', import.meta.resolve('@kynesyslabs/dacs-client'));
+  if (!statSync(url, {throwIfNoEntry: false})) return observation => observation;
+  return (await import(url)).withTransaction;
+}
 
 /**
  * What the replaced functions answer from: the open sellers by origin and the saved Agreements by address and job. `factories` holds

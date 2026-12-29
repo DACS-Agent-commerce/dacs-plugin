@@ -822,6 +822,10 @@ async function purchaseFlow(id) {
   // reload alike, reads the purchase status before anything is signed, and
   // continues from a plan saved meanwhile: the server returns a saved plan as
   // it is, without a signature.
+  const unsignedAgreement = view => view.agreementSignatureSaved === false && view.agreementWaitingForSeller === false && view.delivery === null
+    && !view.evidence?.outcomeUnknown && view.evidence?.protocol?.stage === 'agreement-signing'
+    && !view.evidence.protocol.notSaved && Number.isSafeInteger(view.agreementSigningRevision)
+    && view.agreementSigningRevision > 0 && view.agreementSigningRevision === view.evidence.protocol.revision;
   async function savedPlan() {
     return readPlan({ clicked: true });
   }
@@ -835,7 +839,8 @@ async function purchaseFlow(id) {
       render(view);
       return false;
     }
-    if (p?.stage === 'agreement-signing' && !p.notSaved) {
+    if (p?.stage === 'agreement-signing') {
+      if (!unsignedAgreement(view)) { render(view); return false; }
       log('The Agreement plan is saved; continuing from it. Nothing before the Agreement is signed again.');
       return api(`/portal/api/purchase/${id}/agreement/plan`, { token });
     }
@@ -869,7 +874,7 @@ async function purchaseFlow(id) {
       // Only a 202 or an answer that never arrived can leave the step
       // running; a refusal the server gave (it carries a code) is final.
       const unsettled = error.code === 'plan_in_progress' || error.indeterminate === true || !error.code;
-      if (saved === null && unsettled) log('The Agreement plan step may still be running for this purchase. Nothing new was sent. Use “Sign the DACS Agreement” to check its status and continue from a saved plan.', 'warn');
+      if (saved === null && unsettled) log('The Agreement plan step may still be running for this purchase. Nothing new was sent. Use “Review the DACS purchase” to check its status and continue from a saved plan.', 'warn');
       throw error;
     }
   }
@@ -939,6 +944,12 @@ async function purchaseFlow(id) {
       render(latest);
       throw new Error(`This purchase is paused, so your wallet was not asked to sign the Agreement; nothing was paid, and you can go on ${latest.sellerSuspension ? 'after “Re-check DACS steps”' : 'after the pause'}.`);
     }
+    const revision = latest.agreementSigningRevision;
+    if (!unsignedAgreement(latest) || !planned.signRequest || planned.agreementSigningRevision !== revision
+      || (reviewed.evidence?.protocol?.stage === 'agreement-signing' && reviewed.agreementSigningRevision !== revision)) {
+      render(latest);
+      throw new Error('The saved Agreement changed. Signing is on hold. Check the saved purchase.');
+    }
     const { agreementHash, agreementMessage, anchorMessage } = planned.signRequest;
     if (latest.id !== id || latest.evidence?.protocol?.stage !== 'agreement-signing' || !reviewed.termsHash || latest.termsHash !== reviewed.termsHash
       || latest.terms?.buyer?.wallet !== t.buyer.wallet || latest.terms?.listing?.contentHash !== t.listing.contentHash
@@ -947,7 +958,7 @@ async function purchaseFlow(id) {
       || latest.delivery || latest.linkChanged || latest.recoveryHeld || latest.linkReadbackOnly || latest.evidence?.protocol?.notSaved) {
       throw new Error('The saved purchase or wallet link changed. Signing is on hold. Check the purchase before trying again.');
     }
-    const request = { agreementHash, agreementMessage, anchorMessage };
+    const request = { agreementHash, agreementMessage, anchorMessage, revision };
     const s = planned.signRequest.summary;
     log(`Agreement ${planned.signRequest.agreementHash}: ${s.amount} (${s.amountOs} OS) to ${s.payee}, deadline ${s.deadline}.`);
     log('Sign the Agreement in your wallet (no funds move).');
@@ -965,7 +976,7 @@ async function purchaseFlow(id) {
         await offlineAgreementBroker.authenticate({ address, sign: brokerSign(sameWallet) });
       } else log('The explicitly injected packaged wallet must approve the exact simulated storage CREATE and its network debit. Payment remains held.');
     }
-    let next = await api(`/portal/api/purchase/${id}/agreement/sign`, { token, agreementSignature, anchorSignature }).catch(afterSignature);
+    let next = await api(`/portal/api/purchase/${id}/agreement/sign`, { token, agreementSignature, anchorSignature, revision }).catch(afterSignature);
     if (offlineAgreementBroker && !planned.signRequest.anchorMessage && next.evidence?.protocol?.stage === 'agreement-signing') {
       log('Review and deliberately approve the exact Agreement CREATE and complete simulated debit in the packaged wallet.');
       await offlineAgreementBroker.approveOne(brokerWallet(sameWallet));
@@ -1030,8 +1041,10 @@ async function purchaseFlow(id) {
       render(copyViewClock(lastView, { ...lastView, poll: undefined, checkFailed: true }));
     }
   }
+  // After a restart only the buyer's own click lets the server save an order that a wallet already recorded and go on from it.
+  const heldRequest = () => lastView?.recoveryHeld === true && lastView.status === 'agreement_pending' && lastView.delivery?.state === 'claimed';
   async function recheckUntilSettled() {
-    const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId));
+    const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId) || heldRequest());
     explicitRecheck = false;
     // The click's pause stays saved until its check finishes. Keep the next click available if a poll fails.
     const pendingView = resume ? view => (view.writesSuspended || writesSuspended ? copyViewClock(view, { ...view, writesSuspended: true, resumePending: Boolean(view.poll?.pending) }) : view) : view => view;
@@ -1251,8 +1264,8 @@ async function purchaseFlow(id) {
     // The old reason stops being true once the wallet is asked. A new refusal keeps the payment again.
     keptPayment = null;
     render(now);
-    // Only the payment and its relay access come from the answer that handed it out; the rest is what was just read.
-    await payHanded(copyViewClock(now, { ...now, payload: kept.view.payload, relayAccess: kept.view.relayAccess }));
+    // Only the payment, its end and its relay access come from the answer that handed it out; the rest is what was just read.
+    await payHanded(copyViewClock(now, { ...now, payload: kept.view.payload, paymentEnd: kept.view.paymentEnd, relayAccess: kept.view.relayAccess }));
   };
   // The server's word right before the wallet is asked for a payment. Without its yes the wallet is not asked and nothing is noted or
   // reported. A native payment, which the server gives out once, is kept for the next click; for any other one (`again`) that click asks the server again.
@@ -1287,6 +1300,10 @@ async function purchaseFlow(id) {
   };
   // When the wallet changed during the request that hands an approved payment out, it is kept for the right one. pay() refuses any other payment.
   const payHanded = async (next, checked = provider, checkedAddress = address) => {
+    if (next.payload && !readableServerTime(next.paymentEnd)) {
+      try { render(next); } catch { /* Missing terms must not hide the refusal. */ }
+      refuse('The payment end time cannot be verified.', 'approval_consumed');
+    }
     if (provider === checked && address === checkedAddress) {
       if (agreementCurrent(next)) provider.setRelayAccess?.(next.relayAccess?.capability);
     } else if (next.payload && matchesApproval(next, checkedAddress)) {
@@ -1434,11 +1451,14 @@ async function purchaseFlow(id) {
     const createAsked = typeof purchaseAuto !== 'undefined' && Boolean(purchaseAuto?.asked('create'));
     // A Start resumes a purchase that this server paused, so its button stays. A pause of the seller is lifted by the re-check only.
     const issuedCanAct = view.writesStopped !== true && (view.autoAdvance ? view.writesSuspended !== true && Boolean(offlineAgreementBroker) && !createAsked : canContinueSigned && !view.sellerSuspension);
-    const canSignAgreement = !noStart && !(leaseNotice && leaseNotice.nonce === undefined) && !ev.protocol?.notSaved && !claimed && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage));
+    const canReview = !noStart && !(leaseNotice && leaseNotice.nonce === undefined) && !ev.protocol?.notSaved && !claimed;
+    const canSignAgreement = canReview && unsignedAgreement(view);
+    const beforePlan = canReview && ev.protocol?.stage === 'identity' && view.agreementSignatureSaved === false && view.delivery === null;
     if (asked === 'agreement_pending') heading = agreementWaiting ? sim("Waiting for the seller's answer")
       : agreementCreateIssued && issuedCanAct ? sim('Agreement signed — record your order')
       : agreementSignedAnswered && canContinueSigned && !view.sellerSuspension && view.writesSuspended !== true && view.writesStopped !== true ? sim('Agreement signed — continue your order')
       : agreementWaitUnknown || agreementSignedSigning || view.agreementSignatureSaved === true ? sim('DACS Agreement status')
+      : beforePlan ? sim('Review the DACS purchase')
       : canSignAgreement ? sim('Review and sign the DACS Agreement')
       : sim('DACS Agreement status');
     else if (simulatedProfile) heading = asked === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
@@ -1612,8 +1632,8 @@ async function purchaseFlow(id) {
           ? `Your Agreement signature is saved and the order request is ready, but this purchase is paused and nothing was paid. “${simLabel('Record the DACS Agreement order')}” resumes this purchase, and your wallet then records the order.`
           : 'Your Agreement signature is saved and the order request is ready. Your wallet must now record the order; nothing was paid yet.'));
         if (agreementSignedAnswered) nodes.push(el('p', { role: 'status' }, 'Your Agreement signature is saved and the seller has answered. Nothing needs to be signed again, and nothing was paid yet.'));
-        if (!(leaseNotice && leaseNotice.nonce === undefined) && (agreementCreateIssued || agreementSignedAnswered || view.agreementSignatureSaved !== true)) {
-          if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel(agreementCreateIssued ? 'Record the DACS Agreement order' : agreementSignedAnswered ? 'Continue the DACS Agreement order' : 'Sign the DACS Agreement'), () => start().finally(() => recoverLease().catch(() => {})), { id: 'dacs-sign-agreement' }));
+        if (!(leaseNotice && leaseNotice.nonce === undefined) && (agreementCreateIssued || agreementSignedAnswered || beforePlan || canSignAgreement)) {
+          if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel(agreementCreateIssued ? 'Record the DACS Agreement order' : agreementSignedAnswered ? 'Continue the DACS Agreement order' : beforePlan ? 'Review the DACS purchase' : 'Sign the DACS Agreement'), () => start().finally(() => recoverLease().catch(() => {})), { id: 'dacs-sign-agreement' }));
         }
       }
       nodes.push(recheckAction());
@@ -1625,7 +1645,7 @@ async function purchaseFlow(id) {
       // The message replaces the payment actions and next step.
       if (paymentStage && view.recoveryHeld === true && !view.nodeChanged && !view.linkChanged && view.canDecline === true) {
         nodes.push(el('p', { class: 'warn', role: 'alert' }, holdText), decline());
-      }
+      } else if (paymentStage && view.recoveryHeld === true && !view.nodeChanged && !view.linkChanged && view.writesSuspended === true && view.writesStopped !== true) nodes.push(recheckAction());
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), checkedPayment(view, async () => {
         const checked = provider, checkedAddress = address;
@@ -1831,7 +1851,8 @@ async function purchaseFlow(id) {
     let txHash = null, walletAsked = false;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload, { effect: { operationId: id, purpose: 'payment', approvalRefresh }, beforeAsk() { needAgreementTime(view); walletAsked = true; } });
+      const timed = { payBy: steadyNow() + view.paymentEnd - purchaseTime(view) };
+      txHash = await walletSend(view.payload, { effect: { operationId: id, purpose: 'payment', approvalRefresh, ...timed }, beforeAsk() { needAgreementTime(view); walletAsked = true; } });
     } catch (error) {
       if (held && !walletAsked) return keepUnasked(view, held, askedAddress);
       const reported = await reportWalletError(view, error);

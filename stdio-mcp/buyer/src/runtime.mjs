@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { channel } from 'node:diagnostics_channel';
 import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -132,8 +133,8 @@ export async function createPurchaseRuntime(e = process.env, {
 }
 
 /**
- * The reads that can confirm a native payment, for the purchase service. Three come from the wallet's own `sourceCapability`, which compares an
- * included payment with the signed copy in the wallet's journal, and `observePassiveTransfer` from `passiveChain`. The source must read the node
+ * The wallet's `sourceCapability` compares an included payment with the signed copy in its journal and can look it up by saved payload.
+ * The passive hash reader comes from `passiveChain`. The source must read the node
  * and chain of the public reader `chain` on the approved network. An included payment without a signed copy is answered `unavailable`. Once
  * `isClosing()`, or once the node marked an answer as simulated (`isSimulated()`), nothing is answered.
  */
@@ -146,47 +147,165 @@ export function paymentReadsFrom({ sourceCapability, passiveChain, chain, isClos
       if (isClosing()) throw closedNow();
       const seen = await Reflect.apply(call, from, given);
       if (isSimulated()) throw refusal('network_identity_mismatch');
-      return name === 'observePurchaseTransfer' && seen?.status === 'included' && !Object.hasOwn(seen, 'sourceDisposition') ? { status: 'unavailable', reason: 'no signed copy to compare with' } : seen;
+      if ((name === 'observePurchaseTransfer' || name === 'observeRetainedTransfer') && seen?.status === 'included') {
+        const comparison = Object.getOwnPropertyDescriptor(seen, 'sourceDisposition')?.value;
+        if (!['included', 'failed'].includes(comparison)) return { status: 'unavailable', reason: 'no signed copy to compare with' };
+      }
+      return seen;
     };
   };
   return Object.freeze({
     observeTransfer: read(source, 'observeTransfer', source?.observeTransfer),
     observePurchaseTransfer: read(source, 'observePurchaseTransfer', source?.observePurchaseTransfer),
+    observeRetainedTransfer: read(source, 'observeRetainedTransfer', source?.observeRetainedTransfer),
     getTransaction: read(source, 'getTransaction', source?.getTransaction),
     observePassiveTransfer: read(passiveChain, 'observePassiveTransfer', passiveChain?.observePassiveTransfer),
   });
 }
 
-/** How long the node may be read for all open payments of one opening or one repeat together. */
+/** Check the factory, local stop and lock immediately before registering the journal. */
+export function requireJournalReady(closer, guards, journal) {
+  if (closer.closing()) throw closedNow();
+  if (guards.stopCheck() || journal.isLockLost()) throw refusal('writes_stopped');
+}
+
+function retainedPaymentService(service) {
+  if (!isFn(service?.settleRetainedPayment)) throw invalid('service.settleRetainedPayment');
+  return service;
+}
+
+/** Supersessions and retained payments use the owned purchase ID without a new transaction hash. */
+export function paymentRecheckFrom({ readers, accountId, paymentService, deliveryService, useRetainedPayment, paymentReads, openingService, nodeRecheck }) {
+  if (!isFn(useRetainedPayment)) throw invalid('useRetainedPayment');
+  if (paymentReads && !isFn(openingService)) throw invalid('openingService');
+  return request => {
+    const { operationId } = request, operation = readers.operation(operationId), status = operation?.status;
+    if (status === 'superseded') return paymentService().verifyDeal({ accountId, operationId });
+    const opening = paymentReads?.opening;
+    const service = opening ? openingService() : status === 'settled_verified' ? deliveryService() : paymentService();
+    if (useRetainedPayment(operation, service)) return retainedPaymentService(service).settleRetainedPayment({ accountId, operationId, signal: paymentReadScope.getStore() });
+    if (opening?.deadline?.aborted) return status === 'settled_verified' ? undefined : nodeRecheck?.(request);
+    // Resolve the handoff token once, only for the route that uses it.
+    return service.protocolRecheck({ ...request });
+  };
+}
+
+/** Shared window for starting node reads on one opening or repeat. */
 export const PAYMENT_READS_MS = 42_000;
-/** How long a seller may take to answer about a payment. Both limits together stay under a minute, and this one alone under the time of a close. */
+/** A seller answer and ordinary reads fit under a minute. A selected passive read can outlast the shared time limit. */
 export const PAYMENT_SELLER_ANSWER_MS = 16_000;
+/** All seller answers during one opening share this part of the node read budget. */
+const OPENING_SELLER_MS = 8_000;
+// Bound each client call too, so another payment can be checked before the deadline.
+const OPENING_ANSWER_MS = 2_000;
+
+// A passive check for another Listing ends at the first unavailable transport read.
+const stopOnReadError = new WeakMap();
 
 /** `fetchImpl` for a connection to the node or the Directory. A request that a payment read makes ends with that read, also while its answer is still coming. */
 export const endsWithPaymentRead = fetchImpl => async (input, init, ...rest) => {
   const signal = paymentReadScope.getStore();
   if (!signal) return fetchImpl(input, init, ...rest);
   signal.throwIfAborted();
-  return fetchImpl(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }, ...rest);
+  try { return await fetchImpl(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }, ...rest); }
+  catch (error) { stopOnReadError.get(signal)?.abort(); throw error; }
 };
 
+// The seller connector uses Node HTTP directly. End only this read's requests and let the client finish its records under the lock.
+const requestCreated = channel('http.client.request.created'), requestStart = channel('http.client.request.start');
+async function readDelivery(work, signal, opening, requestLimit) {
+  const seen = new WeakSet();
+  function started({ request }) {
+    if (paymentReadScope.getStore() !== signal || seen.has(request)) return;
+    seen.add(request);
+    // Waiting for the node before the first seller request uses only the node budget.
+    const deadline = opening && (opening.deadline ??= AbortSignal.timeout(OPENING_SELLER_MS));
+    const until = deadline ? AbortSignal.any([requestLimit, deadline]) : signal;
+    const end = () => request.destroy();
+    if (signal.aborted || until.aborted) return end();
+    until.addEventListener('abort', end, { once: true });
+    request.once('close', () => until.removeEventListener('abort', end));
+  }
+  // Observe the connection before TLS where available, and the request start on earlier runtimes.
+  requestCreated.subscribe(started);
+  requestStart.subscribe(started);
+  try { return await work(); } finally { requestCreated.unsubscribe(started); requestStart.unsubscribe(started); }
+}
+
+// The store opens after the wallet creates its evidence object. Resolve both readers at the time of each check.
+export function createReconciliationReaders(requireBound, coordinatesOf) {
+  return Object.freeze({ operation: id => requireBound().operation(id), history: id => requireBound().history(id),
+    paymentCoordinates: id => coordinatesOf().get(id), linkEnded: id => requireBound().linkEnded(id),
+    get walletEnding() { return requireBound().walletEnding; },
+    withEffectHistory: (id, stage, work) => requireBound().withEffectHistory(id, stage, work),
+    passiveVerification: (id, stage, budget) => requireBound().passiveVerification(id, stage, budget) });
+}
+
+// Only passive verification can be abandoned on abort. No client writes may outlive their lock.
+async function passiveAnswer(work, signal, full, paymentMs) {
+  let cancel;
+  const aborted = new Promise((_, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try { return await Promise.race([work({ signal, full, paymentMs }), aborted]); }
+  finally { signal.removeEventListener('abort', cancel); }
+}
+
 /**
- * The scope in which the result of a sent payment is read. `read(work, owner)` runs `work` and ends its requests to the node and the Directory once `closeSignal`
- * aborts or `work` is over. `startRound(owner)` gives all later reads under that lock `limitMs` together. After that time, or once the parts
- * close, `read` rejects and runs nothing, and what is saved stays as it is. A request to a seller has its own limit, PAYMENT_SELLER_ANSWER_MS.
+ * startRound(owner, opening) sets one node deadline under this lock and a separate seller deadline on opening.
+ * read(work, owner, answerMs) reserves time for a delivery answer. Node reads can continue after the seller deadline.
+ * Earlier passive reads share the time left with the matches still waiting. Only the selected last read
+ * can run for a minute, starting inside the normal time limit. An explicit limit always bounds the entire round.
  */
-export function createPaymentReads(closeSignal, limitMs = PAYMENT_READS_MS) {
+export function createPaymentReads(closeSignal, limitMs) {
+  const windowMs = limitMs === undefined ? PAYMENT_READS_MS : limitMs;
   let round = null;
+  const current = owner => !closeSignal.aborted && !!round && round.owner === owner;
   return Object.freeze({
-    startRound(owner) { round = { owner, endsAt: performance.now() + limitMs }; },
-    async read(work, owner) {
+    startRound(owner, opening) {
+      round?.active?.abort();
+      round = { owner, endsAt: performance.now() + windowMs, opening: opening ? {} : null, used: false };
+    },
+    current,
+    canRead: owner => current(owner) && performance.now() < round.endsAt,
+    get opening() { return round?.opening; },
+    finishOpening(owner) { if (round && round.owner === owner) round.opening = null; },
+    async read(work, owner, answerMs = 0, singleCheck = false, passive = false) {
       if (closeSignal.aborted) throw closedNow();
-      const over = new AbortController(), ownRound = round?.owner === owner ? round : null, leftMs = ownRound && ownRound.endsAt - performance.now();
-      if (leftMs !== null && leftMs <= 0) over.abort();
+      const over = new AbortController(), ownRound = round?.owner === owner ? round : null, now = performance.now();
+      const leftMs = ownRound && ownRound.endsAt - now;
+      if (passive && !ownRound) over.abort();
+      if (leftMs !== null && (leftMs <= 0 || leftMs < answerMs || (answerMs && ownRound.opening?.deadline?.aborted))) over.abort();
       over.signal.throwIfAborted();
-      // A timer may fire a moment early, so it ends the round too, and no later read begins in what is left of it.
-      const timer = leftMs === null ? undefined : setTimeout(() => { ownRound.endsAt = 0; over.abort(); }, leftMs);
-      try { return await paymentReadScope.run(AbortSignal.any([closeSignal, over.signal]), work); } finally { clearTimeout(timer); over.abort(); }
+      const shared = passive && passive.remaining > 1;
+      const full = passive && !shared && !ownRound.used && !singleCheck;
+      const fullMs = limitMs === undefined ? 60_000 : Math.min(60_000, leftMs);
+      const duration = full ? fullMs : shared ? leftMs / passive.remaining : leftMs;
+      if (passive) {
+        if (full) ownRound.used = true;
+        ownRound.active = over;
+      }
+      // Only a shared read has a deadline inside the time limit. Any other timeout ends the round even if its timer fires early.
+      const timer = duration === null ? undefined : setTimeout(() => { if (!shared) ownRound.endsAt = 0; over.abort(); }, duration);
+      const signal = AbortSignal.any([closeSignal, over.signal]);
+      if (singleCheck) stopOnReadError.set(signal, over);
+      const opening = ownRound?.opening;
+      // On close, drain an active payment report under both deadlines. A delivery check ends immediately.
+      const requestLimit = answerMs ? signal : over.signal;
+      try {
+        if (!passive) return await paymentReadScope.run(signal, opening || answerMs ? () => readDelivery(work, signal, opening, requestLimit) : work);
+        // Let the client use the payment's allotted time even when its default would expire first.
+        const paymentMs = shared || singleCheck ? Math.max(1, Math.min(60_000, Math.floor(duration))) : undefined;
+        const answer = await paymentReadScope.run(signal, passiveAnswer, work, signal, full, paymentMs);
+        if (performance.now() >= now + duration || ownRound !== round) over.abort();
+        signal.throwIfAborted();
+        return answer;
+      } finally {
+        if (passive) ownRound.active = null;
+        clearTimeout(timer);
+        over.abort();
+      }
     },
   });
 }
@@ -468,6 +587,7 @@ export function createPurchaseFactory(config, seams = {}) {
     unfinished.add(failure);
     done.then(() => unfinished.delete(failure));
   }
+  const folderRefusals = new WeakSet();
   // The stop check of the current attempt, from the moment it exists until that attempt is unwound.
   let attemptStopped = null;
   const factoryStopped = () => closed || isStopped(attemptStopped);
@@ -483,6 +603,9 @@ export function createPurchaseFactory(config, seams = {}) {
       disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), recordsOnly: [undefined, true].includes(seams.recordsOnly), exit: seams.exit === undefined || isFn(seams.exit) });
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
+    const [dacsClient, nodeWallet] = await Promise.all([import('@kynesyslabs/dacs-client'), import('@kynesyslabs/dacs-client/node-wallet')]);
+    requireAll({ tieBuyerJournal: isFn(nodeWallet.tieBuyerJournal), createKeylessPurchaseSource: isFn(nodeWallet.createKeylessPurchaseSource),
+      createPurchaseService: isFn(dacsClient.createPurchaseService) });
     const paid = !seams.recordsOnly && await isPaidContinuation(config, asked);
     const hasCap = typeof config.dailyCapOs === 'bigint' && config.dailyCapOs >= 0n;
     if (!paid && (!seams.recordsOnly || !hasCap)) assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
@@ -496,24 +619,37 @@ export function createPurchaseFactory(config, seams = {}) {
     if (config.writesEnabled !== true) throw refusal('purchase_configuration_refused', Object.freeze({ field: 'writesEnabled' }));
     if (!isFn(seams.stepFeeCeilings)) throw invalid('stepFeeCeilings');
     if ((await import('./guards.mjs')).createGuards({ stateDir: config.stateDir, keystorePath: config.keystorePath }).stopCheck()) throw refusal('writes_stopped');
-    if (!seams.recordsOnly && !paid) passphraseOf(config);
+    const { purchaseFolderRefusal, withClaimMark } = await import('./claim-mark.mjs');
+    if (!seams.recordsOnly && !paid) {
+      // Only a new start needs separate folders. A repeat can still report or end the saved purchase.
+      const folderError = asked && !asked.purchaseId && purchaseFolderRefusal(config);
+      if (folderError) {
+        const { startedPurchase } = await import('./cold-status.mjs');
+        if (!await startedPurchase(config, () => undefined, asked, clock.now())) {
+          folderRefusals.add(folderError);
+          throw folderError;
+        }
+      }
+      passphraseOf(config);
+    }
     // An issued payment can be read back with no spending allowance.
     const capOs = !hasCap ? 0n : config.dailyCapOs < DAILY_CAP_CEILING_OS ? config.dailyCapOs : DAILY_CAP_CEILING_OS, buyerMandateCapOs = capOs.toString();
     if (closed) throw closedNow();
     const [{ createCloser, trackPageApprovals }, { readKeystoreAddress }, { claimForAddress }, { createKeystoreWalletActions },
       { openPurchaseStore, buildPurchaseService, createAuthorityJobLookup }, { readWalletJournalIdentity, recordWalletJournalIdentity },
-      { openWalletJournal, createRecoveryReaders, createWalletRecords, createWalletRows }, { createSettlementEvidence, createReconciliation, withSettlementHistory },
-      { openStdioEnrollmentSource }, { createStdioAuthoritySources }, { operationIsOver }, dacsClient, nodeWallet, demosSub, { createReadOnlyListingVerifier }] = await Promise.all([
+      { openWalletJournal, createRecoveryReaders, createKeyCalls, createWalletRecords, createWalletRows }, { createSettlementEvidence, createReconciliation, withSettlementHistory }, { DELIVERY_ANSWER_MS },
+      { openStdioEnrollmentSource }, { createStdioAuthoritySources }, { operationIsOver }, demosSub, { createReadOnlyListingVerifier }] = await Promise.all([
       import('./composition-close.mjs'), import('./keystore-address.mjs'), import('./listing-terms.mjs'), import('./wallet-seam.mjs'),
-      import('./purchase-store.mjs'), import('./journal.mjs'), import('./wallet-journal.mjs'), import('./reconcile.mjs'),
+      import('./purchase-store.mjs'), import('./journal.mjs'), import('./wallet-journal.mjs'), import('./reconcile.mjs'), import('./delivery-readback.mjs'),
       import('./enrollment-source.mjs'), import('./authority-sources.mjs'), import('./approval-records.mjs'),
-      import('@kynesyslabs/dacs-client'), import('@kynesyslabs/dacs-client/node-wallet'), import('@kynesyslabs/dacs-client/substrate/demos'), import('@kynesyslabs/dacs-client/listing/read-only')]);
+      import('@kynesyslabs/dacs-client/substrate/demos'), import('@kynesyslabs/dacs-client/listing/read-only')]);
     if (closed) throw closedNow();
     // Only `close()` of the factory ends the program, once its own promise has settled.
     const closer = createCloser({ onStuck: noteUnfinished, ...(seams.partDelay && { partDelay: seams.partDelay }) }), attemptAbort = new AbortController(), closeSignal = attemptAbort.signal;
     activeCloser = closer; activeAbort = attemptAbort;
     let unwinding = false, boundReaders = null, boundSavedPurchases = null, walletJournal = null, attachment = null, port = null, reconciliation = null;
-    clearForwarding = () => { boundReaders = null; boundSavedPurchases = null; if (port && attachment) portInternals.get(port).detach(attachment); };
+    clearForwarding = () => { boundSavedPurchases = null; if (port && attachment) portInternals.get(port).detach(attachment); };
+    closer.own('readers', () => { boundReaders = null; }); // A draining pass can still check its local refusal.
     try {
       const address = readKeystoreAddress(config.keystorePath), keystoreRealPath = realpathSync(config.keystorePath), ownClaim = claimForAddress(address), accountId = `local:${address}`;
       const nodeAdmission = createTestnetAdmission({ rpcUrl: endpoint, fetchImpl, now: () => clock.now() });
@@ -521,8 +657,7 @@ export function createPurchaseFactory(config, seams = {}) {
       await admitTestnet();
       if (closed || closer.closing()) throw closedNow();
       const requireBound = () => { if (!boundReaders) throw new TypeError('reconcile_ports_invalid'); return boundReaders; };
-      const forwardingReaders = Object.freeze({ operation: id => requireBound().operation(id), history: id => requireBound().history(id),
-        withEffectHistory: (id, stage, work) => requireBound().withEffectHistory(id, stage, work), passiveVerification: (id, stage) => requireBound().passiveVerification(id, stage) });
+      const forwardingReaders = createReconciliationReaders(requireBound, () => coordinates);
       const forwardingStore = Object.freeze(Object.fromEntries(['savePurchase', 'getPurchase', 'listPurchases'].map(name => [
         name, (...args) => boundSavedPurchases ? boundSavedPurchases[name](...args) : Promise.reject(refusal('purchase_store_unavailable'))])));
       const readUnsentStart = (lockOwner, purchaseId) => {
@@ -533,15 +668,16 @@ export function createPurchaseFactory(config, seams = {}) {
         if (dec?.purchaseId !== purchaseId || dec?.operationId !== operation.id || !walletJournal.isLive(lockOwner) || closeSignal.aborted) throw refusal('purchase_release_unproven');
         return Object.freeze({ operation, history, approval1: Object.freeze({ purchaseId, operationId: operation.id, closed: true, revision: rec.closedRevision }) });
       };
+      // Reconciliation takes the evidence only with the very journal it was made for, so the claim mark is bound before the evidence and the lane exist.
       const { journal, ledger, guards: walletGuards, lane, settlementEvidence } = await createKeystoreWalletActions({ config: { ...config, dailyCapOs: capOs }, stateDir: config.stateDir,
-        stopSignal: AbortSignal.any([closeSignal, seams.disconnect.signal]),
+        stopSignal: AbortSignal.any([closeSignal, seams.disconnect.signal]), bindJournal: opened => withClaimMark(opened, config.stateDir, address),
         settlementEvidence: ({ journal, ledger }) => createSettlementEvidence({ readers: forwardingReaders, journal, ledger }),
         readUnsentStart, purchaseStore: forwardingStore, now: () => new Date(clock.now()), admitTestnet, bindTestnet: () => nodeAdmission.bind(), fences: nodeAdmission.fences });
       const clientGone = () => seams.disconnect.signal.aborted;
       const guards = Object.freeze({
         stopCheck: () => walletGuards.stopCheck() || clientGone(),
         effectsStoppedReason: () => walletGuards.effectsStoppedReason() ?? (clientGone() ? 'client_disconnected' : null),
-        effectsStopped: () => clientGone() || walletGuards.effectsStopped(),
+        effectsStopped: () => closeSignal.aborted || clientGone() || walletGuards.effectsStopped(),
       });
       walletJournal = journal;
       const { db, store, savedPurchases, coordinates } = await journal.withLock(async lockOwner => {
@@ -573,6 +709,9 @@ export function createPurchaseFactory(config, seams = {}) {
         return g !== false ? g || true : journal.isLockLost();
       }, sourceOptions = { admission: sdkAdmission, owner, journal: durableJournal, stopped, feeCeilingOs };
       attemptStopped = stopped;
+      requireJournalReady(closer, guards, journal);
+      const tie = nodeWallet.tieBuyerJournal({ owner, authority, binding, journal: durableJournal, buyer: ownClaim });
+      await ownResource(closer, 'buyerJournal', () => tie.release());
       const { nativeTransport } = await dacsClient.createKeylessSignedRelayTransport(sourceOptions);
       await ownResource(closer, 'nativeTransport', () => nativeTransport?.close?.());
       for (const m of ['binding', 'walletBinding', 'rpc', 'close']) if (!isFn(nativeTransport?.[m])) throw invalid(`nativeTransport.${m}`);
@@ -593,17 +732,23 @@ export function createPurchaseFactory(config, seams = {}) {
       const { bridgeWalletFactory, getPublicAccount, getWriteProfile } = stepBridgeFor(draftRouter), router = Object.freeze({ signerFor: baseRouter.signerFor, withSession: draftRouter.withSession }), openerCloser = Object.freeze({ ...closer, trackStep: draftRouter.trackStep });
       if (!isFn(createAnchorPermitPort)) throw invalid('anchorPermit');
       const anchorPermit = createAnchorPermitPort({ feeCeilingOs, bridgeWalletFactory, getPublicAccount, getWriteProfile }), rpcUrl = sourceCapability.pins.endpoint;
-      const bridgeFor = () => createPurchaseWalletBridge({ walletFactory: () => ({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, requestWallet: anchorPermit.requestWallet, obtainPaidWritePermit: anchorPermit.obtainPaidWritePermit }) });
+      const bridgeWith = source => () => createPurchaseWalletBridge({ walletFactory: () => ({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability: source, requestWallet: anchorPermit.requestWallet, obtainPaidWritePermit: anchorPermit.obtainPaidWritePermit }) });
       const sessionPolicyFor = operation => {
         const now = clock.now(), expiresAt = typeof operation?.terms?.approvalExpiresAt === 'string' ? Date.parse(operation.terms.approvalExpiresAt) : NaN;
         if (!Number.isSafeInteger(now) || now < 0 || !Number.isSafeInteger(expiresAt) || expiresAt <= now) throw new dacsClient.OperationError('seller_delegation_invalid', 'seller_delegation_invalid');
         return Object.freeze({ expiresAt });
       };
+      const paymentReads = createPaymentReads(closeSignal);
+      const delegated = makeDelegatedCommands({ db, accountId, address, ownClaim, binding: sdkAdmission.binding, closer, stopped, createDelegatedPurchaseApprovalReader: dacsClient.createDelegatedPurchaseApprovalReader });
       const dacsProtocol = Object.freeze({
         sellerTransport: createSourceDemoSellerTransport({ authority, binding, effectBoundary: router, sessionPolicyFor,
           endpointProofFor: () => { throw new dacsClient.OperationError('endpoint_proof_unavailable', 'no seller endpoint proof is available'); },
-          delegatedCommandsFor: makeDelegatedCommands({ db, accountId, address, ownClaim, binding: sdkAdmission.binding, closer, stopped, createDelegatedPurchaseApprovalReader: dacsClient.createDelegatedPurchaseApprovalReader }) }),
-        walletAgreement: Object.freeze({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, bridgeFor,
+          delegatedCommandsFor(operation) {
+            // The client saves payment verification before resolving the seller endpoint.
+            paymentReads.opening?.deadline?.throwIfAborted();
+            return delegated(operation);
+          } }),
+        walletAgreement: Object.freeze({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, bridgeFor: bridgeWith(sourceCapability),
           readAgreementDelivery: request => reconciliation?.readAgreementDelivery(request) ?? { complete: false } }), nativeAgreementPayment: sourceCapability,
         nativePaymentEvidence: dacsClient.createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSourceCapability, fetchImpl: owner.fetchImpl, now: () => clock.now() }),
         nativeSellerCommitment: dacsClient.createDevnetNativeCommitmentCapability({ authority, binding }),
@@ -613,23 +758,35 @@ export function createPurchaseFactory(config, seams = {}) {
       const serviceOptions = { db, store, coordinates, admission: sdkAdmission, wallet: address, origin: config.approvalOrigin, stopped, chain: serviceChain, verifier, service: FIXED_TEXT_SERVICE,
         config: Object.freeze({ demAmountEncoding: 'os-string', publicOrigin: config.approvalOrigin }), dacsProtocol, buyerAccess, clock, feeCeilingOs,
         receiptFeeCeilings: Object.freeze({ payFeeCeilingOs: feeCeilingOs, anchorFeeCeilingOs: feeCeilingOs }), buyerMandateCapOs };
-      const builtService = buildPurchaseService(serviceOptions);
+      // Only the sending wallet can prove a refusal before signing. Keep all recovery on the keyless source.
+      const builtService = buildPurchaseService({ ...serviceOptions, walletClose: true, orderWallet() {
+        const source = draftRouter.orderSource();
+        if (source.journal !== durableJournal || !isDeepStrictEqual(source.transportBinding, sourceCapability.transportBinding)) throw invalid('orderSource');
+        return Object.freeze({ ...dacsProtocol.walletAgreement, sourceCapability: source, bridgeFor: bridgeWith(source) });
+      } });
+      retainedPaymentService(builtService.service);
       if (builtService.accountId !== accountId) throw invalid('accountId');
-      // The client takes the time limit of a seller request when a service is built. So the two calls that read a sent payment use one of their
-      // own over the same records, built for the first of them. The Start keeps the client's limit: there the seller writes to the network first.
+      // The client sets the seller timeout at construction. Payment and delivery reads share the same records and have separate limits.
+      // Start keeps the client's timeout because the seller writes to the network first.
       let ofPayments = null;
       const paymentService = () => ofPayments ??= buildPurchaseService({ ...serviceOptions, dacsProtocol: Object.freeze({ ...dacsProtocol, sellerRequestTimeoutMs: PAYMENT_SELLER_ANSWER_MS }) }).service;
-      const paymentReads = createPaymentReads(closeSignal), readback = Object.freeze({
+      let ofDeliveries = null;
+      const deliveryService = () => ofDeliveries ??= buildPurchaseService({ ...serviceOptions, dacsProtocol: Object.freeze({ ...dacsProtocol, sellerRequestTimeoutMs: DELIVERY_ANSWER_MS }) }).service;
+      let atOpen = null;
+      const openingService = () => atOpen ??= buildPurchaseService({ ...serviceOptions, dacsProtocol: Object.freeze({ ...dacsProtocol, sellerRequestTimeoutMs: OPENING_ANSWER_MS }) }).service;
+      const readback = Object.freeze({
         reportWalletResult: request => paymentReads.read(() => paymentService().reportWalletResult(request)),
         protocolRecheck: request => paymentReads.read(() => paymentService().protocolRecheck(request)),
       });
-      const { service, protocol, readers, purchasesOf, openStarts } = builtService;
+      const { service, protocol, readers, purchasesOf, openStarts, submitOrder } = builtService;
       for (const name of ['operation', 'operationByKey', 'history', 'token']) if (!isFn(readers?.[name])) throw invalid(`readers.${name}`);
       const walletIdentity = { network: owner.getContext().network, chainIdentity: config.expectedChainIdentity, address };
       const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity, service, accountId, closeSignal });
-      reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service: Object.freeze({ ...service, protocolRecheck: request => paymentService().protocolRecheck(request) }), accountId, tokenOf: readers.token,
-        walletRecords: createWalletRecords({ durableJournal, walletIdentity }), savedPurchases, stopped, paymentReads });
-      await journal.withLock(async lockOwner => { boundReaders = recoveryReaders; await reconciliation.recheckPayments(lockOwner); await reconciliation.run(lockOwner); });
+      const protocolRecheck = paymentRecheckFrom({ readers, accountId, paymentService, deliveryService, useRetainedPayment: builtService.useRetainedPayment, paymentReads, openingService,
+        nodeRecheck: ({ operationId, token }) => openingService().protocolRecheck({ operationId, token }) });
+      reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service: Object.freeze({ ...service, protocolRecheck }), accountId, tokenOf: readers.token, clock,
+        walletRecords: createWalletRecords({ durableJournal, walletIdentity }), keyCalls: createKeyCalls({ durableJournal, walletIdentity }), savedPurchases, stopped, paymentReads });
+      await journal.withLock(async lockOwner => { boundReaders = { ...recoveryReaders, linkEnded: readers.linkEnded, walletEnding: readers.walletEnding }; await reconciliation.recheckPayments(lockOwner); await reconciliation.run(lockOwner); });
       const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, isSimulated, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed, walletRows: createWalletRows({ durableJournal, walletIdentity }) });
       await ownResource(closer, 'guard', () => guard.close());
       const rawPage = createPageApproval({ now: () => clock.now() }); await ownResource(closer, 'page', () => rawPage.close());
@@ -639,7 +796,9 @@ export function createPurchaseFactory(config, seams = {}) {
       const walletFor = createWalletFor({ lane, guard, openStepSession }), terminal = seams.terminal ?? (await import('./approval-terminal.mjs')).createApprovalTerminal();
       const getListing = seams.getListing ?? (await Promise.all([import('./chain-reader.mjs'), import('./listing.mjs')]).then(([{ createChainReader }, { createListingVerifier }]) =>
         createListingVerifier({ directory: createDirectoryClient({ origin: config.directoryOrigin, fetchImpl: directoryFetchImpl }), chain: createChainReader({ admission: nodeAdmission, rpcUrl: endpoint, fetchImpl: chainFetchImpl }), now: () => clock.now(), walletMode: 'keystore' }).getListing));
-      const adapter = createBuyerAdapter({ accountId, service, readback, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts, isSellerAdmitted, requirePassword: () => { passphraseOf(config); } });
+      const adapter = createBuyerAdapter({ accountId, service, submitOrder, readback, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts, isSellerAdmitted,
+        requireSeparateFolders() { const error = purchaseFolderRefusal(config); if (error) throw error; },
+        requirePassword: () => { passphraseOf(config); } });
       const resolution = Object.freeze({ journal, ledger, lane, settlementEvidence, readers: recoveryReaders, withSettlementHistory: (o, id, stage, work) => withSettlementHistory(settlementEvidence, o, id, stage, work) });
       if (closed || closer.closing()) throw closedNow();
       published = Object.freeze({ adapter, reconciliation, readers });
@@ -647,8 +806,19 @@ export function createPurchaseFactory(config, seams = {}) {
       return published;
     } catch (error) { attemptStopped = null; unwinding = true; clearForwarding(); attemptAbort.abort(); await closer.unwind(error); }
   }
+  function get(asked) {
+    if (closed) return Promise.reject(closedNow());
+    if (published) return Promise.resolve(published);
+    if (!pending) return pending = construct(asked).finally(() => { if (!published) pending = null; });
+    // The opening call's folder refusal says nothing about a saved request waiting for it.
+    if (!asked || asked.newPurchase) return pending;
+    return pending.catch(error => {
+      if (!folderRefusals.has(error)) throw error;
+      return get(asked);
+    });
+  }
   return Object.freeze({
-    get: asked => (closed ? Promise.reject(closedNow()) : published ? Promise.resolve(published) : (pending ??= construct(asked).finally(() => { if (!published) pending = null; }))),
+    get,
     close() {
       if (closePromise) return closePromise;
       closed = true; published = null; const inflight = pending, closerToEnd = activeCloser;

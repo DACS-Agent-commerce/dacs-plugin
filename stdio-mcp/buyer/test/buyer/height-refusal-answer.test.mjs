@@ -11,17 +11,20 @@ for (const [mode, status, message, nextDay, held] of [
   ['kept', 'cancelled', `${HEIGHT_REFUSED_TEXT} ${KEPT}`, false, ['anchor', 'payment']],
   ['payment-freed', 'cancelled', `${HEIGHT_REFUSED_TEXT} ${KEPT}`, false, ['anchor']],
   ['next-day', 'cancelled', HEIGHT_REFUSED_TEXT, true, ['anchor', 'payment']],
+  ['unpaid-next-day', 'order_recorded_never_paid', UNSIGNED_PAYMENT_TEXT, true, ['anchor', 'payment']],
   ['mixed-kept', 'cancelled', `${UNSIGNED_PAYMENT_TEXT} ${KEPT}`, false, ['anchor', 'payment']],
   ['open', 'payment_handoff', `${HEIGHT_REFUSED_OPEN_TEXT} ${KEPT}`, false, ['anchor', 'payment']],
 ]) {
-  test(`dacs_buy explains three height refusals with the saved status and reservation (${mode})`, async t => {
+  test(`dacs_buy explains height refusals with the saved status and reservation (${mode})`, async t => {
     let pages = 0, requests = 0;
+    const unpaid = mode === 'unpaid-next-day';
     const world = await createPayWorld(t, {
       answer(page) {
         if (page.kind === 'payment') pages++;
         return 'approve';
       },
     });
+    if (unpaid) world.on('service.nativePaymentLane', () => { throw new OperationError('paid_approval_height', 'private wallet detail'); });
     world.on('wallet.request', (run, request) => {
       if (pages && request.method === 'sendTransaction') {
         requests++;
@@ -34,7 +37,7 @@ for (const [mode, status, message, nextDay, held] of [
       }
       return run();
     });
-    if (mode === 'kept' || mode === 'next-day' || mode === 'mixed-kept') world.on('reconciliation.run', () => {});
+    if (mode === 'kept' || mode === 'next-day' || mode === 'mixed-kept' || unpaid) world.on('reconciliation.run', () => {});
     if (nextDay) world.on('service.cancel', async run => {
       const result = await run();
       world.advance(DAY);
@@ -49,8 +52,8 @@ for (const [mode, status, message, nextDay, held] of [
     assert.equal(result.isError, false);
     assert.deepEqual(JSON.parse(result.content[0].text), view);
     const op = world.newest(), saved = await world.saved(op.id);
-    assert.deepEqual([pages, requests, world.count('service.cancel'), world.node.broadcasts, world.rig.counts().signatures], [3, 3, 1, 1, 1]);
-    assert.deepEqual([world.count('service.nativePaymentLane'), world.count('guard.withdrawPreparedWrite')], [1, 3]);
+    assert.deepEqual([pages, requests, world.count('service.cancel'), world.node.broadcasts, world.rig.counts().signatures], unpaid ? [1, 0, 1, 1, 1] : [3, 3, 1, 1, 1]);
+    assert.deepEqual([world.count('service.nativePaymentLane'), world.count('guard.withdrawPreparedWrite')], [1, unpaid ? 1 : 3]);
     assert.equal(op.status, mode === 'open' ? 'payment_handoff' : 'cancelled');
     assert.deepEqual(saved.held, held);
     assert.deepEqual([view.purchaseId, view.status, view.outcome.cause, view.outcome.retry, view.next], [op.id, status, 'paid_approval_height', 'none', 'none']);

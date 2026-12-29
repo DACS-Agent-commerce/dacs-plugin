@@ -1,5 +1,6 @@
 // Signed steps in start-flow.mjs and create-stage.mjs wait longer than the server's 30 s askWaitMs.
 // Answers after 12 s and 29 s succeed; a timeout reports an unknown outcome, reads back the purchase, and never resends.
+import { unsignedAgreement } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
@@ -268,12 +269,12 @@ test('hooked purchase page draws error.view when startIntent.run rejects with a 
   const fx = await makeStagedFixture({ resumeKind: 'accepted' });
   const id = fx.input.view.id;
   const initialView = {
-    id, status: 'agreement_pending', termsHash: fx.input.view.termsHash,
-    terms: structuredClone(fx.input.view.terms), delivery: null,
-    evidence: { protocol: { stage: 'agreement-signing', layers: {}, limits: { payment: 'held' } } },
+    id, termsHash: fx.input.view.termsHash,
+    terms: structuredClone(fx.input.view.terms),
+    ...unsignedAgreement('agreement-signing', { layers: {}, limits: { payment: 'held' } }),
   };
   const updatedView = {
-    ...initialView,
+    ...initialView, agreementSignatureSaved: true, agreementSigningRevision: undefined,
     delivery: { id: 'd'.repeat(22), state: 'claimed', feeCeilingOs: fx.input.view.terms.price.amountOs, retirement: null, canProveUnused: false },
   };
   const errMsg = `Connection lost after signing (sign): outcome unknown, nothing is signed again. Check purchase ${id} status before starting again.`;

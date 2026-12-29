@@ -8,6 +8,9 @@ export const freeFrom = end => `From ${new Date(end).toISOString()} (UTC) on, it
 export const unclaimedText = end => `This purchase has not finished its start. Nothing was paid. ${freeFrom(end)} ${KEPT}`;
 /** The message of a Start whose order record may have been sent, or is recorded. It names no time. */
 export const CLAIMED_TEXT = `This purchase has not finished its start. The seller was not paid. ${KEPT}`;
+const UNKNOWN_DISPATCH = 'It is not known whether its order record was sent to the network. If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked.';
+export const OPEN_CLAIM_TEXT = CLAIMED_TEXT.replace(KEPT, UNKNOWN_DISPATCH + ' ' + KEPT);
+export const unknownDispatchText = id => 'Purchase ' + id + ' has ended. The seller was not paid. ' + UNKNOWN_DISPATCH + ' You can buy with another wallet.';
 /** The whole answer to an order for a new purchase while the Start `id` is open. */
 export const blockedBy = (id, end, { isReserved = true } = {}) => ({ code: 'purchase_in_progress',
   message: `Purchase ${id} has not finished its start, so no other purchase can start yet. Nothing was paid for it. ${freeFrom(end)}${isReserved ? ` ${KEPT}` : ''}`, blockingPurchaseId: id });

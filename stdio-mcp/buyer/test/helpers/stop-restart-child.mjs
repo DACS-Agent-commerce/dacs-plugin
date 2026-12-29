@@ -10,8 +10,10 @@ const purchaseId = operation.id, STOP = 'STOP in the state folder';
 const CLIENT_LIMIT = 3_600_000;
 const held = process.env.DACS_TEST_FACTORY_SWITCH === 'held';
 if (cut === 'approval') from.elapsed = -120_000;
-const world = await createFactoryWorld({ mock, after() {} }, { from, monotonic: () => 0, openInitial: !held, answer: () => 'deny' });
 const unpaid = cut === 'approval' || cut === 'decision';
+const world = await createFactoryWorld({ mock, after() {} }, { from, monotonic: () => 0, openInitial: !held, answer: () => 'deny',
+  chain(name) { if (unpaid && name === 'storage-program') throw new TypeError('order read unavailable'); },
+});
 if (cut === 'approval') assert.ok(world.clock.now() < from.startAt);
 let afterReconciliation;
 const before = world.effects(), events = [], lookups = [];
@@ -105,7 +107,10 @@ try {
       if (cut === 'approval') {
         assert.equal(view.outcome.code, 'unavailable');
         assert.equal(view.message, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. This version cannot end the purchase yet. The reserved amount still counts toward the daily limit of the day it is counted for.");
-      } else assert.equal(view.outcome.code, 'purchase_release_unproven');
+      } else {
+        assert.equal(view.outcome.code, 'purchase_release_unproven');
+        assert.equal(view.message, 'The order was recorded. The seller was not paid. After the deadline, a request for the same Listing can end this purchase. The reserved amount still counts toward the daily limit of the day it is counted for.');
+      }
       retained();
     }
   }

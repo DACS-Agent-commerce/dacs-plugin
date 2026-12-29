@@ -1,11 +1,30 @@
 // One step of an unpacked buyer in a process of its own: node installed-child.mjs <step> [argument]. A copy of this file lies in the unpacked
 // package, so its relative imports are the packed files. Prints the step's answer as JSON.
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 const PURCHASE = { purchaseId: 'test', terms: { listingId: 'report', version: 1, seller: 'seller', payee: 'payee', price: { amount: '1' } }, request: '<\'&',
   feeCeiling: '18', capRemaining: '40', termsHash: 'a'.repeat(64), evidenceMode: 'simulated-fixture', intent: { writes: [{ kind: 'delegation', payloadHash: 'd' },
     { kind: 'identity-presentation', messageHash: 'i' }, { kind: 'agreement-signature', agreementHash: 'g' },
     { kind: 'agreement-anchor', createPayloadHash: 'b'.repeat(64), maxFeeOs: '500000000' }] } };
+
+/**
+ * Every charge in the daily limit with its settlements, and the sent transactions that its saved write names: for an order the transaction in the
+ * purchase's receipt, and for a payment the one with the sender and the nonce of the write.
+ */
+async function chargesOf(w) {
+  const rows = w.reserved().sort((a, b) => a.stage < b.stage ? -1 : 1);
+  if (!rows.length) return [];
+  const { purchasesOf } = await import('./order-saved-world.mjs'), read = name => JSON.parse(readFileSync(`${w.keystorePath}.${name}.json`, 'utf8'));
+  const journal = read('purchases'), moved = journal.approvalArchive ? Object.values(read('purchase-approvals').moved) : [];
+  const writes = [journal, ...moved.map(({ accounting }) => accounting ?? {})].flatMap(({ reservations = [] }) => reservations);
+  const orders = purchasesOf(w).map(({ state: { protocol } }) => [protocol.anchorWrite?.reservedWriteId, protocol.agreement?.anchorReceipt?.transactionRef?.value]);
+  const isNamed = (id, { hash, content }) => orders.some(([write, sent]) => write === id && sent === hash) || id === `dem-transfer:${content.from}:${content.nonce}`;
+  const amounts = parts => Object.fromEntries(Object.entries(parts).map(([name, os]) => [name, String(os)]));
+  return rows.map(({ key, purchaseId, stage, released, parts, remaining, settlements }) => ({ stage, purchaseId, released, parts: amounts(parts), remaining: amounts(remaining),
+    settlements: settlements.map(({ id, retained }) => ({ how: id.split(':').at(-1), retained: amounts(retained) })),
+    sent: writes.filter(row => row.key === key && row.state === 'linked').flatMap(({ binding }) => w.saved().blocks.filter(({ signed }) => isNamed(binding?.reservedWriteId, signed)))
+      .map(({ signed: { hash, content } }) => ({ hash, type: content.type, amount: String(content.amount) })) }));
+}
 
 const steps = {
   async load(path) { await import(new URL('../../' + path, import.meta.url)); return 'loaded'; },
@@ -41,8 +60,8 @@ const steps = {
       const { isError = false, content } = await call('dacs_buy', w.request), { code, status, purchaseId } = JSON.parse(content[0].text);
       await Promise.allSettled(w.visits);
       const isOpen = ({ released }) => !released;
-      return { isError, code, status, isNamed: typeof purchaseId === 'string', stateDir: w.purchaseConfig.stateDir.replace(w.dir, '<home>'), links: w.links.length, effects: w.effects(),
-        reads: w.node.reads - reads, parts: Object.keys(observed.calls), added: files().filter(name => !before.includes(name)), reserved: w.reserved().filter(isOpen).map(({ stage }) => stage).sort() };
+      return { isError, code, status, purchaseId, isNamed: typeof purchaseId === 'string', stateDir: w.purchaseConfig.stateDir.replace(w.dir, '<home>'), links: w.links.length, effects: w.effects(),
+        reads: w.node.reads - reads, parts: Object.keys(observed.calls), added: files().filter(name => !before.includes(name)), reserved: w.reserved().filter(isOpen).map(({ stage }) => stage).sort(), charges: await chargesOf(w) };
     } finally { for (const work of done) await work(); }
   },
 };

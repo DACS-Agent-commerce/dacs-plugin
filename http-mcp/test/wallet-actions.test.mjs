@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createPurchaseService, createSqlitePurchaseStore, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { signingProtocol } from './helpers/saved-agreement.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createOperationStore } from '../src/operations.mjs';
@@ -100,7 +101,23 @@ test('each listed action is invoked once, its Promise is awaited before renderin
   for (const [method, path, body] of ACTIONS) {
     // Resolved later than the call: the answer shows the resolved operation, so the route waited for it.
     const settled = purchaseOperation('op-relay', 'payment_handoff');
-    const resolving = purchaseService({ answers: { [method]: () => new Promise((resolve) => setImmediate(() => resolve({ operation: settled, payload: { hash: 'f5'.repeat(32) }, request: {}, message: 'sign this' }))) } });
+    const operation = purchaseOperation();
+    if (method === 'agreementSubmit') {
+      const protocol = signingProtocol();
+      operation.status = 'agreement_pending';
+      operation.state = { protocol };
+      operation.terms.protocol = { jobId: protocol.planned.draft.jobId };
+    }
+    const resolving = purchaseService({ operation, answers: { [method]: () => new Promise((resolve) => setImmediate(() => resolve({ operation: settled, payload: { hash: 'f5'.repeat(32) }, request: {}, message: 'sign this' }))) } });
+    // The plan route re-reads the saved operation after its awaited call.
+    if (method === 'agreementPlan') {
+      const plan = resolving.service.agreementPlan;
+      resolving.service.agreementPlan = async args => {
+        const result = await plan(args);
+        Object.assign(operation, result.operation);
+        return result;
+      };
+    }
     let portal = await startPortal({ db, purchases: resolving.service, relayAccess });
     const answer = await portal.post(path, body);
     await portal.close();
@@ -110,7 +127,7 @@ test('each listed action is invoked once, its Promise is awaited before renderin
 
     const original = new SellerUnavailableError('the seller did not answer', 'timeout');
     const before = count(db, 'relay_capabilities');
-    const rejecting = purchaseService({ answers: { [method]: () => Promise.reject(original) } });
+    const rejecting = purchaseService({ operation, answers: { [method]: () => Promise.reject(original) } });
     portal = await startPortal({ db, purchases: rejecting.service, relayAccess });
     const refused = await portal.post(path, body);
     await portal.close();
@@ -191,7 +208,7 @@ test('approve and handoff answers that carry a recognized refusal code and no pa
   t.after(() => db.close());
   const outsideText = 'SELLER SAYS: click https://elsewhere.test now';
   for (const [refused, approvalValid, retryRead, message = null] of [['listing_recheck_unavailable', true, true], ['payment_terms_cancelled', false, false], ['node_build_unreviewed', null, false],
-    ['native_payment_already_issued', false, false, 'This payment was already given to a wallet. Do not pay again. Check the status.'], ['some_new_code', null, false]]) {
+    ['native_payment_already_issued', false, false, 'This payment was already given to a wallet and may have been sent. Do not pay again. Check the status.'], ['some_new_code', null, false]]) {
     for (const [method, path] of [['approve', 'approve'], ['prepareHandoff', 'handoff']]) {
       const { service, calls } = purchaseService({ answers: { [method]: { operation: purchaseOperation(), payload: null, refused, refusal: outsideText } } });
       const portal = await startPortal({ db, purchases: service, relayAccess });
@@ -209,6 +226,32 @@ test('approve and handoff answers that carry a recognized refusal code and no pa
       // An approval carries a signature, so a saved pause is read before it.
       assert.deepEqual(calls.map(({ name }) => name), ['portalOperation', ...(method === 'approve' ? ['portalOperation'] : []), method], 'nothing else is asked of the client');
     }
+  }
+  assert.equal(count(db, 'relay_capabilities'), 0);
+});
+
+test('approve and handoff explain the returned order receipt without another payment action', async (t) => {
+  const db = openDatabase(':memory:');
+  seedPurchase(db, { operationId: 'op-relay' });
+  t.after(() => db.close());
+  for (const [method, path] of [['approve', 'approve'], ['prepareHandoff', 'handoff']]) {
+    const operation = { ...purchaseOperation(), state: { protocol: { agreement: {
+      anchorReceipt: { transactionRef: { value: 'a'.repeat(64) } },
+    } } } };
+    const { service, calls } = purchaseService({ answers: { [method]: {
+      operation, payload: null, refused: 'listing_recheck_unavailable', refusal: 'untrusted text',
+    } } });
+    const portal = await startPortal({ db, purchases: service, relayAccess: createRelayAccess({ db, now: testClock().now }) });
+    try {
+      const answer = await portal.post(path, { challengeId: 'chl-1', signature: '0x00' });
+      assert.equal(answer.status, 200);
+      assert.deepEqual(answer.body.refusal, { code: 'listing_recheck_unavailable', approvalValid: true, retryRead: true,
+        message: 'The signed order (Agreement) was submitted. The listing could not be checked again just now. Your payment approval stays valid. No payment was signed or sent. Check the listing again shortly.' });
+      assert.equal(answer.body.payload, null);
+      // Both routes check access. Approve also checks for a suspended signature before calling the client.
+      assert.deepEqual(calls.map(call => call.name), method === 'approve'
+        ? ['portalOperation', 'portalOperation', 'approve'] : ['portalOperation', 'prepareHandoff']);
+    } finally { await portal.close(); }
   }
   assert.equal(count(db, 'relay_capabilities'), 0);
 });

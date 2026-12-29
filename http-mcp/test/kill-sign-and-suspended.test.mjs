@@ -133,7 +133,7 @@ test('a paused purchase says in one plain sentence on the page and in chat that 
     status: 'agreement_pending',
     terms,
     termsHash: sha256Hex(canonicalize(terms)),
-    state: { protocol: { stage: 'listing-verified', listing: LISTING, attempts: [] } },
+    state: { protocol: { stage: 'identity', listing: LISTING, attempts: [] } },
     expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
   });
   const opId = saved.operation.id;

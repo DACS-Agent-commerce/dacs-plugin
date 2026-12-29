@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import express from 'express';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import * as client from '@kynesyslabs/dacs-client';
+import { purchaseReadAccess } from '../../src/sdk/switch-on.mjs';
 import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { boundedJson } from '../../public/portal/embedded-wallet/bounded-http.mjs';
 import { ebSign, ebTransmit } from '../../public/portal/embedded-wallet/effect-boundary.mjs';
@@ -24,7 +25,6 @@ import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-
 import { canonicalWithPreserved } from '../../src/portal/agreement-create-lane.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createRecoveryRows } from '../../src/sdk/purchase-recovery.mjs';
-import { purchaseReadAccess } from '../../src/sdk/switch-on.mjs';
 import { createPortalRouter } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { anchorStands, endAgreement, endRetired, lastAnchorEvent, releaseUnsentAgreement, shownPurchase } from '../../src/sdk/unsent-agreement.mjs';
@@ -33,7 +33,7 @@ import { createStopGuard } from '../../src/stop-guard.mjs';
 import { createLogger } from '../../src/util/log.mjs';
 import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
 import { fixtureLocator } from '../fixtures/listings.mjs';
-import { issueCreate, signedCreateRecord } from './create-evidence-world.mjs';
+import { issueCreate, rpcHeaders, signedCreateRecord } from './create-evidence-world.mjs';
 import { WORLD_NETWORK_FEE_OS } from './create-delivery-world.mjs';
 import { createWorld } from './effect-boundary-doubles.mjs';
 import { openInstalledPurchases } from './installed-purchases.mjs';
@@ -66,7 +66,7 @@ function completeRow({ opened: { db }, purchase, seller }) {
  */
 export async function installedStart(t, { askWaitMs, reserve, ungranted = false, passiveLink = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'installed-start-')), killPath = join(dir, 'KILL');
-  const w = { submits: [], rechecks: [], ended: [], requests: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, beforeSign: null, loseSignAnswer: false, logs: [] };
+  const w = { submits: [], rechecks: [], ended: [], requests: 0, agreementPrompts: 0, agreements: [], signAnswers: [], afterSave: null, beforeSellerAnswer: null, beforeSign: null, loseSignAnswer: false, logs: [] };
   let world, delivery, anchorJournal;
   const wallet = () => delivery.walletFactoryFor(world.purchase.id)();
   async function sellerAnswered() {
@@ -106,7 +106,7 @@ export async function installedStart(t, { askWaitMs, reserve, ungranted = false,
     agreementSubmit(args) { w.submits.push(args); return service.agreementSubmit(args); },
     protocolRecheck(args) { w.rechecks.push(args); return service.protocolRecheck(args); } });
   // As in the server: ends a purchase whose request no wallet fetched, and then the client frees its wallet.
-  const signedLane = createSignedLaneReader({ db, now: ids ? clock.now : Date.now }), end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now: clock.now });
+  const signedLane = createSignedLaneReader({ db, now: clock.now }), end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now: clock.now });
   async function endPurchase({ accountId, operationId, why }) {
     const ended = end({ accountId, operationId, why });
     if (ended.state === 'ended') w.ended.push(why);
@@ -134,7 +134,7 @@ export async function installedStart(t, { askWaitMs, reserve, ungranted = false,
 
   /** Posts to a route of the purchase, by default as its own buyer. Returns the status with the answer's members. */
   async function post(route, body = {}, { id = purchase.id, token = purchase.token, headers = {} } = {}) {
-    const response = await fetch(`${origin}/portal/api/purchase/${id}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: canonicalWithPreserved({ token, ...body }, body.record?.signedTransaction?.content) });
+    const response = await fetch(`${origin}/portal/api/purchase/${id}/${route}`, { method: 'POST', headers: { 'content-type': 'application/json', connection: 'close', ...headers }, body: canonicalWithPreserved({ token, ...body }, body.record?.signedTransaction?.content) });
     return { http: response.status, ...await response.json() };
   }
 
@@ -186,18 +186,34 @@ export async function installedStart(t, { askWaitMs, reserve, ungranted = false,
       if (challenge.http !== 200) return challenge;
       return post('agreement-create/claim', { challengeId: challenge.challengeId, signature: buyer.signHex(challenge.message), feeCeilingOs: challenge.delivery.feeCeilingOs });
     },
+    /** Admit the wallet's bind and signature against the grant of this fetch before writing any browser stage. */
+    async leaseCreate({ capability }) {
+      const { address } = buyer;
+      const bind = async body => {
+        const headers = rpcHeaders(buyer, clock.at++);
+        const access = relayAccess.admit({ presented: capability, wallet: address, phase: body.phase });
+        signedAdmission.admitBinding({ access, body, rawBody: JSON.stringify(body), headers });
+        const answer = await world.held.transport.walletBinding(body, headers);
+        if (body.phase === 'signature') signedAdmission.recordLease({ access, leaseId: answer.leaseId });
+        return answer;
+      };
+      const { binding } = await bind({ phase: 'bind', address });
+      const { leaseId } = await bind({ phase: 'signature', address, binding });
+      return leaseId;
+    },
     /** Signs a fetched `request` as the wallet does. Returns the first record that the browser stores for it. */
     signRequest: request => signedCreateRecord(buyer, JSON.parse(Buffer.from(request, 'base64')), CREATE_FEE_OS),
     /** Stores a wallet `record` in the server's lane over the journal route, with the capability of the fetch. */
     storeRecord: (journalCapability, record) => post('agreement-create/journal', { op: 'put', lane: record.lane, record }, { headers: { [CREATE_JOURNAL_HEADER]: journalCapability } }),
     /** Sends a stored `record` through the held transport: one confirmation and one broadcast. */
-    async broadcast({ signedTransaction }) {
+    async broadcast({ signedTransaction }, leaseId) {
       clock.at += 1000;
-      await issueCreate(world.held.transport, buyer, signedTransaction, clock);
+      await issueCreate(world.held.transport, buyer, signedTransaction, clock, leaseId);
     },
     /** The stage of the client's own plan for this purchase's CREATE, or null. The wallet is held until it is `verified` or `denied-unsigned`. */
-    async planStage() {
-      return (await opened.journal.entries()).find(([key, plan]) => key.startsWith('sr2/adapter/') && plan.artifact.jobId === purchase.jobId)?.[1].stage ?? null;
+    async planStage() { return (await w.createPlan())?.stage ?? null; },
+    async createPlan() {
+      return (await opened.journal.entries()).find(([key, plan]) => key.startsWith('sr2/adapter/') && plan.artifact.jobId === purchase.jobId)?.[1];
     },
     /** The wallet's one CREATE of a fetched `request`: signed, recorded in the wallet's journal and sent through the held transport. */
     async sendCreate(request, submit = issueCreate, sign = signedCreateRecord) {

@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle } from '../helpers/pay-world.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
+const { HELD_HANDOFF_TEXT } = await import('../../src/outcomes.mjs');
 const resume = (world, purchaseId) => settle(world.payDriver.resume({ purchaseId }));
 const both = ['anchor', 'payment'], recorded = ['anchor'];
 let template;
@@ -36,9 +37,9 @@ const steps = [
   ['wallet.request', { kept: true }],
   ['wallet.request', { after: true }],
   ['service.approve'],
-  ['service.approve', { after: true }],
+  ['service.approve', { after: true, unbound: true }],
   ['service.prepareHandoff', { handoff: true, kept: true }],
-  ['lane.bindReservedWrite'],
+  ['lane.bindReservedWrite', { unbound: true }],
   ['savedPurchases.getCharge', { held: recorded }],
   ['wallet.preparePaidWrite', { held: recorded }],
   ['page.prepare', { nth: 2, held: recorded }],
@@ -54,7 +55,7 @@ const steps = [
 ];
 
 for (const restart of [false, true]) for (const [label, opts = {}] of steps) {
-  const { kept = false, held = both, handoff, takeover, after, nth = 1 } = opts;
+  const { kept = false, held = both, handoff, takeover, unbound, after, nth = 1 } = opts;
   const name = `${takeover ? 'saved preview, ' : ''}${restart ? 'restart' : 'same process'} ${after ? 'after' : 'at'} ${label} call ${nth}`;
   test(name, async t => {
     const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)));
@@ -98,6 +99,8 @@ for (const restart of [false, true]) for (const [label, opts = {}] of steps) {
     const paid = kept && !restart;
     if (paid) assert.equal(result.value.status, 'settled_verified');
     else if (kept) assert.equal(result.value.outcome.class, 'unknown');
+    // The handoff is saved, but no reservation is linked to it, so the saved records do not show whether it was paid.
+    else if (unbound) assert.deepEqual([result.value.outcome.class, result.value.outcome.code, result.value.message], ['unknown', 'cancelled', HELD_HANDOFF_TEXT]);
     else assert.equal(result.value.outcome.code, 'order_recorded_never_paid');
     const end = await next.saved(id);
     assert.deepEqual(end.held, paid ? recorded : held);

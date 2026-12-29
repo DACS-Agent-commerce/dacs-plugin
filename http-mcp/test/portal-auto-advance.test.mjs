@@ -1,3 +1,4 @@
+import { unsignedAgreement } from './helpers/unsigned-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -45,7 +46,7 @@ test('an ambiguous 409 and unknown outcomes automatically recheck, retain only a
 test('fresh identity, Agreement and bundle signatures wait for the buyer; terminal and held purchases end',()=>{
   const clock=fakeClock();let calls=0,ends=0;
   const auto=createPurchaseAutoAdvance({...clock,read:()=>calls++,render(){},end:()=>ends++});
-  for(const view of [pending('identity'),{...pending('agreement-signing'),autoAdvance:{requiresSignature:true}},ready(),{status:'approved'}, {...pending('awaiting-countersignature','settled_verified'),autoAdvance:{requiresSignature:true}}]){
+  for(const view of [pending('identity'),{...unsignedAgreement(),autoAdvance:{requiresSignature:true}},ready(),{status:'approved'}, {...pending('awaiting-countersignature','settled_verified'),autoAdvance:{requiresSignature:true}}]){
     assert.equal(purchasePhase(view),'approval');auto.observe(view);assert.equal(clock.timers.size,0);
   }
   for(const view of [{status:'cancelled'},pending('completed','settled_verified'),pending('delivery-rejected','settled_verified'),{status:'settled_verified'}, {...pending('delivered','settled_verified'),evidence:{protocol:{stage:'delivered',limits:{bundleFinalization:'DACS-5 finalization deferred'}}}}]){
@@ -207,7 +208,8 @@ test('a pending CREATE approval with an unknown outcome is never repeated throug
 
 // A successful plan saves the signing stage before returning the request.
 function savedPlan(view,enrich,request){
-  view.evidence={...view.evidence,protocol:{...view.evidence.protocol,stage:'agreement-signing'}};
+  Object.assign(view,{id:'TEST'});
+  Object.assign(view,unsignedAgreement('agreement-signing',{limits:view.evidence.protocol.limits}));
   return{ok:true,data:{...enrich(view),signRequest:{kind:'agreement',...request}}};
 }
 
@@ -215,10 +217,10 @@ test('a signature whose POST was lost is requested once: recovery and a reload o
   const lost=()=>Promise.reject(new TypeError('TEST lost POST'));
   const kinds=[
     // The plan presentation and the Agreement signature are claimed as separate steps.
-    {kind:'agreement',keys:['agreement-plan-presentation','agreement-signature'],label:/Sign the DACS Agreement/,calls:3,initial:{status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity'}}},
+    {kind:'agreement',keys:['agreement-plan-presentation','agreement-signature'],label:/Review the DACS purchase/,calls:3,initial:{...unsignedAgreement('identity'),autoAdvance:{requiresSignature:true}},
       reply:path=>path.endsWith('/agreement/identity')?{message:'TEST-identity'}:path.endsWith('/agreement/plan')?{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message',anchorMessage:'TEST-anchor'}:null,post:'/agreement/sign'},
     // A saved plan: the page signs no presentation, so the Agreement signature is the claimed first request.
-    {kind:'agreement',keys:['agreement-signature'],name:'agreement from a saved plan',label:/Sign the DACS Agreement/,calls:2,initial:{status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'agreement-signing'}}},
+    {kind:'agreement',keys:['agreement-signature'],name:'agreement from a saved plan',label:/Sign the DACS Agreement/,calls:2,initial:{...unsignedAgreement(),autoAdvance:{requiresSignature:true}},
       reply:path=>path.endsWith('/agreement/identity')?{message:'TEST-identity'}:path.endsWith('/agreement/plan')?{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message',anchorMessage:'TEST-anchor'}:null,post:'/agreement/sign'},
     {kind:'approval',label:/Approve exact terms/,calls:1,initial:ready(),reply:path=>path.endsWith('/challenge')?'challenge':null,post:'/approve'},
     {kind:'bundle',label:/Counter-sign completed bundle/,calls:2,initial:{...pending('awaiting-countersignature','settled_verified'),autoAdvance:{requiresSignature:true}},
@@ -231,7 +233,7 @@ test('a signature whose POST was lost is requested once: recovery and a reload o
       if(path.endsWith('/agreement/plan')&&r)return savedPlan(initial,enrich,r);
       return r==='challenge'?{ok:true,data:{challengeId:'TEST-challenge'}}:r?{ok:true,data:{signRequest:r}}:{ok:true,data:enrich(initial)};
     };
-    const signButton=h=>h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>label.test(b.text));
+    const signButton=h=>h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>(kind==='agreement'&&initial.agreementSigningRevision?/Sign the DACS Agreement/:label).test(b.text));
     const storage=tabStorage(),first=portalHarness(initial,answer,{storage});
     await first.start();await signButton(first).fire('click');
     assert.equal(first.wallet.length,calls,kind);assert.doesNotMatch(first.document.getElementById('log').text,/TEST lost POST/,kind);
@@ -253,7 +255,7 @@ test('a signature whose POST was lost is requested once: recovery and a reload o
 });
 
 test('a 202 from the plan step, then a saved plan: the same tab asks for the Agreement signature once',async()=>{
-  const view={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity'}}};
+  const view={...unsignedAgreement('identity'),autoAdvance:{requiresSignature:true}};
   let saved=false;
   const storage=tabStorage();
   const h=portalHarness(view,async(path,body,enrich)=>{
@@ -263,14 +265,14 @@ test('a 202 from the plan step, then a saved plan: the same tab asks for the Agr
     if(path.endsWith('/agreement/sign'))return{ok:true,data:enrich({...view,autoAdvance:{requiresSignature:false}})};
     return{ok:true,data:enrich(view)};
   },{storage});
-  const signButton=()=>h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>/Sign the DACS Agreement/.test(b.text));
+  const signButton=()=>h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>b.text===(saved?'Sign the DACS Agreement':'Review the DACS purchase'));
   await h.start();await signButton().fire('click');
   assert.equal(h.wallet.length,1,'the presentation only');
   // The step still runs: this tab only reads back.
   await h.clock.advance([...h.clock.timers.values()][0].ms);
   assert.equal(signButton(),undefined);assert.match(h.document.getElementById('flow').text,/will not be requested again/);
   // The step saves its plan; the same tab may now ask for the Agreement signature, once.
-  saved=true;view.evidence={protocol:{stage:'agreement-signing'}};
+  saved=true;Object.assign(view,unsignedAgreement());
   await h.clock.advance([...h.clock.timers.values()][0].ms);
   await signButton().fire('click');
   assert.deepEqual(h.wallet.map(req=>req.params[0]),['TEST-identity','TEST-agreement-message','TEST-anchor']);
@@ -283,10 +285,10 @@ test('a 202 from the plan step, then a saved plan: the same tab asks for the Agr
 test('a tab holding an earlier page\'s shared agreement claim stays readback-only for both Agreement steps',async()=>{
   for(const stage of ['identity','agreement-signing']){
     const storage=tabStorage();storage.setItem('dacs:auto:TEST:agreement','asked');
-    const view={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage}}};
+    const view={...unsignedAgreement(stage),autoAdvance:{requiresSignature:true}};
     const h=portalHarness(view,async(_path,_body,enrich)=>({ok:true,data:enrich(view)}),{storage});
     await h.start();
-    assert.equal(h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>/Sign the DACS Agreement/.test(b.text)),undefined,stage);
+    assert.equal(h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>/Sign the DACS Agreement|Review the DACS purchase/.test(b.text)),undefined,stage);
     assert.match(h.document.getElementById('flow').text,/will not be requested again/,stage);
     assert.deepEqual(storage.keys().filter(k=>k.startsWith('dacs:auto:')),['dacs:auto:TEST:agreement'],`${stage}: nothing new claimed`);
     h.destroy();
@@ -340,7 +342,7 @@ test('the enabled HTML entry needs exactly one script anchor: missing, renamed o
 
 test('in the same page a lost Agreement submission keeps its broker session: the CREATE asks for no second session signature',async()=>{
   let sessions=0,creates=0;
-  const held={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity',limits:{payment:'held'}}}},recorded={...held,delivery:{state:'issued'},autoAdvance:{requiresSignature:false},evidence:{protocol:{stage:'agreement-signing',limits:{payment:'held'}}}};
+  const held={...unsignedAgreement('identity',{limits:{payment:'held'}}),autoAdvance:{requiresSignature:true}},recorded={...held,agreementSignatureSaved:true,delivery:{state:'issued'},autoAdvance:{requiresSignature:false},evidence:{protocol:{stage:'agreement-signing',limits:{payment:'held'}}}};
   let submitted=false;
   const h=portalHarness(held,async(path,_body,enrich)=>path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}
     :path.endsWith('/agreement/plan')?savedPlan(held,enrich,{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'})
@@ -481,7 +483,7 @@ test('after destroy the controller starts no check, claims nothing, ignores view
 
 // Continuations that resume after pagehide submit nothing.
 const native={protocol:{stage:'payment-held',nativePayment:{}}};
-const held={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity',limits:{payment:'held'}}}};
+const held={...unsignedAgreement('identity',{limits:{payment:'held'}}),autoAdvance:{requiresSignature:true}};
 const agreementAnswer=(path,enrich,view={...held})=>path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}
   :path.endsWith('/agreement/plan')?savedPlan(view,enrich,{summary:{amount:'1',amountOs:'1',payee:'TEST-payee',deadline:'TEST'},agreementHash:'TEST-agreement',agreementMessage:'TEST-agreement-message'})
   :{ok:true,data:enrich(view)};
@@ -554,7 +556,7 @@ test('a signature that returns after pagehide is not submitted',async()=>{
 
 test('a broker session that completes after pagehide submits no Agreement',async()=>{
   let release;
-  const view={...held};
+  const view=structuredClone(held);
   const h=portalHarness(view,async(path,_body,enrich)=>agreementAnswer(path,enrich,view));
   h.context.fakeBroker={authenticate:async({sign})=>{await sign('TEST-session');await new Promise(r=>release=r);},approveOne:async()=>{throw new Error('TEST no CREATE');}};
   vm.runInContext('offlineAgreementBroker=fakeBroker',h.context);
@@ -667,6 +669,8 @@ test('every refusal shows the same message, word for word', async (t) => {
       refusal: `The payment does not match the purchase you approved (amount). ${CHECK_STATUS}` },
     'the payment after a handoff differs': { answer: handing((view) => { view.payload.content.from = `0x${'9'.repeat(64)}`; }), steps: ['view', 'handoff'],
       refusal: `The payment does not match the purchase you approved (payer). ${CHECK_STATUS}` },
+    'the answer has a payment without an end or terms': { answer: handing((view) => { delete view.paymentEnd; delete view.terms; }), steps: ['view', 'handoff'],
+      refusal: `The payment end time cannot be verified. ${CHECK_STATUS}` },
     'the answer has a payment and no terms': { answer: handing((view) => { delete view.terms; }), steps: ['view', 'handoff'],
       refusal: `The payment does not match the purchase you approved (network). ${CHECK_STATUS}` },
     'the wallet is on another network': { prepare: onOtherNetwork, steps: ['view'],

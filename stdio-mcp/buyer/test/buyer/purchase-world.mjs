@@ -6,9 +6,10 @@ import {mkdtempSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {canonicalize, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
-import {count, doubles} from '../helpers/purchase-doubles.mjs';
+import {count, doubles, loadWithTransaction} from '../helpers/purchase-doubles.mjs';
 
 export const client = await import('@kynesyslabs/dacs-client');
+const withTransaction = await loadWithTransaction();
 export const wire = await import('@kynesyslabs/dacs/wire');
 const {finalityCommitmentAddress} = await import('@kynesyslabs/dacs');
 const {createBuyerProtocolInputs} = await import('@kynesyslabs/dacs-client/host/buyer-protocol-inputs');
@@ -66,7 +67,13 @@ export function scriptedChain(state = {}) {
     getTransaction: hash => state.transfers.get(hash)?.body ?? null,
     findTransferAtNonce: () => null, observePassiveTransfer: hash => state.transfers.get(hash)?.observation ?? {status: 'not-found', txHash: hash},
   };
-  for (const [name, answer] of Object.entries(answers)) chain[name] = async (...args) => { count(calls, name); return structuredClone(answer(...args)); };
+  for (const [name, answer] of Object.entries(answers)) chain[name] = async (...args) => {
+    count(calls, name);
+    const result = structuredClone(answer(...args));
+    // As in the SDK's scripted observer, the body belongs to this observation only.
+    return ['observeTransfer', 'observePassiveTransfer'].includes(name)
+      ? withTransaction(result, structuredClone(state.transfers.get(args[0])?.body)) : result;
+  };
   return {chain, state, calls};
 }
 
@@ -151,7 +158,10 @@ export async function prepare(world, key, extra = {}) {
 export async function commitAgreement(world, operation) {
   const {id, terms, state} = operation, {jobId} = terms.protocol, wallet = world.wallet.address;
   const hash = sha256Hex(`agreement ${id}`), locator = `stor-${sha256Hex(`locator ${id}`).slice(0, 40)}`;
-  const content = {from: wallet, nonce: world.native.state.nonce, id, transaction_fee: {network_fee: '1000000', rpc_fee: '0', additional_fee: '0'},
+  // The client compares the Agreement, its artifact and the retained CREATE at the payment guard.
+  const deadline = Math.min(Date.parse(terms.approvalExpiresAt), Date.parse(operation.expiresAt));
+  const content = {from: wallet, nonce: world.native.state.nonce, id, data: ['create', {data: {terms: {deadline}}}],
+    transaction_fee: {network_fee: '1000000', rpc_fee: '0', additional_fee: '0'},
     gcr_edits: ['1000000000', '1000000'].map(amount => ({type: 'balance', operation: 'remove', account: wallet, amount}))};
   const createHash_ = sha256Hex(JSON.stringify(content)), nativeAddress = `stor-${sha256Hex(`native ${id}`).slice(0, 40)}`;
   const commitment = {contentHash: sha256Hex(`commitment ${id}`), signer: SELLER.claim, committedAt: new Date(world.clock.now()).toISOString()};
@@ -168,16 +178,17 @@ export async function commitAgreement(world, operation) {
     valuesDigest: digest({terms, termsHash: operation.termsHash, feeLimits: {feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs}}), holder: null,
     originalDeadline, currentDeadline, expiresAt, signedRev: null, approved: null};
   const members = {
-    sessionBegin: {scope: {buyer, seller: SELLER.claim, jobId, agreementHash: null, expiresAt}, approvalSnapshot},
+    sessionBegin: state.protocol.sessionBegin ?? {scope: {buyer, seller: SELLER.claim, jobId, agreementHash: null, expiresAt}, approvalSnapshot},
     stage: 'seller-committed',
     agreement: {hash, ref: {anchor: {kind: 'storage-program', locator}, contentHash: hash}, anchorReceipt: {nativeAddress, transactionRef: {value: createHash_}},
-      signedProjection: {hash: createHash_, content}, terms: {payee: terms.seller.payee, price: {amountOs: terms.price.amountOs}}, artifact: {jobId}},
+      signedProjection: {hash: createHash_, content}, terms: {payee: terms.seller.payee, price: {amountOs: terms.price.amountOs}, deadline},
+      artifact: {jobId, terms: {deadline}}},
     commitment, chainReadback: {[finalityCommitmentAddress(jobId)]: {hash: sha256Hex(`commitment write ${id}`)}},
     sellerReceipt: {agreementHash: hash, reservedMaximumOs: String(BigInt(terms.price.amountOs) + 2n * BigInt(client.PAID_WRITE_FEE_CEILING_OS))},
     sessionDelegation: {payload: {expiresAt: Date.parse(operation.createdAt) + 31 * DAY}},
   };
   await world.walletJournal.withWalletLock(walletLaneKey(world.lane), () => world.walletJournal.put(walletLaneKey(world.lane),
-    {stage: 'broadcast-accepted', hash: createHash_, nonce: world.native.state.nonce}));
+    {stage: 'broadcast-accepted', hash: createHash_, nonce: world.native.state.nonce, signedTransaction: members.agreement.signedProjection}));
   const next = world.ops().transition(id, 'agreement_pending', 'awaiting_approval', {state: {protocol: {...state.protocol, ...members}},
     event: 'protocol_commitment', data: {stage: 'seller-committed'}});
   return {id, saved, operation: next};
@@ -252,7 +263,8 @@ export const releaseGuard = (world, id) => call(world, id, 'nativePaymentLane', 
 export function transfer(world, id, {observation = {}, body = {}, content = {}} = {}) {
   const coords = world.store.coordinates.get(id), from = world.wallet.address, hash = sha256Hex(canonicalize({id, observation, body, content}));
   world.native.state.transfers.set(hash, {
-    observation: {status: 'included', txHash: hash, payer: from, payee: SELLER.address, amountOs: PRICE.amountOs, blockNumber: 1200, ...observation},
+    observation: {status: 'included', execution: 'executed', nonce: coords.expectedNonce,
+      txHash: hash, payer: from, payee: SELLER.address, amountOs: PRICE.amountOs, blockNumber: 1200, ...observation},
     body: {hash, status: 'confirmed', blockNumber: 1200, content: {from, from_ed25519_address: from, nonce: coords.expectedNonce, ...content}, ...body},
   });
   return hash;

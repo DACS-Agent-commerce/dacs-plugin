@@ -169,10 +169,11 @@ export function createDelegatedSeller({ clock, node, getAdmission, origin = `htt
   const requests = [];
   const sessionsByJob = new Map();
   const sessionsByCap = new Map();
-  let sellerBinding = null;
+  let sellerBinding = null, boundAdmission;
   async function getSellerBinding() {
-    const local = getAdmission().currentLocal();
-    if (!sellerBinding) {
+    // The restarted app owns a new connection. Bind the test seller to that admission before its next command.
+    const admission = getAdmission(), local = admission.currentLocal();
+    if (admission !== boundAdmission) {
       sellerBinding = await bindTp1Profile({
         record: TP1_APPROVED_IDENTITY_RECORD,
         local,
@@ -184,6 +185,7 @@ export function createDelegatedSeller({ clock, node, getAdmission, origin = `htt
           participants: scope.participants.map((claim) => ({ claim, profile: sellerBinding.profile, modules: TESTNET_PROFILE_TP1.tuple })),
         }),
       });
+      boundAdmission = admission;
     }
     return { binding: sellerBinding, local };
   }
@@ -249,6 +251,20 @@ export function createDelegatedSeller({ clock, node, getAdmission, origin = `htt
     return signed;
   }
 
+  function includeCommitment({ content: { data: [, { data, metadata }] } }) {
+    const jobId = data.jobId, session = sessionsByJob.get(jobId);
+    if (!session.commitment) {
+      const logicalAddress = finalityCommitmentAddress(jobId);
+      const draft = {
+        finalityCommitmentVersion: '1', jobId, agreementHash: contentHash(data), listingRef: data.listingRef,
+        parties: data.parties.map(({ primaryClaim }) => primaryClaim), pattern: 'fixed-price', createdAt: clock.now(),
+      };
+      const value = wallet.signBytes(signedBytes('dacs-finality-commitment:v1:', contentHash(draft))).toString('base64url');
+      session.commitment = signCommitmentTx({ ...draft, signature: { algorithm: 'ed25519', signer: sellerClaim, value } }, logicalAddress, metadata.networkBinding);
+    }
+    return session.commitment;
+  }
+
   async function handleCommand(requestBytes) {
     const raw = requestBytes.toString('utf8');
     const command = JSON.parse(raw);
@@ -308,15 +324,7 @@ export function createDelegatedSeller({ clock, node, getAdmission, origin = `htt
       assert.ok(verifies(session.scope.buyer, hash, Buffer.from(signature.data.replace(/^0x/, ''), 'hex')));
       assert.ok(node.holds(anchored), 'simulated node holds the anchored Agreement');
       assert.deepEqual([contentHash(data), metadata.logicalAddress], [session.agreementHash, fixedPriceAgreementLogicalAddress(jobId)]);
-      if (!session.commitment) {
-        const logicalAddress = finalityCommitmentAddress(jobId);
-        const draft = {
-          finalityCommitmentVersion: '1', jobId, agreementHash: contentHash(data), listingRef: data.listingRef,
-          parties: data.parties.map(({ primaryClaim }) => primaryClaim), pattern: 'fixed-price', createdAt: clock.now(),
-        };
-        const value = wallet.signBytes(signedBytes('dacs-finality-commitment:v1:', contentHash(draft))).toString('base64url');
-        session.commitment = signCommitmentTx({ ...draft, signature: { algorithm: 'ed25519', signer: sellerClaim, value } }, logicalAddress, metadata.networkBinding);
-      }
+      includeCommitment(anchored);
       const reservedMaximumOs = osOf(data.terms.price.amount) + 2_000_000_000n;
       signedHash = session.agreementHash;
       answer = {
@@ -443,6 +451,7 @@ export function createDelegatedSeller({ clock, node, getAdmission, origin = `htt
     listing,
     listingPin,
     requests,
+    includeCommitment,
     answer,
     verifiedOffer: () => ({
       transactable: true,

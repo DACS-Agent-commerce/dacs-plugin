@@ -18,7 +18,7 @@ const read = result => JSON.parse(result.content[0].text), later = () => new Pro
 const loseAnswer = wanted => ({ onNode(event) { if (event === wanted) throw new TypeError('fetch failed'); } });
 const CONFIRMED = ['p1 signed', 'p1 confirm-started', 'p1 confirm-acknowledged'], STARTED = [...CONFIRMED, 'p2 signed', 'p2 dispatch-started'];
 const UNKNOWN = ['agreement_pending', 'unknown', 'purchase_in_progress'];
-// Nothing was asked of the node yet, so the repeated call ends the purchase. Its reserved amounts stay.
+// Only a witnessed refusal or positive proof of withholding permits an end.
 const ENDED = ['cancelled', 'readback-only', 'ended_record_unknown'];
 
 /**
@@ -26,9 +26,9 @@ const ENDED = ['cancelled', 'readback-only', 'ended_record_unknown'];
  * the calls that reached the node (checks, sends), and how the purchase reads.
  */
 const CUTS = {
-  'P1, a kill after the signature and before its record': { kill: 'signature', records: [], effects: [6, 1, 0, 0], view: ENDED },
+  'P1, a kill after the signature and before its record': { kill: 'signature', records: [], effects: [6, 1, 0, 0], view: UNKNOWN },
   'P2, a disk that refuses the record of the signature': { record: ['signed', () => {}, { fails: true }], records: [], effects: [7, 1, 0, 0], view: ENDED },
-  'P3, a kill after the record of the signature': { kill: 'signed', records: ['p1 signed'], effects: [7, 1, 0, 0], view: ENDED },
+  'P3, a kill after the record of the signature': { kill: 'signed', records: ['p1 signed'], effects: [7, 1, 0, 0], view: UNKNOWN },
   'P4, a stop after the record of the signature': { record: ['signed', world => world.raise(STOP)], records: ['p1 signed', 'p1 signed-held writes_stopped'], effects: [7, 1, 0, 0], view: ['agreement_pending', 'unknown', 'buyer_operation_refused'], afterStop: ENDED },
   'P5, a kill after the record of the intent to send': { kill: 'dispatch-started', records: STARTED, effects: [8, 1, 1, 0], view: UNKNOWN },
   'P6, a send whose answer is lost': { world: loseAnswer('broadcastTx'), records: [...STARTED, 'p2 dispatch-unknown effect_failed'], effects: [8, 1, 1, 1], view: UNKNOWN },
@@ -84,7 +84,8 @@ describe('nine crash cuts of an order retain exact signed and dispatch evidence 
       rmSync(lock);
     }
     let purchaseId = saved.purchaseId;
-    const isAsked = cut.records.includes('p1 confirm-started'), isReadOnly = async when => {
+    const needsProof = ['signature', 'signed'].includes(cut.kill) || (cut.records.includes('p1 confirm-started') && broadcasts === 0);
+    const isReadOnly = async when => {
       const isStopped = existsSync(world.markers[STOP]), expected = cut.afterStop ? (isStopped ? UNKNOWN : cut.afterStop) : cut.view;
       for (let round = 0; round < 2; round++) {
         const again = read(await call('dacs_buy', world.request));
@@ -93,10 +94,10 @@ describe('nine crash cuts of an order retain exact signed and dispatch evidence 
         if (isStopped) assert.equal(again.code, 'writes_stopped', when);
         for (const view of views) assert.deepEqual(shown(view), [purchaseId, ...expected, null], when);
         if (!purchaseId) continue;
-        // Continuing it by its ID holds an order that the node was asked about, and shows every other one as it is.
+        // No proof of withholding keeps the claim held. A send recorded by the node can be read back.
         const continued = read(await call('dacs_buy', { purchaseId }));
         if (isStopped) assert.equal(continued.code, 'writes_stopped', when);
-        else assert.deepEqual(shown(continued), [purchaseId, ...isAsked ? [expected[0], 'unknown', 'purchase_reconciliation_incomplete'] : expected, null], when);
+        else assert.deepEqual(shown(continued), [purchaseId, ...needsProof ? [expected[0], 'unknown', 'purchase_reconciliation_incomplete'] : expected, null], when);
       }
       await later();
       isUnchanged(when);
@@ -105,7 +106,17 @@ describe('nine crash cuts of an order retain exact signed and dispatch evidence 
     if (existsSync(world.markers[STOP])) { world.clear(STOP); await isReadOnly('after the stop is gone'); }
     assert.match(purchaseId, /^pur_/);
     await world.closeServer();
-    assert.deepEqual(await evidenceOf(world), before, 'the records and the amounts are as the cut left them');
+    const after = await evidenceOf(world);
+    if (broadcasts) {
+      // Only a CREATE observed in the node's block settles. The order fee stays charged and the payment is untouched.
+      const order = before.reserved.find(row => row.stage === 'anchor');
+      const [event] = after.reserved.find(row => row.stage === 'anchor').settlements;
+      assert.match(event.id, new RegExp('^' + purchaseId + ':anchor:[1-9][0-9]*:executed$'));
+      order.released = true;
+      order.revision = 1;
+      order.settlements = [{ id: event.id, prior: order.parts, retained: order.parts, released: true, revision: 1 }];
+    }
+    assert.deepEqual(after, before, 'only a verified order gets its executed settlement');
   });
 });
 

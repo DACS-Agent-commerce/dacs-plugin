@@ -57,7 +57,7 @@ import { createChallengeService } from './wallet/challenges.mjs';
 import { OperationError, createOperationStore } from './operations.mjs';
 import { SIMULATION_HEADER, createDemosChainReader, isLoopbackRpc } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
-import { createRecoveryGate, createRecoveryRows, recoverAtStartup, watchClosings } from './sdk/purchase-recovery.mjs';
+import { createRecoveryGate, createRecoveryRows, recoverAtStartup, restartRefusal, watchClosings } from './sdk/purchase-recovery.mjs';
 import { createRestartCheck, RECHECK_BOUNDS, startRestartReadback } from './sdk/restart-readback.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
@@ -514,7 +514,8 @@ async function assembleApp(options, cleanup) {
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
         stopSync, stopGuard, purchaseReportRecorder, restartCheck,
         authenticateProbeBearer: authenticateBearer, requestAccount, operations: ops, chain, fetchImpl, now,
-        ...native, timeline: purchaseSteps, startIntents, createDelivery, journal, relayAccess, startupRefusal: sdk?.startupRefusal ?? null,
+        ...native, timeline: purchaseSteps, startIntents, createDelivery, journal, relayAccess, startupRefusal: sdk?.startupRefusal ?? null, bindingState: sdk?.bindingState,
+        agreementHold: operationId => held.has(operationId) ? restartRefusal(sdk, { operationId }, held.get(operationId)) : null,
         endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk ? currentShownPurchase : null, signedLane: sdk?.signedLane ?? null }),
       agreementCreate: createDelivery
         ? Object.freeze({ delivery: createDelivery, challenges, purchases, operations: ops, accounts, relayAccess, starts: startIntents, signedAdmission, stopGuard, logger, now })

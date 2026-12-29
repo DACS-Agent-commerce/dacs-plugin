@@ -3,8 +3,9 @@
 import {lstatSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import * as client from '@kynesyslabs/dacs-client';
-import {openDurableWalletJournal} from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import {openDurableWalletJournal, walletLaneKey} from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import {nativeWalletLaneKey} from '@kynesyslabs/dacs-client/wallet/effect-history';
+import {beforeKey, calledKey} from './approval-records.mjs';
 
 const RECONCILE = 'purchase_wallet_journal_missing_reconciliation_required';
 const refusal = (code, details, cause) => Object.assign(new Error(code, cause && {cause}), {code}, details && {details});
@@ -72,6 +73,28 @@ export function createWalletRecords({durableJournal, walletIdentity: {network, c
   return async () => (await durableJournal.entries()).map(([, record]) => record).filter(record => record?.lane === lane && isText(record.artifactHash));
 }
 
+/** A stop can leave the key call as the only evidence of signing. Only a missing row or this very request before the key answers false. */
+export function createKeyCalls({durableJournal, walletIdentity: {network, chainIdentity, address}}) {
+  return Object.freeze({
+    wallet: Object.freeze({wallet: address, walletJournalId: durableJournal.journalId, network, chainIdentity}),
+    // The pinned client holds this lock across submitAgreement, including the host's claim and the wallet call.
+    // inspectLocks checks the process lease in this journal's directory. Absence of the lock proves nothing.
+    exited(purchaseId) {
+      return durableJournal.inspectLocks().some(lock => lock.key === 'plugin/agreement/' + purchaseId && lock.holder === 'exited');
+    },
+    async called({nativeAddress, requestHash, nonce}, restart) {
+      const row = await durableJournal.get(walletLaneKey(JSON.stringify([network, chainIdentity, address, nativeAddress])));
+      if (row === undefined) return false;
+      if (restart === 'untaken') return null;
+      // A keyless restart cannot retire a taken request. Leave the exited holder's lock in place.
+      if (restart && row?.stage === 'request-taken') return null;
+      if (!requestHash || row?.requestHash !== requestHash || (row?.stage !== 'key-closed' && row?.nonce !== nonce)) return null;
+      if (calledKey(row)) return true;
+      return beforeKey(row) ? false : null;
+    },
+  });
+}
+
 /**
  * The four read-only ports of a recovery: `operation` and `history` of the saved purchase, `withEffectHistory(purchaseId, stage, work)`, which
  * runs `work` with the client's checked records of that purchase while the wallet's lane is held, and `passiveVerification(purchaseId, stage)`,
@@ -94,6 +117,10 @@ export function createRecoveryReaders({readers, durableJournal, walletIdentity, 
     operation: purchaseId => readers.operation(purchaseId),
     history: purchaseId => readers.history(purchaseId),
     withEffectHistory: async (purchaseId, stage, work) => withCheckedOperationHistory({journal: durableJournal, lane, operationId: operationIdOf(purchaseId)}, work),
-    passiveVerification: async (purchaseId, stage) => verifyDealPassive({service, accountId, operationId: operationIdOf(purchaseId), stage, signal: closeSignal}),
+    passiveVerification: async (purchaseId, stage, {signal, full, paymentMs} = {}) => verifyDealPassive({
+      service, accountId, operationId: operationIdOf(purchaseId), stage,
+      signal: signal ? AbortSignal.any([closeSignal, signal]) : closeSignal,
+      ...(stage === 'anchor' || full ? {timeoutMs: 60_000} : paymentMs && {timeoutMs: paymentMs}),
+    }),
   });
 }

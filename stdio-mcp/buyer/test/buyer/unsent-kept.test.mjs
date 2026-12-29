@@ -11,6 +11,7 @@ import { mock, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { accepted, createFactoryWorld, LISTING_ID, observed, SELLER, SELLER_ORIGIN } from '../helpers/factory-world.mjs';
 import { atOrderRecord } from '../helpers/journal-cuts.mjs';
+import { fileRecords } from '../helpers/unsent-anchor.mjs';
 import { blockedBy } from '../helpers/start-answers.mjs';
 
 const { fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
@@ -21,12 +22,13 @@ const { createStartSeller, signedListing } = await import('../helpers/start-sell
 const { row: listingRow } = await import('./fixtures/listing.mjs');
 
 const PAGE = 'the page of the order record is open', CLAIMED = 'after the claim', SIGNED = 'after the signature', OTHER_ID = 'second-report', DAY = 86_400_000;
+const HOST = 'the host claim alone', HANDOFF = 'handoff-issued';
 
 const [, , moment, savedFile] = process.argv;
 if (moment) {
   let world;
   const leave = () => { writeFileSync(savedFile, JSON.stringify(world.saved())); process.kill(process.pid, 'SIGKILL'); };
-  if (moment === CLAIMED) observed.change.createApprovalGuard = (real, given) => {
+  if (moment === HOST) observed.change.createApprovalGuard = (real, given) => {
     const guard = real(given);
     return Object.freeze({ ...guard, async claimPreparedWrite(...args) { await guard.claimPreparedWrite(...args); leave(); } });
   };
@@ -34,6 +36,9 @@ if (moment) {
   // does not end within the purchase's time. The first page asks for the purchase and the second one for its order record.
   world = await createFactoryWorld({ mock, after() {} }, { startAt: Math.ceil(Date.now() / DAY) * DAY + DAY / 2,
     answer({ number }) { if (moment === PAGE && number === 2) leave(); return 'approve'; } });
+  // The client has saved its claim at handoff. Once the wallet takes the request, an empty history cannot clear it.
+  if (moment === HANDOFF) atOrderRecord(mock, HANDOFF, leave);
+  if (moment === CLAIMED) atOrderRecord(mock, 'request-taken', leave);
   if (moment === SIGNED) atOrderRecord(mock, 'signed', leave);
   await (await world.serverTools())('dacs_buy', world.request);
   process.exit(1);
@@ -143,27 +148,48 @@ function describeAnswer({ id }, view) {
   const text = JSON.stringify(view);
   return view.blockingPurchaseId === id ? text.replaceAll(id, '<saved purchase>') : text;
 }
-/** The next purchase goes through under a limit of `os`, which its reservation uses up. One order and one payment go out, and the seller is asked for this purchase alone. */
-async function assertBuysOther(stopped, os) {
+/** Try the next purchase under a limit of `os`, which its reservation uses up. */
+async function withRoom(stopped, os) {
   const { w, id, need } = stopped, first = [amountsOf(w, id), savedPurchase(w, id)];
   assert.equal(countedToday(w) + need, os);
   setLimit(w, os);
-  const { view, effects: { transactions, confirms, broadcasts }, pages, sent, jobs } = await buyOther(stopped), reserved = amountsOf(w, view.purchaseId);
-  assert.deepEqual([view.status, transactions, confirms, broadcasts, sent], ['settled_verified', 2, 2, 2, ['storageProgram', 'native']], describeAnswer(stopped, view));
-  assert.notEqual(view.purchaseId, id);
+  const { view, effects: { transactions, confirms, broadcasts }, pages, sent, jobs } = await buyOther(stopped);
+  return {
+    result: () => assert.deepEqual([view.status, transactions, confirms, broadcasts, sent], ['settled_verified', 2, 2, 2, ['storageProgram', 'native']], describeAnswer(stopped, view)),
+    view, pages, jobs, first,
+  };
+}
+async function assertBuysOther(t, stopped, os) {
+  const attempt = await withRoom(stopped, os);
+  attempt.result();
+  await checkPurchase(t, stopped, attempt);
+}
+async function checkPurchase(t, { w, id, need }, { view, pages, jobs, first }) {
+  assert.ok(typeof view.purchaseId === 'string' && view.purchaseId.length > 0);
+  const reserved = amountsOf(w, view.purchaseId);
+  await t.test('the purchase has another ID', () => assert.notEqual(view.purchaseId, id));
   // The purchase, the seller's session, the order record and the payment have a page each, and none of them is about the first purchase.
-  assert.deepEqual(pages.map(html => [html.includes(LISTING_ID), html.includes(id)]), Array(4).fill([false, false]));
-  assert.ok(pages[0].includes(`START the purchase of ${OTHER_ID}`));
-  assert.deepEqual([totalOf(reserved, 'parts'), reserved.map(({ day }) => day)], [need, [today(w), today(w)]]);
-  assert.deepEqual(jobs, [savedPurchase(w, view.purchaseId).jobId]);
+  await t.test('four pages concern the next purchase', () => {
+    assert.deepEqual(pages.map(html => [html.includes(LISTING_ID), html.includes(id)]), Array(4).fill([false, false]));
+  });
+  await t.test('the first page names the other Listing', () => assert.ok(pages[0]?.includes(`START the purchase of ${OTHER_ID}`)));
+  await t.test('both reservations count today', () => {
+    assert.deepEqual([totalOf(reserved, 'parts'), reserved.map(({ day }) => day)], [need, [today(w), today(w)]]);
+  });
+  await t.test('the seller is asked for this purchase alone', () => assert.deepEqual(jobs, [savedPurchase(w, view.purchaseId).jobId]));
   assert.deepEqual([amountsOf(w, id), savedPurchase(w, id)], first, 'the first purchase stays as it was');
 }
 /** The next purchase is refused under a limit of `os`, with the daily limit as its reason. Nothing is reserved, signed or sent, and neither a person nor the seller is asked. */
-async function assertRefusesOther(stopped, os) {
+async function withoutRoom(stopped, os) {
   const { w } = stopped, rows = w.reserved();
   setLimit(w, os);
   const { isError, view, effects, sent, jobs, pages } = await buyOther(stopped);
-  assert.deepEqual([isError, view.code], [true, 'purchase_budget_cap_exceeded'], describeAnswer(stopped, view));
+  return {
+    result: () => assert.deepEqual([isError, view.code], [true, 'purchase_budget_cap_exceeded'], describeAnswer(stopped, view)),
+    effects, sent, jobs, pages, rows,
+  };
+}
+function checkNoEffects({ w }, { effects, sent, jobs, pages, rows }) {
   assert.deepEqual([effects, sent, jobs, pages], [NO_EFFECT, [], [], []]);
   assert.deepEqual(w.reserved(), rows);
 }
@@ -184,13 +210,15 @@ test('a purchase that stops at the open page of its order record leaves the dail
   }
   await t.test('a limit that just fits', async t => {
     const stopped = await ended(t), { w, id, freed, need } = stopped;
-    await assertBuysOther(stopped, need);
+    await assertBuysOther(t, stopped, need);
     await stopped.restart();
     assert.deepEqual(amountsOf(w, id), freed, 'another start frees nothing more');
   });
   await t.test('a limit that is one unit lower', async t => {
     const stopped = await ended(t);
-    await assertRefusesOther(stopped, stopped.need - 1n);
+    const attempt = await withoutRoom(stopped, stopped.need - 1n);
+    attempt.result();
+    checkNoEffects(stopped, attempt);
   });
 });
 
@@ -209,17 +237,65 @@ function assertKept({ w, id, reserved }, answers, status) {
   for (const answer of answers) assert.doesNotMatch(JSON.stringify(answer), /\b(freed|released)\b|available again|no longer counts?/i);
   assert.deepEqual(amountsOf(w, id), reserved);
 }
-for (const [when, records] of [[CLAIMED, []], [SIGNED, ['signed']]]) test(`a purchase that stops ${when} of its order record is cancelled by the next start and counts for its day, and the next purchase works at once`, async t => {
+for (const [when, records] of [[CLAIMED, []], [SIGNED, ['signed']]]) test(`a stop ${when} keeps both amounts and blocks another listing`, async t => {
+  for (const short of [0n, 1n]) await t.test(short ? 'a limit that is one unit lower' : 'a limit that just fits', async t => {
+    const stopped = await stoppedWorld(t, when), { w, id, reserved, day, need } = stopped;
+    assert.deepEqual(await createsOf(w), records);
+    const answers = await stopped.restart();
+    assertKept(stopped, answers, 'agreement_pending');
+    for (const answer of answers) {
+      assert.match(answer.message, /not known whether its order record was sent/);
+      assert.match(answer.message, /seller was not paid/);
+      assert.match(answer.message, /restart this server and call dacs_buy with its purchase ID/);
+    }
+    assert.equal(countedToday(w), need);
+    setLimit(w, totalOf(reserved, 'remaining') + need - short);
+    if (short) assert.throws(() => walletLedger(w).checkPurchase(need, 'purchase'), { code: 'purchase_budget_cap_exceeded' });
+    else assert.doesNotThrow(() => walletLedger(w).checkPurchase(need, 'purchase'));
+    async function blocked() {
+      const rows = w.reserved(), attempt = await buyOther(stopped);
+      assert.deepEqual([attempt.isError, attempt.view.code, attempt.view.blockingPurchaseId], [true, 'purchase_wallet_blocked', id], describeAnswer(stopped, attempt.view));
+      checkNoEffects(stopped, { ...attempt, rows });
+      assert.deepEqual(await createsOf(w), records);
+    }
+    await blocked();
+    stopped.passEnd();
+    assertKept(stopped, await stopped.restart(), 'agreement_pending');
+    assert.equal(today(w), day);
+    assert.equal(countedToday(w), need);
+    stopped.passDay();
+    assertKept(stopped, await stopped.restart(), 'agreement_pending');
+    assert.notEqual(today(w), day);
+    assert.equal(countedToday(w), 0n);
+    setLimit(w, need);
+    assert.doesNotThrow(() => walletLedger(w).checkPurchase(need, 'purchase'));
+    assert.throws(() => walletLedger(w).checkPurchase(need + 1n, 'purchase'), { code: 'purchase_budget_cap_exceeded' });
+    await blocked();
+  });
+});
+
+for (const states of [[], ['signed', 'signed-held'], ['signed', 'confirm-started', 'confirm-withheld']]) test(`the next purchase after ${states.at(-1) ?? HOST} is decided at the daily limit`, async t => {
   async function ended(t) {
-    const stopped = await stoppedWorld(t, when);
-    assert.deepEqual(await createsOf(stopped.w), records);
+    const stopped = await stoppedWorld(t, states.length ? HANDOFF : HOST), { w, id } = stopped;
+    const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
+    const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
+    const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
+    const slots = savedJournal(w).useIntents[id], address = JSON.parse(slots['1:anchor-create'].originalRequest).params[0].transaction.content.from;
+    const durableJournal = openDurableWalletJournal({ path: `${w.keystorePath}.wallet-journal.sqlite`, mode: 'open' });
+    try {
+      await fileRecords({ durableJournal, walletLane: nativeWalletLaneKey(TP1_APPROVED_IDENTITY_RECORD, address), saved: () => ({ slots }) }, id, states.map(state => `p1:${state}`));
+    } finally { durableJournal.close(); }
+    assert.deepEqual(await createsOf(w), states);
     assertKept(stopped, await stopped.restart(), 'cancelled');
+    if (!states.length) assert.equal(savedJournal(w).useIntents[id]['1:anchor-create'].unsigned.neverClaimed, true);
     assert.equal(countedToday(stopped.w), stopped.need);
     return stopped;
   }
   await t.test('a limit that just fits', async t => {
     const stopped = await ended(t), { w, reserved, need, day } = stopped;
-    await assertBuysOther(stopped, totalOf(reserved, 'remaining') + need);
+    const attempt = await withRoom(stopped, totalOf(reserved, 'remaining') + need);
+    attempt.result();
+    await checkPurchase(t, stopped, attempt);
     stopped.passEnd();
     assertKept(stopped, await stopped.restart(), 'cancelled');
     assert.equal(today(w), day);
@@ -234,8 +310,10 @@ for (const [when, records] of [[CLAIMED, []], [SIGNED, ['signed']]]) test(`a pur
   });
   await t.test('a limit that is one unit lower', async t => {
     const stopped = await ended(t), { reserved, need } = stopped;
-    await assertRefusesOther(stopped, totalOf(reserved, 'remaining') + need - 1n);
+    const attempt = await withoutRoom(stopped, totalOf(reserved, 'remaining') + need - 1n);
+    attempt.result();
+    checkNoEffects(stopped, attempt);
     assertKept(stopped, await stopped.restart(), 'cancelled');
-    await assertBuysOther(stopped, totalOf(reserved, 'remaining') + need);
+    await assertBuysOther(t, stopped, totalOf(reserved, 'remaining') + need);
   });
 });

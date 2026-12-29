@@ -9,6 +9,7 @@ import express from 'express';
 import { autoAdvancePortalSource } from '../src/portal/auto-advance-assets.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { approvalMessage } from './helpers/approved-record.mjs';
+import { unsignedAgreement } from './helpers/unsigned-agreement.mjs';
 import { portalHarness, tabLocks, tabStorage } from './helpers/portal-auto-harness.mjs';
 
 const BUYER = `0x${'1'.repeat(64)}`;
@@ -414,7 +415,7 @@ for (const auto of [false, true]) {
 
   test(`${entry} page: every request of the Agreement broker goes only to the wallet that was checked`, async () => {
     const profile = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
-    const plan = { signRequest: { agreementHash: 'TEST-ag', summary: { amount: '1', amountOs: '1', payee: 'p', deadline: 'd' }, agreementMessage: 'TEST-agreement' } };
+    const plan = { ...unsignedAgreement(), signRequest: { agreementHash: 'TEST-ag', summary: { amount: '1', amountOs: '1', payee: 'p', deadline: 'd' }, agreementMessage: 'TEST-agreement' } };
     const signIn = async ({ sign }) => { await sign('TEST-session'); };
     const agreement = { button: 'Sign the DACS Agreement', signs: true }, create = { button: 'Approve Agreement CREATE', signs: false };
     const cases = [
@@ -427,7 +428,9 @@ for (const auto of [false, true]) {
       ] : []),
     ];
     for (const c of cases) {
-      const view = { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: c.signs }, ...(!c.signs ? { delivery: { state: 'issued' } } : {}), evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } } };
+      const view = { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: c.signs }, ...(c.signs
+        ? unsignedAgreement('agreement-signing', { limits: { payment: 'held' } })
+        : { agreementSignatureSaved: true, agreementWaitingForSeller: false, delivery: { state: 'issued' }, evidence: { protocol: { stage: 'agreement-signing', limits: { payment: 'held' } } } }) };
       const switched = embeddedWallet({ profile });
       const change = () => setWallet(h, { provider: switched.provider });
       const first = embeddedWallet({ profile, answer: async () => { if (first.calls.length === c.onSign) change(); return { success: true, data: 'TEST-signature' }; } });
@@ -683,7 +686,7 @@ for (const auto of [false, true]) {
 }
 
 test('purchase walletSign steps with a wait before the request refuse a switched wallet before signing', async () => {
-  const agreementPending = { status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'identity' } } };
+  const agreementPending = { ...unsignedAgreement('identity'), autoAdvance: { requiresSignature: true } };
   const bundlePending = { status: 'settled_verified', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'awaiting-countersignature' } } };
   const simProfile = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
   const simDomain = { mode: 'simulated-fixture', network: 'TEST' };
@@ -692,7 +695,7 @@ test('purchase walletSign steps with a wait before the request refuse a switched
     {
       name: 'planAgreement identity presentation after /agreement/identity wait',
       initial: agreementPending,
-      button: 'Sign the DACS Agreement',
+      button: 'Review the DACS purchase',
       onApi(path, h, switched) {
         if (path.endsWith('/agreement/identity')) {
           setWallet(h, { provider: switched.provider, source: 'embedded', address: BUYER });
@@ -705,7 +708,7 @@ test('purchase walletSign steps with a wait before the request refuse a switched
     {
       name: 'planAgreement delegation signature after presentation walletSign wait',
       initial: agreementPending,
-      button: 'Sign the DACS Agreement',
+      button: 'Review the DACS purchase',
       onApi(path) {
         if (path.endsWith('/agreement/identity')) {
           const scope = {
@@ -725,12 +728,12 @@ test('purchase walletSign steps with a wait before the request refuse a switched
     },
     {
       name: 'signAgreement agreement signature after /agreement/plan wait',
-      initial: { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
+      initial: { id: 'TEST', ...unsignedAgreement(), autoAdvance: { requiresSignature: true } },
       button: 'Sign the DACS Agreement',
       onApi(path, h, switched) {
         if (path.endsWith('/agreement/plan')) {
           setWallet(h, { provider: switched.provider, source: 'embedded', address: BUYER });
-          return { ok: true, data: { signRequest: { agreementHash: 'TEST-ag', summary: { amount: '1', amountOs: '1', payee: 'p', deadline: 'd' }, agreementMessage: 'TEST-agreement', anchorMessage: 'TEST-anchor' } } };
+          return { ok: true, data: { ...unsignedAgreement(), signRequest: { agreementHash: 'TEST-ag', summary: { amount: '1', amountOs: '1', payee: 'p', deadline: 'd' }, agreementMessage: 'TEST-agreement', anchorMessage: 'TEST-anchor' } } };
         }
         return null;
       },
@@ -738,11 +741,11 @@ test('purchase walletSign steps with a wait before the request refuse a switched
     },
     {
       name: 'signAgreement anchor signature after agreement walletSign wait',
-      initial: { id: 'TEST', status: 'agreement_pending', autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } },
+      initial: { id: 'TEST', ...unsignedAgreement(), autoAdvance: { requiresSignature: true } },
       button: 'Sign the DACS Agreement',
       onApi(path) {
         if (path.endsWith('/agreement/plan')) {
-          return { ok: true, data: { signRequest: { agreementHash: 'TEST-ag', summary: { amount: '1', amountOs: '1', payee: 'p', deadline: 'd' }, agreementMessage: 'TEST-agreement', anchorMessage: 'TEST-anchor' } } };
+          return { ok: true, data: { ...unsignedAgreement(), signRequest: { agreementHash: 'TEST-ag', summary: { amount: '1', amountOs: '1', payee: 'p', deadline: 'd' }, agreementMessage: 'TEST-agreement', anchorMessage: 'TEST-anchor' } } };
         }
         return null;
       },
@@ -812,11 +815,11 @@ test('purchase walletSign steps with a wait before the request refuse a switched
 const SUMMARY = { amount: '1', amountOs: '1', payee: 'TEST-payee', deadline: 'TEST-deadline' };
 const SIGN_AGREEMENT = 'Sign the DACS Agreement';
 const JOURNALED_STEPS = [
-  { name: 'the identity presentation', status: 'agreement_pending', stage: 'identity', button: SIGN_AGREEMENT, route: '/agreement/identity',
+  { name: 'the identity presentation', status: 'agreement_pending', stage: 'identity', button: 'Review the DACS purchase', route: '/agreement/identity',
     signed: [], held: [], signs: ['TEST-identity', 'TEST-agreement', 'TEST-anchor'], journal: ['agreement-plan-presentation', 'agreement-signature'] },
   { name: 'the Agreement of a saved plan', status: 'agreement_pending', stage: 'agreement-signing', button: SIGN_AGREEMENT, route: '/agreement/plan',
     signed: [], held: [], signs: ['TEST-agreement', 'TEST-anchor'], journal: ['agreement-signature'] },
-  { name: 'the Agreement of a new plan', status: 'agreement_pending', stage: 'identity', button: SIGN_AGREEMENT, route: '/agreement/plan',
+  { name: 'the Agreement of a new plan', status: 'agreement_pending', stage: 'identity', button: 'Review the DACS purchase', route: '/agreement/plan',
     signed: ['TEST-identity'], held: ['agreement-plan-presentation'], signs: ['TEST-agreement', 'TEST-anchor'], journal: ['agreement-plan-presentation', 'agreement-signature'] },
   { name: 'the completed bundle', status: 'settled_verified', stage: 'awaiting-countersignature', button: 'Counter-sign completed bundle', route: '/completion/request',
     signed: [], held: [], signs: ['TEST-bundle', 'TEST-bundle-anchor'], journal: ['bundle'] },
@@ -828,10 +831,11 @@ for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while
   const profile = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
   for (const [name, change] of CHANGES.filter(([changed]) => changed !== step.accepts)) {
     const first = embeddedWallet({ profile }), other = embeddedWallet({ profile }), ext = extensionWallet();
-    const view = { id: 'TEST', status: step.status, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: step.stage } } };
+    const view = { id: 'TEST', autoAdvance: { requiresSignature: true }, ...(step.status === 'agreement_pending'
+      ? unsignedAgreement(step.stage) : { status: step.status, evidence: { protocol: { stage: step.stage } } }) };
     let changing = true, approval = null;
     const h = portalHarness(view, async (path, _body, enrich) => {
-      if (path.endsWith('/agreement/plan')) view.evidence.protocol.stage = 'agreement-signing';
+      if (path.endsWith('/agreement/plan')) Object.assign(view, unsignedAgreement());
       if (changing && path.endsWith(step.route)) { changing = false; change(h, { first, other, ext }); }
       if (path.endsWith('/challenge')) {
         approval = approvalMessage({ id: 'TEST', ...enrich(view), address: BUYER });
@@ -841,7 +845,7 @@ for (const step of JOURNALED_STEPS) test(`automatic page: a wallet changed while
       const signRequest = path.endsWith('/agreement/identity') ? { message: 'TEST-identity' }
         : path.endsWith('/agreement/plan') ? { agreementHash: 'TEST-hash', summary: SUMMARY, agreementMessage: 'TEST-agreement', anchorMessage: 'TEST-anchor' }
           : path.endsWith('/completion/request') ? { bundleHash: 'TEST-hash', bundleMessage: 'TEST-bundle', anchorMessage: 'TEST-bundle-anchor' } : null;
-      if (signRequest) return { ok: true, data: { signRequest } };
+      if (signRequest) return { ok: true, data: { ...(path.endsWith('/agreement/plan') && enrich(view)), signRequest } };
       return { ok: true, data: enrich(path.endsWith('/agreement/sign') ? { status: 'awaiting_approval' } : path.endsWith('/completion/countersign') ? { status: 'settled_verified', evidence: { protocol: { stage: 'completed' } } } : view) };
     }, { profile });
     const messages = () => first.calls.map((call) => (approval !== null && call.params[0] === approval ? 'TEST-approval' : call.params[0])), journal = () => h.storage.keys().filter((key) => key.startsWith('dacs:auto:')).map((key) => key.replace('dacs:auto:TEST:', ''));

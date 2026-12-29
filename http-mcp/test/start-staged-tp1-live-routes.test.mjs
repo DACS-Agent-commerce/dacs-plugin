@@ -2,6 +2,7 @@
 // and real boundedJson over loopback HTTP against real createPortalRouter, createStartIntents,
 // startPlan and SQLite operation storage. Lifts the purchase hold only through the existing test helper.
 import './helpers/lift-purchase-hold.mjs';
+import { requestFor, signingProtocol } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -100,8 +101,8 @@ async function makeLiveWorld(t, { stored = false, jobId = null, sessionKeySeed =
     bundle: (p, sig = 'pres-sig') => ({ buyerBundle: { ...fx.bundle, presentation: { kind: 'per-claim', signatures: [{ ref: fx.scope.buyer, signature: sig }] } } }),
     answer: () => ({ contextChallenge: { answer: { sessionNonce: fx.challenge.sessionNonce, expiresAt: fx.challenge.expiresAt } } }),
     resolved: () => ({ contextAcceptance: { requestId: 'ctx-1', resolved: { disposition: 'present' } } }),
-    planned: () => ({ stage: 'agreement-signing', planned: { plan: fx.plan, draft: fx.draft } }),
-    signatures: (p, sig = 'ag-sig') => ({ signatures: { agreement: sig } }),
+    planned: () => signingProtocol({ draft: fx.draft }),
+    signatures: (p, sig = 'ag-sig') => ({ revision: p.revision + 1, signatures: { agreement: sig } }),
   };
   const ORDER = ['begin', 'body', 'claim', 'draft', 'signed', 'challenge', 'bundle', 'answer', 'resolved', 'planned', 'signatures'];
   w.saveThrough = (last) => {
@@ -154,7 +155,7 @@ async function makeLiveWorld(t, { stored = false, jobId = null, sessionKeySeed =
     async agreementPlan({ intentGeneratedAt }) {
       assert.equal(intentGeneratedAt, proto().challengeScope.generatedAt);
       if (!proto().planned) write({ protocol: saves.planned() });
-      return { operation: row(), request: { kind: 'agreement' } };
+      return { operation: row(), request: requestFor(proto().planned) };
     },
     async agreementSubmit({ agreementSignature }) {
       if (!proto().signatures) write({ protocol: saves.signatures(proto(), agreementSignature) });

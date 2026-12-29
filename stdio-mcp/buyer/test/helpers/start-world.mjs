@@ -27,7 +27,7 @@ const { createPurchaseJournal, recordWalletJournalIdentity } = await import('../
 const { consumeApprovedSelection, createPageApproval } = await import('../../src/page.mjs');
 const { buildPurchaseService, openPurchaseStore, PURCHASE_HANDOFF_TTL_MS } = await import('../../src/purchase-store.mjs');
 const { createReconciliation, createSettlementEvidence } = await import('../../src/reconcile.mjs');
-const { createWalletRecords } = await import('../../src/wallet-journal.mjs');
+const { createKeyCalls, createWalletRecords } = await import('../../src/wallet-journal.mjs');
 const { createReservationLane } = await import('../../src/reservation-lane.mjs');
 const { createWalletFor } = await import('../../src/wallet-for.mjs');
 const { nativeWalletLaneKey, withCheckedOperationHistory } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
@@ -123,7 +123,7 @@ function createAdmission({ binding, currentLocal, clock, guards }) {
  * - rail is what the reader of the Listing answers about its rail.
  * - saved(purchaseId) reads back what is stored, and close() ends everything that a process would hold.
  */
-export async function createStartWorld(t, { home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}), approvalReader = real => real, realReconciliation = false, realHistoryPort = false, skipReconcileRun = false, historyPort, passivePort, hooks = {} } = {}) {
+export async function createStartWorld(t, { home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}), approvalReader = real => real, realReconciliation = false, realHistoryPort = false, skipReconcileRun = false, historyPort, passivePort, hooks = {}, bindJournal = journal => journal } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(join(tmpdir(), 'start-world-'))), began = performance.now(), listings = new Map();
   let offset = 0, stopReason = null, readers = null, isClosed = false;
   // Time moves ten times slower than real time, so that a slow disk cannot use up the ten seconds of a wallet pass.
@@ -182,7 +182,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
         currentDeadline: Date.parse(operation.expiresAt), approvedAt: null, approvedAmountOs: null, terminal: false, withdrawn: false };
     } }) }) });
 
-  const journal = createPurchaseJournal({ keystorePath }), keystoreRealPath = realpathSync(keystorePath);
+  const journal = bindJournal(createPurchaseJournal({ keystorePath }), address), keystoreRealPath = realpathSync(keystorePath);
   await journal.open();
   await journal.withLock(owner => recordWalletJournalIdentity(journal, owner, durableJournal.journalId));
   opened = await journal.withLock(owner => openPurchaseStore({ owner, journal, keystoreRealPath, clock }));
@@ -257,9 +257,11 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const rail = { authorityBasis: 'pa1-in-code' }, { getListing } = traced('host', { getListing: async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', ...rail } }) });
   doubles.change = (name, made) => made;
   const { service, protocol } = built, savedPurchases = traced('savedPurchases', opened.savedPurchases);
-  // Without `realReconciliation` nothing is read back or held at the start. The end of a step still releases through the real one.
+  // A fresh home needs the opening pass to distinguish this process’s claims from older ones.
+  // Reopening an existing home remains opt-in for tests that stage a restart.
   const walletRecords = realHistoryPort ? createWalletRecords({ durableJournal, walletIdentity: { network, chainIdentity, address } }) : async () => [];
-  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, tokenOf: built.readers.token, walletRecords, stopped: () => stopReason !== null });
+  const keyCalls = realHistoryPort ? createKeyCalls({ durableJournal, walletIdentity: { network, chainIdentity, address } }) : undefined;
+  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, tokenOf: built.readers.token, walletRecords, keyCalls, clock, stopped: () => stopReason !== null });
   let openBuys = 0;
   // This world ends with the Start: in each `buy` of its buyer the step frame of the payment is cut off before it does anything.
   const cutPayEntry = id => {
@@ -268,7 +270,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
     if (op?.status === 'awaiting_approval' && op.state?.protocol?.sellerReceipt) throw new OperationError('start_only_cut', 'start_only_cut');
   };
   const gate = { ...reconciliation, requireReconciled(...given) { cutPayEntry(given[0]); return realReconciliation ? reconciliation.requireReconciled(...given) : undefined; }, ...(!realReconciliation && { heldStep: () => null }) };
-  if (realReconciliation && !skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
+  if ((home === undefined || realReconciliation) && !skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
   const options = { accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,
     reconciliation: traced('reconciliation', gate), journal: traced('journal', journal), page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, openStarts: built.openStarts, isSellerAdmitted: async () => true };
   Object.assign(options, ports(options));

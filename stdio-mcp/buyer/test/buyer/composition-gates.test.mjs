@@ -82,7 +82,7 @@ test('a malformed daily limit stops construction before any key, approval or sel
 
 test("the purchase adapter gets the service's own key reader, not a wrapper or a scan", async t => {
   const w = await worldWithoutLimit(t, { settings: {} }), only = name => { const calls = construction.named(name); assert.equal(calls.length, 1, name); return calls[0]; };
-  const payee = `0x${'c'.repeat(64)}`, READERS = ['history', 'operation', 'operationByKey', 'token'];
+  const payee = `0x${'c'.repeat(64)}`, READERS = ['history', 'linkEnded', 'operation', 'operationByKey', 'token', 'walletEnding'];
   assert.equal(w.factory.built(), false);
   const built = await w.factory.get();
   assert.equal(w.factory.built(), true);
@@ -94,7 +94,16 @@ test("the purchase adapter gets the service's own key reader, not a wrapper or a
   assert.deepEqual([built.adapter === adapter.value, built.readers === service.value.readers], [true, true]);
 
   assert.deepEqual([Object.keys(options.readers).sort(), Object.keys(service.readers).sort()], [READERS, READERS]);
-  for (const name of READERS) assert.ok(typeof options.readers[name] === 'function' && options.readers[name] === service.value.readers[name] && options.readers[name] === service.readers[name], name);
+  for (const name of READERS) {
+    const reader = options.readers[name];
+    assert.equal(reader, service.value.readers[name], name);
+    assert.equal(reader, service.readers[name], name);
+    if (name === 'walletEnding') {
+      assert.equal(Object.isFrozen(reader), true);
+      assert.deepEqual(Object.keys(reader).sort(), ['end', 'verify']);
+      assert.deepEqual([typeof reader.end, typeof reader.verify], ['function', 'function']);
+    } else assert.equal(typeof reader, 'function', name);
+  }
   assert.deepEqual([options.anchorPermit === only('createAnchorPermitPort').value, options.savedPurchases === savedStore.savedPurchases, options.service === service.value.service], [true, true, true]);
   assert.equal(options.assertPayeeAllowed(payee), undefined);
 

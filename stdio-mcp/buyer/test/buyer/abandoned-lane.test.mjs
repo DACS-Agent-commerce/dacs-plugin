@@ -60,11 +60,11 @@ test("after a process died inside the wallet's lock without proof of its end, it
       assert.deepEqual(journal.releaseAbandonedLock(row), { released: true, recordsChanged: 0 });
     });
   }
-  // The same signed order is on record, and it is not sent. The purchase ends, and the client notes that in its entry for the order.
+  // Releasing an abandoned lock cannot prove the signature was withheld. Keep the order open and both amounts reserved.
   const historyOf = list => list.filter(([key]) => key.startsWith('eb/')), seen = [];
   for (const when of ['the first call', 'the second call']) {
     const { purchaseId, status, outcome } = await continued();
-    assert.deepEqual([purchaseId, status, outcome.class, outcome.code], [id, 'cancelled', 'readback-only', 'ended_record_unknown'], when);
+    assert.deepEqual([purchaseId, status, outcome.class, outcome.code], [id, 'agreement_pending', 'unknown', 'purchase_reconciliation_incomplete'], when);
     seen.push(await evidence());
     assert.deepEqual([seen[0].rows, historyOf(seen[0].entries)], [[], historyOf(entries)], 'every record of what was signed is as the process left it');
   }

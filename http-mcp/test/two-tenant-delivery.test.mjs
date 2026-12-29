@@ -5,6 +5,7 @@
 // app's own stores: a purchase whose Agreement is planned, its CREATE request handed to the delivery store, and its Start. A
 // buyer's own request then runs through the real routes from there. Nothing is signed for the chain and nothing is sent.
 import './helpers/lift-purchase-hold.mjs';
+import { signingProtocol } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import assert from 'node:assert/strict';
@@ -45,7 +46,7 @@ const startOf = (h, buyer, { id }) => h.app.services.switchOn.starts.issue(h.app
 /** Saves a planned Agreement on the purchase and hands its CREATE request to the delivery store, bound to a live Start; resolves both ids. */
 async function issued(h, buyer, purchase) {
   const { switchOn, ops } = h.app.services, saved = ops.get(buyer.accountId, purchase.id), { jobId } = saved.terms.protocol;
-  h.app.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...saved.state, protocol: { ...saved.state.protocol, stage: 'agreement-signing', planned: { draft: {}, plan: { agreementHash: HASH } } } }), purchase.id);
+  h.app.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...saved.state, protocol: { ...saved.state.protocol, ...signingProtocol({ jobId, signature: 'TEST-signed' }) } }), purchase.id);
   switchOn.reserveEffectIds({ operationId: purchase.id, accountId: buyer.accountId, wallet: buyer.address, effect: 'agreementIdentity' });
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: NETWORK, owner: `did:demos:agent:${buyer.address.slice(2)}`, jobId, logicalAddress: 'agreement',
     contentHash: 'content', envelopeHash: 'envelope', transaction: { content: { chainIdentity, nonce: 1 } } };
@@ -140,7 +141,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
   });
 
   await t.test('while writes are stopped none of the six Start routes saves a Start record or reserves a recovery row', async (t) => {
-    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true, buyerAddress: a.address });
     const tp1Terms = structuredClone(fx.input.view.terms);
     tp1Terms.buyer = { accountId: a.accountId, wallet: a.address };
     tp1Terms.protocol.profile = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
@@ -152,7 +153,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     const claimDid = `did:demos:agent:${fx.delegation.payload.sessionPublicKey}`;
     const created = h.app.services.ops.createIdempotent({
       accountId: a.accountId, kind: 'purchase', idempotencyKey: 'start-stopped-tp1', request: { key: 'start-stopped-tp1' }, status: 'agreement_pending',
-      terms: tp1Terms, termsHash: fx.input.view.termsHash, jobId: tp1Terms.protocol.jobId,
+      terms: tp1Terms, termsHash: sha256Hex(canonicalize(tp1Terms)), jobId: tp1Terms.protocol.jobId,
       state: { protocol: { stage: 'identity', listing: fx.input.start.listing } },
       expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
     });
@@ -179,7 +180,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     const draftSaved = { ...beginClaimed, sessionDelegation: { payload: { ...fx.delegation.payload, buyer: buyerDid, seller: tp1Terms.seller.claim, jobId: tp1Terms.protocol.jobId, listingPin: scope.listingPin } }, delegationMessage: fx.delegation.message };
     const presSaved = { ...draftSaved, sessionDelegation: { ...draftSaved.sessionDelegation, signature: 'del-sig' }, challenge: fx.challenge, challengeScope, identity: { bundle: fx.bundle, message: fx.identityMessage }, buyerBundle: { ...fx.bundle, presentation: { kind: 'per-claim', signatures: [{ ref: buyerDid, signature: 'pres-sig' }] } } };
     const ctxSaved = { ...presSaved, contextChallenge: { answer: { sessionNonce: fx.challenge.sessionNonce, expiresAt: fx.challenge.expiresAt } } };
-    const signSaved = { ...ctxSaved, contextAcceptance: { requestId: 'ctx-1', resolved: { disposition: 'present' } }, planned: { plan: fx.plan, draft: fx.draft } };
+    const signSaved = { ...ctxSaved, contextAcceptance: { requestId: 'ctx-1', resolved: { disposition: 'present' } }, ...signingProtocol({ draft: fx.draft }) };
 
     await t.test('intent/start (fresh and resumed)', async () => {
       // A first Start of this run, which ends at the unverified Listing; saved steps go on only for a purchase that started in this run.

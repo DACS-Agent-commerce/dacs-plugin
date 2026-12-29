@@ -214,7 +214,7 @@ test('a buy whose listing id, version or seller alone differs from the verified 
 
 test('the registered buy names the purchase that blocks the wallet', async t => {
   const { id, rows, own, effects } = await runRole(t, 'blocked'), answer = refusal('purchase_wallet_blocked', { message: walletBlockedText(id, 'payment', false), blockingPurchaseId: id });
-  assert.deepEqual(rows, [{ answer, touched: {}, reads: 0 }, { answer, touched: { byKey: 1 }, reads: 0 }]);
+  assert.deepEqual(rows, [{ answer, touched: {}, reads: 1 }, { answer, touched: { byKey: 1 }, reads: 1 }]);
   // The request of that purchase itself is answered with its saved view, which names it too.
   assert.deepEqual([own.answer.purchaseId, own.answer.isError, own.touched, effects], [id, false, { byKey: 1 }, 0]);
 });

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 import {readFileSync,readdirSync} from 'node:fs';
+import {signingProtocol} from './helpers/saved-agreement.mjs';
 import {startHarness} from './helpers/harness.mjs';
 import {noncedNode} from './helpers/purchase-hold-world.mjs';
 import {publishListing,routedFetch,switchedOn} from './helpers/switch-on-world.mjs';
@@ -79,15 +80,16 @@ test('switch on changes only the purchase entry; other portal and standalone wal
 });
 
 test('enabled readback authenticates the token, uses the bound account and reports signature readiness without leaking signatures',async()=>{
-  const calls=[];let operation={id:'TEST',accountId:'TEST-bound-account',status:'agreement_pending',terms:{protocol:{jobId:'TEST-job'}},state:{protocol:{stage:'agreement-signing'}}};
-  const purchases={portalOperation(id,token){if(id!=='TEST'||token!=='TEST-token')throw new OperationError('not_found','invalid purchase token');return operation;},portalEvidence:op=>({protocol:{stage:op.state.protocol.stage}}),status:()=>({operation,history:[]}),verifyDeal:async args=>{calls.push(args);return{operation};}};
+  const unsigned=signingProtocol(),signed=signingProtocol({draft:unsigned.planned.draft,signature:'TEST-signature'});
+  const calls=[];let operation={id:'TEST',accountId:'TEST-bound-account',status:'agreement_pending',terms:{protocol:{jobId:unsigned.planned.draft.jobId}},state:{protocol:unsigned}};
+  const purchases={portalOperation(id,token){if(id!=='TEST'||token!=='TEST-token')throw new OperationError('not_found','invalid purchase token');return operation;},portalEvidence:op=>({protocol:{stage:op.state.protocol.stage,revision:op.state.protocol.revision}}),status:()=>({operation,history:[]}),verifyDeal:async args=>{calls.push(args);return{operation};}};
   const app=express(),router=createPortalRouter({config:{portalAutoAdvance:'on'},db:{prepare:()=>({get(){},run(){}})},purchases,logger:{error(){},info(){},debug(){}},timeline:{record(){}}});app.use(router);
   const server=http.createServer(app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const origin=`http://127.0.0.1:${server.address().port}`;
   const post=async(path,body)=>{const r=await fetch(`${origin}/portal/api/purchase/TEST/${path}`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});return{status:r.status,body:await r.json()};};
   try{
     assert.equal((await post('auto/recheck',{token:'BAD',accountId:'TEST-bound-account'})).status,404);assert.equal(calls.length,0);
     for(const [status,state,required] of [
-      ['agreement_pending',{stage:'identity'},true],['agreement_pending',{stage:'agreement-signing'},true],['agreement_pending',{stage:'agreement-signing',signatures:{agreement:'TEST-signature'}},false],['awaiting_approval',{stage:'committed'},true],['settled_verified',{stage:'awaiting-countersignature',bundle:{}},true],['settled_verified',{stage:'awaiting-countersignature',bundle:{buyerSignature:'TEST-signature'}},false]]){
+      ['agreement_pending',{stage:'identity'},true],['agreement_pending',unsigned,true],['agreement_pending',signed,false],['awaiting_approval',{stage:'committed'},true],['settled_verified',{stage:'awaiting-countersignature',bundle:{}},true],['settled_verified',{stage:'awaiting-countersignature',bundle:{buyerSignature:'TEST-signature'}},false]]){
       operation={...operation,status,state:{protocol:state}};
       const result=await post('auto/recheck',{token:'TEST-token',accountId:'TEST-attacker',txHash:'a'.repeat(64)});
       assert.equal(result.status,200);assert.equal(result.body.autoAdvance.requiresSignature,required);assert.doesNotMatch(JSON.stringify(result.body),/TEST-signature/);

@@ -1,3 +1,4 @@
+import { savedAgreement } from './helpers/saved-agreement.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as client from '@kynesyslabs/dacs-client';
@@ -18,7 +19,7 @@ import { BUYER, PUBLIC_ORIGIN, recordingLogger, seedPurchase, START } from './he
 const iso = ms => new Date(ms).toISOString();
 const minute = 60_000;
 
-async function portal(t, status = 'awaiting_approval') {
+async function portal(t, status = 'awaiting_approval', { unsigned = false } = {}) {
   const operation = purchaseOperation('op-relay', status);
   const end = START + 6 * minute;
   operation.handoffExpiresAt = operation.expiresAt = iso(end);
@@ -26,8 +27,15 @@ async function portal(t, status = 'awaiting_approval') {
   operation.state = { protocol: { sessionCommandCapability: { expiresAt: end } } };
   const db = openDatabase(':memory:');
   const { service } = purchaseService({ operation });
-  const createDelivery = status === 'agreement_pending' ? {
-    forOperation: () => ({ state: 'claimed', retirement: null }),
+  if (status === 'agreement_pending') {
+    const planned = savedAgreement({ generatedAt: START });
+    operation.terms.protocol = { jobId: planned.draft.jobId };
+    Object.assign(operation.state.protocol, { stage: 'agreement-signing', revision: 7, planned,
+      ...(!unsigned && { signatures: { agreement: 'TEST-signed' }, walletAnchorClaimed: true }) });
+    service.portalEvidence = () => ({ protocol: { stage: 'agreement-signing', revision: 7, layers: {} } });
+  }
+  const createDelivery = status === 'agreement_pending' && !unsigned ? {
+    forOperation: () => ({ id: 'TEST-delivery', state: 'claimed', retirement: null }),
     unsignedRequest: () => ({}),
   } : null;
   const server = await startPortal({ db, purchases: service, createDelivery });
@@ -385,7 +393,7 @@ test('issued and unprovable requests carry no retirement capability', async t =>
 test('the page and chat describe a fetched request according to the client', async t => {
   const { operation, read } = await portal(t, 'agreement_pending');
   const view = await read();
-  assert.deepEqual(view.delivery, { state: 'claimed', retirement: null, canProveUnused: true, canReleaseRetired: supportsRetired });
+  assert.deepEqual(view.delivery, { id: 'TEST-delivery', state: 'claimed', retirement: null, canProveUnused: true, canReleaseRetired: supportsRetired });
   const page = await render(t, view);
   const wallet = operation.terms.buyer.wallet;
   const number = `Another transaction from wallet ${wallet} uses up the account number of that request`;
@@ -414,12 +422,12 @@ test('a fetched request with no client capability shown gives the fee advice', a
 
 test('a retired request with release unavailable explains the result of a check', async t => {
   const { read, createDelivery } = await portal(t, 'agreement_pending');
-  createDelivery.forOperation = () => ({ state: 'claimed', retirement: 'retired' });
+  createDelivery.forOperation = () => ({ id: 'TEST-delivery', state: 'claimed', retirement: 'retired' });
   createDelivery.unsignedRequest = () => null;
   const view = await read();
-  assert.deepEqual(view.delivery, { state: 'claimed', retirement: 'retired', canProveUnused: false, canReleaseRetired: false });
+  assert.deepEqual(view.delivery, { id: 'TEST-delivery', state: 'claimed', retirement: 'retired', canProveUnused: false, canReleaseRetired: false });
   delete createDelivery.unsignedRequest;
-  assert.deepEqual((await read()).delivery, { state: 'claimed', retirement: 'retired', canReleaseRetired: false });
+  assert.deepEqual((await read()).delivery, { id: 'TEST-delivery', state: 'claimed', retirement: 'retired', canReleaseRetired: false });
   const text = await render(t, view);
   assert.match(text, /Check this page again to see the recorded status. The wallet stays locked\./);
   assert.doesNotMatch(text, /Another transaction/);
@@ -717,11 +725,11 @@ test('the status schema notes the Agreement deadline applies before an Agreement
 
 for (const status of ['agreement_pending', 'payment_handoff']) {
   test(`a past readable payment time leaves ${status} unaffected`, async t => {
-    const { read, end } = await portal(t, status);
+    const { read, end } = await portal(t, status, { unsigned: status === 'agreement_pending' });
     const view = await read();
     view.terms.paymentPossibleUntil = end;
     view.serverNow = end + minute;
-    if (status === 'agreement_pending') view.delivery = null;
+    if (status === 'agreement_pending') assert.equal(view.agreementSigningRevision, 7);
     const text = await render(t, view);
     assert.doesNotMatch(text, /Payment possible until|The payment time is over|The payment time cannot be read|Cancel this purchase/);
     if (status === 'agreement_pending') assert.match(text, /Sign the DACS Agreement/);

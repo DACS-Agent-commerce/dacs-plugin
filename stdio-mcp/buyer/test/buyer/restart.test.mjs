@@ -8,9 +8,9 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { assertHeld, BOTH, finished, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { CEILING_OS, createStartWorld, DEM, HOUR, LISTING_ID, settle, START } from '../helpers/start-world.mjs';
-import { CLAIMED_TEXT } from '../helpers/start-answers.mjs';
+import { OPEN_CLAIM_TEXT } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
-import { REAL, released, standing } from '../helpers/unsent-anchor.mjs';
+import { assertClientClaim, fileRecords, REAL, released, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
 
 const NEW = { newPurchase: true }, OTHER = 'another-report';
 function newHome(t) {
@@ -57,7 +57,8 @@ async function assertNoBudgetForPay(world) {
 
 test('a process that stops between the signature of the CREATE and its answer never sends it again, and only the readback decides', async t => {
   const STOPS = {
-    'after the claim, before the signature': { killAt: { name: 'guard.claimPreparedWrite', when: 'after' }, taken: 0, writeState: 'claimed' },
+    'after the plugin claim, before the client claim': { killAt: { name: 'guard.claimPreparedWrite', when: 'after' }, taken: 0, writeState: 'claimed' },
+    'after the claim, before the signature': { killAt: { name: 'bridgeWallet.request', when: 'before' }, taken: 0, writeState: 'claimed' },
     'after the signature, before the send': { killAt: { name: 'guard.finalCheck', phase: 'confirmTx', when: 'before' }, taken: 0 },
     'after the send, before its answer': { killAt: { name: 'sent' }, taken: 1 },
   };
@@ -73,16 +74,29 @@ test('a process that stops between the signature of the CREATE and its answer ne
     const [view, again, resumed] = [await world.buyer.status(id), await world.buy(), await settle(world.buyer.resume({ purchaseId: id }))];
     assert.deepEqual([again.code, resumed.code], [null, null]);
     for (const { outcome, purchaseId } of [view, again.value, resumed.value]) assert.deepEqual([outcome.class, outcome.retry, purchaseId], ['unknown', 'none', id]);
-    assert.equal(resumed.value.message, CLAIMED_TEXT);
+    assert.equal(resumed.value.message, OPEN_CLAIM_TEXT);
     await assertBlocked(world, id);
     assertNothingNew(world);
     const after = await world.saved(id);
     assert.deepEqual([after.revision, after.writeState, world.node.included.length, world.node.broadcasts], [saved.revision, writeState, taken, 0]);
     await assertNoBudgetForPay(world);
-    // The run at a start of the whole wallet ends an order record that was only claimed. This world has no such run until here.
+    // The wallet can end a claim from an earlier process only with verified evidence of withholding.
     if (writeState !== 'claimed') return;
     await world.close();
-    assert.deepEqual(await standing(await reopen(t, home, REAL), id), released());
+    const held = await reopen(t, home, REAL);
+    assert.deepEqual(await standing(held, id), stillHeld({ writeState, heldStep: 'anchor-readback-unavailable' }));
+    const claimed = killAt.name === 'bridgeWallet.request';
+    if (claimed) assertClientClaim(held, id);
+    else assert.deepEqual([protocol.walletAnchorClaimed === true, held.history(id).includes('protocol_wallet_anchor_claimed')], [false, false]);
+    await fileRecords(held, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
+    await held.close();
+    const next = await reopen(t, home, REAL);
+    if (claimed) assert.deepEqual(await standing(next, id), released());
+    else {
+      assert.deepEqual(await standing(next, id), stillHeld({ writeState, heldStep: 'anchor-readback-unavailable' }));
+      await assertBlocked(next, id);
+      assertNothingNew(next);
+    }
   });
 });
 

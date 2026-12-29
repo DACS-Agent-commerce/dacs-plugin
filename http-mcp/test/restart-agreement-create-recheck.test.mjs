@@ -214,6 +214,10 @@ test('a claimed Agreement CREATE not found on chain leaves the journal and purch
 test('an included Agreement CREATE is read back once and finishes the wallet journal record without signing, sending or advancing the purchase', async (t) => {
   const c = await claimedCreateWorld(t);
   c.node.storage.include(c.signedCreate);
+  // The client saves this mark and event together when it claims the CREATE, so every real order has them.
+  const { ops } = c.services(), { status, state } = ops.get(c.accountId, c.operationId);
+  const { request_hash: requestHash } = c.w.h.app.db.prepare('SELECT request_hash FROM agreement_create_deliveries WHERE operation_id=?').get(c.operationId);
+  ops.transition(c.operationId, status, status, { state: { protocol: { ...state.protocol, walletAnchorClaimed: true } }, event: 'protocol_wallet_anchor_claimed', data: { requestHash } });
 
   // Under the stop file, nothing finishes the journal record; once removed, automatic recheck refuses writes_suspended.
   const kill = join(c.w.h.config.dataDir, 'KILL');
@@ -731,4 +735,46 @@ test('a journal error or a record that reads back differently ends the check wit
     assert.deepEqual([answer.status, answer.body.verification?.outcome], [200, 'journal_unavailable']);
     assert.ok(answer.body.verification.retryAfterMs > 0);
   });
+});
+
+test('two explicit clicks consume one saved receipt and leave another hold alone, even if an old pending snapshot reappears', async t => {
+  const { pendingAfterJournal } = await import('./helpers/mounted-start.mjs');
+  const { w, effects, current, receipt } = await pendingAfterJournal(t);
+  const { db, services } = w.app, op = current(), id = op.id;
+  const { ops, clientJournal: journal, coordinates, switchOn } = services;
+  const held = new Map([[id, HELD], ['another', HELD]]), parts = switchOn.restartParts;
+  const recovery = () => db.prepare('SELECT revision, state FROM purchase_session_recovery WHERE operation_id=?').get(id);
+  const before = recovery();
+  let reads = 0;
+  const check = () => {
+    const rc = createRestartCheck({ db, ops, coordinates, journal, held,
+      parts: { ...parts, readCreateSession(operation, exact, signal) {
+        reads++;
+        assert.deepEqual(exact, receipt);
+        return parts.readCreateSession(operation, exact, signal);
+      } },
+      deliver: assert.fail, now: Date.now, paused: () => false, stopped: () => false, linkCurrent: () => true });
+    t.after(() => rc.close());
+    return () => rc.recheck(current(), { resume: true });
+  };
+  const resume = check();
+  const answers = await Promise.all([resume(), resume()]);
+  assert.deepEqual(answers.map(answer => answer.outcome), ['verified', 'verified']);
+  assert.equal(reads, 1);
+  assert.equal(current().status, 'agreement_pending');
+  assert.equal(recovery().revision, before.revision + 1);
+  assert.equal(recovery().state, 'active');
+  assert.deepEqual([...held], [['another', HELD]]);
+  const history = ops.history(id);
+  assert.equal(history.filter(e => e.type === 'protocol_agreement' && e.data.outcome === 'anchored').length, 1);
+
+  // The committed events survive. A conflicting snapshot is not a second receipt.
+  db.prepare("UPDATE operations SET status='agreement_pending',state=? WHERE id=?").run(JSON.stringify(op.state), id);
+  db.prepare("UPDATE purchase_session_recovery SET revision=revision+1,state='recovered' WHERE operation_id=?").run(id);
+  held.set(id, HELD);
+  assert.equal((await check()()).outcome, 'readback_only');
+  assert.equal(reads, 1);
+  assert.equal(held.get(id), HELD);
+  assert.deepEqual(ops.history(id), history);
+  assert.deepEqual(w.effects(), effects);
 });

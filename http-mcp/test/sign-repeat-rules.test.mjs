@@ -91,9 +91,10 @@ for (const status of ['agreement_rejected', 'cancelled', 'expired']) test(`a pur
 async function mismatched(t, step) {
   const w = await waiting(t);
   run(w, 'UPDATE agreement_create_deliveries SET terms_hash = ? WHERE operation_id = ?', '0'.repeat(64), w.purchase.id);
-  const before = asked(w)[0] + asked(w)[1];
+  assert.deepEqual([asked(w), w.attempt()], [[1, 0], 'agreement-anchor: outcome_unknown']);
   const answer = await step(w);
-  assert.equal(asked(w)[0] + asked(w)[1], before + 1, 'the client was asked once');
+  // A conflicting delivery blocks signing before submission. A re-check still reads the client.
+  assert.deepEqual(asked(w), step === sign ? [1, 0] : [1, 1]);
   return { w, answer };
 }
 
@@ -111,14 +112,14 @@ async function startFreshPurchase(w, jobId) {
   return { 'agreement-anchor: wallet anchor: wallet-fenced: another unresolved wallet handoff owns the nonce lane': 'create', unresolved_payment: 'payment' }[refused] ?? refused;
 }
 
-for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]) test(`a ${name} leaves a saved request that is not the claimed one to the client`, async t => {
+for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]) test(`a ${name} keeps a mismatched request on hold`, async t => {
   const { w, answer } = await mismatched(t, step);
   const pending = readsClaimedCreate(w.opened.protocol);
   assert.deepEqual([w.purchase.status(), w.requests, w.sent()], [pending ? 'agreement_pending' : 'agreement_rejected', 1, [0, 0]]);
   if (pending) {
-    assert.equal(w.attempt(), 'agreement-anchor: authorization-required');
+    assert.equal(w.attempt(), step === sign ? 'agreement-anchor: outcome_unknown' : 'agreement-anchor: authorization-required');
     assert.deepEqual([answer.http, answer.error ?? answer.status], step === sign ? [409, 'intent_refused'] : [200, 'agreement_pending']);
-    if (step === sign) assert.equal(answer.message, 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase” if available. Do not sign again.');
+    if (step === sign) assert.equal(answer.message, 'The Agreement signature status is unknown. This purchase stays on hold. Check the saved purchase. Do not sign again.');
     assert.equal((await w.fetchRequest()).error, 'claim_conflict');
     assert.equal(await nextPurchase(w), 'create');
 

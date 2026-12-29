@@ -1,5 +1,6 @@
 // What the purchase page shows, offers and reports for a payment that may have been sent, on the default and the
 // automatic entry, in the page that sent it and in any page opened later.
+import { unsignedAgreement } from './helpers/unsigned-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -972,9 +973,9 @@ test('a wallet without its own records leaves a note only for an unknown outcome
 
 test('an unknown Agreement CREATE outcome reaches the page as the wallet states it, and nothing calls it refused', async () => {
   const message = 'the broadcast may or may not have reached the node. It is not retried; the server checks the chain for this transaction';
-  const anchored = { stage: 'agreement-signing' };
-  const h = portalHarness({ id: 'TEST', status: 'agreement_pending', evidence: { protocol: anchored } }, async (path, _body, enrich) => {
-    const view = enrich({ id: 'TEST', status: 'agreement_pending', evidence: { protocol: anchored } });
+  const pending = { id: 'TEST', ...unsignedAgreement() };
+  const h = portalHarness(pending, async (path, _body, enrich) => {
+    const view = enrich(pending);
     return { ok: true, data: path.endsWith('/plan') ? { ...view, signRequest: { agreementHash: 'TEST-plan', summary: {}, agreementMessage: 'TEST-terms' } } : view };
   }, { auto: false });
   // The broker hands the page's wallet one CREATE and passes on its error.

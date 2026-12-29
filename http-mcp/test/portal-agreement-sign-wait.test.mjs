@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import vm from 'node:vm';
 import express from 'express';
+import { savedAgreement, requestFor } from './helpers/saved-agreement.mjs';
 import { protocolView } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../src/operations.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
@@ -42,6 +43,7 @@ const RECHECK_BUTTON = 'Re-check DACS steps';
 const DECLINE_BUTTON = 'No, end this purchase';
 const NOT_SAVED = { savedRevision: 3, savedStage: 'agreement-signing' };
 const PLAN_REQUEST = {
+  agreementSigningRevision: 7,
   signRequest: {
     summary: { amount: '1', amountOs: '1000000000', payee: '0x' + '7'.repeat(64), deadline: 'TEST-deadline' },
     agreementHash: 'TEST-agreement-hash',
@@ -60,13 +62,14 @@ function viewOf({ stage = 'agreement-signing', status = 'agreement_pending', agr
     id: 'TEST',
     status,
     agreementSignatureSaved,
+    ...(!agreementSignatureSaved && stage === 'agreement-signing' ? { agreementSigningRevision: 7 } : {}),
     ...(agreementWaitingForSeller === undefined ? {} : { agreementWaitingForSeller }),
     ...(delivery === undefined ? {} : { delivery }),
     ...(canDecline === undefined ? {} : { canDecline }),
     ...(autoAdvance ? { autoAdvance } : {}),
     evidence: {
       protocol: {
-        stage,
+        stage, revision: 7,
         ...(agreementOnly ? { limits } : {}),
         ...protocolExtra,
       },
@@ -818,7 +821,7 @@ test('claimed delivery and unknown outcome keep their own views even when agreem
 
 test('server view reports boolean agreementSignatureSaved for every status and never exposes saved signatures', async () => {
   let operation = null;
-  const planned = { draft: { jobId: 'TEST-job' } };
+  const planned = savedAgreement();
   const purchases = {
     portalOperation(id, token) {
       if (id !== 'TEST' || token !== 'TEST-token') throw new OperationError('not_found', 'invalid purchase token');
@@ -884,11 +887,11 @@ test('server view reports boolean agreementSignatureSaved for every status and n
             terms: {
               buyer: { wallet: '0x' + '1'.repeat(64) },
               seller: { claim: 'TEST-seller', payee: '0x' + '7'.repeat(64) },
-              protocol: { jobId: 'TEST-job', profile: 'TEST' },
+              protocol: { jobId: planned.draft.jobId, profile: 'TEST' },
             },
             state: {
               protocol: {
-                stage: status === 'agreement_pending' ? 'agreement-signing' : 'agreement-anchored',
+                stage: status === 'agreement_pending' ? 'agreement-signing' : 'agreement-anchored', revision: 1,
                 ...(hasSignature ? { planned, signatures: { agreement: 'TEST-secret-agreement-sig', anchor: 'TEST-secret-anchor-sig' } } : {}),
               },
             },
@@ -917,11 +920,11 @@ test('server view reports boolean agreementSignatureSaved for every status and n
           terms: {
             buyer: { wallet: '0x' + '1'.repeat(64) },
             seller: { claim: 'TEST-seller', payee: '0x' + '7'.repeat(64) },
-            protocol: { jobId: 'TEST-job', profile: 'TEST' },
+            protocol: { jobId: planned.draft.jobId, profile: 'TEST' },
           },
           state: {
             protocol: {
-              stage: 'agreement-signing',
+              stage: 'agreement-signing', revision: 1,
               planned, signatures: { agreement: 'TEST-secret-agreement-sig' },
               ...extraProtocol,
             },
@@ -963,11 +966,11 @@ test('server view reports boolean agreementSignatureSaved for every status and n
         terms: {
           buyer: { wallet: '0x' + '1'.repeat(64) },
           seller: { claim: 'TEST-seller', payee: '0x' + '7'.repeat(64) },
-          protocol: { jobId: 'TEST-job', profile: 'TEST' },
+          protocol: { jobId: planned.draft.jobId, profile: 'TEST' },
         },
         state: {
           protocol: {
-            stage: 'agreement-signing',
+            stage: 'agreement-signing', revision: 1,
             notSaved: NOT_SAVED,
             planned, signatures: { agreement: 'TEST-secret-agreement-sig' },
           },
@@ -984,5 +987,83 @@ test('server view reports boolean agreementSignatureSaved for every status and n
         server.closeAllConnections();
       });
     }
+  }
+});
+
+test('reload offers one action for the proved revision and only readback after a lost signature', async t => {
+  const planned = savedAgreement(), revision = 8;
+  const protocol = { stage: 'agreement-signing', revision, planned };
+  const terms = { buyer: { wallet: '0x' + '1'.repeat(64) }, seller: { claim: 'TEST-seller', payee: '0x' + '7'.repeat(64) },
+    listing: { contentHash: 'TEST-hash' }, protocol: { jobId: planned.draft.jobId, profile: 'TEST' } };
+  const route = await purchasePageRoute(t, { id: 'TEST', terms, termsHash: 'TEST-terms', status: 'agreement_pending', protocol });
+  route.purchases.portalEvidence = op => ({ protocol: protocolView(op) });
+  const post = async (path, body = {}) => {
+    const r = await route.fetch('/portal/api/purchase/TEST/' + path, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: route.token, ...body }) });
+    return { status: r.status, body: await r.json() };
+  };
+  const reload = async (expected, sign) => {
+    const { status, body } = await post('view');
+    assert.equal(status, 200);
+    const h = portalHarness(body, async () => assert.fail('unexpected purchase step'), { page: 'plain' });
+    try {
+      await h.start();
+      assert.equal(buttonsOf(h).filter(b => b === SIGN_BUTTON).length, Number(sign));
+      assert.match(flowOf(h).text, expected);
+      assert.ok(buttonsOf(h).includes(RECHECK_BUTTON));
+      assert.deepEqual(h.wallet, []);
+    } finally { h.destroy(); }
+  };
+  await reload(/Review and sign/, true);
+  let request = requestFor(planned), submissions = 0;
+  route.purchases.agreementPlan = async () => ({ operation: route.purchases.portalOperation('TEST', route.token), request });
+  route.purchases.agreementSubmit = async () => { submissions++; return { operation: route.purchases.portalOperation('TEST', route.token) }; };
+  const proposal = await post('agreement/plan');
+  assert.equal(proposal.status, 200);
+  assert.equal(proposal.body.agreementSigningRevision, revision);
+  assert.equal(proposal.body.signRequest.agreementHash, planned.plan.agreementHash);
+  request = { ...request, agreementHash: ' ' };
+  assert.equal((await post('agreement/plan')).status, 409);
+  request = requestFor(planned);
+  const { agreementHash, agreementMessage, anchorMessage } = requestFor(planned);
+  const agreement = { id: 'TEST', termsHash: 'TEST-terms', wallet: terms.buyer.wallet, contentHash: terms.listing.contentHash,
+    agreementHash, agreementMessage, anchorMessage, revision };
+  const check = () => post('wallet-check', { agreement });
+  assert.equal((await check()).status, 200);
+  const update = patch => route.operations.transition('TEST', 'agreement_pending', 'agreement_pending', { state: { protocol: { ...protocol, ...patch } } });
+  update({ revision: revision + 1 });
+  assert.equal((await check()).status, 409);
+  assert.equal((await post('agreement/sign', { revision, agreementSignature: 'TEST-signed' })).status, 409);
+  update({ signatures: { agreement: 'TEST-saved' }, walletAnchorClaimed: true });
+  await reload(/signature is saved/i, false);
+  const repeat = await post('agreement/sign', { revision, agreementSignature: 'TEST-repeat' });
+  assert.equal(repeat.status, 200);
+  assert.equal(repeat.body.agreementSignatureSaved, true);
+  assert.equal(repeat.body.signRequest, undefined);
+  assert.equal(submissions, 0);
+  for (const patch of [{ walletAnchorClaimed: true }, { walletAnchorClaimed: 'bad' }, { planned: undefined },
+    { signatures: { agreement: 'TEST-saved' }, planned: { ...planned, agreementMessage: undefined } }]) {
+    update(patch);
+    await reload(/on hold.*check the saved purchase/i, false);
+    assert.equal((await check()).status, 409);
+    assert.equal((await post('agreement/plan')).body.signRequest, undefined);
+    assert.equal((await post('agreement/sign', { revision, agreementSignature: 'TEST-signed' })).status, 409);
+  }
+  assert.equal(submissions, 0);
+  update({});
+  route.operations.appendEvent('TEST', 'protocol_wallet_anchor_claimed', {});
+  await reload(/on hold.*check the saved purchase/i, false);
+  assert.equal((await check()).status, 409);
+});
+
+test('a page missing positive signing evidence never opens the wallet', async () => {
+  for (const extra of [{ agreementSigningRevision: undefined }, { agreementSigningRevision: 6 }]) {
+    const h = portalHarness(viewOf({ extra }), async () => assert.fail('unexpected step'), { page: 'plain' });
+    try {
+      await h.start();
+      assert.equal(buttonById(h, 'dacs-sign-agreement'), null);
+      assert.ok(buttonsOf(h).includes(RECHECK_BUTTON));
+      assert.deepEqual(h.wallet, []);
+    } finally { h.destroy(); }
   }
 });

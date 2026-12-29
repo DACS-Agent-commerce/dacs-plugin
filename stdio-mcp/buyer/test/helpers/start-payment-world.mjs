@@ -2,8 +2,9 @@
 // it. The purchase factory, its adapter, guard, journal, ledger, store and client are the real ones. A seller command runs through the client's
 // real HTTPS connector over a scripted socket, so the client's own limits end a wait. Import this module before any module of the buyer.
 import assert from 'node:assert/strict';
+import { channel } from 'node:diagnostics_channel';
 import { EventEmitter } from 'node:events';
-import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -27,6 +28,7 @@ const { entropyToMnemonic } = await import('@scure/bip39');
 const { wordlist } = await import('@scure/bip39/wordlists/english.js');
 const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.js');
 const { SpendLedger } = await import('../../dist/spend.js');
+const { movedApprovals, readApprovalArchive } = await import('../../src/approval-records.mjs');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
 const { createPurchaseFactory, createPurchaseRuntime } = await import('../../src/runtime.mjs');
 const { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
@@ -41,7 +43,7 @@ const { registerWalletBinding } = await import(new URL('./wallet/journal-identit
 
 export const PAYMENTS = DACS_SELLER_HTTP_PATHS.payments;
 const RPC_URL = 'https://rpc.example.invalid/', DIRECTORY_ORIGIN = 'https://directory.example.invalid', APPROVAL_ORIGIN = 'https://buyer.example.invalid', SELLER_ORIGIN = 'https://seller.example.com';
-const LISTING_IDS = ['fixture-report', 'fixture-second-report', 'fixture-third-report'], PASSPHRASE = 'TEST-start-payment-passphrase', COMMANDS = `POST ${DACS_SELLER_SESSION_PATHS.commands}`;
+const LISTING_IDS = ['fixture-report', 'fixture-second-report', 'fixture-third-report', 'fixture-fourth-report', 'fixture-fifth-report'], PASSPHRASE = 'TEST-start-payment-passphrase', COMMANDS = `POST ${DACS_SELLER_SESSION_PATHS.commands}`;
 const BLOCK_TWO_HASH = 'ee41ad17448a9723b1040b41a4d375ab9071f5a9bcdd363bc22dba150faf1bd5', ENROLL_BLOCK = { height: 1200, blockHash: 'c'.repeat(64) };
 // The test's MCP client waits longer than any limit of the server or of the client package.
 const CLIENT_LIMIT = 3_600_000;
@@ -84,19 +86,19 @@ async function countKeyUses(t) {
  * - node: `mode` is what becomes of the next broadcast ('answer', 'hidden' or 'lost'), `include()` puts the last hidden one into a block,
  *   `silent(message)` says which reads never answer, `lag` is how many milliseconds each read takes and `onRead(message)` runs before each.
  * - seller: `mode` is 'answer', 'silent' or 'slow' (one byte each second), `asked` lists the inner route of each command that reached its
- *   socket, `sent` the commands themselves, and `refuse(name, answer)` and `answer(name, fn)` are those of start-seller.mjs.
+ *   socket, `sent` the inner commands, `bytes` the full command bodies in base64url, and `refuse(name, answer)` and `answer(name, fn)` are those of start-seller.mjs.
  * - pay(which, {mode, leaves}) buys `requests[which]` with `mode` for its payment and returns the purchase number. With `leaves` the client is
  *   gone right after the send, before the result is saved.
  * - reopen(ids) makes confirmed payments sent ones without a result again. A wallet with an open payment starts no further purchase, so this
  *   is how several become open at once.
- * - register(ids) registers the wallet's connection with the client and saves it with these purchases. The client sends the seller a payment
- *   request at a start only then. The factory registers none, so without this call a start is as the server makes it.
+ * - register(ids) explicitly supplies the wallet registration and saved recovery digest for these purchases. A normal opening
+ *   registers its own wallet and a new purchase already saves that digest.
  * - start() opens a further factory over the same files. server() connects a client to the real server over the same files.
  * - charge(id) is what the ledger holds for the payment of a purchase, and payment(id) adds the mark of the purchase journal, which keeps the
  *   latest purchases only.
  * - left() is everything that left the wallet: uses of its key, confirm requests and broadcasts.
- * - keep(name) keeps the files, the node and the time as they are now. restore(name) puts them back, with a seller that answers and nothing
- *   registered. No factory may be open then.
+ * - keep(name) keeps the files, the node and the time as they are now. restore(name) puts them back, with an answering seller and no extra
+ *   registration. No factory may be open then.
  * - edit(change) runs `change(db)` on the saved purchases while no factory is open.
  * `t` needs `after` and `mock` alone, so the hooks of a whole file can own the world.
  */
@@ -112,19 +114,18 @@ export async function createPaymentWorld(t) {
   t.mock.method(Date, 'now', clock.now);
   new SpendLedger(stateDir, 10_000n * DEM, () => new Date(clock.now())).setUserLimit(1_000n * DEM);
 
-  /** Waits without an answer until `signal` ends the request. */
-  const hold = signal => new Promise((_, reject) => {
+  /** Only a pending request advances the simulated network clock. */
+  const hold = (signal, ms) => new Promise((resolve, reject) => {
     const request = {};
     held.add(request);
-    const end = () => { held.delete(request); reject(signal.reason); };
+    const end = () => { held.delete(request); clearTimeout(timer); reject(signal.reason); };
+    const timer = ms === undefined ? undefined : setTimeout(() => {
+      held.delete(request);
+      signal?.removeEventListener('abort', end);
+      resolve();
+    }, ms);
     if (signal?.aborted) end(); else signal?.addEventListener('abort', end, { once: true });
   });
-
-  /** Waits until `ms` have passed or `signal` ends the request. */
-  const late = (ms, signal) => {
-    let timer;
-    return Promise.race([hold(signal), new Promise(resolve => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
-  };
 
   const listings = new Map(LISTING_IDS.map(listingId => [listingId, signedListing(SELLER, { listingId, origin: SELLER_ORIGIN, now: START })]));
   const locatorOf = listingId => `stor-${sha256Hex(`${SELLER.claim} ${listingId} start payment`).slice(0, 40)}`, listingAt = address => listings.get(LISTING_IDS.find(each => locatorOf(each) === address));
@@ -177,7 +178,7 @@ export async function createPaymentWorld(t) {
     const { method, params: [{ message, extra, data }] } = program ? { params: [{ message: 'storage-program' }] } : JSON.parse(init.body), name = message ?? extra;
     node.onRead(name);
     if (node.silent(name)) return hold(init?.signal ?? input?.signal);
-    if (node.lag) await late(node.lag, init?.signal ?? input?.signal);
+    if (node.lag) await hold(init?.signal ?? input?.signal, node.lag);
     if (program && listingAt(program)) return reply(url, { success: true, storageAddress: program, owner: SELLER.address, data: listingAt(program) });
     if (program) {
       const found = creates().find(({ storageAddress }) => storageAddress === program);
@@ -242,7 +243,7 @@ export async function createPaymentWorld(t) {
       contentHash: sha256Hex(`commitment ${data.jobId}`), signer: SELLER.claim, committedAt: new Date(clock.now()).toISOString(), anchored: { jobId, by: SELLER.claim } } };
     doubles.agreements.set(jobId, saved).set(fixedPriceAgreementLogicalAddress(jobId), saved);
   } });
-  const seller = { mode: 'answer', asked: [], sent: [], refuse: opened.refuse, answer: opened.answer };
+  const seller = { mode: 'answer', asked: [], sent: [], bytes: [], refuse: opened.refuse, answer: opened.answer };
   const stream = () => Object.assign(new EventEmitter(), { destroy() { held.delete(this); } });
   async function answerSocket(sent, onResponse) {
     const answered = await opened.routes[COMMANDS]({ body: sent }), response = Object.assign(stream(), { statusCode: answered.status, headers: answered.headers, complete: false });
@@ -259,7 +260,12 @@ export async function createPaymentWorld(t) {
   }
   const connector = createSellerHttpsConnector({ resolveHost: async () => [SELLER_ADDRESS], request(_options, onResponse) {
     const request = stream(), socket = stream();
+    request.destroy = () => {
+      if (held.delete(request)) queueMicrotask(() => request.emit('error', new Error('connection closed')));
+    };
+    channel('http.client.request.created').publish({ request });
     request.end = sent => {
+      seller.bytes.push(Buffer.from(sent).toString('base64url'));
       seller.sent.push(JSON.parse(Buffer.from(sent).toString()).body);
       seller.asked.push(seller.sent.at(-1).route);
       if (seller.mode === 'silent') held.add(request);
@@ -308,19 +314,30 @@ export async function createPaymentWorld(t) {
       world.onPage = number => { if (number === before + 4) node.mode = mode; };
       node.onBroadcast = () => { if (leaves && node.broadcasts === sent + 2) start.disconnect.abort(); };
       const work = async () => {
-        const { adapter } = await start.get(), { purchaseId } = await adapter.buy(world.requests[which]);
+        const { adapter } = await start.get(), { purchaseId, status, outcome } = await adapter.buy(world.requests[which]);
         await world.visited();
         await start.close();
+        assert.equal(node.broadcasts, sent + 2, [status, outcome.code].join(' '));
         return purchaseId;
       };
       // On held time a slow computer cannot use up a time limit of the purchase.
-      const release = holdTime(t), { answer } = await secondsUntil(t, world, work()).finally(release);
+      const release = holdTime(t), { answer } = await secondsUntil(t, world, work(), 1500, true).finally(release);
       if (answer.code) throw answer.error;
       world.onPage = () => {};
       Object.assign(node, { mode: 'answer', unseen: 0, onBroadcast: () => {} });
       return answer.value;
     },
     reopen(ids) {
+      // Model the journal before the closed slots moved. Keep their exact saved proofs and all ledger settlements.
+      const doc = journal(), archive = readApprovalArchive(readFileSync(`${keystorePath}.purchase-approvals.json`, 'utf8'), doc);
+      for (const id of ids) {
+        const { approvals, useIntents } = archive.moved[id];
+        assert.equal(useIntents['2:payment'].writeState, 'issued');
+        doc.approvals[id] = approvals;
+        doc.useIntents[id] = useIntents;
+      }
+      Object.assign(doc, movedApprovals(doc, archive, []).members);
+      writeFileSync(`${keystorePath}.purchases.json`, JSON.stringify(doc), { mode: 0o600 });
       world.edit(db => {
         for (const id of ids) {
           db.prepare("UPDATE operations SET status = 'broadcast_reported' WHERE id = ?").run(id);
@@ -344,7 +361,7 @@ export async function createPaymentWorld(t) {
       rmSync(files, { recursive: true, force: true });
       copyPrivate(join(kept, name), files);
       Object.assign(node, before, { blocks: [...blocks] });
-      Object.assign(seller, { mode: 'answer', asked: [], sent: [] });
+      Object.assign(seller, { mode: 'answer', asked: [], sent: [], bytes: [] });
       registered = null;
       offset = then;
     },
@@ -381,17 +398,24 @@ export async function atOnce(work) {
  * Resolve `{seconds, answer}` once `work` has settled: how many seconds had to pass for it, and what it answered as `settle` gives it. A second
  * passes only while a request waits for the node or the seller, or while nothing else goes on. It stops after `limit` seconds with `answer: null`.
  */
-export async function secondsUntil(t, world, work, limit = 1500) {
+export async function secondsUntil(t, world, work, limit = 1500, setup = false, quietMs = 1000) {
   let answer = null, seconds = 0;
   settle(work).then(value => { answer = value; });
+  // Measure idle time separately from the approval clocks used by the fixture.
+  let last = process.hrtime.bigint();
   for (let quiet = 0; !answer && seconds < limit;) {
     for (let turn = 0; turn < 4 && !answer; turn++) await nextTurn();
     quiet++;
     if (answer || (!world.held.size && quiet < 400)) continue;
+    // During setup, four hundred event loop turns can elapse during one local file write.
+    if (setup && !world.held.size && process.hrtime.bigint() - last < 1_000_000_000n) continue;
+    last = process.hrtime.bigint();
     quiet = 0;
-    seconds++;
-    world.advance(1000);
-    t.mock.timers.tick(1000);
+    // While the local store is busy, use smaller ticks to keep the simulated network clock separate.
+    const ms = world.held.size ? 1000 : quietMs;
+    seconds += ms / 1000;
+    world.advance(ms);
+    t.mock.timers.tick(ms);
   }
   return { seconds, answer };
 }

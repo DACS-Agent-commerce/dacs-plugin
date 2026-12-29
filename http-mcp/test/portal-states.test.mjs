@@ -2,6 +2,7 @@
 // 15:14 UTC): truthful evidence labels, validation, link states, status text,
 // eligibility fields, saved coordinates, receipts, pre-signature re-checks and
 // full seller review data. SIMULATED fixture chain/directory/wallet.
+import { unsignedAgreement } from './helpers/unsigned-agreement.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness } from './helpers/harness.mjs';
@@ -189,7 +190,7 @@ test('the payment page shows an unproven payment as unknown and says not to pay 
 });
 
 const OVER = 'The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: TEST.';
-const agreementPending = { status: 'agreement_pending', canDecline: true, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } };
+const agreementPending = { ...unsignedAgreement(), canDecline: true, autoAdvance: { requiresSignature: true } };
 // The view that the server sends once the time is over and nobody knows what the wallet did.
 const overView = (view) => {
   const shown = { ...view, autoAdvance: { requiresSignature: false }, evidence: { ...view.evidence, outcomeUnknown: true, next: OVER } };
@@ -307,7 +308,7 @@ test("rejecting the start dialog and the Agreement page's No call the decline ro
   }
 
   for (const [stage, page] of [['identity', 'start'], ['agreement-signing', 'agreement']]) {
-    const pending = { status: 'agreement_pending', canDecline: true, evidence: { protocol: { stage } } }, button = 'button[id=dacs-decline]';
+    const pending = { ...unsignedAgreement(stage), canDecline: true }, button = 'button[id=dacs-decline]';
     const shown = portalHarness(pending, async (_path, _body, enrich) => ({ ok: true, data: enrich({ status: 'cancelled', ended: endedView.ended, evidence: {} }) }), { auto: false });
     await shown.start();
     assert.equal(flowOf(shown).querySelector(button).text, 'No, end this purchase');

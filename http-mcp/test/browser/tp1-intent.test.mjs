@@ -1,5 +1,6 @@
 // Step-by-step signing and the one Start on the purchase page, by what the page knows of its wallet profile. The page runs
 // on the minimal portal DOM, as served with the Start approval off (`plain`) and on (`hooked`); no browser is needed.
+import { unsignedAgreement } from '../helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
@@ -11,7 +12,7 @@ import { portalHarness } from '../helpers/portal-auto-harness.mjs';
 
 const PAGES = ['plain', 'hooked'];
 const wireProfile = tp1WireProfile();
-const pending = { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } };
+const pending = unsignedAgreement('identity');
 const awaiting = { status: 'settled_verified', evidence: { protocol: { stage: 'awaiting-countersignature' } } };
 const signRequest = { message: 'TEST presentation', agreementMessage: 'TEST Agreement', anchorMessage: 'TEST anchor', agreementHash: 'TEST', summary: {}, bundleMessage: 'TEST bundle', bundleHash: 'TEST' };
 /** The server's answers to the step-by-step routes. */
@@ -33,7 +34,7 @@ for (const page of PAGES) {
       assert.match(logged(h), refused, JSON.stringify(options));
       assert.deepEqual([h.wallet, posts(h)], [[], []], JSON.stringify(options));
       // A plan that was saved already is not signed either.
-      const saved = portalHarness({ ...pending, evidence: { protocol: { stage: 'agreement-signing' } } }, answer, { page, ...options });
+      const saved = portalHarness(unsignedAgreement(), answer, { page, ...options });
       await saved.start();
       await click(saved, 'dacs-sign-agreement');
       assert.deepEqual(saved.wallet, []);
@@ -57,7 +58,10 @@ for (const page of PAGES) {
     const purchase = structuredClone(pending);
     const agreement = portalHarness(purchase, async (path, body, enrich) => {
       const reply = await answer(path, body, enrich);
-      if (path.endsWith('/agreement/plan')) purchase.evidence.protocol.stage = 'agreement-signing';
+      if (path.endsWith('/agreement/plan')) {
+        Object.assign(purchase, unsignedAgreement());
+        Object.assign(reply.data, enrich(purchase));
+      }
       return reply;
     }, { page });
     await agreement.start();
@@ -138,7 +142,7 @@ test('with SDK purchases off, no signing step of the page reaches the wallet and
     const server = await startHarness({ env });
     t.after(() => server.close());
     const before = databaseRows(server.app.db), page = env.DACS_INTENT_APPROVAL ? 'hooked' : 'plain';
-    const steps = [['identity', pending, 'dacs-sign-agreement', ['agreement/identity']], ['saved plan', { ...pending, evidence: { protocol: { stage: 'agreement-signing' } } }, 'dacs-sign-agreement', ['agreement/plan']],
+    const steps = [['identity', pending, 'dacs-sign-agreement', ['agreement/identity']], ['saved plan', unsignedAgreement(), 'dacs-sign-agreement', ['agreement/plan']],
       ['completion', awaiting, 'dacs-countersign', ['completion/request']]];
     for (const [step, view, button, asked] of steps) {
       const answers = [];

@@ -9,6 +9,15 @@ import { fileURLToPath } from 'node:url';
 import { copyHome } from '../helpers/pay-release.mjs';
 import { createPayWorld } from '../helpers/pay-world.mjs';
 
+function checkOrder(saved) {
+  const order = saved.debits.find(row => row.stage === 'anchor');
+  assert.equal(order.released, true);
+  assert.equal(order.settlements.length, 1);
+  assert.match(order.settlements[0].id, /:executed$/);
+  assert.deepEqual(order.remaining, order.parts);
+  assert.ok(order.remaining.networkFeeOs > 0n);
+}
+
 test('a restart after cancellation releases the unsigned payment once and keeps the recorded order charged', async t => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'pay-cancel-')));
   chmodSync(home, 0o700);
@@ -24,19 +33,25 @@ test('a restart after cancellation releases the unsigned payment once and keeps 
   await t.test('the same cancellation with the earlier open approval keeps both amounts', async t => {
     const earlier = copyHome(t, home);
     copyFileSync(join(earlier, 'before-claim.json'), join(earlier, 'wallet.purchases.json'));
-    const world = await createPayWorld(t, { home: earlier, allowAnchorHold: true }), { id } = world.newest();
+    const world = await createPayWorld(t, { home: earlier, allowAnchorHold: true, confirmOrderRead: true }), { id } = world.newest();
     const saved = await world.saved(id);
     assert.equal(saved.approval2.closed, false);
     assert.equal(saved.slots['2:payment'].writeState, 'approved');
-    assert.deepEqual(saved.held, ['anchor', 'payment']);
+    checkOrder(saved);
+    assert.deepEqual(saved.held, ['payment']);
+    const payment = saved.debits.find(row => row.stage === 'payment');
+    assert.deepEqual(payment.remaining, payment.parts);
+    assert.deepEqual(payment.settlements, []);
     assert.equal(world.reconciliation.heldStep(id), 'payment-readback-unavailable');
   });
 
-  const world = await createPayWorld(t, { home, allowAnchorHold: true }), { id } = world.newest();
+  const world = await createPayWorld(t, { home, allowAnchorHold: true, confirmOrderRead: true }), { id } = world.newest();
   assert.equal(world.readers.operation(id).status, 'cancelled');
   assert.deepEqual(world.history(id).slice(-3), ['protocol_native_wallet_guard_issued', 'seller_suspended', 'cancelled']);
   const saved = await world.saved(id), payment = saved.debits.find(row => row.stage === 'payment');
-  assert.deepEqual([saved.approval2.closed, saved.active, saved.held], [true, null, ['anchor']]);
+  assert.deepEqual([saved.approval2.closed, saved.active, saved.held], [true, null, []]);
+  checkOrder(saved);
+  assert.deepEqual(payment.remaining, {networkFeeOs: 0n, storageFeeOs: 0n, priceOs: 0n});
   assert.equal(payment.released, true);
   assert.equal(payment.settlements.length, 1);
   assert.match(payment.settlements[0].id, /:revoked$/);

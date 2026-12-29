@@ -589,7 +589,7 @@ export async function createPayBarrierWorld(t, {
   const walletIdentity = { ...record, address };
   rawReconciliation = createReconciliation({
     journal, ledger, lane, readers: reconcilePorts, settlementEvidence, service: rawService ?? service, accountId: built.accountId, tokenOf: readers.token,
-    walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped,
+    walletRecords: createWalletRecords({ durableJournal, walletIdentity }), clock, stopped,
   });
   await journal.withLock(lockOwner => rawReconciliation.run(lockOwner));
   const reconciliation = traced('reconciliation', {

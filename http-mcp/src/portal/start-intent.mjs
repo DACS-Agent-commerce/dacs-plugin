@@ -40,7 +40,7 @@ import { invokeBuyerBegin } from '../sdk/switch-on.mjs';
 import { decodeSignature } from '../wallet/demos-signature.mjs';
 import { handoffExpiry } from '../wallet/relay-access.mjs';
 import { authorizationRefused, CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
-import { contextUnknown, isSellerRefusal, sessionError, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
+import { AGREEMENT_SIGNATURE_UNKNOWN, contextUnknown, isSellerRefusal, sessionError, sessionKeyChanged, startPlan, stepsSaved } from './start-disposition.mjs';
 
 export const START_INTENT_TTL_MS = 10 * 60 * 1000;
 /** A signed presentation request answers within this time, before the wallet page's own ten seconds end. */
@@ -200,21 +200,40 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     return result;
   }
 
+  // Both ways into the sign step remember the exact proposal this Start returned.
+  const proposal = p => ({ revision: p.revision, hash: p.planned?.plan?.agreementHash });
+  const sameProposal = (expected, p) => expected && expected.revision === p.revision && expected.hash === p.planned?.plan?.agreementHash;
+  const hold = () => new OperationError('intent_refused', AGREEMENT_SIGNATURE_UNKNOWN);
+  let currentPlan;
+
   // `answerView(operation, extra, sellerIdentity?)` is the purchase as a Start answers it. `ranOut(operation)` ends a purchase that ran out and frees its wallet.
   // `askClient(operationId, ask, readBack, check)` resolves `ask()`, the client's Agreement step, or `readBack()` while the saved CREATE request is with
   // the wallet. `check()` throws what refuses the step once the calls before it are over.
-  function mount(router, { api, json, answerView, address, ranOut = async () => {}, askClient = (operationId, ask, readBack, check) => (check(), ask()), stopGuard = null }) {
+  function mount(router, { api, json, answerView, address, shownAs, historyOf, ranOut = async () => {}, askClient = (operationId, ask, readBack, check) => (check(), ask()), stopGuard = null }) {
     // Of the six routes only a clicked `start` lifts a pause; the later ones refuse a paused purchase, also with a fresh signature.
     // With `automatic` false only the stop is asked: before a replaced or late request is refused, so that it saves the pause too.
     const guard = (operationId, action, automatic = true) => { stopGuard?.afterAuthorization({ operationId, route: `intent/${action}`, automatic }); };
     const deliveryOf = (operation) => { const found = answerView(operation, {}, null).delivery; return found && { id: found.id, state: found.state }; };
-    function planOf(operation) {
+    function planOf(operation, over = false) {
       const p = saved(operation), { terms } = operation, scope = p.sessionBegin?.scope;
       if (scope && (scope.jobId !== terms.protocol.jobId || scope.seller !== terms.seller.claim || scope.buyer !== `did:demos:agent:${terms.buyer.wallet.slice(2)}`)) {
         throw new OperationError('bootstrap_disposition_invalid', 'the saved begin step belongs to another purchase');
       }
-      return startPlan(p, { delivery: deliveryOf(operation), sessionGone: sessionKeyChanged(p) });
+      const shown = p.planned && shownAs?.(operation, operation.status);
+      const classify = () => startPlan(p, { delivery: deliveryOf(operation), history: historyOf?.(operation), sessionGone: sessionKeyChanged(p) });
+      if (!shown?.outcomeUnknown) return classify();
+      // A fetched request can outlive approval. Only its read-only recovery can open while the outcome is unknown.
+      if (over && shown.timeOver === true && shown.request === 'fetched') {
+        try {
+          const plan = classify();
+          if (plan?.kind === 'create-recovery') return plan;
+        } catch (error) {
+          if (error.code !== 'bootstrap_disposition_invalid') throw error;
+        }
+      }
+      throw hold();
     }
+    currentPlan = planOf;
     // What a new Start classifies: an ended purchase, an ended session or an Agreement the wallet already took.
     function stillOpen(operation) {
       const ended = CLOSED_STATUSES.has(operation.status), claimed = deliveryOf(operation)?.state === 'claimed';
@@ -289,7 +308,10 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       };
       const read = () => {
         const row = stillOpen(current());
-        try { return { row, p: saved(row), plan: planOf(row) }; } catch (error) { throw error.code === 'bootstrap_disposition_invalid' && !isSellerRefusal(error) ? refused('the saved steps do not fit this one') : error; }
+        try { return { row, p: saved(row), plan: planOf(row) }; } catch (error) {
+          if (error.code !== 'bootstrap_disposition_invalid' || isSellerRefusal(error)) throw error;
+          throw error.message === AGREEMENT_SIGNATURE_UNKNOWN ? hold() : refused('the saved steps do not fit this one');
+        }
       };
       const step = { record, signature, read, given: signature === undefined ? {} : { [field]: signature },
         guard: () => guard(id, action),
@@ -367,8 +389,12 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
       try {
-        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation, buyerClick !== true, resume), plan = planOf(row), p = saved(row);
+        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation, buyerClick !== true, resume), plan = planOf(row, over), p = saved(row);
         const next = { stage: plan === null ? 'delegation' : plan.next ?? OPENS[plan.kind], resume: plan?.kind ?? null, ...(plan?.kind === 'create-recovery' ? { recovery: true } : {}) };
+        if (plan?.kind === 'accepted') {
+          if (saved(operation).planned && !sameProposal(proposal(saved(operation)), p)) throw hold();
+          next.proposal = proposal(p);
+        }
         const answer = advance(first, next, answerView(row, { start: {
           intent: { id: first.id, expiresAt: new Date(first.expiresAt).toISOString() },
           // The Listing saved with the purchase, unchanged: the wallet checks its hash against the terms.
@@ -433,19 +459,25 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         const planned = await step.call('agreementPlan', { signature: keptPresentation(p), intentGeneratedAt: p.challengeScope.generatedAt });
         plan = planned.plan;
         const { request } = planned.result, stored = planned.p.planned;
-        step.need(stored && request && request.agreementMessage === stored.agreementMessage);
-        if (stored.agreementMessage || request.agreementHash !== undefined) step.need(request.agreementHash === stored.plan?.agreementHash);
+        if (!stored || !request || request.agreementMessage !== stored.agreementMessage
+          || request.agreementHash !== stored.plan?.agreementHash || request.anchorMessage !== stored.anchorMessage
+          || saved(planned.result.operation).revision !== planned.p.revision) throw hold();
+        p = planned.p;
       }
       step.need(plan?.kind === 'accepted');
       // The calls above can take a while, so the seller's pause is read again before the draft to sign is given out.
-      unsuspended(step.read().row);
-      return advance(step.record, { stage: 'sign' }, { identity: plan.identity, challengeScope: plan.challengeScope, context: plan.context, agreement: plan.agreement });
+      const fresh = step.read();
+      unsuspended(fresh.row);
+      const next = { stage: 'sign', proposal: proposal(p) };
+      if (fresh.plan?.kind !== 'accepted' || !sameProposal(next.proposal, fresh.p)) throw hold();
+      return advance(step.record, next, { identity: plan.identity, challengeScope: plan.challengeScope, context: plan.context, agreement: plan.agreement });
     }), checks('context')));
 
     router.post('/portal/api/purchase/:id/intent/sign', json, api((req) => staged(req, 'sign', async (step) => {
       function fits() {
         const { row, p, plan } = step.read();
         step.need(['accepted', 'signed'].includes(plan?.kind));
+        if (plan.kind === 'accepted' && !sameProposal(step.record.proposal, p)) throw hold();
         step.signs(plan.kind === 'accepted', p.signatures?.agreement);
         return row;
       }
@@ -476,10 +508,10 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
 
   /** What the page asks right before its wallet signs the Agreement: throws unless this Start is current, waits for that signature and no side paused the purchase. `owned` runs once the token does. Changes nothing. */
   function check(operationId, token, recordId, owned) {
-    const { operation } = recordChecks(operationId, token, recordId, 'sign', owned);
+    const { operation, record } = recordChecks(operationId, token, recordId, 'sign', owned);
     if (CLOSED_STATUSES.has(operation.status) || saved(operation).bootstrapEnd) throw refused('this purchase is no longer open');
     unsuspended(operation);
-    if (saved(operation).signatures) throw refused('the purchase already holds this signature');
+    if (operation.status !== 'agreement_pending' || !sameProposal(record.proposal, saved(operation)) || currentPlan?.(operation)?.kind !== 'accepted') throw hold();
   }
   /** Whether `start` refuses this purchase because its seller session began before this process. */
   const restarted = (operation) => stepsSaved(saved(operation)) && !saved(operation).bootstrapEnd && !arrivals.has(operation.id)

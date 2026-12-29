@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { signingProtocol } from './helpers/saved-agreement.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -199,11 +200,12 @@ test('At seller commitment, awaiting approval and Agreement anchoring, verify_de
   const { services, operation, result } = setup();
   services.ops.history = () => [];
   const server = toolsFor(t, services);
-  operation.terms.protocol = { profile: 'dacs-sr2-wallet-agreement', jobId: 'job' };
+  const signed = signingProtocol({ signature: 'saved' });
+  operation.terms.protocol = { profile: 'dacs-sr2-wallet-agreement', jobId: signed.planned.draft.jobId };
   result.approvalUrl = 'https://portal.invalid/approve';
   for (const [status, stage] of [['agreement_pending', 'seller-committed'], ['awaiting_approval', undefined], ['agreement_pending', 'agreement-anchored']]) {
     operation.status = status;
-    operation.state.protocol = stage ? { stage } : {};
+    operation.state.protocol = stage ? { ...signed, stage } : {};
     const answer = await call(server, 'verify_deal');
     assert.equal(answer.structuredContent.next, heldText);
     assert.equal(answer.structuredContent.approvalUrl, null);

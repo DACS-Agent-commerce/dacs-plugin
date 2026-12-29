@@ -395,9 +395,9 @@ test('the signing and transmission seam keeps the purchase boundary', () => {
   // The refusal the guide names is still what guards every funded call in the buyer.
   const guards = [...walletSeam.matchAll(/async(\w+)\(\)\{requireFundedPurchase\(\);\}/g)].map(m => m[1]);
   assert.deepEqual(guards, ['start', 'purchase']);
-  // A buy and the continuing of a purchase are each refused right after their input was read.
+  // Buy and the pay driver refuse right after reading their inputs. Only the local claim check precedes the driver.
   assert.match(buyer, /asyncbuy\(args,\{isJustOpened=false\}=\{\}\)\{const\{[^{}]+\}=purchaseInput\(args,'newPurchase'\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);/);
-  assert.match(buyer, /asyncresume\(input,\{isJustOpened=false\}=\{\}\)\{constview=awaitpayDriver\.resume\(input,\{isJustOpened\}\),/);
+  assert.match(buyer, /asyncresume\(input,\{isJustOpened=false\}=\{\}\)\{if\(journal\.claimMark\)awaitjournal\.claimMark\.check\(\);letview=awaitpayDriver\.resume\(input,\{isJustOpened\}\);/);
   assert.match(driver, /asyncfunctionresume\(input,\{isJustOpened=false\}=\{\}\)\{constpurchaseId=resumedId\(input\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);/);
   assert.ok(seamProblems('The plugin opens the wallet, calls `preparePay` and broadcasts.', refusal).length > names.length);
 });

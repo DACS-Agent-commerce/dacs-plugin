@@ -3,6 +3,7 @@
 // router HTTP server across all four saved Agreement states: seller silent,
 // CREATE request issued, seller answered with no request saved after a stop,
 // and CREATE request fetched.
+import { signingProtocol } from './helpers/saved-agreement.mjs';
 import { JOB, stagedWorld } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,7 +46,7 @@ const buttonsOf = (h) => flowOf(h).querySelectorAll('button').map((b) => b.text)
 const buttonById = (h, id) => flowOf(h).querySelector(`button[id="${id}"]`);
 
 function savedProtocolFromFixture(fx, stateName) {
-  const { scope, delegation, bundle, identityMessage, challenge, challengeScope, draft, plan } = fx;
+  const { scope, delegation, bundle, identityMessage, challenge, challengeScope, draft } = fx;
   const proofPayload = {
     requestId: UUID_V4,
     jobId: scope.jobId,
@@ -56,7 +57,7 @@ function savedProtocolFromFixture(fx, stateName) {
     expiresAt: scope.expiresAt,
   };
   const base = {
-    stage: 'agreement-signing',
+    ...signingProtocol({ draft, signature: 'TEST-secret-agreement' }),
     listing: fx.input.start.listing,
     sessionBegin: {
       requestId: UUID_V4,
@@ -73,9 +74,7 @@ function savedProtocolFromFixture(fx, stateName) {
     identity: { bundle, message: identityMessage },
     buyerBundle: { ...bundle, presentation: { kind: 'per-claim', signatures: [{ ref: scope.buyer, signature: 'TEST-secret-presentation' }] } },
     contextChallenge: { answer: { sessionNonce: challenge.sessionNonce, expiresAt: challenge.expiresAt } },
-    contextAcceptance: { resolved: { disposition: 'present' } },
-    planned: { plan, draft },
-    signatures: { agreement: 'TEST-secret-agreement' },
+    contextAcceptance: { requestId: 'ctx-1', resolved: { disposition: 'present' } },
   };
   if (stateName === 'issued') {
     return {

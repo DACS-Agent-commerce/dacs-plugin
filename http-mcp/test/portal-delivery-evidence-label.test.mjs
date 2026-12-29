@@ -77,7 +77,7 @@ function purchaseRenderer(enabled) {
   const dom = reportDocument();
   const start = source.indexOf('  const render = (view) => {', source.indexOf('async function purchaseFlow('));
   const end = source.indexOf('  async function pay(view)', start);
-  const code = source.slice(start, end);
+  const code = slice('  const unsignedAgreement =', '  async function savedPlan(') + source.slice(start, end);
   // lastSellerIdentity: the seller identity panel's memory, declared just above the render slice (no identity in these views).
   // ENDED: the statuses that remove a saved approval, none here. keptPayment: a payment kept for the right wallet, none here.
   // lastView: the view drawn before, none here. UNKNOWN_STATUSES: the statuses of an open payment, as the page names them.

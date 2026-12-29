@@ -59,7 +59,7 @@ test('one stop callback outlives a failed attempt and closes every open approval
 
     await assert.rejects(factory.get(), error => error === failure);
     const [first] = observed.calls.buildPurchaseService;
-    assert.deepEqual(atFailure, [false, false, true], 'the attempt was open, and it stops being the current one before anything of it is cancelled');
+    assert.deepEqual(atFailure, [false, true, true], 'the attempt was open, and its own check and the factory both say stopped as soon as it is cancelled');
     assert.equal(first.args[0].stopped(), true, 'the attempt that failed is over');
     const before = asked[0];
     assert.deepEqual([factory.stoppedCallback() === stopped, stopped()], [true, true], 'there is no attempt between two attempts');
@@ -84,7 +84,7 @@ test('one stop callback outlives a failed attempt and closes every open approval
     whenCancelled(1, seen => { atClose = seen; });
     const closing = factory.close();
     assert.equal(stopped(), true, 'it is stopped before the close has settled');
-    assert.deepEqual(atClose, [false, true], 'the flag of the factory comes before every cancellation');
+    assert.deepEqual(atClose, [true, true], 'the own check of the attempt and the factory both say stopped as soon as it is cancelled');
     await closing;
     assert.deepEqual([factory.stoppedCallback() === stopped, stopped()], [true, true]);
     assert.deepEqual([w.links, w.effects()], [[], NOTHING]);
@@ -169,6 +169,7 @@ test('one stop callback outlives a failed attempt and closes every open approval
 // ---- One state folder ----
 
 const sources = new Map(readdirSync(new URL('../../src/', import.meta.url)).sort().map(name => [name, readFileSync(new URL('../../src/' + name, import.meta.url), 'utf8')]));
+const { SEPARATE_FOLDERS } = await import('../../src/claim-mark.mjs');
 // The settings loader alone reads the state folder. The first list only checks that a person named the setting before the repair command starts,
 // the second names the settings that are passed on to that loader.
 const NAMED_SETTINGS = "'DACS_BUYER_WALLET_MODE', 'DEMOS_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_STATE_DIR', 'DEMOS_KEYSTORE',";
@@ -177,7 +178,9 @@ const PASSED_ON = "  'DEMOS_RECIPIENT_ALLOWLIST', 'DEMOS_CONFIRM_CHANNELS', 'DEM
 function secondSources(files) {
   const found = [];
   for (const [name, text] of files) for (const line of text.split('\n')) {
-    const isNamedSetting = (name === 'resolve-purchase.mjs' && line === `const REQUIRED_SETTINGS = [${NAMED_SETTINGS}`) || (name === 'purchase-settings.mjs' && line === PASSED_ON);
+    const isNamedSetting = (name === 'resolve-purchase.mjs' && line === `const REQUIRED_SETTINGS = [${NAMED_SETTINGS}`)
+      || (name === 'purchase-settings.mjs' && line === PASSED_ON)
+      || (name === 'claim-mark.mjs' && line === `export const SEPARATE_FOLDERS = '${SEPARATE_FOLDERS}';`);
     if (/DEMOS_STATE_DIR|\.demos-mcp|\bhomedir\b/.test(line) && !isNamedSetting) found.push(`${name}: state folder`);
     if (/existsSync\(.*(KILL|STOP)|killSwitch|markerPresent|stopPolicy/.test(line) || (name !== 'guards.mjs' && /['"`/](KILL|STOP)['"`]/.test(line))) found.push(`${name}: stop file`);
     if (/['"`](0x)?[0-9a-f]{64}['"`]|dacs-demos-testnet-identity/.test(line)) found.push(`${name}: approved chain`);
@@ -194,6 +197,7 @@ test('an unset, empty or unsubstituted DEMOS_STATE_DIR resolves to the configure
       ['runtime.mjs', "const stateDir = join(homedir(), '.demos-mcp');", 'runtime.mjs: state folder'],
       ['resolve-purchase.mjs', 'const stateDir = source.DEMOS_STATE_DIR;', 'resolve-purchase.mjs: state folder'],
       ['purchase-settings.mjs', 'const stateDir = env.DEMOS_STATE_DIR;', 'purchase-settings.mjs: state folder'],
+      ['claim-mark.mjs', 'const stateDir = env.DEMOS_STATE_DIR;', 'claim-mark.mjs: state folder'],
       ['buyer-adapter.mjs', "if (existsSync(join(stateDir, 'KILL'))) refuse('writes_stopped');", 'buyer-adapter.mjs: stop file'],
       ['wallet-seam.mjs', "const stopCheck = () => ['KILL', 'STOP'].some(name => lstatSync(join(stateDir, name)));", 'wallet-seam.mjs: stop file'],
       ['server.mjs', 'const stopPolicy = () => killSwitchEngaged(stateDir);', 'server.mjs: stop file'],

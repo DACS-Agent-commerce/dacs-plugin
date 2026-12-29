@@ -6,7 +6,7 @@ import '../helpers/start-resume-parts.mjs';
 import { assertSaysKept, atDispatch, BOTH, coded, ONE_CREATE, NOTHING, sentOf } from '../helpers/start-checks.mjs';
 import { begun, lostAnswer, lostRecord, repeated, saveStatus } from '../helpers/start-repeat.mjs';
 import { startResumeCalls } from '../helpers/start-resume-parts.mjs';
-import { CLAIMED_TEXT, unclaimedText } from '../helpers/start-answers.mjs';
+import { OPEN_CLAIM_TEXT, unclaimedText } from '../helpers/start-answers.mjs';
 import { HOUR } from '../helpers/start-world.mjs';
 import { assertBuysNext, FAULTS, REAL, released, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
 
@@ -71,7 +71,7 @@ test('a repeat after the saved time neither ends nor frees a purchase whose orde
   };
   // No payment can exist before the Agreement is recorded, so the first two say what is proven of a Start, and in exactly these words.
   for (const [name, status, given, startText] of [
-    ['an order record that was issued', 'agreement_pending', { before: lostRecord }, () => CLAIMED_TEXT],
+    ['an order record that was issued', 'agreement_pending', { before: lostRecord }, () => OPEN_CLAIM_TEXT],
     ['an order record whose wallet records cannot be read', 'agreement_pending', { before(world) { lostAnswer(world); world.on('protocol.readIssued', () => { throw coded('unreadable'); }); } }, unclaimedText],
     ['a payment that was handed to the wallet', 'awaiting_approval', { change: (world, { id }) => saveStatus(world, id, 'awaiting_approval', protocol => { protocol.nativePaymentLaneIssued = true; }) }],
     ['a payment that was approved', 'awaiting_approval', { change: approvePay }],

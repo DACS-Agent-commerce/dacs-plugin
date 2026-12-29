@@ -1,5 +1,6 @@
 // The Start routes of a wallet purchase: what a Start checks before it opens anything, what it resumes from the saved steps, and
 // what each step takes and refuses. The world is test/helpers/staged-start-world.mjs; it lifts the purchase hold in this process.
+import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
 import { createStartIntents, HOUR, JOB, MINUTE, NONCE, PAID_WRITE_FEE_CEILING_OS, refusal, refused, SECRET, stagedWorld, STEPS, until } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +24,7 @@ function resumeAfter(step, p) {
   const begin = (needsProof) => [{ kind: 'begin', message: p.sessionBegin.buyerProofMessage, scope: p.sessionBegin.scope, needsProof }, 'begin'];
   const pending = (next) => [{ kind: 'pending', next, identity, challenge, challengeScope }, next];
   const planned = () => ({ identity, challenge, challengeScope, agreement: { draft: p.planned.draft },
-    context: { vetRefs: { buyer: p.planned.draft.parties[1].vetRecordRef, seller: p.planned.draft.parties[0].vetRecordRef } } });
+    context: { vetRefs: { buyer: p.planned.draft.parties.find(party => party.role === 'buyer').vetRecordRef, seller: p.planned.draft.parties.find(party => party.role === 'seller').vetRecordRef } } });
   return { begin: () => begin(true), body: () => begin(false), claim: () => begin(false), draft: () => [null, 'delegation'],
     signed: () => [{ kind: 'reuse-delegation' }, 'delegation'], challenge: () => [{ kind: 'reuse-delegation' }, 'delegation'],
     bundle: () => pending('presentation'), capability: () => pending('presentation'), answer: () => pending('context'), resolved: () => pending('context'),
@@ -155,7 +156,7 @@ test('only the unsigned begin message precedes wallet approval', async (t) => {
 
   const planned = await world.stage('context'), { draft } = world.protocol().planned;
   assert.deepEqual(planned.body, { identity: { bundle: identity.bundle }, challengeScope: { generatedAt },
-    context: { vetRefs: { buyer: draft.parties[1].vetRecordRef, seller: draft.parties[0].vetRecordRef } }, agreement: { draft } });
+    context: { vetRefs: { buyer: draft.parties.find(party => party.role === 'buyer').vetRecordRef, seller: draft.parties.find(party => party.role === 'seller').vetRecordRef } }, agreement: { draft } });
   assert.deepEqual([step('agreementContextAccept').args, step('agreementPlan').args], [base, { ...base, signature: presentation.signature, intentGeneratedAt: generatedAt }]);
   assert.equal(world.record().stage, 'sign');
 
@@ -431,7 +432,7 @@ test('context and planning resume from authenticated answers only', async (t) =>
 
   const asked = await stagedWorld(t);
   await asked.openStage('context');
-  const handoff = (entry) => ({ contextAcceptance: { requestId: 'TEST-context' }, delegatedCommandHandoffs: { 'TEST-context': entry } });
+  const handoff = (entry) => ({ contextAcceptance: { requestId: 'TEST-context' }, delegatedCommandHandoffs: { 'TEST-context': { route: DACS_SELLER_HTTP_PATHS.context, ...entry } } });
   asked.write({ protocol: handoff({ stage: 'answered', answerClass: 'unknown', refusal: { status: 503, error: 'seller_unavailable', message: 'x' } }) });
   assert.equal((await asked.stage('context')).status, 200);
   assert.deepEqual([asked.actions(), asked.sends], [['agreementPlan'], ['context-again']], 'only a verified unknown answer goes to the plan step without a resolution');

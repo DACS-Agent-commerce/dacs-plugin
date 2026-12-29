@@ -1,9 +1,10 @@
-import { createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, fixedPriceAgreementSignedBytes } from '@kynesyslabs/dacs';
+import { deriveFixedPriceAgreement } from '@kynesyslabs/dacs';
 import { fixtureIdentityBundle, fixtureListing } from '../fixtures/listings.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { agreementInput } from './answering-seller.mjs';
+import { signingProtocol } from './saved-agreement.mjs';
 
-// Save the fixture buyer's contribution to the plan for this job before reading the purchase.
+// Sign the shared plan with the buyer of this purchase.
 export function signedPageAgreement(wallet, { terms, state }) {
   const generatedAt = Date.parse(terms.preparedAt), jobId = terms.protocol.jobId;
   const listing = state.protocol.listing ?? fixtureListing(createEphemeralWallet(), {
@@ -11,7 +12,5 @@ export function signedPageAgreement(wallet, { terms, state }) {
   });
   const buyerBundle = fixtureIdentityBundle(wallet, generatedAt);
   const draft = deriveFixedPriceAgreement(agreementInput({ listing, buyerBundle, jobId, generatedAt }));
-  const plan = createFixedPriceAgreementSigningPlan(draft);
-  const agreementMessage = Buffer.from(fixedPriceAgreementSignedBytes(plan)).toString();
-  return { planned: { draft, plan, agreementMessage }, signatures: { agreement: wallet.signHex(agreementMessage) } };
+  return signingProtocol({ draft, wallet });
 }

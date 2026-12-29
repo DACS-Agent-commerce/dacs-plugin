@@ -4,6 +4,7 @@
 // Importing this file lifts the purchase hold and hands the private begin call of a world's own purchases to its recorder;
 // any other purchases object still reaches the real one. Import it first and the modules under test after it.
 import './lift-purchase-hold.mjs';
+import { savedAgreement, requestFor } from './saved-agreement.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { registerHooks } from 'node:module';
@@ -68,8 +69,8 @@ function clientSaves({ wallet, listing, at }) {
     capability: () => ({ sessionCommandCapability: { token: 'TEST-secret-capability', scope, generation: 1, expiresAt } }),
     answer: (p) => ({ contextChallenge: { ...p.contextChallenge, answer: { sessionNonce: NONCE, expiresAt: at + 5 * MINUTE } } }),
     resolved: (p) => ({ contextAcceptance: { ...p.contextAcceptance, requestId: 'TEST-context', answer: { raw: 'TEST-secret-answer' }, resolved: { disposition: 'present' } } }),
-    planned: () => ({ stage: 'agreement-signing', planned: { plan: { agreementHash: 'ab'.repeat(32) },
-      draft: { jobId: JOB, generatedAt: at, parties: [['seller', seller], ['buyer', buyer]].map(([role, primaryClaim]) => ({ role, primaryClaim, vetRecordRef: vet(primaryClaim) })), terms: { price: '2.5' } } } }),
+    planned: () => ({ stage: 'agreement-signing', revision: 12, planned: savedAgreement({ jobId: JOB, generatedAt: at,
+      parties: { seller: { primaryClaim: seller, vetRecordRef: vet(seller) }, buyer: { primaryClaim: buyer, vetRecordRef: vet(buyer) } } }) }),
     signatures: (p, signature = 'TEST-secret-agreement') => ({ signatures: { agreement: signature } }),
   };
 }
@@ -119,6 +120,8 @@ export async function stagedWorld(t, { stored = false, options = {}, routerOptio
     assert.ok(fresh >= 0, last);
     const protocol = Object.fromEntries(['sessionBegin', 'contextScopeHash', 'challengeScope', 'sessionDelegation', 'delegationMessage', 'challenge', 'identity', 'buyerBundle',
       'sessionCommandCapability', 'contextChallenge', 'contextAcceptance', 'planned', 'signatures', 'bootstrapEnd'].map((name) => [name, undefined]));
+    // A previous cut can have reached signing. Rebuild the identity stage before replaying this one.
+    Object.assign(protocol, { stage: 'identity', revision: undefined });
     for (const step of STEPS.slice(0, fresh + 1)) Object.assign(protocol, saves[step](protocol));
     world.write({ protocol });
   };
@@ -200,7 +203,7 @@ export async function stagedWorld(t, { stored = false, options = {}, routerOptio
     },
     async agreementPlan({ signature, intentGeneratedAt }) {
       const p = world.protocol();
-      if (p.planned) return { operation: row(), request: { kind: 'agreement' } };
+      if (p.planned) return { operation: row(), request: requestFor(world.protocol().planned) };
       assert.equal(signature, p.buyerBundle.presentation.signatures[0].signature, 'the retained presentation');
       if (intentGeneratedAt !== p.challengeScope.generatedAt) throw refusal('agreement_time_mismatch');
       if (!p.contextAcceptance?.resolved) {
@@ -210,7 +213,7 @@ export async function stagedWorld(t, { stored = false, options = {}, routerOptio
         await save('resolved');
       }
       await save('planned');
-      return { operation: row(), request: { kind: 'agreement' } };
+      return { operation: row(), request: requestFor(world.protocol().planned) };
     },
     async agreementSubmit({ agreementSignature }) {
       if (!world.protocol().signatures) {

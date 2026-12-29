@@ -213,12 +213,18 @@ export function createPaidWrites({
     demand(!paid.claimTried, ISSUED);
     return paid;
   }
-  /** Keep each payment attempt on this connection unless a stop is proven to precede issue. */
+  /** Keep each payment attempt on this connection until the journal proves it ended before issue. */
   const triedClaims = new Map();
+  function paymentClaimFailure(purchaseId) {
+    const marker = triedClaims.get(purchaseId);
+    if (marker) return marker.held ? 'held' : null;
+    const step = currentStep();
+    return step?.purchaseId === purchaseId && step.paid?.claimTried ? 'unclaimed' : null;
+  }
   /**
    * Whether the stored payment was approved in an earlier step, of this process or of one before it, and has no claim. A claim is saved before
-   * the wallet is asked, as `issued`, and is taken back only with proof, so nothing was signed for it. One that was tried on this connection
-   * never counts as unclaimed. An order record is never taken over. The stored preview itself stays unusable until it is refreshed here.
+   * the wallet is asked, as `issued`, and is taken back only with proof, so nothing was signed for it. An unresolved attempt stays held.
+   * An order record is never taken over. The stored preview itself stays unusable until it is refreshed here.
    * Refresh and claim preserve no clock across a restart. Signing requires the original process's start time or refuses with unavailable.
    */
   function isKeptUnclaimed(owner, {slots, slot, selector}) {
@@ -228,6 +234,8 @@ export function createPaidWrites({
   async function refresh(owner, input) {
     const scope = open(owner, input, RECORD_MEMBERS), isTaken = !scope.step.paid && isKeptUnclaimed(owner, scope);
     if (!isTaken) unclaimed(scope);
+    // Withdrawing a claim proves no signature, but cannot give a new step the client's one-time wallet guard.
+    else demand(approvedOperation(scope.selector.purchaseId, scope.approved).state?.protocol?.nativePaymentLaneIssued !== true, SPENT);
     let preview;
     // A preview that does not match the approval is another write than the recorded one.
     try { preview = checkedCopy(scope, input); } catch (cause) { refuse(SPENT, cause); }
@@ -240,7 +248,7 @@ export function createPaidWrites({
   }
 
   /** Mark a payment and its purchase entry in one save, so that a stop can never leave one mark without the other. */
-  async function issuePayment(owner, purchaseId, issue) {
+  async function issuePayment(owner, purchaseId, issue, marker) {
     const {revision} = await journal.updateUnderOwner(owner, document => {
       const {approvals, useIntents, entries} = document;
       Object.assign(document, issue({approvals, useIntents}));
@@ -249,26 +257,35 @@ export function createPaidWrites({
       document.active = purchaseId;
       // Its result, a stop, an unknown result and a renewal must all still find room once it may be out.
       requireRoom(document, purchaseId);
+      marker.issuing = true;
     });
     const saved = await readForWrite(journal, true);
-    demand(saved.revision === revision && saved.active === purchaseId && saved.entries[purchaseId].payment === 'issued', CONFLICT);
+    demand(saved.revision === revision && saved.active === purchaseId && saved.entries[purchaseId].payment === 'issued'
+      && saved.useIntents[purchaseId]?.['2:payment']?.writeState === 'issued', CONFLICT);
     return {revision};
   }
   async function claim(owner, input) {
     const step = currentStep(), paid = step?.paid;
     if (paid?.stage !== 'payment') return attempt(owner, input);
-    const {purchaseId} = step, first = !triedClaims.has(purchaseId), marker = {issuing: false};
+    // Only a fresh preview can start another attempt after withdrawal.
+    if (paid.isWithdrawn) { open(owner, input); refuse(SPENT); }
+    const {purchaseId} = step, previous = triedClaims.get(purchaseId), first = !previous && !paid.claimTried;
+    const marker = {issuing: false, held: previous?.held ?? false};
+    const payment = input?.kind === 'payment' && input.purchaseId === purchaseId && input.operationId === step.operationId && input.approval === 2;
     triedClaims.set(purchaseId, marker);
     try { return await attempt(owner, input, marker); } catch (error) {
       // Only this attempt can give up its place, and only for a later step with a fresh preview.
-      if (first && error?.code === 'writes_stopped' && !marker.issuing && step.owner === owner && journal.isLive(owner)) {
+      if (!payment) throw error;
+      paid.claimTried = true;
+      marker.held = true;
+      if (first && !marker.issuing && step.owner === owner && journal.isLive(owner)) {
         try {
-          const {revision, entries, active} = await readForWrite(journal, true);
+          const {revision, entries, active, useIntents} = await readForWrite(journal, true);
           readBack(owner, {step, selector: {purchaseId, approval: 2, kind: 'payment'}}, paid.kept, 'approved', revision);
           if (active === null && entries[purchaseId]?.payment === 'approved' && triedClaims.get(purchaseId) === marker
+            && matches(useIntents, journal.approvalView(owner).useIntents, [purchaseId])
             && currentStep() === step && step.paid === paid && paid.savedRevision === null && paid.claimRevision === null
             && !paid.isWithdrawn && !paid.passed.length) {
-            paid.claimTried = true;
             triedClaims.delete(purchaseId);
           }
         } catch { /* Without matching saved records the attempt stands. */ }
@@ -300,10 +317,9 @@ export function createPaidWrites({
       // A refresh can fail after its save. This step then never checked the stored preview to the end.
       demand(now.slots[slot].requestHash === paid.kept.requestHash, SPENT);
       paid.check(now);
-      if (kind === 'payment') marker.issuing = true;
       return issued;
     };
-    const {revision} = await (kind === 'payment' ? issuePayment(owner, purchaseId, issue) : commit(owner, issue, purchaseId));
+    const {revision} = await (kind === 'payment' ? issuePayment(owner, purchaseId, issue, marker) : commit(owner, issue, purchaseId));
     paid.savedRevision = revision;
     readBack(owner, scope, paid.kept, writeState, revision);
     checkNow(step, stage);
@@ -340,6 +356,7 @@ export function createPaidWrites({
       const {revision} = await journal.withdrawPaymentClaim(owner, {purchaseId, expectedRevision, isProven: isUnsigned});
       readBack(owner, {step, selector: {purchaseId, approval, kind}}, paid.kept, 'approved', revision);
       Object.assign(paid, {claimTried: false, isWithdrawn: true, withdrawnReason: refusal});
+      triedClaims.delete(purchaseId);
       return {revision};
     });
   }
@@ -358,5 +375,5 @@ export function createPaidWrites({
     const claimTried = selector.kind === 'payment' && writeState === 'approved' && triedClaims.has(selector.purchaseId);
     return Object.freeze({operationId, content, originalRequest, writeState, ...(claimTried && {claimTried})});
   }
-  return {record, refresh, claim, startSending, withdraw, checkClaimed, read};
+  return {record, refresh, claim, paymentClaimFailure, startSending, withdraw, checkClaimed, read};
 }

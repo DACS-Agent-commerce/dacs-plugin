@@ -50,8 +50,8 @@ test('an authorization refusal keeps a matching request issued through a new Sta
 });
 
 test('a click on Start is refused while the saved request does not match the purchase or its one claim', async t => {
-  // The purchase client decides about such a request: it leaves the purchase open for a check, or ends it as rejected.
-  const texts = { agreement_pending: 'This purchase needs a check before it can go on. Open the saved purchase and use “Re-check DACS steps” or “No, end this purchase” if available. Do not sign again.',
+  // Ambiguous signature progress refuses the Start before the client can be asked for another submission.
+  const texts = { agreement_pending: 'The Agreement signature status is unknown. This purchase stays on hold. Check the saved purchase. Do not sign again.',
     agreement_rejected: 'This purchase has ended. Open the saved purchase to see where it stands.' };
   const cases = {
     'a second claim': w => {
@@ -66,12 +66,14 @@ test('a click on Start is refused while the saved request does not match the pur
   for (const [name, change] of Object.entries(cases)) {
     await t.test(name, async t => {
       const w = await refusedAttempt(t), tab = openTab(w), steps = [];
+      const priorStart = w.record().id;
       change(w, w.saved()[0]);
       const error = await tab.start({ async stage5({ view }) { steps.push(view.status); return view; } }).then(() => null, error => error);
       const status = readsClaimedCreate(w.opened.protocol) ? 'agreement_pending' : 'agreement_rejected';
       assert.deepEqual([error?.code, w.purchase.status(), error?.message], ['intent_refused', status, texts[status]], name);
-      assert.deepEqual([steps, tab.agreements(), w.submits.length, w.requests, w.saved()[0].state, w.sent()], [[], 0, 2, 1, 'issued', [0, 0]], name);
-      const claim = await w.fetchRequest();
+      assert.deepEqual([steps, tab.agreements(), w.submits.length, w.requests, w.saved()[0].state, w.sent()], [[], 0, 1, 1, 'issued', [0, 0]], name);
+      assert.equal(w.record(), null, 'the refused Start cannot authorize a fetch');
+      const claim = await w.post('agreement-create/challenge', { start: priorStart });
       assert.deepEqual([claim.http === 200, claim.request, w.saved()[0].state], [false, undefined, 'issued'], name);
     });
   }

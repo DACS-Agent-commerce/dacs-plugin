@@ -130,7 +130,7 @@ async function click(t, status, until, { view = paymentView(status), automatic =
     reach(route);
     if (route === 'challenge') return reply({ challengeId: 'fixture', message: approvalMessage(purchase), expiresAt: new Date(terms.approvalExpiresAt).toISOString() });
     if (route === 'report') return reply({ ...view, status: 'broadcast_reported' });
-    return reply({ ...view, ...(view.serverNow === deadline - 1 ? { serverNow: now } : {}), status: 'payment_handoff', relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
+    return reply({ ...view, ...(view.serverNow === deadline - 1 ? { serverNow: now } : {}), status: 'payment_handoff', paymentEnd: deadline, relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
   };
   const location = { pathname: `/portal/purchase/${id}`, hash: '' };
   for (const [key, value] of Object.entries({ Node, document, window, fetch, location, localStorage, sessionStorage: tabStorage(), navigator: { locks } })) {
@@ -325,7 +325,7 @@ test('Pay ignores browser clock jumps while the page is open', async t => {
     calls.push(route);
     if (route === 'challenge') return reply({ challengeId: 'fixture', message: approvalMessage(purchase), expiresAt: new Date(terms.approvalExpiresAt).toISOString() });
     if (route === 'report') return reply({ ...view, status: 'broadcast_reported' });
-    return reply({ ...view, status: 'payment_handoff', relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
+    return reply({ ...view, status: 'payment_handoff', paymentEnd: deadline, relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
   };
   const location = { pathname: `/portal/purchase/${id}`, hash: '' };
   for (const [key, value] of Object.entries({ Node, document, window, fetch, location, localStorage, sessionStorage: tabStorage(), navigator: { locks } })) {
@@ -363,7 +363,7 @@ test('Pay ignores browser clock jumps while the page is open', async t => {
     if (route === 'profile') return reply({ writes: 'off' });
     if (route === 'view') { mono = 1000; return reply(paymentView('approved')); }
     callsBehind.push(route);
-    return reply({ ...paymentView('approved'), status: 'payment_handoff', relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
+    return reply({ ...paymentView('approved'), status: 'payment_handoff', paymentEnd: deadline, relayAccess: { capability: 'fixture' }, payload: matchingPayment(terms, address) });
   };
   saveApproval({ ...purchase, storage: ls2 });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: doc2 });

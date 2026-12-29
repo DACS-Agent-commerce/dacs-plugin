@@ -623,7 +623,12 @@ test('the history port and the passive verification port call the installed SDK 
   for (const stage of ['anchor', 'payment']) {
     assert.deepEqual(await readers.passiveVerification('mine', stage), await direct({stage}), stage);
     const [[name, request], ...more] = calls.splice(0);
-    assert.deepEqual([name, Object.keys(request).sort(), more], ['verifyDealPassive', ['accountId', 'operationId', 'service', 'signal', 'stage'], []]);
+    const keys = ['accountId', 'operationId', 'service', 'signal', 'stage'];
+    if (stage === 'anchor') {
+      keys.push('timeoutMs');
+      assert.equal(request.timeoutMs, 60_000);
+    }
+    assert.deepEqual([name, Object.keys(request).sort(), more], ['verifyDealPassive', keys, []]);
     assert.ok(request.service === service && request.signal === closing.signal);
     assert.deepEqual([request.accountId, request.operationId, request.stage], [accountId, id, stage]);
   }
@@ -670,4 +675,29 @@ test('recovery readers need every input and both functions of the installed clie
     assert.throws(() => made.createRecoveryReaders(inputs), invalid(name), `${kind} ${name}`);
   }
   assert.ok((await readersWith(t, good)).createRecoveryReaders(inputs));
+});
+
+test('many slow order reads share the round deadline and the client receives its maximum time', async t => {
+  const {createPaymentReads, endsWithPaymentRead} = await import('../../src/runtime.mjs');
+  const {setTimeout: wait} = await import('node:timers/promises');
+  const close = new AbortController(), owner = {}, operationId = 'purchase';
+  let calls = 0;
+  const node = endsWithPaymentRead(async (_, {signal}) => { await wait(200, undefined, {signal}); calls++; });
+  const recorded = await readersWith(t, {withCheckedOperationHistory: client.withCheckedOperationHistory,
+    async verifyDealPassive({timeoutMs = 8_000}) {
+      const signal = AbortSignal.timeout(timeoutMs);
+      for (let i = 0; i < 43; i++) await node(null, {signal});
+      return 'verified';
+    }});
+  const readers = recorded.createRecoveryReaders({readers: {operation: () => ({id: operationId}), history: () => []},
+    durableJournal: {}, walletIdentity: {network, chainIdentity, address: ADDRESS}, service: {}, accountId: 'buyer', closeSignal: close.signal});
+  const ask = limit => {
+    const round = createPaymentReads(close.signal, limit);
+    round.startRound(owner);
+    return round.read(() => readers.passiveVerification(operationId, 'anchor'), owner);
+  };
+  await assert.rejects(ask(50), {name: 'AbortError'});
+  assert.equal(calls, 0);
+  assert.equal(await ask(), 'verified');
+  assert.equal(calls, 43);
 });

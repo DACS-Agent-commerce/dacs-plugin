@@ -1,3 +1,4 @@
+import { unsignedAgreement } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
@@ -79,7 +80,7 @@ async function click(start, fx, profile, writeProfile, answer) {
     },
   };
   current = { provider, answer, dialogs: [], requests: [], posts: [], opened: [] };
-  const page = portalHarness({ status: 'agreement_pending' }, async (path) => {
+  const page = portalHarness(unsignedAgreement('identity'), async (path) => {
     if (path.endsWith('/embedded-wallet/profile')) return { ok: true, data: profile };
     return { ok: false, status: 503, data: { error: 'unavailable' } };
   }, { page: 'hooked', pageSdk: 'boot', fixture: view });

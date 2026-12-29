@@ -8,12 +8,15 @@ const SIGNED_ONLY = { signatures: 1, confirms: 0, broadcasts: 0 };
 
 /** One purchase in a world of its own whose step meets `fault` after the claim. */
 const runWith = (t, fault, options) => runStart(t, { ...REAL, before: fault, ...options });
-async function assertReleased(run, { status, sent = NOTHING } = {}) {
-  const { world, id, answer, view, effects } = run;
+function assertStopped({ world, answer, view, effects }, sent) {
   assert.equal(answer.code, null, answer.message);
   assert.deepEqual([world.count('guard.claimPreparedWrite'), sentOf(effects), view.next], [1, sent, 'none']);
-  assert.deepEqual(await standing(world, id), released(status));
   assertSaysKept(view);
+}
+async function assertReleased(run, { status } = {}) {
+  const { world, id } = run;
+  assertStopped(run, NOTHING);
+  assert.deepEqual(await standing(world, id), released(status));
   await assertBuysNext(world, id);
 }
 
@@ -43,11 +46,14 @@ test('a wallet pass that ends between the claim and the signature ends the purch
   await assertReleased(await runWith(t, FAULTS.deadline));
 });
 
-test('an order record that was signed and never sent is never sent, and its wallet is free', async t => {
+test('a signed order without proof that the wallet retired its plan stays blocked after cancellation', async t => {
   const run = await runWith(t, FAULTS.signed);
-  await assertReleased(run, { status: 'agreement_rejected', sent: SIGNED_ONLY });
-  // Every broadcast at the node belongs to the next purchase.
-  assert.deepEqual(run.world.node.included.map(({ signed }) => signed.content.data[1].data.jobId === run.operation.terms.protocol.jobId), [false]);
+  assertStopped(run, SIGNED_ONLY);
+  const cancelled = { ...stillHeld({ status: 'cancelled', writeState: 'unsent' }), ends: 1 };
+  assert.deepEqual(await standing(run.world, run.id), cancelled);
+  await assertBlocksNext(run.world, run.id);
+  assert.deepEqual(await standing(run.world, run.id), { ...cancelled, heldStep: 'anchor-readback-unavailable' });
+  assert.deepEqual(run.world.node.included, []);
 });
 
 test('an order record that was sent and whose answer was lost keeps the wallet held', async t => {

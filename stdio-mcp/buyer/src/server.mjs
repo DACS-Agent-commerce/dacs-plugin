@@ -36,7 +36,7 @@ function purchaseEnvelope(value) {
 let ownTextsPromise;
 const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs'), import('./buyer-adapter.mjs'), import('./engine-pay.mjs')])
   .then(([{ endingTexts, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, KEPT, keptTexts, ORDER_HOLD_LABEL, ownStartTexts, unpaidTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }, { startOwnTexts }, { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT }]) => ({
-    formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
+    formatBlocked: details => gateRefusalText({ code: 'purchase_wallet_blocked', details }),
     ownTexts({ code, purchaseId, blockingPurchaseId, fields, view, source, statusLabel } = {}) {
       if (statusLabel) return [...endingTexts(purchaseId), ORDER_HOLD_LABEL];
       // The text that this very answer was given about one Start, and every fixed text of its state.
@@ -47,8 +47,8 @@ const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.m
       const held = view?.outcomeClass !== 'unknown' ? null : code === 'unavailable' ? APPROVAL_TIME_HELD_TEXT : code === 'approval_write_spent' ? APPROVAL_ASKED_HELD_TEXT : null;
       if (held) out.push(held, `${held} ${KEPT}`);
       if (view ? view.isPostCreate && (code === 'purchase_charge_cap' || view.cause === 'purchase_charge_cap') : code === 'purchase_charge_cap') out.push(PAYMENT_FEES_ROSE_TEXT, `${PAYMENT_FEES_ROSE_TEXT} ${KEPT}`);
-      if (code === 'purchase_wallet_blocked' && blockingPurchaseId) for (const s of ['anchor', 'payment']) for (const p of [false, true]) {
-        const text = walletBlockedText(blockingPurchaseId, s, p);
+      if (code === 'purchase_wallet_blocked' && blockingPurchaseId) for (const s of ['anchor', 'payment']) for (const p of [false, true]) for (const final of [false, true]) {
+        const text = walletBlockedText(blockingPurchaseId, s, p, final);
         out.push(text);
         if (view && p) out.push(`${text} ${KEPT}`);
       }
@@ -74,8 +74,8 @@ async function blockedCatchResult(name, error) {
   try {
     const details = blockedWalletDetails(error);
     if (details) {
-      const { blockingPurchaseId, stage, paying } = details;
-      const { ownTexts, formatBlocked } = await loadOwnTexts(), message = formatBlocked(blockingPurchaseId, stage, paying);
+      const { blockingPurchaseId } = details;
+      const { ownTexts, formatBlocked } = await loadOwnTexts(), message = formatBlocked(details);
       if (message) return toToolResult(name, { code, message, blockingPurchaseId }, { isError: true, ownTexts });
     }
   } catch { /* fall back below */ }
@@ -209,7 +209,11 @@ export async function createBuyerServerFromEnv(env, options = {}) {
    * has not saved, and while the records cannot be read, it says nothing about a purchase. Both errors are noted. */
   const startedOr = async (refusal, asked) => {
     const { startedPurchase } = await import('./cold-status.mjs');
-    const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => { noteRefusal('dacs_buy', error, 'call'); throw markRefusalProof(codeOnly(refusal), 'before-signing'); });
+    const view = await startedPurchase(purchaseConfig, heldStep, asked).catch(error => {
+      if (error?.code === 'purchase_files_older') throw error;
+      noteRefusal('dacs_buy', error, 'call');
+      throw markRefusalProof(codeOnly(refusal), 'before-signing');
+    });
     if (!view) throw asked.purchaseId ? codeOnly(refusal) : refusal;
     noteRefusal('dacs_buy', refusal, 'call');
     return view;

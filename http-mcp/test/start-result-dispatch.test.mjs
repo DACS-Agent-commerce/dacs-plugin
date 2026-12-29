@@ -1,12 +1,13 @@
 // What the served purchase page does with the answer of one Start: an Agreement CREATE is logged by its outcome and its view drawn
 // once, a recovery answer leaves the page as it is, and a purchase view is logged and drawn as a DACS step.
+import { unsignedAgreement } from './helpers/unsigned-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
 
 const SIGN = 'Sign the DACS Agreement', NOT_REFRESHED = 'Purchase status could not be refreshed.';
-const PENDING = { status: 'agreement_pending', evidence: { protocol: { stage: 'agreement-signing' } } };
+const PENDING = unsignedAgreement();
 const FRESH = { status: 'agreement_pending', evidence: { protocol: { stage: 'agreement-anchored' } }, delivery: { state: 'claimed' }, ended: { text: 'TEST fresh view' } };
 
 /** Clicks the Agreement button of the served page, whose Start answers `answer(enrich)`; `runs` counts the Starts. */

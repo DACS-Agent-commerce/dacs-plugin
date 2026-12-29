@@ -477,7 +477,10 @@ test('33p-1 & 33p-4: immediate N-SRC payment bind before preview, fail-closed on
       return run();
     });
     const res = await world.pay(anchored);
-    assert.deepEqual([res.value.outcome.code, res.value.outcome.cause], ['order_recorded_never_paid', 'purchase_reservation_unbound']);
+    assert.deepEqual([res.value.status, res.value.outcome.class, res.value.outcome.code, res.value.outcome.cause], ['cancelled', 'unknown', 'cancelled', 'purchase_reservation_unbound']);
+    assert.match(res.value.message, /The saved records don't show whether it was paid\./);
+    assert.match(res.value.message, /Check your wallet history before buying again\./);
+    assert.doesNotMatch(res.value.message, /not signed or sent|No payment was signed or sent/);
     assert.equal(world.count('wallet.preparePaidWrite'), 0);
     assert.equal(world.count('service.nativePaymentLane'), 0);
     assert.equal(world.node.broadcasts, 0);

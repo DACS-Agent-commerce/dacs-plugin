@@ -32,6 +32,17 @@ const nativeFetch = globalThis.fetch;
 let sharedTpl = null;
 const getTpl = () => (sharedTpl ??= createPayBarrierTemplate());
 
+// Opening the template settles the executed order before any payment stop.
+function checkAfterOrder(saved, held) {
+  const order = saved.debits.find(row => row.stage === 'anchor');
+  assert.equal(order.released, true);
+  assert.equal(order.settlements.length, 1);
+  assert.match(order.settlements[0].id, /:executed$/);
+  assert.deepEqual(order.remaining, order.parts);
+  assert.ok(order.remaining.networkFeeOs > 0n);
+  assert.deepEqual(saved.held, held);
+}
+
 test.beforeEach(forget);
 
 describe('payment stop markers and state directory checks', () => {
@@ -56,7 +67,7 @@ describe('payment stop markers and state directory checks', () => {
       const saved = await world.saved(anchored.id);
       assert.equal(saved.entry.payment, 'approved');
       assert.deepEqual([res.value.outcome.cause, saved.approval2.closed, world.count('service.cancel')], ['writes_stopped', false, 0]);
-      assert.deepEqual(saved.held, ['anchor', 'payment']);
+      checkAfterOrder(saved, ['payment']);
     });
 
     test(`${marker} while the payment page is open keeps the approval open with zero payment signatures and sends`, async t => {
@@ -78,7 +89,7 @@ describe('payment stop markers and state directory checks', () => {
       const saved = await world.saved(anchored.id);
       assert.equal(saved.entry.payment, 'approved');
       assert.deepEqual([res.value.outcome.cause, saved.approval2.closed, world.count('service.cancel')], ['writes_stopped', false, 0]);
-      assert.deepEqual(saved.held, ['anchor', 'payment']);
+      checkAfterOrder(saved, ['payment']);
     });
 
     test(`${marker} between the payment yes and the signature prevents signing and sending`, async t => {
@@ -99,7 +110,7 @@ describe('payment stop markers and state directory checks', () => {
       assert.deepEqual([world.sigs.transactions, world.node.confirms, world.node.broadcasts], [0, 0, 0]);
       const saved = await world.saved(anchored.id);
       assert.equal(saved.entry.payment, 'approved');
-      assert.deepEqual(saved.held, ['anchor', 'payment']);
+      checkAfterOrder(saved, ['payment']);
     });
   }
 
@@ -311,7 +322,7 @@ describe('payment event order and step registration checks', () => {
     assert.deepEqual([world.sigs.transactions, world.node.confirms, world.node.broadcasts], [0, 0, 0]);
   });
 
-  test('refusing registration during the payment claim ends the unpaid order before signing', async t => {
+  test('refusing registration before the payment claim is saved keeps the payment for a fresh preview', async t => {
     let released = false;
     const { world, anchored } = await openPayBarrierFromTemplate(t, await getTpl());
     world.on('lane.egressAllowed', (run, req) => {
@@ -327,12 +338,13 @@ describe('payment event order and step registration checks', () => {
     assert.notEqual(res.value.status, 'settled_verified');
     assert.deepEqual([world.sigs.transactions, world.node.confirms, world.node.broadcasts], [0, 0, 0]);
     const saved = await world.saved(anchored.id);
-    // The claim was refused before anything of it was saved, so the purchase ends and only the amount of its payment is freed.
-    assert.deepEqual([res.value.outcome.code, saved.entry.payment, world.count('service.cancel')], ['order_recorded_never_paid', 'failed', 1]);
-    assert.deepEqual(saved.held, ['anchor']);
+    // No claim was saved. The next step needs a fresh preview to claim this approval.
+    assert.deepEqual([res.value.outcome.code, saved.entry.payment, saved.slots['2:payment'].writeState,
+      saved.approval2.closed, world.count('service.cancel')], ['purchase_reservation_invalid', 'approved', 'approved', false, 0]);
+    checkAfterOrder(saved, ['payment']);
   });
 
-  test('releasing payment registration at confirmTx keeps both amounts held after one signature', async t => {
+  test('releasing payment registration at confirmTx keeps the payment held and the order charged after one signature', async t => {
     const { world, anchored } = await openPayBarrierFromTemplate(t, await getTpl());
     const effects = () => [world.sigs.transactions, world.node.confirms, world.node.broadcasts];
     let registration, atRelease;
@@ -351,7 +363,7 @@ describe('payment event order and step registration checks', () => {
     const res = await world.pay(anchored);
     assert.deepEqual(atRelease, [1, 0, 0]);
     assert.deepEqual(effects(), [1, 0, 0]);
-    assert.deepEqual((await world.saved(anchored.id)).held, ['anchor', 'payment']);
+    checkAfterOrder(await world.saved(anchored.id), ['payment']);
     assert.equal(res.code, null, res.message);
     assert.notEqual(res.value.status, 'settled_verified');
   });
@@ -483,6 +495,6 @@ describe('payment identity pin checks through a real server process', () => {
     const saved = await world.saved(anchored.id);
     assert.equal(saved.entry.payment, 'approved');
     assert.deepEqual([res.value.outcome.cause, saved.approval2.closed, world.count('service.cancel')], ['writes_stopped', false, 0]);
-    assert.deepEqual(saved.held, ['anchor', 'payment']);
+    checkAfterOrder(saved, ['payment']);
   });
 });

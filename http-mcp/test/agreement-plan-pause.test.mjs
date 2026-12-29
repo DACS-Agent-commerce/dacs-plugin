@@ -1,3 +1,4 @@
+import { requestFor, signingProtocol } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -27,6 +28,7 @@ async function purchase(t) {
   const db = openDatabase(join(dataDir, 'state.db'));
   t.after(() => { db.close(); rmSync(dataDir, { recursive: true, force: true }); });
   const now = Date.now, deadline = now() + HOUR, logger = recordingLogger();
+  const signing = signingProtocol({ generatedAt: deadline - HOUR });
   const accounts = createAccountService({ db, builtinIssuer: 'builtin', now });
   const { id: accountId } = accounts.resolveFromToken({ issuer: 'external', subject: 'buyer' });
   db.prepare("INSERT INTO wallets VALUES (?, ?, 'ed25519', ?, 'link')").run(BUYER, accountId, new Date().toISOString());
@@ -34,7 +36,7 @@ async function purchase(t) {
   const terms = {
     buyer: { accountId, wallet: BUYER }, seller: { claim: 'seller', payee: 'recipient' },
     listing: { listingId: 'item', version: 1, contentHash: 'a'.repeat(64) }, price: { amount: '1', amountOs: '1000000000' },
-    network: 'test', domain: { mode: 'simulated-fixture', network: 'test' }, protocol: { jobId: 'job' },
+    network: 'test', domain: { mode: 'simulated-fixture', network: 'test' }, protocol: { jobId: signing.planned.draft.jobId },
   };
   const { operation: { id }, handoffToken: token } = ops.createIdempotent({
     accountId, kind: 'purchase', idempotencyKey: 'order', request: {}, status: 'agreement_pending',
@@ -51,19 +53,17 @@ async function purchase(t) {
   const purchases = {
     portalOperation: ops.getByHandoff,
     status: () => ({ operation: read() }),
-    portalEvidence: ({ state }) => ({ protocol: { stage: state.protocol.stage, layers: {} } }),
+    portalEvidence: ({ state }) => ({ protocol: { stage: state.protocol.stage, revision: state.protocol.revision, layers: {} } }),
     planRunning: () => false,
     agreementIdentity: () => ({ operation: read(), message: 'presentation' }),
     agreementPlan({ signature }) {
-      if (signature) save({ stage: 'agreement-signing', planned: {
-        plan: { agreementHash: 'hash' }, agreementMessage: 'saved agreement', draft: { terms: { deadline } },
-      } });
-      const operation = read(), { plan, agreementMessage } = operation.state.protocol.planned;
-      return { operation, request: { ...plan, agreementMessage, summary: { ...terms.price, payee: terms.seller.payee, deadline } } };
+      if (signature) save(signing);
+      const operation = read();
+      return { operation, request: { ...requestFor(operation.state.protocol.planned), summary: { ...terms.price, payee: terms.seller.payee, deadline } } };
     },
     agreementSubmit({ agreementSignature }) {
       submissions.push(agreementSignature);
-      return { operation: save({ ...read().state.protocol, signatures: { agreement: agreementSignature } }) };
+      return { operation: save({ ...read().state.protocol, revision: signing.revision + 1, signatures: { agreement: agreementSignature } }) };
     },
   };
   const config = { dataDir, publicOrigin: PUBLIC_ORIGIN, embeddedWallet: { writes: 'off' }, portalAutoAdvance: 'off' };
@@ -77,7 +77,7 @@ async function purchase(t) {
   const origin = `http://127.0.0.1:${server.address().port}`;
   const stop = join(dataDir, 'KILL');
   return {
-    id, token, origin, read, submissions, paused: () => stopGuard.isSuspended(id),
+    id, token, origin, read, submissions, agreementMessage: signing.planned.agreementMessage, paused: () => stopGuard.isSuspended(id),
     pause() {
       writeFileSync(stop, '');
       try { stopGuard.isPaused({ operationId: id, route: 'agreement/plan' }); } finally { unlinkSync(stop); }
@@ -158,12 +158,12 @@ function waiting(p) {
   assert.deepEqual(p.signs, ['presentation']);
   assert.deepEqual(p.submissions, []);
   assert.equal(p.requests.at(-1)[0], 'view');
-  assert.equal(p.read().state.protocol.planned.agreementMessage, 'saved agreement');
+  assert.equal(p.read().state.protocol.planned.agreementMessage, p.agreementMessage);
 }
 
 function continued(p) {
   assert.deepEqual(p.plans(), [{ token: p.token, signature: 'fixture signature' }, { token: p.token }]);
-  assert.deepEqual(p.signs, ['presentation', 'saved agreement']);
+  assert.deepEqual(p.signs, ['presentation', p.agreementMessage]);
   assert.deepEqual(p.submissions, ['fixture signature']);
   assert.equal(p.paused(), false);
 }

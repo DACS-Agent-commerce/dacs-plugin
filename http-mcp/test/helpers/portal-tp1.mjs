@@ -296,7 +296,7 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
     }));
     if (name.endsWith('/complete')) return json({ redirectTo: '#done' });
     if (name.endsWith('/approve') || name.endsWith('/handoff')) {
-      return purchase({ ...view, payload: payment(address), relayAccess: { capability: name.endsWith('/approve') ? 'approved' : 'handed' } });
+      return purchase({ ...view, paymentEnd: view.serverNow + 60_000, payload: payment(address), relayAccess: { capability: name.endsWith('/approve') ? 'approved' : 'handed' } });
     }
     if (name.endsWith('/report')) return purchase(view);
     // The server answers the wallet's connection probe without any access, as in `wallet-rpc.mjs`. Every other relay call needs it.

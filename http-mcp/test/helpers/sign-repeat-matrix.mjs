@@ -52,12 +52,18 @@ export async function fetched(w) {
 }
 /** The wallet signed what it fetched, and its record is stored on the server. Resolves to the fetch with the `record`. */
 export async function stored(w, claim) {
+  const leaseId = await w.leaseCreate(claim.relayAccess);
   const record = await w.signRequest(claim.request);
   assert.equal((await w.storeRecord(claim.journalCapability, record)).stored, true);
-  return { ...claim, record };
+  return { ...claim, record, leaseId };
 }
-async function broadcast(w, { journalCapability, record }) {
-  await w.broadcast(record);
+async function storedOnly(w) {
+  const { leaseId } = await stored(w, await fetched(w));
+  // The browser closed after saving. Drop its transport connection without returning the signed grant as unused.
+  await w.held.transport.walletBinding({ phase: 'release', address: w.buyer.address, leaseId });
+}
+async function broadcast(w, { journalCapability, record, leaseId }) {
+  await w.broadcast(record, leaseId);
   assert.equal((await w.storeRecord(journalCapability, { ...record, stage: 'broadcast-accepted' })).stored, true);
 }
 // The transport waits up to two minutes for the inclusion of what it sent. A failed status read ends that wait at once.
@@ -95,7 +101,7 @@ const paid = async w => w.pay((await approve(w)).payload);
 export const STATES = {
   'a challenge of an older Start': { reach: challenged, suspend: saveByHand, savedByHand: true, status: 'agreement_pending', next: 'create' },
   'fetched, nothing reported': { reach: fetched, status: 'agreement_pending', next: 'create', suspend: saveByHand, savedByHand: true },
-  'the signed record is stored': { reach: async w => stored(w, await fetched(w)), suspend: stopInRecheck, status: 'agreement_pending', next: 'create' },
+  'the signed record is stored': { reach: storedOnly, suspend: stopInRecheck, status: 'agreement_pending', next: 'create' },
   'broadcast, not visible': { reach: hidden, suspend: stopInRecheck, status: 'agreement_pending', next: 'create' },
   'broadcast and visible': { reach: visible, suspend: stopInRecheck, status: 'agreement_pending', next: 'create' },
   'awaiting approval': { reach: approvable, suspend: saveByHand, savedByHand: true, status: 'awaiting_approval', next: 'nothing' },

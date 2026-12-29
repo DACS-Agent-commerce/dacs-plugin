@@ -661,11 +661,11 @@ test('DACS purchase in the portal: Agreement, commitment-gated payment, evidence
     const broadcasts = sdkChain.record.broadcastAttempts.length;
 
     await open(p.approvalUrl, address, password);
-    await page.getByRole('heading', { name: /Review and sign the DACS Agreement/ }).waitFor({ timeout: 10000 });
+    await page.getByRole('heading', { name: /Review the DACS purchase/ }).waitFor({ timeout: 10000 });
     lag = Date.now() - chainStart + 30 * 1000;
     const pending = await page.locator('#flow').innerText();
     for (const t of [seller.wallet.address, '4 DEM (4000000000 OS)', 'Total debit', 'SIMULATED fixture substrate', 'Human acceptance']) assert.ok(pending.includes(t), `agreement page shows ${t}`);
-    await page.getByRole('button', { name: /Sign the DACS Agreement/ }).click();
+    await page.getByRole('button', { name: /Review the DACS purchase/ }).click();
     await approveDialog(['dacs-bundle-presentation:v1:']);
     await approveDialog(['dacs-payee-bound-agreement:v1:']);
     await approveDialog(['dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:']);

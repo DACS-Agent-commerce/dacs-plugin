@@ -446,7 +446,8 @@ P42aa's PR, the last of those cards. The file is kept unchanged.
 
 ### Failing tests not covered by the baseline
 
-`test/expected-until-card.json` is the source of truth for these cases. The
+`test/expected-until-card.json` lists 23 cases. Nine cover Agreement creation
+and evidence, and 14 run in the browser. The file is the source of truth. The
 runner removes the absolute run-directory prefix from failure messages before
 matching each entry's cause. A matching failure is expected until its card
 lands. A passing case, a different failure, or a missing case fails the gate.

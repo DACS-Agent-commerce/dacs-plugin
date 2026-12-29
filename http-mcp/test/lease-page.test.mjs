@@ -1,3 +1,4 @@
+import { unsignedAgreement } from './helpers/unsigned-agreement.mjs';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
@@ -40,7 +41,7 @@ async function page(t, kind, initial, { history, send, status, change, during, o
     terms: { domain, buyer: { wallet: address }, listing: {}, price: {}, seller: {}, network: domain.network, rail: 'demos-native:DEM' } };
   const reports = [], paths = [];
   if (status) view.status = status;
-  if (['plan', 'start'].includes(initial)) delete view.delivery;
+  if (['plan', 'start'].includes(initial)) Object.assign(view, unsignedAgreement('identity', { layers: {} }));
   Object.assign(view, change);
   if (kind === 'pay') {
     view.paymentStatus = 'Payment status under review.';
@@ -63,7 +64,7 @@ async function page(t, kind, initial, { history, send, status, change, during, o
       : Response.json({ id, ready: true });
     if (path.endsWith('/handoff')) {
       view.status = 'payment_handoff';
-      return Response.json({ ...view, payload: matchingPayment(view.terms, address) });
+      return Response.json({ ...view, serverNow: Date.now(), paymentEnd: view.terms.paymentPossibleUntil, payload: matchingPayment(view.terms, address) });
     }
     if (path.endsWith('/report')) {
       reports.push(JSON.parse(init.body));
@@ -238,7 +239,7 @@ test('an unmatched wallet network is explained before any history or permission 
 
 test('the Agreement error remains visible when the network changes during the request', async t => {
   const p = await page(t, 'create', 'plan', { history: lane => ({ lane, records: [], hash: null }) });
-  await p.button('Sign the DACS Agreement').fire('click');
+  await p.button('Review the DACS purchase').fire('click');
   assert.match(document.getElementById('log').text, /Agreement details unavailable/);
   assert.equal(p.retry().length, 0);
 });
@@ -299,7 +300,7 @@ test('the page offers to ask again after a Start that ended without a signature'
   assert.equal(p.retry().length, 0);
   pass = started(laneFor('create'));
   wallet.state = 'held';
-  await p.button('Sign the DACS Agreement').fire('click');
+  await p.button('Review the DACS purchase').fire('click');
   assert.equal(p.retry().length, 1);
   wallet.state = 'ended';
   await p.retry()[0].fire('click');

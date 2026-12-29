@@ -8,7 +8,7 @@ import fs, { chmodSync, closeSync, constants, cpSync, existsSync, linkSync, mkdi
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -42,7 +42,7 @@ const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
 const { parts } = await import('../helpers/factory-parts.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
-const { CLAIMED_TEXT, unclaimedText } = await import('../helpers/start-answers.mjs');
+const { OPEN_CLAIM_TEXT, unclaimedText } = await import('../helpers/start-answers.mjs');
 const { KEPT } = await import('../helpers/start-checks.mjs');
 const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
 const { party } = await import('./purchase-world.mjs');
@@ -144,6 +144,7 @@ async function countWalletSignatures(t, onMessageSigned) {
 async function createFactoryWorld(t, {
   password = () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE }),
   isDefaultKeystore = false,
+  defaultPassword = false,
   settings = {},
   answer = () => 'approve',
   onPagePrepared = null,
@@ -164,7 +165,8 @@ async function createFactoryWorld(t, {
   const dir = saved?.dir ?? realpathSync(mkdtempSync(join(tmpdir(), 'factory-start-')));
   if (saved) copyPrivate(saved.files, dir);
   chmodSync(dir, 0o700);
-  const stateDir = join(dir, 'state');
+  const stateDir = join(dir, 'state'), keyDir = isDefaultKeystore ? stateDir : join(dir, 'keys');
+  if (!isDefaultKeystore) mkdirSync(keyDir, { recursive: true, mode: 0o700 });
   mkdirSync(stateDir, { recursive: true, mode: 0o700 });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -330,7 +332,7 @@ async function createFactoryWorld(t, {
     return nativeFetch(input, init);
   });
 
-  const { keystorePath, address } = saved ?? await createBuyerKeystore(dir, nodeFetch, clock, isDefaultKeystore ? join(stateDir, 'wallet.keystore.json') : join(dir, 'buyer.keystore'));
+  const { keystorePath, address } = saved ?? await createBuyerKeystore(dir, nodeFetch, clock, join(keyDir, isDefaultKeystore ? 'wallet.keystore.json' : 'buyer.keystore'));
   const { sigs, logins } = await countWalletSignatures(t, onMessageSigned);
   Object.assign(sigs, saved?.sigs);
   Object.assign(logins, saved?.logins);
@@ -362,7 +364,7 @@ async function createFactoryWorld(t, {
     DEMOS_MCP_ENABLE_WRITES: '1',
     DEMOS_DAILY_CAP_DEM: '1000',
     DEMOS_STATE_DIR: stateDir,
-    ...(!isDefaultKeystore && { DEMOS_KEYSTORE: keystorePath }),
+    ...(!isDefaultKeystore && !defaultPassword && { DEMOS_KEYSTORE: keystorePath }),
     ...password({ dir, stateDir }),
     DEMOS_RPC_URL: RPC_URL,
     DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN,
@@ -373,7 +375,9 @@ async function createFactoryWorld(t, {
     now: clock.now,
     purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN, ...purchase },
   };
-  const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
+  const { purchaseConfig: configured } = await createPurchaseRuntime(env, runtimeDeps);
+  // Setting DEMOS_KEYSTORE disables the password default. Keep the resolved default and move only the fixture's wallet.
+  const purchaseConfig = defaultPassword ? Object.freeze({ ...configured, keystorePath }) : configured;
   let asked = 0;
   const answerFetch = (input, init) => { asked++; return new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init); };
   /** The tools of the real server over the same files, node and Directory. */
@@ -559,14 +563,30 @@ test('a real purchase runs through createPurchaseFactory up to the confirmed pay
   const paid = w.budgetLedger().keyedAll().find(row => row.stage === 'payment');
   assert.deepEqual(paid.settlements.at(-1)?.retained ?? paid.remaining, paid.parts, 'the whole amount stays counted');
   assert.deepEqual([w.links.length, w.sigs.transactions, w.node.confirms, w.node.broadcasts], [4, 2, 2, 2], 'four pages, and exactly one payment signed and sent');
-  assert.equal(journalOf(w).approvals[view.purchaseId][2].closed, true, 'the approval of a confirmed payment is closed');
+  assert.equal(archivedOf(w)[view.purchaseId].approvals[2].closed, true, 'the approval of a confirmed payment is closed');
 
   await w.factory.close();
   assert.equal(w.factory.built(), false);
-  assert.equal(readdirSync(w.dir).includes('buyer.keystore.purchase-lock'), false);
+  assert.equal(readdirSync(dirname(w.keystorePath)).includes('buyer.keystore.purchase-lock'), false);
 });
 
-const claimsOf = w => Object.values(JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).useIntents ?? {}).map(slots => slots['1:anchor-create']?.writeState);
+function archivedOf(w, journal = journalOf(w)) {
+  const text = readFileSync(`${w.keystorePath}.purchase-approvals.json`, 'utf8');
+  assert.equal(sha256Hex(text), journal.approvalArchive);
+  const { moved } = JSON.parse(text);
+  for (const id of Object.keys(moved)) {
+    assert.equal(journal.approvals?.[id], undefined);
+    assert.equal(journal.useIntents?.[id], undefined);
+  }
+  return moved;
+}
+
+function claimsOf(w, paidId) {
+  const journal = journalOf(w), moved = journal.approvalArchive ? archivedOf(w, journal) : {};
+  if (paidId) assert.equal(moved[paidId].useIntents['1:anchor-create'].closed, true);
+  const slots = [...Object.values(journal.useIntents ?? {}), ...Object.values(moved).map(record => record.useIntents)];
+  return slots.map(row => row['1:anchor-create']?.writeState);
+}
 /**
  * Add a block right before each of these reads of the height, counted from the claim of the first order record. The wallet reads the height for
  * the bytes it signs, and the client reads it again before the key. When the two differ, the client takes a fresh height one more time.
@@ -585,7 +605,7 @@ for (const [when, read] of [['before the wallet reads', 1], ['after the wallet r
     addBlocksAt(w, read);
     const { code, value, message } = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
-    assert.deepEqual([code, value?.status, claimsOf(w), w.node.onMessage], [null, 'settled_verified', ['issued'], null], message);
+    assert.deepEqual([code, value?.status, claimsOf(w, value?.purchaseId), w.node.onMessage], [null, 'settled_verified', ['issued'], null], message);
     assert.deepEqual([w.sigs.transactions, w.node.confirms, w.node.broadcasts], [2, 2, 2], 'one order record and one payment');
   });
 }
@@ -595,7 +615,10 @@ test('a new block at both tries of an order record ends that purchase in the rea
   const claims = () => claimsOf(w);
   addBlocksAt(w, 2, 4);
   const first = await settle(adapter.buy(w.request));
-  assert.deepEqual([first.code, first.value?.status, first.value?.next, claims(), sent(), w.node.onMessage], [null, 'cancelled', 'none', ['unsent'], [0, 0, 0], null], first.message);
+  assert.deepEqual([first.code, first.value?.status, first.value?.next, claims(), sent(), w.node.onMessage], [null, 'agreement_rejected', 'none', ['unsent'], [0, 0, 0], null], first.message);
+  const { purchaseId, diagnostics } = first.value, slot = journalOf(w).useIntents[purchaseId]['1:anchor-create'];
+  assert.deepEqual(diagnostics, { ended: true, plan: 'retired', reservation: 'kept' });
+  assert.deepEqual([slot.closed, slot.unsigned?.purchaseId, slot.unsigned?.originalRequestHash], [true, purchaseId, slot.originalRequestHash]);
   assert.ok(first.value.message.includes(' Its order record was not sent to the network. ') && first.value.message.endsWith(KEPT), first.value.message);
   const next = await settle(adapter.buy({ ...w.request, newPurchase: true }));
   assert.deepEqual([next.code, next.value?.status, claims().sort(), sent()], [null, 'settled_verified', ['issued', 'unsent'], [2, 2, 2]], next.message);
@@ -677,7 +700,7 @@ async function assertPaidOnce({ w, purchaseId, sent }, adapter) {
   assert.deepEqual([view.status, view.outcome.code, paymentMarkOf(w, purchaseId)], ['settled_verified', 'settled_verified', 'done'], JSON.stringify(view));
   assert.equal((await savedStatus(w, purchaseId)).message, null, 'the amount of a paid purchase is not reserved any more');
   assert.deepEqual([rows.length, rows[0].settlements.length, rows[0].settlements[0].retained], [1, 1, rows[0].parts], 'the whole amount stays counted, once');
-  assert.equal(journalOf(w).approvals[purchaseId][2].closed, true, 'the approval of the payment is closed');
+  assert.equal(archivedOf(w)[purchaseId].approvals[2].closed, true, 'the approval of the payment is closed');
   assert.deepEqual(leftWallet(w), sent, 'nothing was signed or sent again');
 }
 /** The purchase stays unknown with its whole amount, nothing is signed or sent, and no other purchase starts. */
@@ -795,14 +818,14 @@ test('factory.get() builds to completion and factory.close() closes every opened
   const built = await w.factory.get();
   assert.equal(w.factory.built(), true);
   assert.deepEqual(Object.keys(built), ['adapter', 'reconciliation', 'readers']);
-  const files = readdirSync(w.dir);
+  const files = readdirSync(dirname(w.keystorePath));
   assert.ok(files.includes('buyer.keystore.purchases.sqlite'), 'purchase store opened');
   assert.ok(files.includes('buyer.keystore.wallet-journal.sqlite'), 'wallet journal opened');
   assert.equal(files.includes('buyer.keystore.purchase-lock'), false, 'no stray lock after get()');
 
   await w.factory.close();
   assert.equal(w.factory.built(), false);
-  assert.equal(readdirSync(w.dir).includes('buyer.keystore.purchase-lock'), false);
+  assert.equal(readdirSync(dirname(w.keystorePath)).includes('buyer.keystore.purchase-lock'), false);
   await assert.rejects(w.port.ready(), { code: 'purchase_composition_closed' });
 
   // A fresh factory over the same keystore and state reopens the store and wallet journal cleanly.
@@ -822,7 +845,7 @@ test('factory.get() builds to completion and factory.close() closes every opened
   assert.equal(factory2.built(), true);
   await factory2.close();
   assert.equal(factory2.built(), false);
-  assert.equal(readdirSync(w.dir).includes('buyer.keystore.purchase-lock'), false);
+  assert.equal(readdirSync(dirname(w.keystorePath)).includes('buyer.keystore.purchase-lock'), false);
 });
 
 test('when the client leaves after a yes, no later step runs and an uncertain send stays uncertain with amount held', async t => {
@@ -962,11 +985,11 @@ test('a lock file that is replaced during the last node read before a signature 
     const { purchaseId, outcome, status, message } = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([outcome.class, outcome.code, status, w.logins.count], shown, inspect(answer.value));
     // Before the fifth signature the order record is already claimed.
-    assert.equal(message, count === 7 ? null : count === 4 ? CLAIMED_TEXT : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
+    assert.equal(message, count === 7 ? null : count === 4 ? OPEN_CLAIM_TEXT : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
     assert.match(purchaseId, /^pur_/);
   });
   // The cheap look at the names of the keystore: before a message, the CREATE and the payment.
-  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, CLAIMED_TEXT], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
+  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, null], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
     let second = null;
     const { w, answer } = await start(t, (world, number) => {
       if (number !== last[count][0]) return;
@@ -975,9 +998,43 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.ok(second, 'the keystore has a second name');
     assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts], [count, sent, sent], inspect(answer));
     assert.deepEqual(w.budgetLedger().keyedAll().map(record => [record.stage, !!record.released]).sort(), [['anchor', false], ['payment', false]]);
-    assert.equal(answer.value?.message, said, inspect(answer));
+    if (count === 4) {
+      const { purchaseId, status, outcome, message } = answer.value;
+      const slot = JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).useIntents[purchaseId]['1:anchor-create'];
+      assert.deepEqual([status, message, slot.writeState, slot.closed], ['agreement_pending', OPEN_CLAIM_TEXT, 'claimed', false], inspect(answer));
+      assert.deepEqual(outcome, { class: 'unknown', code: 'buyer_operation_refused', retry: 'none', transportInvoked: null });
+      assert.deepEqual(answer.value.diagnostics, { ended: false, plan: 'none', reservation: 'purchase_release_unproven' });
+    } else assert.equal(answer.value?.message, said, inspect(answer));
   });
 });
+
+/** The recorded CREATE settles once, with its full charge and the payment reservation still counted. */
+function assertOrderSettled(w, purchaseId, before) {
+  const [order, payment] = before;
+  assert.deepEqual(before.map(row => [row.purchaseId, row.stage, row.released, row.settlements]),
+    [[purchaseId, 'anchor', false, []], [purchaseId, 'payment', false, []]]);
+  for (const row of before) assert.deepEqual(row.remaining, row.parts);
+  const { entries, reservations, settlementIntents } = journalOf(w), [intent] = settlementIntents;
+  const db = new DatabaseSync(`${w.keystorePath}.purchases.sqlite`, { readOnly: true });
+  try {
+    const { state } = db.prepare('SELECT state FROM operations WHERE id = ?').get(purchaseId);
+    const { anchorWrite, agreement: { anchorReceipt: receipt } } = JSON.parse(state).protocol, [sent] = w.node.applied;
+    assert.deepEqual(reservations.filter(row => row.key === order.key).map(row => row.binding),
+      [{ operationId: purchaseId, reservedWriteId: anchorWrite.reservedWriteId }]);
+    const tx = sent.response?.data?.transaction ?? sent;
+    assert.deepEqual([receipt.state, receipt.transactionRef.value, receipt.nonce], ['finalized', tx.hash, String(tx.content.nonce)]);
+  } finally { db.close(); }
+  assert.equal(entries[purchaseId].agreementAnchor, 'done');
+  const id = `${purchaseId}:anchor:${intent.historySeq}:executed`;
+  assert.deepEqual(settlementIntents.map(row => [row.purchaseId, row.stage, row.key, row.settlementId, row.state, row.release]),
+    [[purchaseId, 'anchor', order.key, id, 'done', true]]);
+  assert.deepEqual(intent.retained, Object.fromEntries(Object.entries(order.parts).map(([key, amount]) => [key, String(amount)])));
+  const revision = order.revision + 1, event = { id, revision, prior: order.parts, retained: order.parts, released: true };
+  const expected = [{ ...order, revision, released: true, settlements: [event] }, payment], ledger = w.budgetLedger();
+  assert.deepEqual(ledger.keyedAll(), expected);
+  assert.equal(ledger.spentToday(), before.flatMap(row => Object.values(row.parts)).reduce((sum, amount) => sum + amount, 0n));
+  return expected;
+}
 
 test('a lock file that is replaced during the last node read before a signature of a continued purchase stops that signature', async t => {
   const signed = ({ sigs, logins }) => sigs.messages - logins.count + sigs.transactions, FIRST = 5;
@@ -987,10 +1044,11 @@ test('a lock file that is replaced during the last node read before a signature 
     const w = await createFactoryWorld(t, { onNodeRequest(body) { if (isContinued) onRequest(w, ++requests, body && JSON.parse(body).params[0].message); } });
     const { purchaseId } = await buyUpToPayment(w), { adapter } = await w.factory.get();
     assert.deepEqual([signed(w), w.sigs.transactions, w.node.broadcasts], [FIRST, 1, 1], 'the order is recorded and nothing of the payment is signed');
+    const before = w.budgetLedger().keyedAll();
     isContinued = true;
     const answer = await settle(adapter.resume({ purchaseId }));
     await Promise.allSettled(w.visits);
-    return { w, purchaseId, answer };
+    return { w, purchaseId, answer, before };
   }
   // The proof of the second approval and the payment, each with the last node request before it.
   const last = {};
@@ -1000,10 +1058,11 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.deepEqual([signed(w), w.sigs.transactions, w.node.broadcasts], [FIRST + 2, 2, 2]);
   });
   for (const [name, count, status] of [['the proof of the second approval', FIRST, 'awaiting_approval'], ['the payment', FIRST + 1, 'payment_handoff']]) await t.test(`the lock file is replaced before ${name}`, async t => {
-    let lock = null;
-    const { w, purchaseId, answer } = await goOn(t, (world, number, message) => {
+    let lock = null, atLock;
+    const { w, purchaseId, answer, before } = await goOn(t, (world, number, message) => {
       if (number !== last[count][0]) return;
       assert.deepEqual([message, signed(world)], [last[count][1], count], 'this is the last read before the signature');
+      atLock = world.budgetLedger().keyedAll();
       lock = `${world.keystorePath}.purchase-lock`;
       rmSync(lock);
       putFile(lock, '{"pid":1}');
@@ -1011,7 +1070,7 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.ok(lock, 'the lock file was replaced');
     assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts], [count, 1, 1], inspect(answer));
     assert.equal(readFileSync(lock, 'utf8'), '{"pid":1}', 'the other lock file stays');
-    assert.deepEqual(w.budgetLedger().keyedAll().filter(record => !record.released).map(record => record.stage).sort(), ['anchor', 'payment'], 'the amount stays reserved');
+    assert.deepEqual(atLock, assertOrderSettled(w, purchaseId, before), 'the debits stay unchanged after the lock is replaced');
     const view = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([view.purchaseId, view.outcome.class, view.outcome.code, view.status, view.message], [purchaseId, 'unknown', 'purchase_lane_owner_required', status, KEPT], inspect(view));
   });
@@ -1081,25 +1140,118 @@ test('dacs_buy says in a fixed text that the keystore has a second name or that 
   assert.equal((await call('dacs_buy', w.request)).structuredContent.outcome?.code, 'approval_declined', 'the same server goes on to its first page');
 });
 
+const FOLDER_REFUSAL = {
+  code: 'funded_purchase_unavailable',
+  message: 'A new purchase needs a separate wallet folder. Restoring this folder could also restore an old claim mark and let you pay twice. Before your first purchase, set DEMOS_KEYSTORE to a file in a private folder that does not contain DEMOS_STATE_DIR. Keep your current settings for saved purchases.',
+};
+
+test('with the mark beside the keystore a saved payment can still be read and reported once', async t => {
+  const { w, purchaseId, sent } = await preparedWorld(t, sendUnconfirmed);
+  copyPrivate(w.stateDir, dirname(w.keystorePath));
+  w.env.DEMOS_STATE_DIR = dirname(w.keystorePath);
+  const call = await w.serverTools(), pages = w.links.length;
+  const saved = (await call('dacs_purchase_status', { purchaseId })).structuredContent;
+  assert.equal(saved.purchaseId, purchaseId);
+  assert.ok(UNKNOWN_PAYMENT.includes(saved.status), inspect(saved));
+  expectResult(await call('dacs_buy', { ...w.request, new_purchase: true }), FOLDER_REFUSAL, true);
+  assert.equal(paymentMarkOf(w, purchaseId), 'issued');
+  w.node.include();
+  for (const args of [w.request, { purchaseId }]) {
+    const view = (await call('dacs_buy', args)).structuredContent;
+    assert.deepEqual([view.purchaseId, view.status, paymentMarkOf(w, purchaseId)], [purchaseId, 'settled_verified', 'done'], inspect(view));
+  }
+  expectResult(await call('dacs_buy', { ...w.request, version: 2 }), FOLDER_REFUSAL, true);
+  const rows = w.budgetLedger().keyedAll().filter(row => row.purchaseId === purchaseId && row.stage === 'payment');
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].settlements.length, rows[0].settlements[0].retained], [1, rows[0].parts]);
+  assert.deepEqual([leftWallet(w), w.links.length], [sent, pages]);
+});
+
+test('a concurrent saved payment retry does not inherit the new purchase folder refusal', async t => {
+  const { w, purchaseId, sent } = await preparedWorld(t, sendUnconfirmed);
+  copyPrivate(w.stateDir, dirname(w.keystorePath));
+  w.env.DEMOS_STATE_DIR = dirname(w.keystorePath);
+  const call = await w.serverTools(), pages = w.links.length;
+  w.node.include();
+  const [fresh, retry] = await Promise.all([call('dacs_buy', { ...w.request, new_purchase: true }), call('dacs_buy', { purchaseId })]);
+  expectResult(fresh, FOLDER_REFUSAL, true);
+  const view = retry.structuredContent;
+  assert.deepEqual([view.purchaseId, view.status, paymentMarkOf(w, purchaseId)], [purchaseId, 'settled_verified', 'done'], inspect(view));
+  assert.deepEqual([leftWallet(w), w.links.length], [sent, pages]);
+});
+
+test('with the old folders the same listing ends an overdue explicit Start before the first approval', async t => {
+  const w = await createFactoryWorld(t, { around: {
+    createSourceDemoSellerTransport: (make, given) => make({ ...given, sessionPolicyFor() { throw new Error('interrupted'); } }),
+  } });
+  const { adapter, readers } = await w.factory.get();
+  await settle(adapter.buy({ ...w.request, newPurchase: true }));
+  const purchaseId = savedRows(t, w).lastId(), { status, expiresAt } = readers.operation(purchaseId);
+  assert.deepEqual([status, w.links, stagesOf(w)], ['agreement_pending', [], []]);
+  await w.factory.close();
+  copyPrivate(w.stateDir, dirname(w.keystorePath));
+  w.env.DEMOS_STATE_DIR = dirname(w.keystorePath);
+  const call = await w.serverTools(), saved = async () => (await call('dacs_purchase_status', { purchaseId })).structuredContent;
+  expectResult(await call('dacs_buy', w.request), FOLDER_REFUSAL, true);
+  w.advance(Date.parse(expiresAt) - w.clock.now() + 1);
+  expectResult(await call('dacs_buy', { ...w.request, new_purchase: true }), FOLDER_REFUSAL, true);
+  expectResult(await call('dacs_buy', { ...w.request, version: 2 }), FOLDER_REFUSAL, true);
+  assert.equal((await saved()).status, 'agreement_pending');
+  expectResult(await call('dacs_buy', w.request), FOLDER_REFUSAL, true);
+  assert.equal((await saved()).status, 'expired');
+  assert.deepEqual([w.links, stagesOf(w), leftWallet(w), w.seller.requests], [[], [], [0, 0, 0, 0], []]);
+});
+
+test('with state inside the keystore folder a saved Start can still end on its proof', async t => {
+  const { w, answer } = await buyFromSellerThatStops(t), { purchaseId } = answer.value, sent = leftWallet(w);
+  const { readers } = await w.factory.get(), end = Date.parse(readers.operation(purchaseId).expiresAt);
+  await w.factory.close();
+  w.env.DEMOS_STATE_DIR = join(dirname(w.keystorePath), 'state');
+  copyPrivate(w.stateDir, w.env.DEMOS_STATE_DIR);
+  const call = await w.serverTools(), pages = w.links.length;
+  const repeat = (await call('dacs_buy', w.request)).structuredContent;
+  assert.deepEqual([repeat.purchaseId, repeat.status, stagesOf(w)], [purchaseId, 'agreement_pending', BOTH_KEPT], inspect(repeat));
+  w.advance(end - w.clock.now() + 1);
+  expectResult(await call('dacs_buy', { ...w.request, new_purchase: true }), FOLDER_REFUSAL, true);
+  assert.deepEqual(stagesOf(w), BOTH_KEPT, 'the refused purchase ends nothing');
+  const ended = (await call('dacs_buy', { purchaseId })).structuredContent;
+  assert.equal(ended.purchaseId, purchaseId, inspect(ended));
+  assert.deepEqual(stagesOf(w), [['anchor', true], ['payment', true]]);
+  assert.deepEqual([leftWallet(w), w.links.length, w.seller.requests], [sent, pages, ['begin']]);
+});
+
 const named = { fileOf: ({ dir }) => join(dir, 'unlock'), settings: file => ({ DEMOS_KEYSTORE_PASSPHRASE_FILE: file }) };
-for (const [name, { isDefaultKeystore = false, fileOf, settings }] of Object.entries({
+for (const [name, { isDefaultKeystore = false, defaultPassword = false, fileOf, settings }] of Object.entries({
   'the file that is named': named,
+  'the default file with the wallet in its own folder': { defaultPassword: true, fileOf: ({ stateDir }) => join(stateDir, 'wallet.passphrase'), settings: () => ({}) },
   'the default file beside the default keystore': { isDefaultKeystore: true, fileOf: ({ stateDir }) => join(stateDir, 'wallet.passphrase'), settings: () => ({}) },
 })) {
-  test(`a purchase opens its wallet with the password that is in ${name} when the wallet opens`, async t => {
+  test(isDefaultKeystore ? 'the default keystore and password file refuse a new purchase before any signature' :
+    `a purchase opens its wallet with the password that is in ${name} when the wallet opens`, async t => {
     const output = watchOutput(t), EARLIER = 'TEST-an-earlier-password', put = (file, text) => putFile(file, text + '\n');
     let file;
     const w = await createFactoryWorld(t, {
-      isDefaultKeystore,
+      isDefaultKeystore, defaultPassword,
       password(folders) { put(file = fileOf(folders), EARLIER); return settings(file); },
       // The checks before the first approval find another password, so a kept one would not open the wallet.
       answer({ kind }) { if (kind === 'start') put(file, PASSPHRASE); return 'approve'; },
     });
+    if (defaultPassword) assert.deepEqual([w.purchaseConfig.keystorePassphraseFile, w.env.DEMOS_KEYSTORE_PASSPHRASE_FILE], [file, undefined]);
+    if (isDefaultKeystore) {
+      const call = await w.serverTools(), before = filesOf(w.dir);
+      for (const args of [w.request, { ...w.request, new_purchase: true }]) expectResult(await call('dacs_buy', args), FOLDER_REFUSAL, true);
+      assert.deepEqual([w.asked(), filesOf(w.dir)], [0, before], 'no node, directory or purchase files');
+    }
     const { adapter } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
     await Promise.allSettled(w.visits);
-    assert.equal(answer.code, null, answer.message);
-    assert.equal(answer.value.status, 'settled_verified', JSON.stringify(answer.value));
-    assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [2, 2], 'the wallet opened for the CREATE and for the payment, and signed each once');
+    if (isDefaultKeystore) {
+      assert.equal(answer.code, FOLDER_REFUSAL.code, inspect(answer));
+      assert.deepEqual([w.links, leftWallet(w), w.seller.requests, stagesOf(w)], [[], [0, 0, 0, 0], [], []]);
+    } else {
+      assert.equal(answer.code, null, answer.message);
+      assert.equal(answer.value.status, 'settled_verified', JSON.stringify(answer.value));
+      assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [2, 2], 'the wallet opened for the CREATE and for the payment, and signed each once');
+    }
     await w.factory.close();
     const everything = output.stdout + output.stderr + inspect(answer, { depth: Infinity });
     for (const secret of [PASSPHRASE, EARLIER]) assert.ok(!everything.includes(secret), 'the password is nowhere');
@@ -1179,13 +1331,14 @@ test('a wrong password after the first approval ends the purchase with no signat
   })) await t.test(name, async t => {
     let file;
     const w = await createFactoryWorld(t, { password: folders => { putFile(file = named.fileOf(folders), WRONG); return named.settings(file); } });
-    const output = watchOutput(t), call = await toolsOf(t, w), beside = readdirSync(w.dir).sort(), limit = w.budgetLedger().remainingToday();
+    const folders = () => [w.dir, dirname(w.keystorePath)].map(path => readdirSync(path).sort());
+    const output = watchOutput(t), call = await toolsOf(t, w), beside = folders(), limit = w.budgetLedger().remainingToday();
     const answer = await call('dacs_buy', w.request), view = answer.structuredContent;
     await Promise.allSettled(w.visits);
     assertEndedUnopened(w, { code: null, value: view }, 'keystore_unlock_failed');
     assert.deepEqual([w.links.length, leftWallet(w), w.seller.requests], [1, [0, 0, 0, 0], []], 'one approval, and nothing was signed, sent or asked');
     assert.equal(w.budgetLedger().remainingToday(), limit, 'the full daily amount is available again');
-    assert.deepEqual(readdirSync(w.dir).sort(), beside, 'no lock file and no other new file beside the keystore');
+    assert.deepEqual(folders(), beside, 'no lock file and no other new file beside the keystore');
     assert.equal(view.message, 'The keystore password did not open the wallet, so this purchase has ended. Its order record was not sent to the network. Nothing was paid.');
     const shown = inspect(answer, { depth: Infinity }) + output.stdout + output.stderr;
     for (const hidden of [PASSPHRASE, WRONG]) assert.ok(!shown.includes(hidden), 'the password is nowhere');
@@ -1396,9 +1549,13 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
   const repeats = [w.request, { purchaseId }];
 
   await t.test('in a new process', async () => {
+    // Vary only the limit. Each state directory needs the same proof for the wallet's saved order.
+    const marks = readdirSync(w.stateDir).filter(name => /^purchase-claim-.*[.]json$/.test(name));
+    assert.equal(marks.length, 1);
     const others = [{ ...w.request, version: 2 }, { purchaseId: 'pur_' + 'a'.repeat(16) }, { ...w.request, new_purchase: true }], cases = Object.entries(limits).map(([name, [code, text]]) => {
       const stateDir = join(w.dir, name);
       mkdirSync(stateDir, { mode: 0o700 });
+      cpSync(join(w.stateDir, marks[0]), join(stateDir, marks[0]));
       put(join(stateDir, 'limits.json'), text);
       return [name, code, { DEMOS_STATE_DIR: stateDir }];
     });
@@ -1480,20 +1637,25 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     }
   });
 
+  const reconciledEffects = () => [...done.slice(0, -1), assertOrderSettled(w, purchaseId, done.at(-1))];
   await t.test('in the server that has shown it before', async t => {
     const call = await w.serverTools(), shown = await call('dacs_buy', w.request), output = watchOutput(t);
     assert.deepEqual([shown.structuredContent.purchaseId, shown.structuredContent.status], [purchaseId, 'awaiting_approval']);
+    // The first allowed call reads the order back before any limit changes.
+    const reconciled = reconciledEffects();
+    assert.deepEqual(effects(), reconciled);
     t.after(() => writeFileSync(limitsFile, saved));
     for (const [name, [code, text]] of Object.entries(limits)) for (const args of repeats) {
       put(limitsFile, text);
       const before = files(), written = output.stderr.length;
       expectResult(await call('dacs_buy', args), view);
       assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
-      assert.deepEqual([files(), effects()], [before, done], name);
+      assert.deepEqual([files(), effects()], [before, reconciled], name);
     }
   });
 
   await t.test('also when the limit changes between the check of the server and the one of the factory', async t => {
+    const reconciled = reconciledEffects();
     const foreign = saveForAnotherWallet(t, w, purchaseId), call = await w.serverTools(), output = watchOutput(t), before = files(), requests = w.asked();
     for (const [name, [code, file, text]] of Object.entries(faults)) for (const [args, expected] of asked(foreign)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
@@ -1501,19 +1663,19 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
       try { seen = await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', args)); } finally { put(file, kept); }
       expectResult(seen.value, expected(code), !repeats.includes(args));
       assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
-      assert.deepEqual([seen.looks, locksOf(seen.opened), files(), effects(), w.asked()], [1, [], before, done, requests], name);
+      assert.deepEqual([seen.looks, locksOf(seen.opened), files(), effects(), w.asked()], [1, [], before, reconciled, requests], name);
     }
     // With the limit as it was, the same server builds its factory and answers from it.
     const { value: { structuredContent: later }, looks } = await afterStopLook(t, w, () => {}, () => call('dacs_buy', w.request));
     assert.deepEqual([later.purchaseId, later.status, later.verified, later.labels.verification, looks > 1, w.asked() > requests], [purchaseId, 'awaiting_approval', undefined, undefined, true, true]);
-    assert.deepEqual(effects(), done);
+    assert.deepEqual(effects(), reconciled);
     // From then on the call for a purchase ID shows that purchase, also when the limit changes behind the check of the server.
     for (const [name, [, file, text]] of Object.entries(faults)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
       let own;
       try { own = (await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }))).value; } finally { put(file, kept); }
       const { isError = false, structuredContent: { purchaseId: id, status, verified } } = own;
-      assert.deepEqual([isError, id, status, verified, output.stderr.slice(written), effects()], [false, purchaseId, 'awaiting_approval', undefined, '', done], name);
+      assert.deepEqual([isError, id, status, verified, output.stderr.slice(written), effects()], [false, purchaseId, 'awaiting_approval', undefined, '', reconciled], name);
     }
   });
 });

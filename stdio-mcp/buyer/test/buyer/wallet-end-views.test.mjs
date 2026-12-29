@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { hold } from '../helpers/wallet-end.mjs';
+
+const { createColdStatus } = await import('../../src/cold-status.mjs');
+const cold = (world, id, step) => createColdStatus({ keystorePath: world.keystorePath, chainRpcUrl: 'https://example.invalid' }, () => step)(id);
+test('saved status separates a repeatable wallet hold from the checked unpaid ending', async t => {
+  const { world, id, check, repeat, restart } = await hold(t);
+  const held = await cold(world, id);
+  assert.match(held.message, /on hold.*ask again/i);
+  assert.equal(held.verified, false);
+  assert.match(held.message, /You can buy with another wallet\./);
+  assert.deepEqual([held.outcome.retry, held.next], ['resume', 'resume']);
+  await check(world);
+  const live = await world.buyer.status(id);
+  assert.deepEqual([live.next, live.outcome.retry], ['resume', 'resume']);
+  assert.match(live.message, /You can buy with another wallet\./);
+  const view = await repeat(world);
+  assert.equal(view.status, 'order_recorded_never_paid');
+  assert.match(view.message, /seller was not paid/i);
+  assert.doesNotMatch(view.message, /reserved amount/i);
+  await check(world, { calls: 1, entries: 1, checked: 1, cancelled: 1, released: true });
+  const next = await restart();
+  const pending = await cold(next, id);
+  assert.match(pending.message, /records have not been checked since this server started/i);
+  assert.doesNotMatch(pending.message, /payment outcome is unknown|not paid/i);
+  assert.match(pending.labels.status, /saved cancellation/i);
+  assert.deepEqual([pending.outcome.retry, pending.next], ['resume', 'resume']);
+  const after = await cold(next, id, next.reconciliation.heldStep(id));
+  assert.equal(after.status, view.status);
+  assert.deepEqual([after.outcome.retry, after.next], ['none', 'none']);
+  assert.equal(after.message, view.message);
+  assert.equal((await next.buyer.status(id)).message, view.message);
+  assert.equal(after.verified, false);
+  await check(next, { entries: 1, checked: 1, cancelled: 1, released: true });
+});
+
+test('status keeps an unchecked wallet cancellation unknown', async t => {
+  const { world, id, restart, check } = await hold(t);
+  world.ops.transition(id, 'payment_handoff', 'cancelled', { data: {} });
+  const view = await cold(world, id);
+  assert.equal(view.outcome.class, 'unknown');
+  assert.match(view.message, /records have not been checked since this server started/i);
+  assert.deepEqual([view.outcome.retry, view.next], ['resume', 'resume']);
+  const pending = await cold(world, id, null);
+  assert.match(pending.message, /outcome is unknown.*ask again/i);
+  assert.match(pending.labels.status, /saved cancellation/i);
+  assert.deepEqual([pending.outcome.retry, pending.next], ['resume', 'resume']);
+  assert.doesNotMatch(JSON.stringify(view), /never paid|not paid|nothing was paid/i);
+  await check(world, { cancelled: 1 });
+  const next = await restart();
+  const after = await cold(next, id, next.reconciliation.heldStep(id));
+  assert.equal(after.outcome.class, 'held');
+  assert.doesNotMatch(JSON.stringify(after), /never paid|not paid|nothing was paid/i);
+  await check(next, { cancelled: 1 });
+});

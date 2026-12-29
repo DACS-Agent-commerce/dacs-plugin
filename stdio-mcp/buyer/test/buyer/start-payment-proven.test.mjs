@@ -25,8 +25,8 @@ node.unseen = 0;
 world.keep('broadcast_reported');
 
 /**
- * The world of `state` with its payment in a block now. With `isRegistered` the client can send the seller a payment request at a start. The
- * seller drops the connection of each one, because a signed refusal is final and the client asks no second time after it.
+ * The world of `state` with its payment in a block now. `isRegistered` also supplies an explicit wallet registration.
+ * The seller drops the connection of each payment request.
  */
 function confirmed(state, { isRegistered = false } = {}) {
   Object.assign(node, { silent: () => false, onRead: () => {}, lag: 0 });
@@ -112,12 +112,17 @@ function assertPaid({ isError, structuredContent: view }) {
   assert.deepEqual(view.outcome, { class: 'unknown', code: 'settled_verified', retry: 'none', transportInvoked: null });
 }
 
-test('a start that finds the payment confirmed signs nothing and asks the seller nothing, and every later answer says paid', async t => {
+test('a start that confirms payment asks once and a due repeat uses the saved bytes without signing or paying again', async t => {
   for (const state of STATES) await t.test(state, async () => {
     confirmed(state);
     const before = world.left(), start = world.start(), { readers } = await start.get();
     assert.equal(readers.operation(id).state.protocol.sellerSuspension, undefined);
-    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [], before]);
+    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [PAYMENTS], before]);
+    const entries = Object.values(readers.operation(id).state.protocol.delegatedCommandHandoffs).filter(entry => entry.route === PAYMENTS);
+    assert.equal(entries.length, 1);
+    const saved = entries[0].bodyB64;
+    assert.deepEqual(seller.bytes, [saved]);
+    assert.equal(seller.sent[0].payload.txHash, node.blocks.at(-1).signed.hash);
     await start.close();
 
     const server = await world.server(), [{ listingId, version, seller: party }] = world.requests;
@@ -125,8 +130,21 @@ test('a start that finds the payment confirmed signs nothing and asks the seller
     // The repeat opens the purchase part, so this is the second start.
     assertPaid(await server.call('dacs_buy', { listingId, version, seller: party }));
     assertPaid(await server.call('dacs_purchase_status', { purchaseId: id }));
-    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [], before]);
+    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [PAYMENTS], before]);
+    assert.deepEqual(seller.bytes, [saved]);
+
+    world.advance(15_000);
+    assertPaid(await server.call('dacs_buy', { listingId, version, seller: party }));
+    assert.deepEqual([world.payment(id), seller.asked, world.left()], [PAID, [PAYMENTS, PAYMENTS], before]);
     await server.close();
+    // The client can assign a new request ID. Each envelope is saved and carries the same payment command.
+    const handoffs = world.edit(db => JSON.parse(db.prepare('SELECT state FROM operations WHERE id = ?').get(id).state).protocol.delegatedCommandHandoffs);
+    const commands = seller.bytes.map(bytes => {
+      const { requestId, body } = JSON.parse(Buffer.from(bytes, 'base64url'));
+      assert.equal(bytes, handoffs[requestId].bodyB64);
+      return JSON.stringify(body);
+    });
+    assert.deepEqual(commands, Array(2).fill(JSON.stringify(JSON.parse(Buffer.from(saved, 'base64url')).body)));
   });
 });
 

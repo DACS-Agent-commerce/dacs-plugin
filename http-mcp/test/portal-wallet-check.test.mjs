@@ -85,6 +85,49 @@ for (const page of ['plain', 'hooked', 'auto-advance']) for (const native of [tr
   });
 }
 
+for (const page of ['plain', 'hooked', 'auto-advance']) test(`${page} page refuses a payment without a readable end before asking the wallet`, async () => {
+  for (const [step, native, end] of [['approve', true], ['handoff', true], ['handoff', false], ['handoff', true, null], ['handoff', true, '123']]) {
+    const approving = step === 'approve', server = payment(native, approving ? 'awaiting_approval' : 'approved');
+    const handOut = enrich => {
+      server.view.status = 'payment_handoff';
+      const view = enrich(structuredClone(server.view));
+      if (end === undefined) delete view.paymentEnd;
+      else view.paymentEnd = end;
+      return { ok: true, data: { ...view, payload: enrich.payment({ nonce: 7 }), relayAccess: { capability: 'TEST-capability' } } };
+    };
+    const h = open(server, { page, answers: { [step]: handOut } }), grants = [];
+    h.context.fakeProvider.setRelayAccess = capability => grants.push(capability);
+    try {
+      await h.start();
+      await h.click(h.named(approving ? APPROVE : SEND));
+      assert.match(h.log(), /The payment end time cannot be verified/);
+      assert.deepEqual(grants, []);
+      assert.deepEqual([h.asked('sign'), h.asked('sendTransaction')], [approving ? 1 : 0, 0]);
+      assert.deepEqual([h.shared.notes(), server.reports, h.storage.getItem('dacs:auto:TEST:payment')], [[], [], null]);
+    } finally { h.destroy(); }
+  }
+});
+
+for (const page of ['plain', 'auto-advance']) test(`${page} page: the wallet gets the end of the payment on the page's own clock, also for a kept payment`, async () => {
+  const server = payment(true), LEFT = 90_000, handoff = enrich => {
+    server.view.status = 'payment_handoff';
+    const view = enrich(structuredClone(server.view));
+    return { ok: true, data: { ...view, payload: enrich.payment({ nonce: 7 }), relayAccess: { capability: 'TEST-capability' }, paymentEnd: view.serverNow + LEFT } };
+  };
+  const h = open(server, { page, answers: { handoff } });
+  try {
+    await h.start();
+    const before = performance.now();
+    server.check = () => refusal('writes_suspended');
+    await h.click(h.named(SEND));
+    assert.equal(h.asked('sendTransaction'), 0);
+    server.check = null;
+    await h.click(h.named(SEND));
+    const { payBy } = h.wallet.find(({ method }) => method === 'sendTransaction').effect;
+    assert.ok(payBy >= before + LEFT - 1000 && payBy <= performance.now() + LEFT, String(payBy - before));
+  } finally { h.destroy(); }
+});
+
 test('an approval whose payment meets a pause keeps the native payment, and the same click later sends it without a second approval', async () => {
   const server = payment(true, 'awaiting_approval'), h = open(server);
   await h.start();
@@ -122,8 +165,8 @@ test('a wallet that changes while the server is asked gets no payment, and the r
   assert.deepEqual([h.asked('sendTransaction'), h.steps().filter(step => step === 'handoff').length], [1, 1], h.log());
 });
 
-const PLAN = { signRequest: { summary: { amount: '1', amountOs: '1000000000', payee: 'TEST-payee', deadline: 'TEST' }, agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement' } };
-const agreement = (more = {}) => ({ reports: [], view: { id: 'TEST', status: 'agreement_pending', agreementSignatureSaved: false, delivery: null, canDecline: true, evidence: { protocol: { stage: 'agreement-signing' } }, ...more } });
+const PLAN = { agreementSigningRevision: 7, signRequest: { summary: { amount: '1', amountOs: '1000000000', payee: 'TEST-payee', deadline: 'TEST' }, agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement' } };
+const agreement = (more = {}) => ({ reports: [], view: { id: 'TEST', status: 'agreement_pending', agreementSignatureSaved: false, agreementWaitingForSeller: false, agreementSigningRevision: 7, delivery: null, canDecline: true, evidence: { protocol: { stage: 'agreement-signing', revision: 7 } }, ...more } });
 
 test('the plain page asks for no Agreement signature once a side paused the purchase, and a repeat signs once', async () => {
   const server = agreement(), h = open(server, { answers: { 'agreement/plan': () => ({ ok: true, data: PLAN }),
@@ -208,7 +251,7 @@ test('the Agreement waits for a matching passive answer and a deliberate retry',
     assert.deepEqual([h.asked('sign'), h.steps().includes('agreement/sign'), server.reports], [0, false, []]);
     assert.match(h.log(), /paused|hold|unknown|not confirm/i);
     assert.deepEqual(h.checks[0].agreement, { id: 'TEST', wallet: '0x' + '1'.repeat(64), termsHash: 'TEST-terms-hash',
-      contentHash: 'x', agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement' });
+      contentHash: 'x', agreementHash: 'TEST-hash', agreementMessage: 'TEST-agreement', revision: 7 });
     server.check = null;
     await flush();
     assert.equal(h.checks.length, 1);

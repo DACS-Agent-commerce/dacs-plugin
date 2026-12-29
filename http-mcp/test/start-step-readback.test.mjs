@@ -30,10 +30,7 @@ for (const field of ['agreementHash', 'agreementMessage']) {
   test(`context checks the returned ${field} against the saved plan`, async t => {
     const world = await stagedWorld(t), record = await world.openStage('context');
     world.alters.agreementPlan = result => {
-      const planned = { ...world.protocol().planned, agreementMessage: 'saved message' };
-      world.write({ protocol: { planned } });
-      result.operation = world.row();
-      result.request = { agreementMessage: planned.agreementMessage, agreementHash: planned.plan.agreementHash, [field]: 'other' };
+      result.request = { ...result.request, [field]: 'other' };
       return result;
     };
     assert.deepEqual(refused(await world.stage('context')), refusal);

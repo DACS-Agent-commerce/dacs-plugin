@@ -1,6 +1,7 @@
 // Regression tests for the enabled purchase page's merged hooks (the notSaved
 // and counter-signature guards, the standalone CREATE, already_countersigned and
 // closed buyer access), and for the readiness the enabled server reports.
+import { unsignedAgreement } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
@@ -180,7 +181,8 @@ test('only conflicts answered by the saved state are recoverable; every other 40
 // identity (nothing asked of the wallet) or at plan (after the one identity
 // signature) shows the server's refusal and never asks the wallet again.
 // The plan route checks the current stage before planning: identity means no plan is saved.
-const HELD={status:'agreement_pending',autoAdvance:{requiresSignature:true},evidence:{protocol:{stage:'identity',limits:{payment:'held'}}}};
+const HELD={...unsignedAgreement('identity',{limits:{payment:'held'}}),autoAdvance:{requiresSignature:true}};
+const PLANNED={id:'TEST',...unsignedAgreement('agreement-signing',{limits:{payment:'held'}}),autoAdvance:{requiresSignature:true}};
 const refusingAt=(step,code,message)=>async(path,_body,enrich)=>path.endsWith(`/agreement/${step}`)?{ok:false,status:409,data:{error:code,message}}
   :path.endsWith('/agreement/identity')?{ok:true,data:{signRequest:{message:'TEST-identity'}}}:{ok:true,data:enrich(HELD)};
 
@@ -356,8 +358,8 @@ const OPEN_VIEWS=[
   ['approved, payment asked in this tab',{status:'approved'},{asked:'payment'}],
   ['approved, payment noted in this browser',{status:'approved'},{noted:true}],
   ['agreement_pending at identity',{...HELD,canDecline:true}],
-  ['agreement_pending at agreement-signing',{...agreement({stage:'agreement-signing'},true),canDecline:true}],
-  ['agreement_pending at agreement-signing, asked in this tab',agreement({stage:'agreement-signing'},true),{asked:'agreement-signature'}],
+  ['agreement_pending at agreement-signing',{...PLANNED,canDecline:true}],
+  ['agreement_pending at agreement-signing, asked in this tab',PLANNED,{asked:'agreement-signature'}],
   ['agreement_pending waiting for its CREATE',agreement({stage:'agreement-signing'},false),{broker:true}],
   ['agreement_pending at agreement-anchored',agreement({stage:'agreement-anchored'},false)],
   ...['payment_handoff','broadcast_reported','payment_uncertain'].flatMap(status=>[[status,{status}],[`${status}, native payment`,{status,evidence:{protocol:{stage:'agreement-anchored',nativePayment:{}}}}]]),
@@ -515,7 +517,7 @@ test('after a closed-access refusal, a successful manual Re-check leaves zero ti
 
 
 test('report view keeps saved-plan continuation free of identity signatures and plan resubmission',async()=>{
-  const view=agreement({stage:'agreement-signing',limits:{payment:'held'}},true);
+  const view=PLANNED;
   const h=portalHarness(view,async(path,_body,enrich)=>path.endsWith('/agreement/plan')
     ?{ok:true,data:{...enrich(view),signRequest:{kind:'agreement',agreementHash:'TEST-agreement',summary:{amount:'1',amountOs:'1000000000',payee:'TEST-payee',deadline:'TEST-deadline'},agreementMessage:'TEST-agreement',anchorMessage:'TEST-anchor'}}}
     :{ok:true,data:enrich({status:'awaiting_approval'})},{reportView:true});
@@ -528,6 +530,9 @@ test('report view keeps saved-plan continuation free of identity signatures and 
     assert.equal(plans.length,1);assert.deepEqual(plans[0].body,{token:'TEST'});
     assert.deepEqual(h.checks.map(check=>check.agreement.agreementHash),['TEST-agreement','TEST-agreement']);
     assert.equal(h.requests.filter(r=>r.path.endsWith('/agreement/sign')).length,1);
+    const revision=view.evidence.protocol.revision;
+    assert.deepEqual(h.checks.map(check=>check.agreement.revision),[revision,revision]);
+    assert.equal(h.requests.find(r=>r.path.endsWith('/agreement/sign')).body.revision,revision);
     const planAt=h.requests.findIndex(r=>r.path.endsWith('/agreement/plan'));
     assert.ok(h.requests[planAt-1].path.endsWith('/view'),'status is read before the saved plan');
     assert.match(h.document.getElementById('log').text,/The Agreement plan is saved/);

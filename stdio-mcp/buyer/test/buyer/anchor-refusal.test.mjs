@@ -20,7 +20,7 @@ async function revoke({type = refused, data = plan, stage = 'anchor', saved = pr
   };
   const journal = {
     isLive: current => current === owner, liveView: () => view, approvalView: () => ({approvals: {}, useIntents: {}}),
-    archivedApproval: () => null, releaseIssuedPayment: assert.fail,
+    archivedApproval: () => null, updateApprovals: assert.fail, archiveApprovals: assert.fail, releaseIssuedAnchor: assert.fail, updateUnderOwner: assert.fail, releaseIssuedPayment: assert.fail,
   };
   const ledger = {keyedAll: () => [binding], release: assert.fail};
   const evidence = createSettlementEvidence({readers, journal, ledger});

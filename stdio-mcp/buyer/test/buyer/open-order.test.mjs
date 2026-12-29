@@ -9,7 +9,9 @@ const { doubles } = await import('../helpers/purchase-doubles.mjs');
 const { BOTH_HELD, countedOf, movableClock } = await import('../helpers/purchase-rows.mjs');
 const { isPaymentFeeRead } = await import('../helpers/world-effects.mjs');
 
-const PAID = [['anchor', false, true], ['payment', true, true]], ONE_PAYMENT = { pages: 2, messages: 5, transactions: 1, confirms: 1, broadcasts: 1 };
+// The recorded order settles independently. The whole charge still counts toward the limit.
+const ORDERED = [['anchor', true, true], ['payment', false, true]];
+const PAID = [['anchor', true, true], ['payment', true, true]], ONE_PAYMENT = { pages: 2, messages: 5, transactions: 1, confirms: 1, broadcasts: 1 };
 
 /** A world with one purchase that stopped right before the question for its payment. `sent()` counts what left the wallet since then. */
 async function orderedWorld(t) {
@@ -37,7 +39,7 @@ test('a payment stops when the recorded order behind it was changed or removed',
     await Promise.allSettled(w.visits);
     assert.deepEqual([view?.purchaseId, view?.status, view?.outcome.class, view?.outcome.code], [id, isPaid ? 'settled_verified' : 'awaiting_approval', 'unknown', code], error?.stack ?? JSON.stringify(view));
     assert.deepEqual(sent(), isPaid ? ONE_PAYMENT : { pages: 1, messages: 0, transactions: 0, confirms: 0, broadcasts: 0 });
-    assert.deepEqual(countedOf(w, id), isPaid ? PAID : BOTH_HELD);
+    assert.deepEqual(countedOf(w, id), isPaid ? PAID : ORDERED);
     if (isPaid) return;
 
     const again = async buyer => {
@@ -45,7 +47,7 @@ test('a payment stops when the recorded order behind it was changed or removed',
       await Promise.allSettled(w.visits);
       return [next.purchaseId, next.status, next.outcome.class, next.outcome.code, countedOf(w, id), sent()];
     };
-    const held = [id, 'awaiting_approval', 'unknown', code, BOTH_HELD, sent()];
+    const held = [id, 'awaiting_approval', 'unknown', code, ORDERED, sent()];
     const calls = [await again(adapter), await again(adapter)];
     await w.factory.close();
     const restarted = await w.openFactory().factory.get();

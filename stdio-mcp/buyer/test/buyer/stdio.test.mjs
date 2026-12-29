@@ -521,7 +521,11 @@ test('unknown and interrupted purchases stay read-only after restart', async t =
   const kinds = Object.fromEntries([...group('unknown', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported', 'payment_uncertain', 'settled_verified', 'invalid'),
     ...group('readback-only', 'agreement_rejected', 'payment_failed', 'payment_mismatch', 'terms_changed', 'superseded', 'expired', 'cancelled')]);
   const { rows, effects: sent } = await run('readAgain', { statuses: Object.keys(kinds) }), codes = { expired: 'expired_unpaid', cancelled: 'cancelled_unpaid', invalid: sellerData('invalid') };
-  assert.deepEqual(rows, Object.fromEntries(Object.entries(kinds).map(([status, kind]) => [status, { isSame: true, class: kind, code: codes[status] ?? status, isError: false, touched: {}, reads: 1 }])));
+  // The handoff and every ended refusal also read the saved journal for the next step.
+  assert.deepEqual(rows, Object.fromEntries(Object.entries(kinds).map(([status, kind]) => [status, {
+    isSame: true, class: kind, code: codes[status] ?? status, isError: false, touched: {},
+    reads: status === 'payment_handoff' || kind === 'readback-only' ? 2 : 1,
+  }])));
   assert.equal(sent, 0);
 });
 for (const field of ['price', 'payee', 'version', 'deliverable', 'network']) {
@@ -707,10 +711,11 @@ test('dacs_buy gives every listed reason exactly and no other code of this serve
     'listing_mismatch', 'listing_revoked', 'payee_mismatch', ...shown]) assert.ok(codes.has(code), code);
   // A busy store has the same retry message at every step.
   assert.equal(OUTWARD_REFUSALS.purchase_store_busy, 'The purchase records are in use. Try again.');
-  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
+  const localClaims = new Set(['purchase_files_older', 'purchase_claim_mark_failed']);
+  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'open_paid_order', 'open_paid_order_unknown', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
   for (const code of codes) {
     const listed = Object.hasOwn(OUTWARD_REFUSALS, code) && code !== 'purchase_ledger_outdated';
-    const expected = listed ? { code, ...(OUTWARD_REFUSALS[code] !== null && stepSafe.has(code) && { message: OUTWARD_REFUSALS[code] }) } : closed;
+    const expected = listed ? { code, ...(OUTWARD_REFUSALS[code] !== null && (stepSafe.has(code) || localClaims.has(code)) && { message: OUTWARD_REFUSALS[code] }) } : closed;
     await refuse(Error(code), closed);
     await refuse(Object.assign(Error('private ' + link), { code, path: link, details: { amount: '9' } }), expected);
     await refuse(new OperationError(code, 'private ' + link, { path: link, amount: '9' }), expected);

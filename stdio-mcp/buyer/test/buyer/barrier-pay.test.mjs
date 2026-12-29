@@ -106,6 +106,16 @@ async function directPaymentBoundary({ stopped = () => false, currentRevision, r
   return { boundary, fence, binding, clock, records, events, operation, setLocal: next => { local = next; } };
 }
 
+// The opening read settles the executed order separately. Its fee remains charged in full.
+function checkExecutedOrder(saved) {
+  const order = saved.debits.find(row => row.stage === 'anchor');
+  assert.equal(order.released, true);
+  assert.equal(order.settlements.length, 1);
+  assert.match(order.settlements[0].id, /:executed$/);
+  assert.deepEqual(order.remaining, order.parts);
+  assert.ok(order.remaining.networkFeeOs > 0n);
+}
+
 /**
  * Open a payment barrier world that triggers `act(world, ctx)` once around stop question `question`
  * after a native wallet-journal record `from` (or `'claim'` right after claimPreparedWrite).
@@ -138,7 +148,7 @@ async function payBarrierWorld(t, { from, question = 1, at = 'question', act, an
       return Object.freeze({
         ...rawOwner,
         async acquireConnectionFence() {
-          if (onAcquire && !isDone) await onAcquire(rawOwner, refWorld, ctx);
+          if (onAcquire && asked !== null && !isDone) await onAcquire(rawOwner, refWorld, ctx);
           return rawOwner.acquireConnectionFence();
         },
         currentLocal() {
@@ -154,7 +164,7 @@ async function payBarrierWorld(t, { from, question = 1, at = 'question', act, an
       const inner = wrapStopped ? wrapStopped(base, () => refWorld) : base;
       return () => {
         if (asked !== null) { asked++; events.push('stop?'); }
-        if (isDone || at === 'read' || at === 'local' || asked !== question) return inner();
+        if (onAcquire || isDone || at === 'read' || at === 'local' || asked !== question) return inner();
         if (at === 'question') { isDone = true; act?.(refWorld, ctx); }
         if (answer) return answer(refWorld, ctx);
         const given = inner();
@@ -181,6 +191,8 @@ async function payBarrierWorld(t, { from, question = 1, at = 'question', act, an
 describe('payment barrier checks F1 through F19', () => {
   test('F1, queued connection replacement before payment pass runs first and refuses before signing', async t => {
     const order = [];
+    // A replacement comes from outside the effect pass. The transport's own reads share the pass's lease.
+    const runOutside = AsyncLocalStorage.snapshot();
     const { world, anchored, isReached } = await payBarrierWorld(t, {
       from: 'claim',
       async onAcquire(owner, _w, ctx) {
@@ -188,7 +200,7 @@ describe('payment barrier checks F1 through F19', () => {
         ctx.markDone();
         order.push('hold');
         const held = await owner.acquireConnectionFence();
-        const queued = owner.acquireConnectionFence().then(
+        const queued = runOutside(() => owner.acquireConnectionFence()).then(
           () => { order.push('acquired-unexpected'); },
           error => { order.push(`queued:${error?.code}`); },
         );
@@ -310,7 +322,8 @@ describe('payment barrier checks F1 through F19', () => {
     assert.equal(await nextFence(world.owner), true);
     const savedBefore = await world.saved(anchored.id);
     assert.equal(savedBefore.entry.payment, 'issued');
-    assert.deepEqual(savedBefore.held, ['anchor', 'payment']);
+    checkExecutedOrder(savedBefore);
+    assert.deepEqual(savedBefore.held, ['payment']);
     await world.close();
     const recordsBefore = await world.records();
     assert.deepEqual(statesOf(recordsBefore, 'native'), [...CONFIRMED_NATIVE, 'dispatch-withheld writes_stopped']);
@@ -368,7 +381,8 @@ describe('payment barrier checks F1 through F19', () => {
     assert.equal(await nextFence(world.owner), true);
     const saved = await world.saved(anchored.id);
     assert.equal(saved.entry.payment, 'issued');
-    assert.deepEqual(saved.held, ['anchor', 'payment']);
+    checkExecutedOrder(saved);
+    assert.deepEqual(saved.held, ['payment']);
     await world.close();
     assert.deepEqual(statesOf(await world.records(), 'native'), [...CONFIRMED_NATIVE, 'dispatch-unknown effect_failed']);
   });
@@ -706,14 +720,19 @@ describe('nine crash cuts of a payment retain exact signed bytes, history, reser
         assert.equal(signed[0].signature.data.replace('0x', ''), meta.signed.given[0]);
       }
       const savedBefore = await reopened.saved(tpl.id);
+      checkExecutedOrder(savedBefore);
       if (cut.lose === 'broadcastTx') {
-        assert.deepEqual(savedBefore.held, ['anchor'], 'payment reservation freed only on verified settlement');
+        assert.deepEqual(savedBefore.held, [], 'payment reservation freed only on verified settlement');
         assert.equal(savedBefore.entry.payment, 'done');
+        assert.deepEqual(savedBefore.slots, {});
+        const archived = await reopened.journal.withLock(owner => reopened.journal.archivedApproval(owner, tpl.id));
+        const payment = archived.useIntents['2:payment'];
+        assert.deepEqual([payment.writeState, payment.closed, archived.approvals[2].closed], ['issued', true, true]);
       } else {
-        assert.deepEqual(savedBefore.held, ['anchor', 'payment'], 'both amounts stay reserved');
+        assert.deepEqual(savedBefore.held, ['payment'], 'the payment stays reserved');
         assert.equal(savedBefore.entry.payment, 'issued', 'claim remains issued');
+        assert.equal(savedBefore.slots['2:payment'].writeState, 'issued', 'slot remains issued');
       }
-      assert.equal(savedBefore.slots['2:payment'].writeState, 'issued', 'slot remains issued');
 
       // Reopen / passive status checks send nothing.
       const status = await settle(reopened.buyer.status(tpl.id));

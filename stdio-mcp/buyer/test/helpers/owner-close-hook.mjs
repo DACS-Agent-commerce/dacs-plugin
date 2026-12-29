@@ -65,6 +65,7 @@ registerHooks({
           export const createNodeTransportOwner = (...args) => wrapOwner(real.createNodeTransportOwner(...args));
           export const createNodeAuthorityCapability = (opts, ...rest) => real.createNodeAuthorityCapability(opts ? { ...opts, owner: unwrapOwner(opts.owner) } : opts, ...rest);
           export const composeNodeWalletSession = (opts, ...rest) => real.composeNodeWalletSession(opts ? { ...opts, owner: unwrapOwner(opts.owner) } : opts, ...rest);
+          export const tieBuyerJournal = opts => real.tieBuyerJournal({ ...opts, owner: unwrapOwner(opts.owner) });
           export const createKeylessPurchaseSource = (opts, ...rest) => real.createKeylessPurchaseSource(opts ? { ...opts, owner: unwrapOwner(opts.owner) } : opts, ...rest);
           export const createKeylessEvidenceSource = (opts, ...rest) => real.createKeylessEvidenceSource(opts ? { ...opts, owner: unwrapOwner(opts.owner) } : opts, ...rest);
         `,

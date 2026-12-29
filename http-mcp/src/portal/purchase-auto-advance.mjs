@@ -9,7 +9,11 @@ export function purchasePhase(view){
   if(view.evidence?.outcomeUnknown)return 'readback';
   if(['awaiting_approval','approved'].includes(view.status))return 'approval';
   if(['payment_handoff','broadcast_reported','payment_uncertain'].includes(view.status))return 'readback';
-  if(view.status==='agreement_pending')return !p?.notSaved&&view.agreementSignatureSaved!==true&&(p?.stage==='identity'||view.autoAdvance?.requiresSignature!==false)?'approval':'readback';
+  if(view.status==='agreement_pending'){
+    const unsigned=p?.stage==='agreement-signing'&&view.agreementSignatureSaved===false&&view.delivery===null
+      &&Number.isSafeInteger(view.agreementSigningRevision)&&view.agreementSigningRevision>0&&view.agreementSigningRevision===p.revision;
+    return !p?.notSaved&&view.agreementSignatureSaved!==true&&(p?.stage==='identity'||(unsigned&&view.autoAdvance?.requiresSignature!==false))?'approval':'readback';
+  }
   if(view.status==='settled_verified'){
     if(!p)return 'ended';
     if(p.stage==='payment-observed')return p.nativePayment?.subsequentProtocol?.includes('native-evidence-readback-required')?'readback':'ended';
