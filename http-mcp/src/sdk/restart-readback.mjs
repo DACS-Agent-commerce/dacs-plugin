@@ -59,9 +59,11 @@ function deliverySchedule(db, id, at, answered = false) {
 }
 // A PID may be reused. Only a renewable claim from this format can keep another reporter out.
 const reportOwner = newId('report');
+const REPORT_MS = 30_000, OWNS_REPORT = "key = ? AND json_extract(value, '$.owner') = ? AND json_extract(value, '$.attempt') = ? AND json_extract(value, '$.until') > :at";
 let nextReport = 0;
-function reportBusy(row, at) {
+function reportBusy(row, at, db, key) {
   const saved = JSON.parse(row?.value ?? 'null');
+  if (saved?.owner && saved.until > at + REPORT_MS) db.prepare("UPDATE meta SET value = json_set(value, '$.until', ?) WHERE key = ? AND value = ?").run(at + REPORT_MS, key, row.value);
   return Boolean(saved?.owner && saved.until > at);
 }
 export async function withPaymentReport(db, now, operation, work, finish) {
@@ -75,36 +77,29 @@ export async function withPaymentReport(db, now, operation, work, finish) {
   const key = 'report/' + id, read = db.prepare('SELECT value FROM meta WHERE key = ?');
   const attempt = ++nextReport;
   const encode = until => JSON.stringify({ owner: reportOwner, attempt, until });
-  let until, claim;
   const taken = transaction(db, () => {
     const at = now();
-    if (reportBusy(read.get(key), at) || (status === 'settled_verified' && paymentRefused(operation.state.protocol))) return false;
-    until = at + MAX_GAP;
-    claim = encode(until);
-    db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(key, claim);
+    if (reportBusy(read.get(key), at, db, key) || (status === 'settled_verified' && paymentRefused(operation.state.protocol))) return false;
+    db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(key, encode(at + REPORT_MS));
     return true;
   });
   if (!taken) return { operation, verification: { outcome: 'readback_only' } };
 
   function check() {
-    if (now() >= until || read.get(key)?.value !== claim) throw new OperationError('invalid_state', 'payment report ownership changed');
+    if (!db.prepare('SELECT 1 FROM meta WHERE ' + OWNS_REPORT).get({ at: now() }, key, reportOwner, attempt)) throw new OperationError('invalid_state', 'payment report ownership changed');
   }
   const timer = setInterval(() => {
     try {
-      const at = now(), next = encode(at + MAX_GAP);
-      if (at < until && db.prepare('UPDATE meta SET value = ? WHERE key = ? AND value = ?').run(next, key, claim).changes) {
-        until = at + MAX_GAP;
-        claim = next;
-      } else clearInterval(timer);
+      if (!db.prepare("UPDATE meta SET value = json_set(value, '$.until', :at + ?) WHERE " + OWNS_REPORT).run({ at: now() }, REPORT_MS, key, reportOwner, attempt).changes) clearInterval(timer);
     } catch { /* A busy store can be retried only within the saved deadline. */ }
-  }, MAX_GAP / 3);
+  }, REPORT_MS / 3);
   timer.unref?.();
   try { return await paymentReports.run({ db, id, restart: Boolean(finish), check }, work); }
   finally {
     clearInterval(timer);
     transaction(db, () => {
       const at = now();
-      if (at < until && db.prepare('DELETE FROM meta WHERE key = ? AND value = ?').run(key, claim).changes) {
+      if (db.prepare('DELETE FROM meta WHERE ' + OWNS_REPORT).run({ at }, key, reportOwner, attempt).changes) {
         deliverySchedule(db, id, at, true);
         finish?.();
       }
@@ -292,7 +287,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   const finish = db.prepare('UPDATE meta SET value = ? WHERE key = ? AND value = ?');
   function eligible({ operationId, accountId }) {
     const operation = ops.get(accountId, operationId), p = operation?.state?.protocol, payment = coordinates.get(operationId);
-    return p && deliveryOpen(operation) && !p.delivery && !paymentRefused(p) && !reportBusy(savedSchedule.get('report/' + operationId), now())
+    return p && deliveryOpen(operation) && !p.delivery && !paymentRefused(p) && !reportBusy(savedSchedule.get('report/' + operationId), now(), db, 'report/' + operationId)
       && payment?.verifiedAt && payment.reportedTxHash && purchaseLinkAccess(operation, now) !== null;
   }
   let cursor = '';

@@ -129,18 +129,21 @@ test('one slow order does not block the other and an overlapping pass cannot rep
   t.mock.timers.enable({ apis: ['setInterval'] });
   const pending = new Promise(resolve => { end = resolve; });
   w.answer = id => id === slow ? pending : w.protocol(fast, { stage: 'delivered' });
+  function advanceLive(ms) {
+    for (let elapsed = 0; elapsed < ms; elapsed += 10_000) {
+      w.advance(10_000);
+      t.mock.timers.tick(10_000);
+    }
+  }
   w.advance(15_000);
   const signal = new AbortController().signal;
   await first.retryPaid(signal, 20);
   assert.deepEqual(w.reports.map(r => r.operationId).sort(), [slow, fast].sort());
-  w.advance(60_000);
+  advanceLive(60_000);
   w.start();
   await w.pass();
   assert.equal(w.reports.length, 2, 'the second server sees the reservation');
-  for (let i = 0; i < 3; i++) {
-    w.advance(200_000);
-    t.mock.timers.tick(200_000);
-  }
+  advanceLive(600_000);
   await first.retryPaid(signal, 20);
   assert.equal(w.reports.length, 2, 'the same server still has a running check');
   end();

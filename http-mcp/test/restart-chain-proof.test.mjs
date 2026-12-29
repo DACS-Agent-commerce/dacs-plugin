@@ -109,7 +109,7 @@ test('a brief stop before the network check counts once and starts another pass'
       return source.observeBinding(options);
     } }),
   });
-  const end = startRestartReadback({ ...check, now: Date.now, pause: async () => {},
+  const end = startRestartReadback({ ...check, now: Date.now,
     logger: { info: (_, entry) => outcomes.push(entry.outcome), warn() {} },
     close: async () => { await check.close(); closed = true; } });
   t.after(end);

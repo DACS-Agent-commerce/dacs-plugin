@@ -119,9 +119,11 @@ test('a page recheck and a second server cannot overlap a report in either direc
   const page = w.post('protocol/recheck');
   await until(() => Boolean(finish));
   try {
-    w.advance(200_000);
-    t.mock.timers.tick(200_000);
-    w.advance(100_001);
+    for (let i = 0; i < 30; i++) {
+      w.advance(10_000);
+      t.mock.timers.tick(10_000);
+    }
+    w.advance(1);
     await check.retryPaid(new AbortController().signal, 20);
     assert.equal(w.reports.length, 2);
   } finally { finish(); await page; }

@@ -123,10 +123,12 @@ test('a live call still owns the order after five minutes on another server', as
   try {
     assert.equal(w.reports.length, 1);
     const claim = w.claim();
-    w.advance(200_000);
-    t.mock.timers.tick(200_000);
-    assert.deepEqual(w.claim(), { ...claim, until: w.now() + 300_000 });
-    await w.pass(100_001);
+    for (let i = 1; i <= 30; i++) {
+      w.advance(10_000);
+      t.mock.timers.tick(10_000);
+      assert.deepEqual(w.claim(), { ...claim, until: w.now() + 30_000 });
+    }
+    await w.pass(1);
     await w.page();
     assert.equal(w.reports.length, 1);
   } finally { end(); await first.drain(); }
@@ -151,7 +153,7 @@ function onDisk(t) {
   const dir = mkdtempSync(join(tmpdir(), 'report-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'orders.sqlite');
-  return { ...paid(t, path), path };
+  return Object.assign(paid(t, path), { path });
 }
 
 async function worker(t, w) {
@@ -172,9 +174,9 @@ for (const route of ['timer', 'page']) test('a crash during a report leaves only
   assert.equal(await child.start(), 'report');
   const claim = w.claim();
   assert.ok(claim.owner && !('pid' in claim));
-  assert.equal(claim.until, w.now() + 300_000);
+  assert.equal(claim.until, w.now() + 30_000);
   await child.crash();
-  await w.pass(299_999);
+  await w.pass(29_999);
   await w.page();
   assert.equal(w.reports.length, 0);
   assert.deepEqual(w.claim(), claim);
@@ -240,4 +242,136 @@ test('a replaced timer cannot save its answer, change the gap or delete the page
     assert.deepEqual(schedule(), gap);
   } finally { resume(); finish?.(); await page; }
   assert.equal(w.claim(), null);
+});
+
+function saveDelivery(w) {
+  const { protocol } = w.ops.get('buyer', w.id).state;
+  w.ops.transition(w.id, 'settled_verified', 'settled_verified', { event: 'answer',
+    state: { protocol: { ...protocol, stage: 'delivered', delivery: { status: 'delivered' } } } });
+}
+
+function deliveredOnce(w, reports) {
+  assert.equal(w.reports.length, reports);
+  assert.equal(w.ops.get('buyer', w.id).state.protocol.delivery.status, 'delivered');
+  assert.equal(w.ops.history(w.id).filter(event => event.type === 'answer').length, 1);
+  assert.equal(w.claim(), null);
+}
+
+for (const sent of [false, true]) test('a stalled restart loses ownership ' + (sent ? 'after sending' : 'before sending'), async t => {
+  const w = paid(t);
+  let wake;
+  const stopped = new Promise(resolve => { wake = resolve; });
+  const first = withPaymentReport(w.db, w.now, w.ops.get('buyer', w.id), async () => {
+    if (sent) await w.page();
+    await stopped;
+    await assert.rejects(w.page(), { code: 'invalid_state' });
+    assert.throws(() => saveDelivery(w), { code: 'invalid_state' });
+  }, () => assert.fail('stale finish'));
+  w.advance(30_001);
+  w.answer = () => saveDelivery(w);
+  await w.page();
+  wake();
+  await first;
+  deliveredOnce(w, sent ? 2 : 1);
+});
+
+test('a live page excludes other processes after 40 and 310 seconds', async t => {
+  const w = onDisk(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let finish;
+  w.answer = () => new Promise(resolve => { finish = resolve; }).then(() => saveDelivery(w));
+  const first = w.page();
+  try {
+    for (let seconds = 10; seconds <= 310; seconds += 10) {
+      w.advance(10_000);
+      t.mock.timers.tick(10_000);
+      if (seconds === 40 || seconds === 310) assert.equal(await (await worker(t, w)).start(), 'done');
+    }
+  } finally { finish(); await first; }
+  deliveredOnce(w, 1);
+});
+
+for (const route of ['page', 'timer']) test('the ' + route + ' caps a five-minute owner once, without an immediate takeover', async t => {
+  const w = paid(t);
+  w.advance(15_000);
+  const old = { owner: 'gone', attempt: 9, until: w.now() + 300_000 };
+  w.db.prepare('INSERT INTO meta (key,value) VALUES (?,?)').run('report/' + w.id, JSON.stringify(old));
+  w.answer = () => saveDelivery(w);
+  if (route === 'timer') await w.pass(0);
+  else await w.page();
+  const capped = { ...old, until: w.now() + 30_000 };
+  assert.deepEqual(w.claim(), capped);
+  await w.pass(29_999);
+  await w.page();
+  assert.deepEqual(w.claim(), capped);
+  assert.equal(w.reports.length, 0);
+  if (route === 'timer') await w.pass(1);
+  else { w.advance(1); await w.page(); }
+  deliveredOnce(w, 1);
+});
+
+test('an hour back after a crash leaves one claim from the first check, even across processes', async t => {
+  const w = onDisk(t), child = await worker(t, w);
+  assert.equal(await child.start(), 'report');
+  const before = w.claim();
+  await child.crash();
+  w.advance(-3_600_000);
+  assert.equal(await (await worker(t, w)).start(), 'done');
+  assert.deepEqual(w.claim(), { ...before, until: w.now() + 30_000 });
+  w.answer = () => saveDelivery(w);
+  w.advance(29_999);
+  await w.page();
+  assert.equal(w.reports.length, 0);
+  w.advance(1);
+  await w.page();
+  deliveredOnce(w, 1);
+});
+
+test('an hour back shortens a live lease without fencing its owner', async t => {
+  const w = paid(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let finish;
+  w.answer = () => new Promise(resolve => { finish = resolve; }).then(() => saveDelivery(w));
+  const first = w.page(), claim = w.claim();
+  w.answer = () => assert.fail('overlapping report');
+  try {
+    w.advance(-3_600_000);
+    for (let i = 0; i <= 4; i++) {
+      if (i) { w.advance(10_000); t.mock.timers.tick(10_000); }
+      await w.page();
+      assert.deepEqual(w.claim(), { ...claim, until: w.now() + 30_000 });
+    }
+  } finally { finish(); await first; }
+  deliveredOnce(w, 1);
+});
+
+for (const cause of ['an hour forward', 'two busy renewals']) test(cause + ' can expire an in-flight report but only one answer commits', async t => {
+  const w = onDisk(t);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let answer;
+  w.answer = () => new Promise(resolve => { answer = resolve; }).then(() => saveDelivery(w));
+  const first = w.page(), claim = w.claim();
+  w.answer = () => saveDelivery(w);
+  if (cause === 'two busy renewals') {
+    const lock = openDatabase(w.path);
+    w.db.exec('PRAGMA busy_timeout = 0');
+    lock.exec('BEGIN IMMEDIATE');
+    try {
+      for (let i = 0; i < 2; i++) {
+        w.advance(10_000);
+        t.mock.timers.tick(10_000);
+        assert.deepEqual(w.claim(), claim);
+      }
+    } finally { lock.exec('ROLLBACK'); lock.close(); }
+    w.advance(9_999);
+    await w.page();
+    assert.equal(w.reports.length, 1);
+    w.advance(1);
+  } else w.advance(3_600_000);
+  t.mock.timers.tick(10_000);
+  assert.deepEqual(w.claim(), claim);
+  await w.page();
+  answer();
+  await assert.rejects(first, { code: 'invalid_state' });
+  deliveredOnce(w, 2);
 });
