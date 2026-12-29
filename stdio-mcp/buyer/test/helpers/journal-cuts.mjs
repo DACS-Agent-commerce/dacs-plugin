@@ -5,7 +5,10 @@ import { DatabaseSync, StatementSync } from 'node:sqlite';
 export function atOrderRecord(mock, state, act, { fails = false, kind = 'create' } = {}) {
   const { run } = StatementSync.prototype, { exec } = DatabaseSync.prototype;
   let isWritten = false, isDone = false;
-  const isWanted = ([key, , value]) => typeof key === 'string' && key.startsWith('eb/') && key.endsWith('/' + state) && typeof value === 'string' && JSON.parse(value).kind === kind;
+  // The client saves the handoff and the key request before the first effect-history row.
+  const isWanted = ['handoff-issued', 'request-taken'].includes(state)
+    ? args => args.some(value => typeof value === 'string' && value.startsWith('{') && JSON.parse(value).stage === state)
+    : ([key, , value]) => typeof key === 'string' && key.startsWith('eb/') && key.endsWith('/' + state) && typeof value === 'string' && JSON.parse(value).kind === kind;
   mock.method(StatementSync.prototype, 'run', function (...args) {
     if (!isDone && isWanted(args)) {
       if (fails) { isDone = true; act(); throw Object.assign(new Error('the disk did not take the record'), { code: 'EIO' }); }

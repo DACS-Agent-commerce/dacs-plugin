@@ -86,20 +86,15 @@ export async function checkRestart(t, cut) {
     });
     assert.deepEqual(await world.records(), records, setting);
     const current = journal();
-    const expected = structuredClone(reserved);
     if (cut === 'order' && setting === 'admitted') {
-      // Admission can verify the dispatched order even while seller activity stays stopped.
-      const order = expected.find(row => row.purchaseId === purchaseId && row.stage === 'anchor');
-      const intents = current.settlementIntents.filter(row => row.key === order.key);
-      assert.equal(intents.length, 1);
-      const [{ settlementId, historySeq, state, release }] = intents;
-      assert.deepEqual([settlementId, state, release], [purchaseId + ':anchor:' + historySeq + ':executed', 'done', true]);
+      // The seller is still suspended. A passive match cannot settle an issued order while its first approval stays open.
+      const order = reserved.find(row => row.purchaseId === purchaseId && row.stage === 'anchor');
+      const slot = current.useIntents[purchaseId]['1:anchor-create'];
+      assert.deepEqual([slot.writeState, slot.closed, current.approvals[purchaseId][1].closed], ['issued', false, false]);
+      assert.deepEqual(current.settlementIntents ?? [], []);
       assert.deepEqual([order.released, order.settlements], [false, []]);
-      order.released = true;
-      order.revision++;
-      order.settlements.push({ id: settlementId, prior: order.remaining, retained: order.parts, released: true, revision: order.revision });
     }
-    assert.deepEqual(world.reserved(), expected, setting);
+    assert.deepEqual(world.reserved(), reserved, setting);
     for (const field of ['approvals', 'useIntents', 'reservations', 'entries'])
       assert.deepEqual(current[field], saved[field], setting + ' ' + field);
   }

@@ -1089,7 +1089,7 @@ test('registered status follows live heldStep before publication, on unmatched h
   // Build a real unmatched-reservation hold on a real store & journal, then drive registered dacs_purchase_status through server.mjs.
   const w = await reconcileWorld(t);
   const {withClaimMark} = await import('../../src/claim-mark.mjs');
-  const {markIssued} = await import('../../src/approval-records.mjs');
+  const {markIssued, endClaim} = await import('../../src/approval-records.mjs');
   const heldId = await w.buy('held', {slot: 'approved'});
   // A cold reader checks the saved order's claim mark even when the daily limit is invalid.
   await w.edit(doc => {
@@ -1097,14 +1097,17 @@ test('registered status follows live heldStep before publication, on unmatched h
     doc.entries[heldId].agreementAnchor = 'approved';
   });
   const {claimMark} = withClaimMark(w.journal, h.dir, w.wallet.address);
+  const order = {purchaseId: heldId, slot: '1:anchor-create'};
   const writer = claimMark.protect({
     async claimPreparedWrite(owner) {
-      await w.journal.updateApprovals(owner, section => markIssued(section, {purchaseId: heldId, slot: '1:anchor-create'}));
-      await w.journal.updateUnderOwner(owner, doc => { doc.entries[heldId].agreementAnchor = 'done'; });
-      return {revision: w.journal.liveView().revision};
+      return w.journal.updateApprovals(owner, section => markIssued(section, {...order, writeState: 'claimed'}));
     }
   });
-  await w.locked(owner => writer.claimPreparedWrite(owner, {purchaseId: heldId, kind: 'anchor-create'}));
+  await w.locked(async owner => {
+    await writer.claimPreparedWrite(owner, {purchaseId: heldId, kind: 'anchor-create'});
+    await w.journal.updateApprovals(owner, section => endClaim(section, {...order, writeState: 'issued'}));
+    await w.journal.updateUnderOwner(owner, doc => { doc.entries[heldId].agreementAnchor = 'done'; });
+  });
   writeFileSync(w.keystorePath, JSON.stringify({ version: 1, address: w.wallet.address }));
   w.clock.offset += DAY;
   w.ledger.rollover = () => { throw Error('stopped'); };

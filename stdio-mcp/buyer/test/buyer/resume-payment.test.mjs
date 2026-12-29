@@ -286,6 +286,9 @@ test('approvals close only once the payment is verified and settled', async t =>
     world.on(stops);
     assert.equal((await resume(world, id)).code, null, name);
     assert.deepEqual(await stateOf(), ['settled_verified', 'done', []], `${name}: the next one finishes it`);
+    // This node still refuses the order read. The payment and the closed approvals cannot settle the order by themselves.
+    const { held, debits } = await world.saved(id), order = debits.find(row => row.stage === 'anchor');
+    assert.deepEqual([held, order.released, order.settlements, order.remaining], [['anchor'], false, [], order.parts], name);
   }
 });
 

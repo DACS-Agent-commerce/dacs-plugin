@@ -1095,12 +1095,16 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   /** `missing` is the step of a payment or a settlement that has no decisive answer yet. */
   async function readPurchase(owner, purchaseId, debits, matched, payment, paymentOnly = false, anchors) {
     if (payment === UNMATCHED) return {unmatched: true};
-    const anchor = paymentOnly ? holds.get(purchaseId)?.anchor
+    let anchor = paymentOnly ? holds.get(purchaseId)?.anchor
       : anchors ? anchors.get(purchaseId) : await readBack(owner, purchaseId, 'anchor', debits, matched);
-    const steps = [payment, anchor];
     // The first run is before the approval guard of the wallet is made. A close that fails changes no outcome, and the next run repeats it.
     const reason = matched !== false && settledStatus(purchaseId);
+    const order = !paymentOnly && reason === 'settled_verified' && anchor === ANCHOR_OPEN
+      && readers.operation(purchaseId)?.state?.protocol?.agreement && anchorSlot(journal, owner, purchaseId);
     const closed = reason && await closeOpenApprovals({guard: {closeBinding: closeApproval}, journal}, owner, {purchaseId, reason});
+    // recordedOrder deferred the passive read while the first approval was open. The order still needs its own proof.
+    if (closed && order?.writeState === 'issued' && !order.closed) anchor = await readBack(owner, purchaseId, 'anchor', debits, matched);
+    const steps = [payment, anchor];
     if (!paymentOnly && closed && reason === 'settled_verified' && steps.every(step => !step) && !isArchivedEntry(journal.liveView(), purchaseId)) {
       try {
         // An older run may have filed only the approvals while delivery was pending.

@@ -11,6 +11,18 @@ const release = (world, id) => world.journal.withLock(owner => world.reconciliat
 const reopen = (t, home) => createStartWorld(t, { home, ...REAL, startAt: START + HOUR / 60 });
 const withheld = ['p:signed', 'p:confirm-started', 'p:confirm-withheld'];
 
+// These closes predate the saved proof that the key was never called. Keep the client's request digest and both debits.
+async function closeWithoutProof(world) {
+  await world.close();
+  const saved = JSON.parse(readFileSync(world.journalFile, 'utf8'));
+  for (const [id, slots] of Object.entries(saved.useIntents)) {
+    const slot = slots['1:anchor-create'];
+    assert.deepEqual([slot.closed, slot.writeState, slot.unsigned.purchaseId], [true, 'unsent', id]);
+    delete slot.unsigned;
+  }
+  writeFileSync(world.journalFile, JSON.stringify(saved));
+}
+
 for (const [label, closed, states, change] of [
   ['open mark without history', false, []],
   ['closed mark without history', true, []],
@@ -32,7 +44,7 @@ for (const [label, closed, states, change] of [
   assert.deepEqual(await standing(world, id), released());
   assert.equal(await release(world, id), true);
   assert.deepEqual(sentOf(world.effects()), NOTHING);
-  await world.close();
+  await closeWithoutProof(world);
 
   const file = world.journalFile, finished = readFileSync(file);
   writeFileSync(file, open);
@@ -91,8 +103,8 @@ test('two closed orders at the same nonce each require their own withheld confir
   assert.notEqual(second, id);
   assert.deepEqual(await standing(world, id), released());
   assert.deepEqual(await standing(world, second), released());
+  await closeWithoutProof(world);
   const file = world.journalFile, finished = readFileSync(file);
-  await world.close();
   const nonces = [];
   for (const [index, purchaseId] of [id, second].entries()) {
     writeFileSync(file, marks[index]);
@@ -114,7 +126,7 @@ test('a closed order with no wallet records blocks a new purchase before its fir
   const home = newHome(t), { world, id, saved } = await runStart(t, { home, ...REAL, before: FAULTS.connection });
   assert.deepEqual(await standing(world, id), released());
   assert.deepEqual(sentOf(world.effects()), NOTHING);
-  await world.close();
+  await closeWithoutProof(world);
   const next = await reopen(t, home);
   const attempt = await buyNext(next);
   assert.deepEqual([next.pages.length, next.count('page.prepare'), attempt.code, attempt.sent], [0, 0, 'purchase_wallet_blocked', NOTHING]);

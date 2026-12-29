@@ -22,12 +22,13 @@ const { createStartSeller, signedListing } = await import('../helpers/start-sell
 const { row: listingRow } = await import('./fixtures/listing.mjs');
 
 const PAGE = 'the page of the order record is open', CLAIMED = 'after the claim', SIGNED = 'after the signature', OTHER_ID = 'second-report', DAY = 86_400_000;
+const HOST = 'the host claim alone', HANDOFF = 'handoff-issued';
 
 const [, , moment, savedFile] = process.argv;
 if (moment) {
   let world;
   const leave = () => { writeFileSync(savedFile, JSON.stringify(world.saved())); process.kill(process.pid, 'SIGKILL'); };
-  if (moment === CLAIMED) observed.change.createApprovalGuard = (real, given) => {
+  if (moment === HOST) observed.change.createApprovalGuard = (real, given) => {
     const guard = real(given);
     return Object.freeze({ ...guard, async claimPreparedWrite(...args) { await guard.claimPreparedWrite(...args); leave(); } });
   };
@@ -35,6 +36,9 @@ if (moment) {
   // does not end within the purchase's time. The first page asks for the purchase and the second one for its order record.
   world = await createFactoryWorld({ mock, after() {} }, { startAt: Math.ceil(Date.now() / DAY) * DAY + DAY / 2,
     answer({ number }) { if (moment === PAGE && number === 2) leave(); return 'approve'; } });
+  // The client has saved its claim at handoff. Once the wallet takes the request, an empty history cannot clear it.
+  if (moment === HANDOFF) atOrderRecord(mock, HANDOFF, leave);
+  if (moment === CLAIMED) atOrderRecord(mock, 'request-taken', leave);
   if (moment === SIGNED) atOrderRecord(mock, 'signed', leave);
   await (await world.serverTools())('dacs_buy', world.request);
   process.exit(1);
@@ -270,9 +274,9 @@ for (const [when, records] of [[CLAIMED, []], [SIGNED, ['signed']]]) test(`a sto
   });
 });
 
-for (const states of [['signed', 'signed-held'], ['signed', 'confirm-started', 'confirm-withheld']]) test(`the next purchase after ${states.at(-1)} is decided at the daily limit`, async t => {
+for (const states of [[], ['signed', 'signed-held'], ['signed', 'confirm-started', 'confirm-withheld']]) test(`the next purchase after ${states.at(-1) ?? HOST} is decided at the daily limit`, async t => {
   async function ended(t) {
-    const stopped = await stoppedWorld(t, CLAIMED), { w, id } = stopped;
+    const stopped = await stoppedWorld(t, states.length ? HANDOFF : HOST), { w, id } = stopped;
     const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
     const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
     const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
@@ -283,6 +287,7 @@ for (const states of [['signed', 'signed-held'], ['signed', 'confirm-started', '
     } finally { durableJournal.close(); }
     assert.deepEqual(await createsOf(w), states);
     assertKept(stopped, await stopped.restart(), 'cancelled');
+    if (!states.length) assert.equal(savedJournal(w).useIntents[id]['1:anchor-create'].unsigned.neverClaimed, true);
     assert.equal(countedToday(stopped.w), stopped.need);
     return stopped;
   }
