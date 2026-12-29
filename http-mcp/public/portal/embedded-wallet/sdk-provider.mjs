@@ -1956,8 +1956,13 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     let signed, answer, validity, issued, originalSignedBytes;
     const matches = content => anchorContentMatches(content, plan, debit, address, postFork);
+    // The client reads the saved signature only in the form this record names. Before signing, size it with the longest form.
+    const signatureDomain = () => {
+      const activated = answer === undefined || answer.forks.signatureDomain?.activated === true;
+      return { activated, chainId: activated ? answer?.chainId ?? Number.MAX_SAFE_INTEGER : null };
+    };
     const issuedRecord = (signedTransaction) => ({
-      lane, stage: 'broadcast-started', nonce: plan.nonce, hash: signedTransaction.hash, signedTransaction,
+      lane, stage: 'broadcast-started', nonce: plan.nonce, hash: signedTransaction.hash, signatureDomain: signatureDomain(), signedTransaction,
       approved: { ...structuredClone(plan), storageFeeOs: plan.storageFeeOs.toString(), debit: approvedDebitRecord },
     });
     // Both sizes belong to the bound journal. With the constructor's journal only the limit on signed bytes applies.
