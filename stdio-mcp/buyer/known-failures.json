@@ -7,13 +7,6 @@
     "expect": "{\"purchaseId\":\"<saved purchase>\",\"outcome\":{\"class\":\"readback-only\",\"code\":\"ended_record_unknown\",\"retry\":\"none\",\"transportInvoked\":null},\"status\":\"cancelled\",\"stage\":\"agreement-signing\",\"approvals\":{\"1\":\"approved\",\"2\":\"none\"},\"labels\":{\"network\":\"genesis d59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc\",\"status\":\"Cancelled while the buyer wallet nonce proved the payment slot was not consumed, or (a payment handed to a wallet, with the nonce-slot gate on) once another transaction took the slot. A later confirmed read of the old transfer can still settle it.\"},\"next\":\"none\",\"message\":\"Purchase <saved purchase> has ended. Its order record was not sent to the network. The seller was not paid. The reserved amount still counts toward the daily limit of the day it is counted for.\",\"diagnostics\":{\"ended\":false,\"plan\":\"none\",\"reservation\":\"agreement_handoff_issued\"}}\n+ actual - expected\n\n  [\n    [\n      'after the signature'\n    ],\n+   'cancelled',\n-   'agreement_rejected',\n    false\n  ]\n"
   },
   {
-    "file": "buyer/test/buyer/factory-start.test.mjs",
-    "test": "a new block at both tries of an order record ends that purchase in the real factory, and the next one goes through",
-    "class": "main-defect",
-    "reason": "P285 covers the saved order request across both block checks.",
-    "expect": "This wallet is blocked by purchase <blocking purchase>. Its order record may or may not have been sent, so no new purchase or payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, try again. A contested archived order keeps this wallet blocked even after a restart. If it was never sent, restarting this server and trying again may free the wallet if the saved records prove it, but this version may keep it blocked even after a restart. You can buy with another wallet. Nothing was signed or paid for this new request.\n+ actual - expected\n\n  [\n+   'purchase_wallet_blocked',\n+   undefined,\n-   null,\n-   'settled_verified',\n    [\n-     'issued',\n      'unsent'\n    ],\n    [\n+     0,\n+     0,\n+     0\n-     2,\n-     2,\n-     2\n    ]\n  ]\n"
-  },
-  {
     "file": "buyer/test/buyer/signer.test.mjs",
     "test": "with the testnet-tp1 activation > a node login for another request, a closed pass, no pass or any text is refused with no signature, and none is ever saved",
     "class": "main-defect",

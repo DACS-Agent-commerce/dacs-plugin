@@ -59,7 +59,7 @@ test('one stop callback outlives a failed attempt and closes every open approval
 
     await assert.rejects(factory.get(), error => error === failure);
     const [first] = observed.calls.buildPurchaseService;
-    assert.deepEqual(atFailure, [false, false, true], 'the attempt was open, and it stops being the current one before anything of it is cancelled');
+    assert.deepEqual(atFailure, [false, true, true], 'the attempt was open, and its own check and the factory both say stopped as soon as it is cancelled');
     assert.equal(first.args[0].stopped(), true, 'the attempt that failed is over');
     const before = asked[0];
     assert.deepEqual([factory.stoppedCallback() === stopped, stopped()], [true, true], 'there is no attempt between two attempts');
@@ -84,7 +84,7 @@ test('one stop callback outlives a failed attempt and closes every open approval
     whenCancelled(1, seen => { atClose = seen; });
     const closing = factory.close();
     assert.equal(stopped(), true, 'it is stopped before the close has settled');
-    assert.deepEqual(atClose, [false, true], 'the flag of the factory comes before every cancellation');
+    assert.deepEqual(atClose, [true, true], 'the own check of the attempt and the factory both say stopped as soon as it is cancelled');
     await closing;
     assert.deepEqual([factory.stoppedCallback() === stopped, stopped()], [true, true]);
     assert.deepEqual([w.links, w.effects()], [[], NOTHING]);
