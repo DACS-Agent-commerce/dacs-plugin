@@ -1376,7 +1376,7 @@ async function purchaseFlow(id) {
       : view.linkReadbackOnly ? el('p', { class: 'warn' },
         'You cannot approve anything new with this link. ',
         paid && (writesSuspended || view.sellerSuspension) ? 'Payment verified. The pending delivery is paused. This link can only read the saved status.'
-          : paid ? 'Payment verified. Use “Re-check DACS steps” to check the pending delivery. Save your report when it appears.'
+          : paid ? ev.next ?? 'Payment verified. Save your report when it appears.'
           : 'Use “Re-check DACS steps” to check the payment.',
         !paid && !proven && !notSent && !ev.reportedTxHash && ['payment_handoff', 'payment_uncertain'].includes(view.status)
           ? ' With the matching wallet and network connected, this browser can report a payment automatically from a saved transaction hash.' : '')

@@ -83,7 +83,7 @@ import { createFetchedRequestCheck } from './fetched-request.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
 import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
 import { alreadyCancelledText, createRepeatedCancel } from './repeated-cancel.mjs';
-import { createRestartCancel, RECORDED_ORDER_CANCEL_REASON } from './restart-readback.mjs';
+import { createRestartCancel, RECORDED_ORDER_CANCEL_REASON, withPaymentReport } from './restart-readback.mjs';
 import { paymentIsOut } from './restart-payment-cancel.mjs';
 import { createPaymentNotSent } from './payment-not-sent.mjs';
 import { PAYMENT_OPEN_STATUSES, paymentKeptText, recordedOrderEndedText } from './purchase-refusals.mjs';
@@ -546,7 +546,7 @@ function isSavedSeller(result, { terms, state }) {
  * - `sessionVerifier(verifier, session)` wraps a new session's verifier so that the gate can capture its answer, and
  *   `sessionOf(verifier)` returns the `{ accountId, wallet, admission }` a wrapped verifier was made for.
  */
-function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }) {
+function createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup }) {
   const dispatches = new AsyncLocalStorage();
   const sessionsByVerifier = new WeakMap();
 
@@ -625,6 +625,7 @@ function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }) 
       try {
         if (gateClass === 'order') await admitOrder(dispatch, operation, session);
         dispatch.recovering = gateClass === 'recovery';
+        if (action === 'protocolRecheck' || action === 'reportWalletResult') return await withPaymentReport(db, now, operation, invoke);
         return await invoke();
       } finally {
         // A callback that outlives the action still holds this object, so it is ended here and not only left behind.
@@ -1199,7 +1200,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now, readback: (id, token) => passive.readers.portalOperation(id, token) });
-  const sellerGate = createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup });
+  const sellerGate = createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup });
   const rows = createRecoveryRows({ db, now, provenUnfetched: id => delivery.provenUnfetched(id) });
   const digest = startupResult.ok && bindingDigestOf(startupResult.binding);
   function currentBindingDigest() {

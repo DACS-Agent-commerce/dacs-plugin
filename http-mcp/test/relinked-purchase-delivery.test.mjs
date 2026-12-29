@@ -74,13 +74,12 @@ async function deliveryOf(world, order) {
 }
 
 /** A purchase whose payment is verified and whose seller was not asked for the delivery, with the recovery row that `prepare` saves. */
-async function paidWorld(t, delayFromEnd) {
-  const world = await sellerComposition(t), w = await enabledApp(t, world), order = await world.order(await world.buyer()), { accountId, wallet } = order.buyer;
+async function paidWorld(t, { late = false, delayFromEnd } = {}) {
+  const world = await sellerComposition(t, { recoverable: late }), w = await enabledApp(t, world), order = await world.order(await world.buyer()), { accountId, wallet } = order.buyer;
   await world.handedOff(order);
   const txHash = await world.pay(order, 'included');
   if (delayFromEnd !== undefined) {
     const read = world.nodeAnswer, includedAt = world.row(order).state.protocol.sessionDelegation.payload.expiresAt + delayFromEnd;
-    world.clock = includedAt;
     world.nodeAnswer = (call) => {
       const answer = read(call);
       if (!answer || call.message !== 'getBlockByNumber') return answer;
@@ -90,13 +89,14 @@ async function paidWorld(t, delayFromEnd) {
       });
     };
   }
+  if (late) world.clock = START + 31 * MINUTE; // Verify at the time of the late check, keeping the block time above.
   world.resolve = () => undefined;
   await world.facade.reportWalletResult({ ...order.args, txHash });
   world.resolve = null;
+  if (late) world.sessions.retireAll();
   saveRow(w.h, { operationId: order.id, accountId, wallet: wallet.address });
   assert.equal(world.row(order).status, 'settled_verified');
-  const seller = await deliveryOf(world, order);
-  // The chain shows the evidence of the payment, and the delivery once `shows` is called.
+  const seller = await deliveryOf(world, order); // Only the payment is visible until `shows` is called.
   world.readEvidence = async () => ({ disposition: 'present', ref: seller.paid.ref, receipt: seller.paid.receipt, signedProjection: seller.paid.signedProjection });
   const shows = () => Object.assign(world, { readDeliverable: async () => seller.report, readDeliveryEvidence: async () => seller.evidence });
   Object.assign(world, { readDeliverable: NOT_SHOWN, readDeliveryEvidence: NOT_SHOWN });
@@ -152,7 +152,7 @@ test('a late check reports a payment included during the approval', async (t) =>
 });
 
 /** A late report and the lookups of its delivery use one saved command. */
-async function checkLateReport(paid, transfer, next) {
+async function checkLateReport(paid, transfer, next, relinked) {
   const { world, order, seller } = paid, { terms, state: { protocol: before } } = world.row(order);
   const { sessionBegin, sessionCommandCapability, sessionDelegation, agreementBinding } = before;
   assert.deepEqual(before.transfer, transfer);
@@ -179,8 +179,8 @@ async function checkLateReport(paid, transfer, next) {
     assert.deepEqual(protocol.transfer, transfer);
     assert.equal(protocol.sessionBegin.approvalSnapshot.approved.approvedAmountOs, terms.price.amountOs);
     assert.deepEqual([evidence.reportedTxHash, evidence.receipt.txHash, evidence.receipt.blockNumber, evidence.receipt.amountOs], [txHash, txHash, blockNumber, terms.price.amountOs]);
-    assert.equal(evidence.next, next);
-    assert.equal(evidence.protocol.next, `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${order.id}. Check again on this page to read the delivery status. A check may resume delivery only while this server can still report your payment to the seller. If that access has ended, the seller must finish the delivery.`);
+    assert.equal(evidence.next, relinked ? next : `Paid. We are still telling the seller. Do not pay again. Keep your order number: ${order.id}.`);
+    assert.equal(evidence.protocol.next, relinked ? `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${order.id}. Check again on this page to read the delivery status. A check may resume delivery only while this server can still report your payment to the seller. If that access has ended, the seller must finish the delivery.` : `Paid. We are still telling the seller. Do not pay again. Keep your order number: ${order.id}.`);
     assert.deepEqual([protocol.stage, protocol.delivery, protocol.attempts.at(-1)], ['payment-evidenced', null,
       { at: new Date(world.clock).toISOString(), step: 'native-evidence', outcome: 'verified-source-native-read' }]);
     assert.deepEqual(protocol.paymentEvidence, { ref: seller.paid.ref, anchorReceipt: seller.paid.receipt, txHash, blockNumber });
@@ -198,7 +198,7 @@ async function checkLateReport(paid, transfer, next) {
   const second = await check(paid, seller.pending);
   assert.deepEqual(second.sent, [COMMAND, COMMAND]);
   assert.deepEqual(wire.slice(1), [['1', bodyB64], [undefined, bodyB64]]);
-  saved(second, 4);
+  saved(second, 3);
   // A delivery-ready answer completes the lookup. The chain still shows only the payment evidence.
   const ready = await check(paid, seller.ready);
   assert.deepEqual(ready.sent, [COMMAND]);
@@ -212,18 +212,18 @@ async function checkLateReport(paid, transfer, next) {
 test('a late check reports the verified payment and explains the delivery for each block time', async (t) => {
   const atOrAfter = 'paid. This program verified the payment on the chain. Its block came at or after the end of this approval. A person at the seller must release the delivery. Send no second payment. Keep the transaction hash and ask the seller.';
   const unknown = 'paid, delivery not confirmed yet; do not pay again (the seller has not confirmed the delivery; ask again later)';
-  for (const [name, delay] of [['at the end', 0], ['after the end', 1000], ['missing'], ['unreadable']]) {
+  for (const [name, delay, relinked = true] of [['unchanged wallet link', 0, false], ['at the end', 0], ['after the end', 1000], ['missing'], ['unreadable']]) {
     await t.test(name, async (t) => {
-      const paid = await paidWorld(t, delay), { world, order } = paid;
+      const paid = await paidWorld(t, { late: true, delayFromEnd: delay }), { world, order } = paid;
       const { transfer, sessionDelegation } = world.row(order).state.protocol;
       if (delay === undefined) {
         if (name === 'missing') delete transfer.includedAt;
         else transfer.includedAt = 'unreadable';
         world.save(order, { transfer });
       } else assert.equal(transfer.includedAt, sessionDelegation.payload.expiresAt + delay);
-      await paid.link();
-      world.clock = START + 31 * MINUTE;
-      await checkLateReport(paid, transfer, delay === undefined ? unknown : atOrAfter);
+      if (relinked) await paid.link();
+      assert.equal(world.row(order).updatedAt, new Date(world.clock).toISOString());
+      await checkLateReport(paid, transfer, delay === undefined ? unknown : atOrAfter, relinked);
     });
   }
 });
@@ -273,4 +273,54 @@ test('a restart before the seller was asked has the same outcome on an unchanged
   assert.deepEqual(world.sends, []);
   const { sent, protocol } = await check(paid, seller.ready);
   assert.deepEqual([sent, ...unasked(protocol)], [[], ...UNASKED], ONE_CONNECTION);
+});
+
+test('a late lookup reuses the saved attempt and the signed delivery survives a restart after relinking', async (t) => {
+  const paid = await paidWorld(t, { late: true, delayFromEnd: 0 }), { world, w, order, seller } = paid;
+  await paid.link();
+  const payment = world.coordinates.get(order.id), { transfer } = world.row(order).state.protocol;
+  // Observe the stored attempt at each send, including replay-only requests.
+  const send = world.send, wire = [];
+  world.send = (request) => {
+    const { requestId } = JSON.parse(request.body), key = `session:${requestId}`;
+    const { attempts, attemptId } = world.row(order).state.protocol.sellerRequests[key];
+    wire.push([request.headers['x-dacs-replay-only'], Buffer.from(request.body).toString('base64url'), attempts, attemptId]);
+    return send(request);
+  };
+  const first = await check(paid, seller.pending);
+  const { requestId, body } = world.sends[0].parsed, key = `session:${requestId}`;
+  assert.equal(body.payload.txHash, transfer.txHash);
+  const { bodyB64, attemptId } = first.protocol.sellerRequests[key];
+  await paid.restart();
+  assert.deepEqual(world.row(order).state.protocol.sellerRequests[key], first.protocol.sellerRequests[key]);
+  const second = await check(paid, seller.pending);
+  const retry = second.protocol.sellerRequests[key];
+  assert.deepEqual(second.protocol.transfer, transfer);
+  assert.deepEqual(second.protocol.paymentEvidence, first.protocol.paymentEvidence);
+  assert.notEqual(retry.attemptId, attemptId);
+  // The seller is ready before the node shows the delivery.
+  const waiting = await check(paid, seller.ready);
+  assert.deepEqual([waiting.sent, waiting.protocol.nativeEvidence.delivery, waiting.protocol.delivery], [[COMMAND], 'delivery-ready', null]);
+  assert.deepEqual(waiting.protocol.delegatedCommandHandoffs, first.protocol.delegatedCommandHandoffs);
+  await paid.restart();
+  paid.shows();
+  const ready = await check(paid, seller.ready, { verifyAnswer: true });
+  assert.deepEqual([first.sent, second.sent, ready.sent], [[COMMAND], [COMMAND, COMMAND], [COMMAND]]);
+  assert.deepEqual(wire, [[undefined, bodyB64, 2, attemptId], ['1', bodyB64, 2, attemptId],
+    [undefined, bodyB64, 3, retry.attemptId], ['1', bodyB64, 3, retry.attemptId], ['1', bodyB64, 3, retry.attemptId]]);
+  assert.equal(ready.protocol.nativeEvidence.delivery, 'delivery-ready');
+  assert.deepEqual(ready.protocol.delivery.report, seller.report.artifact);
+  world.forget();
+  await paid.restart();
+  const { ops } = w.h.app.services, { protocol } = ops.get(order.buyer.accountId, order.id).state;
+  assert.deepEqual([world.sends, wire.length, w.node.writes, world.forbidden], [[], 5, [], []]);
+  assert.equal(w.captured.walletRequests.length, 0);
+  for (const bridge of w.captured.bridges) assert.equal(bridge.requestWallets, 0);
+  assert.deepEqual(protocol.sellerRequests[key], retry);
+  assert.deepEqual([protocol.stage, protocol.delivery.report], ['delivered', seller.report.artifact]);
+  assert.deepEqual(protocol.transfer, transfer);
+  assert.deepEqual(protocol.paymentEvidence, first.protocol.paymentEvidence);
+  assert.deepEqual([payment.handoffs, payment.reportedTxHash, ...world.transfers.keys()], [1, transfer.txHash, transfer.txHash]);
+  assert.deepEqual(world.coordinates.get(order.id), payment);
+  assert.equal(ops.history(order.id).filter(e => e.type === 'settled_verified').length, 1);
 });

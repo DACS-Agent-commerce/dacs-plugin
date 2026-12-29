@@ -411,6 +411,10 @@ PLUGIN_SCHEMA.push(`CREATE TRIGGER IF NOT EXISTS native_payment_record BEFORE UP
             AND NOT COALESCE(${ADMISSIONS_PROVEN}, 0)))
       BEGIN SELECT RAISE(ABORT, 'native_payment_cancel_unproven'); END`);
 
+// Keep missing and JSON-null deliveries in the retry scan. SQLite updates membership with the order.
+const pendingIndex = `CREATE INDEX IF NOT EXISTS operations_pending_delivery ON operations(id)
+  WHERE kind = 'purchase' AND status = 'settled_verified' AND json_extract(state, '$.protocol.delivery') IS NULL`;
+
 function connect(path, initialize) {
   const db = new DatabaseSync(path);
   try {
@@ -477,12 +481,13 @@ function installKeySchema(db) {
   db.exec("INSERT INTO meta VALUES ('signed_relay_keys', '1')");
 }
 
-function referenceSchema(withKeys = true) {
+function referenceSchema(withKeys, indexed) {
   const reference = new DatabaseSync(IN_MEMORY);
   try {
     reference.exec(PURCHASE_STATE_SCHEMA);
     for (const statement of PLUGIN_SCHEMA) reference.exec(statement);
     if (withKeys) installKeySchema(reference);
+    if (indexed) reference.exec(pendingIndex);
     return describeSchema(reference);
   } finally {
     reference.close();
@@ -498,6 +503,11 @@ function mapDifference(actual, expected) {
     if (!expected.has(name)) return `${name} is not part of the schema`;
   }
   return null;
+}
+
+function inspectRules(db, withKeys) {
+  const actual = describeSchema(db);
+  return schemaDifference(actual, referenceSchema(withKeys, actual.objects.has('operations_pending_delivery')));
 }
 
 function schemaDifference(actual, expected) {
@@ -587,8 +597,9 @@ function readState(path) {
     const versionRow = hasMeta ? db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() : undefined;
     const version = versionRow?.value ?? null;
     const legacy = isCurrentVersion(version) && !db.prepare("SELECT 1 FROM meta WHERE key='signed_relay_keys'").get();
-    const difference = isCurrentVersion(version) ? schemaDifference(describeSchema(db), referenceSchema(!legacy)) : null;
-    return { objects, version, difference, legacy, unfinished: isEarlierVersion(version) ? countUnfinished(db) : null };
+    const difference = isCurrentVersion(version) ? inspectRules(db, !legacy) : null;
+    const needsIndex = isCurrentVersion(version) && !db.prepare("SELECT 1 FROM sqlite_master WHERE name='operations_pending_delivery'").get();
+    return { objects, version, difference, legacy: legacy || needsIndex, unfinished: isEarlierVersion(version) ? countUnfinished(db) : null };
   } catch (error) {
     throw new Error(`cannot read the state database ${path}: ${error.message}. Nothing in the file was changed. It may hold an unfinished purchase. ${keepAll()}`, { cause: error });
   } finally {
@@ -609,6 +620,7 @@ function createDatabase(path) {
     db.exec(PURCHASE_STATE_SCHEMA);
     for (const statement of PLUGIN_SCHEMA) db.exec(statement);
     installKeySchema(db);
+    db.exec(pendingIndex);
     db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('schema_version', String(SCHEMA_VERSION));
     db.exec('COMMIT');
     return true;
@@ -722,9 +734,10 @@ export function openDatabase(path) {
       throw new PurchaseStateSchemaError('the schema version changed during open');
     }
     const installed = db.prepare("SELECT 1 FROM meta WHERE key='signed_relay_keys'").get();
-    const difference = schemaDifference(describeSchema(db), referenceSchema(Boolean(installed)));
+    const difference = inspectRules(db, Boolean(installed));
     if (difference) throw new PurchaseStateSchemaError(difference);
     if (!installed) installKeySchema(db);
+    db.exec(pendingIndex);
     db.exec('COMMIT');
     return true;
   });

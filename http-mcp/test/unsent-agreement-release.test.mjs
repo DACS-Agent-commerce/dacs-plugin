@@ -416,7 +416,7 @@ test('a verified payment with open delivery shows the limits of a status check o
     assert.deepEqual(await p.state(), payment);
     assert.deepEqual([page.status, page.body.status, chat.structuredContent.status, chat.structuredContent.approvalUrl],
       [200, 'settled_verified', 'settled_verified', null]);
-    assert.equal(page.body.evidence.protocol.next, guidance('on this page', paused));
+    assert.equal(page.body.evidence.protocol.next, paused ? guidance('on this page', paused) : `Paid. We are still telling the seller. Do not pay again. Keep your order number: ${operationId}.`);
     assert.equal(chat.structuredContent.next, guidance('on the purchase page', paused));
   });
   for (const options of [{ held: true }, { stopped: true }, { held: true, stopped: true, paused: true }]) {
