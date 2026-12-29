@@ -1,7 +1,7 @@
 // Reopen the buyer over each saved set of wallet files, with the same state folder and scripted chain.
 import assert from 'node:assert/strict';
 import { chmodSync, copyFileSync, cpSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 import { createPayWorld } from '../helpers/pay-world.mjs';
 import { newHome } from '../helpers/unsent-anchor.mjs';
@@ -232,4 +232,11 @@ test('the payment waits for a successful read of the saved mark', async t => {
   assert.equal(world.effects().sends, atClaim.sends);
   assert.deepEqual((await world.saved(start.id)).held, ['anchor', 'payment']);
   assert.equal((await world.buy()).code, 'purchase_files_older');
+});
+
+test('the host example of the guide keeps the saved mark outside the keystore folder', () => {
+  const guide = readFileSync(new URL('../../../BUYER.md', import.meta.url), 'utf8');
+  const setting = name => guide.match(new RegExp(`"${name}": "([^"]+)"`))[1];
+  const state = setting('DEMOS_STATE_DIR'), keys = dirname(setting('DEMOS_KEYSTORE'));
+  assert.ok(relative(keys, state).startsWith('..'), `${state} is inside ${keys}`);
 });

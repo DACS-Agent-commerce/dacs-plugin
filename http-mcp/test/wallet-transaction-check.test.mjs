@@ -2,6 +2,21 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transactionWallet } from './helpers/tp1-transaction-wallet.mjs';
 
+for (const [name, payBy, signs] of [
+  ['before its end', () => performance.now() + 60_000, true],
+  ['at its end', () => performance.now(), false],
+  ['with an end that cannot be read', () => NaN, false],
+]) test(`the pinned wallet compares the end of a payment itself at key use: ${name}`, async t => {
+  const w = await transactionWallet(t, 'pay');
+  try {
+    w.session.setRelayAccess('a'.repeat(43));
+    w.phase = phase => phase === 'give-back' ? { givenBack: true, ended: true } : { binding: w.observe(), leaseId: 'c0ffee00'.repeat(4) };
+    const answer = await w.send({ ...w.effect, approvalRefresh: () => true, payBy: payBy() });
+    assert.equal(w.inputs.length, signs ? 1 : 0, answer.error?.message);
+    if (!signs) assert.deepEqual([answer.success, answer.error?.code, w.posts], [false, 'approval_consumed', []]);
+  } finally { w.restore(); }
+});
+
 for (const kind of ['pay', 'create']) {
   test(`an unpinned ${kind} request checks the transaction without a purpose label`, async t => {
     const w = await transactionWallet(t, kind, { profile: 'devnet-agreement' });

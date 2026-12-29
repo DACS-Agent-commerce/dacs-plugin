@@ -284,6 +284,12 @@ function checkOwner({kind, paid, round}, {request, material}, binding, current) 
  * before that. `unsent`: it never will. A claim that was saved as `issued` at once says neither.
  */
 const CLAIM_STATES = ['claimed', 'unsent'], WRITE_STEPS = {approved: ['issued', 'claimed'], claimed: ['issued', 'unsent']};
+/**
+ * What the process that ended an order record as `unsent` saves with the close when the key was never called for it. Only the shape is
+ * checked here. Whether it fits the purchase, the claim, the wallet, the network and the order's bytes is for the reconciliation to say.
+ */
+const unsignedProof = shape({purchaseId: string, bindingHash: hex, requestHash: hex, originalRequestHash: hex, storageAddress: string,
+  wallet: string, walletJournalId: string, network: string, chainIdentity: string});
 
 function readSlot(slot, intent, records, bindings) {
   const descriptor = parseSlot(slot);
@@ -306,6 +312,10 @@ function readSlot(slot, intent, records, bindings) {
     if (hasState) hashes.writeState = state;
   }
   if (closed) {
+    if (Object.hasOwn(intent, 'unsigned')) {
+      requireValid(kind === 'anchor-create' && state === 'unsent' && unsignedProof(intent.unsigned));
+      hashes.unsigned = intent.unsigned;
+    }
     requireValid(canonicalize(intent) === canonicalize(hashes));
     return null;
   }
@@ -535,16 +545,17 @@ export function replaceReapprovalRound(section, {purchaseId, binding}) {
   return commitSection(section, purchaseId, {...records, R: next}, closeOwned(slots, 'R', round));
 }
 
-/** Close a binding and remove its slot bodies once. Refuse missing bindings or invalid first revisions. */
-export function closeSlots(section, {purchaseId, approval, closedRevision}) {
+/** Close a binding and remove its slot bodies once. Refuse missing bindings or invalid first revisions. `unsigned` is the proof kept with an unsent order record. */
+export function closeSlots(section, {purchaseId, approval, closedRevision, unsigned}) {
   if (![1, 2, 'R'].includes(approval)) refuse(unknown);
   const {records, slots} = purchaseRecords(section, purchaseId);
   const binding = records[approval];
   if (!binding) refuse('approval_binding_missing');
   if (binding.closed) return section;
   if (!positive(closedRevision)) refuse(badBinding);
-  return commitSection(section, purchaseId, {...records, [approval]: {...binding, closed: true, closedRevision}},
-    closeOwned(slots, approval, binding.round));
+  const closed = closeOwned(slots, approval, binding.round);
+  if (unsigned) closed['1:anchor-create'] = {...closed['1:anchor-create'], unsigned};
+  return commitSection(section, purchaseId, {...records, [approval]: {...binding, closed: true, closedRevision}}, closed);
 }
 
 function checkBindings(before, after) {
@@ -569,7 +580,7 @@ function checkSlots(before, after, records) {
     const {approval, round, kind} = parseSlot(name);
     const binding = records[approval];
     if (binding.closed || (round && round < binding.round)) {
-      requireValid(same(next, hashesOnly(old)));
+      requireValid(same(next, {...hashesOnly(old), ...next.unsigned && {unsigned: next.unsigned}}));
     } else if (WRITE_STEPS[old.writeState]?.includes(next.writeState)) {
       requireValid(same(next, {...old, writeState: next.writeState}));
     } else {

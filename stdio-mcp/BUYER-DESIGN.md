@@ -79,9 +79,12 @@ to read an existing store without creating one.
   `buyer/src/reconcile.mjs` checks the purchase records and wallet history for
   requests, including those under another step with the same address or nonce.
   Only proof that no request started lets it mark the claim `unsent`, end the
-  purchase, retire the plan and close the approval. After a restart, even a
-  closed `unsent` order needs a matching held signature or withheld confirmation
-  to free the wallet. An answered confirmation or a started broadcast keeps
+  purchase, retire the plan and close the approval. If the key was never called,
+  the same write saves the proof of that, bound to the purchase, the claim, the
+  wallet, the network and the hash of the order's bytes. After a restart, a closed
+  `unsent` order frees the wallet only with that proof and a whole wallet history
+  that has no signature, started request or key call for it, or with a matching
+  held signature or withheld confirmation. An answered confirmation or a started broadcast keeps
   it held. Both reserved amounts stay charged. An uncertain request keeps the
   wallet held.
 

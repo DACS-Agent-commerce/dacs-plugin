@@ -272,7 +272,7 @@ export function blockedWalletDetails(error) {
   try {
     if (ownData(error, 'code') !== 'purchase_wallet_blocked') return null;
     const details = ownData(error, 'details'), blockingPurchaseId = ownData(details, 'blockingPurchaseId'), stage = ownData(details, 'stage'), paying = ownData(details, 'paying');
-    if (isPid(blockingPurchaseId) && (stage === 'anchor' || stage === 'payment') && typeof paying === 'boolean') return { blockingPurchaseId, stage, paying };
+    if (isPid(blockingPurchaseId) && (stage === 'anchor' || stage === 'payment') && typeof paying === 'boolean') return { blockingPurchaseId, stage, paying, ...(ownData(details, 'final') === true && { final: true }) };
   } catch { /* use the sentence without an ID */ }
   return null;
 }

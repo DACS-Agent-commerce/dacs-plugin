@@ -618,13 +618,22 @@ export function createPurchaseFactory(config, seams = {}) {
     if (config.writesEnabled !== true) throw refusal('purchase_configuration_refused', Object.freeze({ field: 'writesEnabled' }));
     if (!isFn(seams.stepFeeCeilings)) throw invalid('stepFeeCeilings');
     if ((await import('./guards.mjs')).createGuards({ stateDir: config.stateDir, keystorePath: config.keystorePath }).stopCheck()) throw refusal('writes_stopped');
-    if (!seams.recordsOnly && !paid) passphraseOf(config);
+    const { purchaseFolderRefusal, withClaimMark } = await import('./claim-mark.mjs');
+    if (!seams.recordsOnly && !paid) {
+      // Only a new start needs separate folders. A repeat can still report or end the saved purchase.
+      const folderError = asked && !asked.purchaseId && purchaseFolderRefusal(config);
+      if (folderError) {
+        const { startedPurchase } = await import('./cold-status.mjs');
+        if (!await startedPurchase(config, () => undefined, asked)) throw folderError;
+      }
+      passphraseOf(config);
+    }
     // An issued payment can be read back with no spending allowance.
     const capOs = !hasCap ? 0n : config.dailyCapOs < DAILY_CAP_CEILING_OS ? config.dailyCapOs : DAILY_CAP_CEILING_OS, buyerMandateCapOs = capOs.toString();
     if (closed) throw closedNow();
     const [{ createCloser, trackPageApprovals }, { readKeystoreAddress }, { claimForAddress }, { createKeystoreWalletActions },
       { openPurchaseStore, buildPurchaseService, createAuthorityJobLookup }, { readWalletJournalIdentity, recordWalletJournalIdentity },
-      { openWalletJournal, createRecoveryReaders, createWalletRecords, createWalletRows }, { createSettlementEvidence, createReconciliation, withSettlementHistory }, { DELIVERY_ANSWER_MS },
+      { openWalletJournal, createRecoveryReaders, createKeyCalls, createWalletRecords, createWalletRows }, { createSettlementEvidence, createReconciliation, withSettlementHistory }, { DELIVERY_ANSWER_MS },
       { openStdioEnrollmentSource }, { createStdioAuthoritySources }, { operationIsOver }, demosSub, { createReadOnlyListingVerifier }] = await Promise.all([
       import('./composition-close.mjs'), import('./keystore-address.mjs'), import('./listing-terms.mjs'), import('./wallet-seam.mjs'),
       import('./purchase-store.mjs'), import('./journal.mjs'), import('./wallet-journal.mjs'), import('./reconcile.mjs'), import('./delivery-readback.mjs'),
@@ -654,7 +663,6 @@ export function createPurchaseFactory(config, seams = {}) {
         if (dec?.purchaseId !== purchaseId || dec?.operationId !== operation.id || !walletJournal.isLive(lockOwner) || closeSignal.aborted) throw refusal('purchase_release_unproven');
         return Object.freeze({ operation, history, approval1: Object.freeze({ purchaseId, operationId: operation.id, closed: true, revision: rec.closedRevision }) });
       };
-      const { withClaimMark } = await import('./claim-mark.mjs');
       // Reconciliation takes the evidence only with the very journal it was made for, so the claim mark is bound before the evidence and the lane exist.
       const { journal, ledger, guards: walletGuards, lane, settlementEvidence } = await createKeystoreWalletActions({ config: { ...config, dailyCapOs: capOs }, stateDir: config.stateDir,
         stopSignal: AbortSignal.any([closeSignal, seams.disconnect.signal]), bindJournal: opened => withClaimMark(opened, config.stateDir, address),
@@ -767,7 +775,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const protocolRecheck = paymentRecheckFrom({ readers, accountId, paymentService, deliveryService, useRetainedPayment: builtService.useRetainedPayment, paymentReads, openingService,
         nodeRecheck: ({ operationId, token }) => openingService().protocolRecheck({ operationId, token }) });
       reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service: Object.freeze({ ...service, protocolRecheck }), accountId, tokenOf: readers.token, clock,
-        walletRecords: createWalletRecords({ durableJournal, walletIdentity }), savedPurchases, stopped, paymentReads });
+        walletRecords: createWalletRecords({ durableJournal, walletIdentity }), keyCalls: createKeyCalls({ durableJournal, walletIdentity }), savedPurchases, stopped, paymentReads });
       await journal.withLock(async lockOwner => { boundReaders = { ...recoveryReaders, linkEnded: readers.linkEnded, walletEnding: readers.walletEnding }; await reconciliation.recheckPayments(lockOwner); await reconciliation.run(lockOwner); });
       const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, isSimulated, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed, walletRows: createWalletRows({ durableJournal, walletIdentity }) });
       await ownResource(closer, 'guard', () => guard.close());
@@ -778,7 +786,9 @@ export function createPurchaseFactory(config, seams = {}) {
       const walletFor = createWalletFor({ lane, guard, openStepSession }), terminal = seams.terminal ?? (await import('./approval-terminal.mjs')).createApprovalTerminal();
       const getListing = seams.getListing ?? (await Promise.all([import('./chain-reader.mjs'), import('./listing.mjs')]).then(([{ createChainReader }, { createListingVerifier }]) =>
         createListingVerifier({ directory: createDirectoryClient({ origin: config.directoryOrigin, fetchImpl: directoryFetchImpl }), chain: createChainReader({ admission: nodeAdmission, rpcUrl: endpoint, fetchImpl: chainFetchImpl }), now: () => clock.now(), walletMode: 'keystore' }).getListing));
-      const adapter = createBuyerAdapter({ accountId, service, readback, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts, isSellerAdmitted, requirePassword: () => { passphraseOf(config); } });
+      const adapter = createBuyerAdapter({ accountId, service, readback, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts, isSellerAdmitted,
+        requireSeparateFolders() { const error = purchaseFolderRefusal(config); if (error) throw error; },
+        requirePassword: () => { passphraseOf(config); } });
       const resolution = Object.freeze({ journal, ledger, lane, settlementEvidence, readers: recoveryReaders, withSettlementHistory: (o, id, stage, work) => withSettlementHistory(settlementEvidence, o, id, stage, work) });
       if (closed || closer.closing()) throw closedNow();
       published = Object.freeze({ adapter, reconciliation, readers });

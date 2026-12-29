@@ -55,7 +55,7 @@ test('the elapsed reminder reflects a local refusal with an empty payment histor
   t.mock.method(globalThis, 'fetch', async (path, options) => {
     if (path.endsWith('/profile')) return Response.json({ writes: 'off' });
     if (path.endsWith('/view')) return Response.json({ ...view, status: 'approved' });
-    if (path.endsWith('/handoff')) return Response.json({ ...view, payload });
+    if (path.endsWith('/handoff')) return Response.json({ ...view, serverNow: Date.now(), paymentEnd: terms.paymentPossibleUntil, payload });
     if (path.endsWith('/wallet-check')) {
       checks.push(JSON.parse(options.body).signature.step);
       return route.fetch(path, options);

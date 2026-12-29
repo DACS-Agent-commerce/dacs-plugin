@@ -48,7 +48,7 @@ for (const native of [true, false]) {
         if (step === 'view') return Response.json(view);
         if (step === 'handoff') {
           view.status = 'payment_handoff';
-          return Response.json({ ...view, payload: matchingPayment(terms, address) });
+          return Response.json({ ...view, serverNow: Date.now(), paymentEnd: terms.paymentPossibleUntil, payload: matchingPayment(terms, address) });
         }
         assert.equal(step, 'wallet-check');
         checks.push(locked);

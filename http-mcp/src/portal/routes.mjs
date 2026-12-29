@@ -91,18 +91,21 @@ function approvalPaymentEnd({ terms, expiresAt, state }) {
   return ends.every(Number.isSafeInteger) ? Math.min(...ends) - PAYMENT_START_MIN_LEFT_MS : NaN;
 }
 
+// The end that the relay uses for a payment, or NaN when it cannot be read.
+function relayPaymentEnd(operation) {
+  try {
+    return paymentWindowEnd({
+      handoff_expires_at: operation.handoffExpiresAt, expires_at: operation.expiresAt, state: JSON.stringify(operation.state),
+    });
+  } catch { return NaN; }
+}
+
 export function paymentTimeView(operation, status) {
   if (status !== 'awaiting_approval' && status !== 'approved') return {};
   const agreement = operation.state?.protocol?.agreement;
   const deadline = agreement?.artifact?.terms?.deadline;
   if (agreement != null && !Number.isSafeInteger(deadline)) return {};
-  let relayEnd;
-  try {
-    relayEnd = paymentWindowEnd({
-      handoff_expires_at: operation.handoffExpiresAt, expires_at: operation.expiresAt, state: JSON.stringify(operation.state),
-    });
-  } catch { return {}; }
-  const end = Math.min(relayEnd, approvalPaymentEnd(operation), deadline ?? Infinity);
+  const end = Math.min(relayPaymentEnd(operation), approvalPaymentEnd(operation), deadline ?? Infinity);
   return end > 0 ? { paymentPossibleUntil: end } : {};
 }
 
@@ -750,6 +753,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (!staged && request.step === 'payment') {
       const saved = paymentCoordinates().get(operation.id);
       return operation.status === 'payment_handoff' && !p?.notSaved && (!p?.agreement || future(p.agreement.artifact?.terms?.deadline))
+        && (!signedAdmission || relayPaymentEnd(operation) > at)
         && saved?.kind === 'dem-transfer' && saved.operationId === operation.id && saved.from === request.wallet
         && !saved.reportedTxHash && !saved.verifiedAt && request.payload && isDeepStrictEqual(request.payload, saved.payload)
         && createHash('sha256').update(canonicalize(saved.payload)).digest('hex') === saved.payloadHash;
@@ -964,7 +968,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return {
       payload: result.payload,
       ...(result.payload && result.paymentFeeCeilingOs !== undefined ? { paymentFeeCeilingOs: result.paymentFeeCeilingOs } : {}),
-      ...(relay ? { relayAccess: relay } : {}),
+      // An end that cannot be read is null here, and the wallet then refuses the payment.
+      ...(relay ? { relayAccess: relay, paymentEnd: relayPaymentEnd(result.operation) } : {}),
       ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused, result.operation) } : {}),
     };
   };
@@ -1236,11 +1241,19 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     };
     // Whether the client may take this click: the purchase is not held, or only its node was changed and its payment is verified.
     const goesOn = () => !purchases.status?.(operation.accountId, operation.id).recoveryHeld || restartCheck?.deliversHeld(operation.id) === true;
+    // A recorded, unpaid order that only its pause keeps from being cancelled. Its click ends that pause and nothing else: the hold stays.
+    const pauseOnly = async () => !sdkSuspension && !purchasePathHeld() && stopGuard?.isSuspended(operation.id) === true
+      && await endPurchase?.canCancelRecorded?.({ accountId: operation.accountId, operationId: operation.id, wallet: operation.terms.buyer.wallet, exceptPause: true }) === true;
     // The click's own call. The suspended row goes only when the client took it or the purchase ended: a refusal, a failure or a mere read leaves the row.
     // A click that is refused before its turn, or gave up its wait, took nothing.
     const resumed = async () => {
       let took = false, onlyRead = false;
       try {
+        if (await pauseOnly()) {
+          const saved = purchases.portalOperation(operation.id, token(req));
+          took = isDeepStrictEqual(saved, operation) && !isLinkChanged(operation, true);
+          return { operation: saved, pauseEnded: took };
+        }
         const result = await check();
         onlyRead = result.verification?.outcome === 'readback_only' && !isEnded(result.operation);
         // A check of a held purchase took the click only if it proved the payment and ended the hold.
@@ -1262,8 +1275,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const final = finalView(operation, token(req), polled.result);
     if (final) return final;
     purchases.portalOperation(id(req), token(req));
-    const unsent = notSent(polled.result.operation);
-    return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash||polled.result.recheckHeld?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result),...unsent});
+    const saved = polled.result.operation, unsent = notSent(saved);
+    // The proof that ended the pause also shows No, unless a pause was saved again since.
+    const shown = polled.result.pauseEnded && !stopGuard.isSuspended(saved.id) ? { ...shownAs(saved, saved.status), outcomeUnknown: false, canCancelRecorded: true } : undefined;
+    return purchaseView(saved,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash||polled.result.recheckHeld?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result),...unsent},undefined,undefined,shown);
   }));
 
   // ---- identity add/remove (offline candidate; held unless fixture-only) ----

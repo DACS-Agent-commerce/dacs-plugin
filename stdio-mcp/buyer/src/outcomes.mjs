@@ -4,6 +4,7 @@ import { needsWalletProof, walletEndShown } from './wallet-ending.mjs';
 import { WireError } from '@kynesyslabs/dacs/wire';
 import { OperationError, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { gateRefusalText, OPEN_ORDER_WAIT_TEXT, retiredOrder } from './purchase-gates.mjs';
+import { isClaimRefusal, SEPARATE_FOLDERS } from './claim-mark.mjs';
 import { isReserved, withheldOrder } from './journal.mjs';
 import { canReadIssuance, recordedEnd, HOST_STOPS as STOPS } from './purchase-store.mjs';
 import { isEntryIssued, UNSENT } from './reservation-lane.mjs';
@@ -478,6 +479,7 @@ export function toolRefusal(error) {
     const open = openStarts.get(error);
     if (open) return telling({ code: 'purchase_in_progress', message: open.message, blockingPurchaseId: open.id }, open.message);
     const code = codeOf(error);
+    if (code === 'funded_purchase_unavailable' && isClaimRefusal(error)) return telling({ code, message: SEPARATE_FOLDERS }, SEPARATE_FOLDERS);
     if (code === 'listing_mismatch' && duplicateListings.has(error)) return telling({ code, message: DUPLICATE_LISTING_TEXT }, DUPLICATE_LISTING_TEXT);
     const details = code === 'purchase_wallet_blocked' ? blockedWalletDetails(error) : error.details;
     if (!(error instanceof OperationError || isOutward(code))) return { code: REFUSED };

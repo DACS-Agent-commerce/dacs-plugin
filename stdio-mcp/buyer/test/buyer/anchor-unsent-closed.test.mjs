@@ -112,9 +112,10 @@ test('a second process respects the journal lock and the next start checks the c
   const { signal, log } = await first.ended;
   assert.equal(signal, null, log);
   const next = await reopen(t, home), { id } = next.newest();
-  assert.deepEqual([await standing(next, id), sentOf(next.effects())], [{ ...released(), heldStep: 'anchor-readback-unavailable' }, NOTHING]);
-  await assertBlocksNext(next, id);
-  assert.deepEqual([next.pages, sentOf(next.effects())], [[], NOTHING]);
+  // The first process ended the order itself and saved with the close that the key was never called.
+  assert.deepEqual([await standing(next, id), next.pages, sentOf(next.effects())], [released(), [], NOTHING]);
+  await assertBuysNext(next, id);
+  assert.deepEqual(sentOf(next.effects()), ONE_CREATE);
 });
 
 async function saveRefusal(t, home) {

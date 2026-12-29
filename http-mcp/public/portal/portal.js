@@ -1041,8 +1041,10 @@ async function purchaseFlow(id) {
       render(copyViewClock(lastView, { ...lastView, poll: undefined, checkFailed: true }));
     }
   }
+  // After a restart only the buyer's own click lets the server save an order that a wallet already recorded and go on from it.
+  const heldRequest = () => lastView?.recoveryHeld === true && lastView.status === 'agreement_pending' && lastView.delivery?.state === 'claimed';
   async function recheckUntilSettled() {
-    const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId));
+    const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId) || heldRequest());
     explicitRecheck = false;
     // The click's pause stays saved until its check finishes. Keep the next click available if a poll fails.
     const pendingView = resume ? view => (view.writesSuspended || writesSuspended ? copyViewClock(view, { ...view, writesSuspended: true, resumePending: Boolean(view.poll?.pending) }) : view) : view => view;
@@ -1262,8 +1264,8 @@ async function purchaseFlow(id) {
     // The old reason stops being true once the wallet is asked. A new refusal keeps the payment again.
     keptPayment = null;
     render(now);
-    // Only the payment and its relay access come from the answer that handed it out; the rest is what was just read.
-    await payHanded(copyViewClock(now, { ...now, payload: kept.view.payload, relayAccess: kept.view.relayAccess }));
+    // Only the payment, its end and its relay access come from the answer that handed it out; the rest is what was just read.
+    await payHanded(copyViewClock(now, { ...now, payload: kept.view.payload, paymentEnd: kept.view.paymentEnd, relayAccess: kept.view.relayAccess }));
   };
   // The server's word right before the wallet is asked for a payment. Without its yes the wallet is not asked and nothing is noted or
   // reported. A native payment, which the server gives out once, is kept for the next click; for any other one (`again`) that click asks the server again.
@@ -1298,6 +1300,10 @@ async function purchaseFlow(id) {
   };
   // When the wallet changed during the request that hands an approved payment out, it is kept for the right one. pay() refuses any other payment.
   const payHanded = async (next, checked = provider, checkedAddress = address) => {
+    if (next.payload && !readableServerTime(next.paymentEnd)) {
+      render(next);
+      refuse('The payment end time cannot be verified.', 'approval_consumed');
+    }
     if (provider === checked && address === checkedAddress) {
       if (agreementCurrent(next)) provider.setRelayAccess?.(next.relayAccess?.capability);
     } else if (next.payload && matchesApproval(next, checkedAddress)) {
@@ -1639,7 +1645,7 @@ async function purchaseFlow(id) {
       // The message replaces the payment actions and next step.
       if (paymentStage && view.recoveryHeld === true && !view.nodeChanged && !view.linkChanged && view.canDecline === true) {
         nodes.push(el('p', { class: 'warn', role: 'alert' }, holdText), decline());
-      }
+      } else if (paymentStage && view.recoveryHeld === true && !view.nodeChanged && !view.linkChanged && view.writesSuspended === true && view.writesStopped !== true) nodes.push(recheckAction());
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), checkedPayment(view, async () => {
         const checked = provider, checkedAddress = address;
@@ -1845,7 +1851,8 @@ async function purchaseFlow(id) {
     let txHash = null, walletAsked = false;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload, { effect: { operationId: id, purpose: 'payment', approvalRefresh }, beforeAsk() { needAgreementTime(view); walletAsked = true; } });
+      const timed = { payBy: steadyNow() + view.paymentEnd - purchaseTime(view) };
+      txHash = await walletSend(view.payload, { effect: { operationId: id, purpose: 'payment', approvalRefresh, ...timed }, beforeAsk() { needAgreementTime(view); walletAsked = true; } });
     } catch (error) {
       if (held && !walletAsked) return keepUnasked(view, held, askedAddress);
       const reported = await reportWalletError(view, error);

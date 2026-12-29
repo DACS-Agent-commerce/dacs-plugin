@@ -4,6 +4,7 @@ import test from 'node:test';
 
 const { DACS_SELLER_HTTP_PATHS } = await import('@kynesyslabs/dacs/wire');
 const { pendingAfterJournal } = await import('./helpers/mounted-start.mjs');
+const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const { createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
 
 const hold = 'recovery_readback_only';
@@ -45,6 +46,29 @@ test('a passive read stops at the journal, explicit resume saves the Agreement a
   assert.deepEqual(w.protocol(order), committed);
   assert.equal(await held(), true);
   assert.equal(commits(w.effects()), 1);
+});
+
+for (const page of ['plain', 'auto-advance']) test(`${page} page: the re-check click after a restart goes on with a recorded order, and no other request does`, async t => {
+  const { w, order, effects, current, held, original } = await pendingAfterJournal(t, false), asked = [];
+  const { id, terms, termsHash } = current();
+  const h = portalHarness(null, null, { page, pageSdk: true, token: order.token, approval: false, fixture: { id, terms, termsHash, address: terms.buyer.wallet },
+    async transport(path, { body }) {
+      const { token: _token, ...rest } = JSON.parse(body), action = path.split(`/${id}/`)[1];
+      asked.push([action, rest]);
+      const answer = await w.post(order, action, rest);
+      return { ok: answer.status === 200, status: answer.status, json: async () => answer.body };
+    } });
+  try {
+    await h.start();
+    assert.equal(await held(), true);
+    assert.deepEqual(w.protocol(order), original);
+    await h.document.getElementById('flow').querySelectorAll('button').find(({ text }) => text === 'Re-check DACS steps').fire('click');
+    assert.deepEqual(asked.filter(([, body]) => body.resume !== undefined), [['protocol/recheck', { resume: true }]]);
+    assert.equal(w.protocol(order).stage, 'agreement-anchored');
+    assert.equal(Boolean(await held()), false);
+    assert.equal(h.wallet.length, 0);
+    assert.deepEqual(w.effects(), effects, 'the click signs and sends nothing');
+  } finally { h.destroy(); }
 });
 
 test('after a server ends right behind the save, the next click goes on from the saved Agreement and saves nothing twice', async t => {

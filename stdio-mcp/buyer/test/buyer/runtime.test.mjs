@@ -48,10 +48,12 @@ function blockReply(number, previousHash) {
   };
 }
 
-function setup(t) {
+function setup(t, { separate = false } = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'purchase-runtime-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const key = join(dir, 'buyer.keystore');
+  const keys = separate ? realpathSync(mkdtempSync(join(tmpdir(), 'purchase-keys-'))) : dir;
+  if (separate) t.after(() => rmSync(keys, { recursive: true, force: true }));
+  const key = join(keys, 'buyer.keystore');
   writeFileSync(key, JSON.stringify({ version: 1, address: BUYER_ADDRESS }));
   writeFileSync(join(dir, 'limits.json'), JSON.stringify({ version: 1, dailyCapOs: String(1_000n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z' }) + '\n');
   const env = {
@@ -90,8 +92,12 @@ function setup(t) {
     disconnect: { signal: new AbortController().signal }, stopWithClient: page => page,
     exit: () => assert.fail('unexpected exit'), ...extra,
   });
+  function checkFiles(stateFiles = readdirSync(dir)) {
+    if (separate) assert.deepEqual(readdirSync(keys), ['buyer.keystore']);
+    assert.deepEqual(stateFiles.sort(), separate ? ['limits.json'] : ['buyer.keystore', 'limits.json']);
+  }
   function untouched() {
-    assert.deepEqual(readdirSync(dir).sort(), ['buyer.keystore', 'limits.json']);
+    checkFiles();
     assert.equal(JSON.parse(readFileSync(key, 'utf8')).address, BUYER_ADDRESS);
     assert.deepEqual(requests, []);
   }
@@ -99,7 +105,7 @@ function setup(t) {
     assert.equal(loadKeystore.mock.callCount(), 0);
     assert.equal(openWallet.mock.callCount(), 0);
   });
-  return { dir, key, env, events, requests, node, options, calls, run, factoryConfig, factorySeams, untouched };
+  return { dir, keys, key, env, events, requests, node, options, calls, run, factoryConfig, factorySeams, checkFiles, untouched };
 }
 
 test('below-floor Node is refused before admission, journal, ledger, keystore or wallet actions', async t => {
@@ -996,7 +1002,7 @@ test('through the server a dead node blocks only the call that met it, an unread
 });
 
 test('server verifiedInputs attaches testnet_admission_refused code and pre-get gates run in order for Listing and purchaseId forms', async t => {
-  const h = setup(t);
+  const h = setup(t, { separate: true });
   const { signedListing } = await import('./fixtures/listing.mjs');
   const { createBuyerServerFromEnv } = await import('../../src/server.mjs');
   const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
@@ -1023,7 +1029,7 @@ test('server verifiedInputs attaches testnet_admission_refused code and pre-get 
   // Status uses cold status without calling factory.get(): returns purchase_not_found on empty wallet, zero node requests.
   expectResult(await call('dacs_purchase_status', { purchaseId: validId }), { code: 'purchase_not_found' }, true);
   assert.deepEqual(reqs, []);
-  assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'limits.json']);
+  h.checkFiles();
 
   // Admitted child (test-only activation hook): check HTTPS, daily limit, allowlist, stop, node admission, and seams identity on registered dacs_buy (Listing & ID forms).
   const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
@@ -1038,7 +1044,7 @@ test('server verifiedInputs attaches testnet_admission_refused code and pre-get 
   assert.deepEqual([res.stopListing, res.stopId, res.stopReqs], ['writes_stopped', 'writes_stopped', 0]);
   assert.deepEqual([res.order, res.orderReqs], [['purchase_https_required', 'purchase_limit_invalid', 'purchase_allowlist_invalid', 'writes_stopped'].map(code => [code, code]), 0]);
   assert.deepEqual(res.nodeRes, { isError: true, structured: { code: 'testnet_admission_refused' }, text: { code: 'testnet_admission_refused' } });
-  assert.deepEqual(res.filesAfterNode.sort(), ['buyer.keystore', 'limits.json']);
+  h.checkFiles(res.filesAfterNode);
 });
 
 test('on Node 20.19 the server starts and refuses a Listing without exposing the raw result', async t => {
@@ -1090,7 +1096,7 @@ test('registered status follows live heldStep before publication, on unmatched h
     doc.walletJournalId = w.walletJournal.journalId;
     doc.entries[heldId].agreementAnchor = 'approved';
   });
-  const {claimMark} = withClaimMark(w.journal, w.dir, w.wallet.address);
+  const {claimMark} = withClaimMark(w.journal, h.dir, w.wallet.address);
   const writer = claimMark.protect({
     async claimPreparedWrite(owner) {
       await w.journal.updateApprovals(owner, section => markIssued(section, {purchaseId: heldId, slot: '1:anchor-create'}));
@@ -1106,8 +1112,7 @@ test('registered status follows live heldStep before publication, on unmatched h
   await w.start();
   await w.run();
   assert.equal(w.reconciliation.heldStep(heldId), 'unmatched-reservation');
-  writeFileSync(join(w.dir, 'limits.json'), readFileSync(join(h.dir, 'limits.json')));
-  const wEnv = { ...h.env, DEMOS_STATE_DIR: w.dir, DEMOS_KEYSTORE: w.keystorePath };
+  const wEnv = { ...h.env, DEMOS_KEYSTORE: w.keystorePath };
 
   const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
   const { stdout } = await promisify(execFile)(process.execPath, ['--import', activationHook, runtimeChild('status'), JSON.stringify({
@@ -1150,7 +1155,7 @@ async function clientLeaves(t, h, { early = false, fails = false, display = fals
 }
 
 test('a client that leaves while a purchase is loading leaves no factory behind, and a close that fails leaves only its code and the exit code', async t => {
-  const h = setup(t), closeLines = stderr => stderr.split('\n').filter(line => line.includes('close')).filter(line => !line.includes('dacs_buy'));
+  const h = setup(t, { separate: true }), closeLines = stderr => stderr.split('\n').filter(line => line.includes('close')).filter(line => !line.includes('dacs_buy'));
   // Nothing is made for a client that left while the call was loading, so there is nothing that could fail to close.
   for (const fails of [false, true]) {
     const early = await clientLeaves(t, h, { early: true, fails });
@@ -1483,9 +1488,9 @@ test('through the real server a purchase without a usable daily limit gives its 
   const { OUTWARD_REFUSALS } = await import('../../src/seller-output.mjs'), { expectResult } = await import('../helpers/tool-client.mjs');
   const purchaseId = 'pur_' + 'a'.repeat(16), coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) };
   const cases = [], add = (name, code, { change = () => {}, settings = {}, status = 'purchase_not_found', isAsked = false, hasText = true } = {}) => {
-    const h = setup(t);
+    const h = setup(t, { separate: isAsked }), folders = isAsked ? [h.dir, h.keys] : [h.dir];
     const env = { ...h.env, ...settings, ...change(h) };
-    cases.push({ name, code, status, isAsked, hasText, h, env, before: treeOf(h.dir) });
+    cases.push({ name, code, status, isAsked, hasText, folders, env, before: folders.map(treeOf) });
   };
   const limits = text => ({ change: h => writeFileSync(join(h.dir, 'limits.json'), text) });
   const limit = more => limits(JSON.stringify({ version: 1, dailyCapOs: String(100n * 10n ** 9n), setAt: '2023-11-14T22:13:20.000Z', ...more }) + '\n');
@@ -1529,9 +1534,9 @@ test('through the real server a purchase without a usable daily limit gives its 
   // The controls pass the limit, read the keystore's address and ask the node, which does not answer here.
   for (const cap of ['10', '4000']) add(`limit setting ${cap}`, 'testnet_admission_refused', { isAsked: true, settings: { DEMOS_DAILY_CAP_DEM: cap } });
 
-  const results = await runEntry({ watched: cases.map(({ h }) => h.dir), startAt: 1_700_000_000_000, trustedNode, approvalOrigin,
+  const results = await runEntry({ watched: cases.flatMap(({ folders }) => folders), startAt: 1_700_000_000_000, trustedNode, approvalOrigin,
     jobs: cases.map(({ env }) => ({ env, calls: [['dacs_buy', coords], ['dacs_buy', { purchaseId }], ['dacs_purchase_status', { purchaseId }]] })) });
-  for (const [index, { name, code, status, isAsked, hasText, h, env, before }] of cases.entries()) await t.test(name, () => {
+  for (const [index, { name, code, status, isAsked, hasText, folders, env, before }] of cases.entries()) await t.test(name, () => {
     const buys = results[index].slice(0, 2), [saved] = results[index].slice(2), text = hasText && OUTWARD_REFUSALS[code];
     for (const [at, { answer, opened, databases, requests, links }] of buys.entries()) {
       // The second request names a purchase that this wallet has not saved: a limit refusal is the code alone. Without a keystore nothing is looked up.
@@ -1542,7 +1547,7 @@ test('through the real server a purchase without a usable daily limit gives its 
     // A saved purchase is still looked up, whatever the limit is.
     expectResult(saved.answer, { code: status }, true);
     assert.equal(saved.requests, 0);
-    assert.deepEqual(treeOf(h.dir), before);
+    assert.deepEqual(folders.map(treeOf), before);
   });
 });
 

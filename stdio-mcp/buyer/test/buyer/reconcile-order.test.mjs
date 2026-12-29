@@ -38,7 +38,7 @@ function order({nonce = 1, editContent} = {}) {
   const lane = {releasedStages: assert.fail, coverage() {}, reconcileAtOpen: () => ({unmatched: []}), settleStage: assert.fail};
   const settlementEvidence = createSettlementEvidence({journal, ledger, readers});
   const reconciliation = createReconciliation({journal, ledger, readers, lane, clock: Date, settlementEvidence, savedPurchases, walletRecords: () => [signed], stopped: () => false});
-  return {owner, view, writes, claim, protocol, slot, savedPurchases, reconciliation, complete: () => reconciliation.completeOrder(owner, id)};
+  return {owner, view, writes, claim, protocol, slot, savedPurchases, reconciliation, operation, readers, ledger, complete: () => reconciliation.completeOrder(owner, id)};
 }
 
 async function held({owner, view, writes, claim, reconciliation, complete}) {
@@ -63,6 +63,23 @@ test('a matching order with nonce one supplies the entry and the purchase row', 
   assert.equal(await complete(), true);
   assert.deepEqual(view.entries, {[id]: entry});
   assert.deepEqual(writes, [[id, entry, {owner}]]);
+});
+
+for (const hasEntry of [false, true]) test(`an open order approval with ${hasEntry ? 'only the entry' : 'an unfinished receipt'} keeps its charge before passive settlement`, async () => {
+  const {owner, view, writes, protocol, slot, reconciliation, operation, readers, ledger} = order();
+  slot.closed = false;
+  operation.terms.domain = {chainIdentity: 'test-chain'};
+  if (hasEntry) view.entries[id] = entry;
+  else protocol.agreement.anchorReceipt.state = 'included';
+  const before = structuredClone(view);
+  ledger.keyedAll = () => [{purchaseId: id, stage: 'anchor', settlements: []}];
+  let reads = 0;
+  readers.passiveVerification = () => { reads++; return null; };
+  await reconciliation.run(owner);
+  assert.equal(reads, 0);
+  assert.equal(reconciliation.heldStep(id), 'anchor-readback-unavailable');
+  assert.deepEqual(view, before);
+  assert.deepEqual(writes, hasEntry ? [[id, entry, {owner}]] : []);
 });
 
 for (const nonce of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, '1']) {

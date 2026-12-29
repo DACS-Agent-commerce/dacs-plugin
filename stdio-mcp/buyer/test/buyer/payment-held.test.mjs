@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createFactoryWorld, forget, settle } from '../helpers/factory-world.mjs';
 
+const { readApprovalArchive } = await import('../../src/approval-records.mjs');
 const PAYMENT_READS = ['getTransactionStatus', 'getTxByHash'], OUT = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
 test.beforeEach(forget);
 
@@ -11,9 +12,13 @@ const journalOf = w => JSON.parse(readFileSync(`${w.keystorePath}.purchases.json
 const isLocked = w => existsSync(`${w.keystorePath}.purchase-lock`);
 /** What the journal, the approval record and the ledger hold for a purchase. */
 function heldFor(w, id) {
-  const { entries, reservations, active, approvals, useIntents } = journalOf(w), rows = w.reserved().filter(row => row.purchaseId === id);
+  const journal = journalOf(w), { entries, reservations, active, approvals, useIntents } = journal, rows = w.reserved().filter(row => row.purchaseId === id);
   const linked = reservations.find(row => row.purchaseId === id && row.stage === 'payment');
-  return { payment: entries[id].payment, order: entries[id].agreementAnchor, active, claim: useIntents[id]['2:payment'], approval: approvals[id][2], binding: linked.binding, reservation: linked.state,
+  // Only after settlement does the closed approval move out of the live journal.
+  const record = entries[id].payment === 'done'
+    ? readApprovalArchive(readFileSync(`${w.keystorePath}.purchase-approvals.json`, 'utf8'), journal).sealed[id]
+    : { useIntents: useIntents[id], approvals: approvals[id] };
+  return { payment: entries[id].payment, order: entries[id].agreementAnchor, active, claim: record.useIntents['2:payment'], approval: record.approvals[2], binding: linked.binding, reservation: linked.state,
     amounts: rows.map(({ stage, day, parts, remaining, released, settlements }) => ({ stage, day, parts, remaining, released, settlements })) };
 }
 
@@ -63,6 +68,7 @@ for (const [name, { isUnread, statuses }] of Object.entries({
   seen.isOver = true;
   const { adapter: later } = await w.openFactory().factory.get(), done = heldFor(w, id), settled = done.amounts.find(({ stage }) => stage === 'payment');
   assert.equal((await later.status(id)).status, 'settled_verified');
+  assert.deepEqual([done.claim.writeState, done.claim.closed], ['issued', true]);
   assert.deepEqual([done.payment, done.approval.closed, settled.settlements.length, settled.settlements[0].retained], ['done', true, 1, row.parts]);
   assert.deepEqual(w.effects(), sent);
 });

@@ -803,13 +803,14 @@ const beforeSigning = error => markLocal(error, 'before-signing');
  * `purchasesOf({listingId, version, seller})` answers `{id, status, expiresAt}` of each saved purchase of a Listing, and `openStarts()` the same of
  * each Start that has not finished within its time.
  * `readback` has the two calls of the service that read the result of a sent payment, `reportWalletResult` and `protocolRecheck`.
+ * `requireSeparateFolders` checks where the wallet keeps its claim mark before a new purchase can start.
  * `requirePassword` throws when the keystore's password cannot be read now. Only a new purchase asks it, before anyone is asked and before
  * anything is reserved. It returns nothing: the wallet reads the password again.
  * `isSellerAdmitted({listingId, version, seller, contentHash}, {signal})` answers whether the node's signed operator list admits the seller for that
  * Listing now, true or false, and rejects when the list cannot be read or proven. Only a new purchase asks it, once, before it is prepared.
  */
-export function createBuyerAdapter({ accountId, stateDir, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts = () => [], isSellerAdmitted, requirePassword = () => {} }) {
-  needFunctions(requirePassword, purchasesOf, openStarts, isSellerAdmitted, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
+export function createBuyerAdapter({ accountId, stateDir, service, readback = service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, openStarts = () => [], isSellerAdmitted, requireSeparateFolders = () => {}, requirePassword = () => {} }) {
+  needFunctions(requireSeparateFolders, requirePassword, purchasesOf, openStarts, isSellerAdmitted, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge, guard?.paymentClockReady);
   demand(isObject(binding) && isObject(journal), 'buyer_operation_refused');
   if (stateDir !== undefined) journal = withClaimMark(journal, stateDir, accountId.slice('local:'.length));
@@ -1244,7 +1245,10 @@ export function createBuyerAdapter({ accountId, stateDir, service, readback = se
       const idempotencyKey = newPurchase ? `stdio-new:${randomUUID()}` : firstPurchaseKey(request);
       const known = newPurchase ? null : readers.operationByKey(idempotencyKey), isKnown = known !== null, prepare = () => gates.prepare({ accountId, ...request, idempotencyKey });
       // No repeat finds a purchase that was started as a new one, so each call first ends the overdue ones of its Listing. A failure ends nothing.
-      if (!isKnown) await payDriver.endUnclaimed();
+      if (!isKnown) {
+        requireSeparateFolders();
+        await payDriver.endUnclaimed();
+      }
       const purchases = orElse(() => purchasesOf(request), []);
       resuming.requireRunning();
       for (const found of purchases) if (found.id !== known?.id) {

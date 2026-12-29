@@ -66,7 +66,7 @@ const walletText = (flow) => flow.children.map((node) => node.textContent).join(
 
 // Opens the shipped portal.js against fake DOM nodes and returns the rendered flow and controls.
 async function openPortal(t, viewBody, declineBody) {
-  const document = fakeDocument(), window = new Node('window'), calls = [];
+  const document = fakeDocument(), window = new Node('window'), calls = [], answers = {};
   window.demos = { request: assert.fail };
   const globals = {
     Node, document, window, location: { pathname: `/portal/purchase/${viewBody.id}`, hash: '#t=tok' },
@@ -75,7 +75,7 @@ async function openPortal(t, viewBody, declineBody) {
       if (path.endsWith('/profile')) return Response.json({ writes: 'off' });
       const action = path.split(`/${viewBody.id}/`)[1];
       calls.push([action, JSON.parse(body)]);
-      return Response.json(action === 'decline' ? declineBody : viewBody);
+      return Response.json(action === 'decline' ? declineBody : answers[action] ?? viewBody);
     },
   };
   for (const [key, value] of Object.entries(globals)) {
@@ -86,7 +86,7 @@ async function openPortal(t, viewBody, declineBody) {
   await import(`../public/portal/portal.js?held=${encodeURIComponent(t.name)}`);
   await flush();
   const flow = document.getElementById('flow');
-  return { flow, calls, button: (id) => flow.querySelector(`[id="${id}"]`) };
+  return { flow, calls, answers, button: (id) => flow.querySelector(`[id="${id}"]`) };
 }
 
 // Writes one handout mark without handing out a payment, simulating a crash before handoff completed.
@@ -610,6 +610,86 @@ test('stop file, saved pause, changed node, another account, another wallet, new
     await assert.rejects(cancel({ accountId: w.buyer.accountId, operationId: orders.link.id, wallet: w.buyer.wallet }), { code: 'recovery_held', message: /recovery context changed/ });
     assert.equal(w.status(orders.link), 'awaiting_approval');
   });
+});
+
+const pauseOrder = (w, order) => w.h.app.db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')")
+  .run(order.id, new Date().toISOString());
+const pauseSaved = (w, order) => w.h.app.db.prepare('SELECT count(*) AS n FROM stop_suspensions WHERE operation_id = ?').get(order.id).n;
+
+for (const status of ['awaiting_approval', 'approved']) {
+  test(`a resume click ends only the pause of a held recorded order at ${status}, and the order can then be cancelled`, async (t) => {
+    const w = await startToDeliveryWorld(t, { settings: ONE });
+    const order = await recordedOrder(w, `paused-${status}`, status);
+    await w.restartApp();
+    pauseOrder(w, order);
+    assert.equal((await cancelToolRaw(w, order)).value.error, 'writes_suspended');
+
+    // A check without a click leaves the pause.
+    await w.route(order, 'protocol/recheck');
+    assert.equal(pauseSaved(w, order), 1);
+
+    const quietBefore = outside(w), saved = w.h.app.services.ops.get(w.buyer.accountId, order.id), recovery = w.recovery(order);
+    const resumed = await w.route(order, 'protocol/recheck', { resume: true });
+    assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+    assert.deepEqual([resumed.body.status, resumed.body.writesSuspended, resumed.body.recoveryHeld, resumed.body.canDecline], [status, false, true, true]);
+    assert.match(resumed.body.evidence.next, /the price was not paid/i);
+    assert.equal(pauseSaved(w, order), 0);
+    // The hold and every record of the purchase stay, and nothing left the server.
+    assert.deepEqual(w.h.app.services.ops.get(w.buyer.accountId, order.id), saved);
+    assert.deepEqual(w.recovery(order), recovery);
+    assert.deepEqual(outside(w), quietBefore);
+    assert.equal((await w.route(order, 'challenge', { address: w.buyer.wallet })).status, 409);
+    assert.equal((await w.route(order, 'handoff')).status, 409);
+    assert.equal(w.status(order), status);
+
+    const declined = await w.route(order, 'decline', { page: 'agreement' });
+    assert.deepEqual([declined.status, declined.body.status], [200, 'cancelled'], JSON.stringify(declined.body));
+  });
+}
+
+test('a resume click keeps the pause of a held order without the full proof, under a stop file and under a new link', async (t) => {
+  const refusedResume = async (w, order) => {
+    const answer = await w.route(order, 'protocol/recheck', { resume: true });
+    assert.equal(answer.body.canDecline, undefined, JSON.stringify(answer.body));
+    assert.equal(pauseSaved(w, order), 1);
+    assert.equal(w.status(order), 'awaiting_approval');
+  };
+  const paused = async (sub, key) => {
+    const w = await startToDeliveryWorld(sub, { settings: ONE }), order = await recordedOrder(w, key, 'awaiting_approval');
+    await w.restartApp();
+    pauseOrder(w, order);
+    return { w, order };
+  };
+  await t.test('payment_handoff event', async (sub) => {
+    const { w, order } = await paused(sub, 'paused-handoff');
+    w.h.app.services.ops.record(order.id, 'payment_handoff', { payloadHash: HASH_B });
+    await refusedResume(w, order);
+  });
+  await t.test('stop file', async (sub) => {
+    const { w, order } = await paused(sub, 'paused-stop');
+    writeFileSync(join(w.h.config.dataDir, 'KILL'), 'stop');
+    await refusedResume(w, order);
+  });
+  await t.test('new link', async (sub) => {
+    const { w, order } = await paused(sub, 'paused-link');
+    await w.relinkBuyer();
+    await refusedResume(w, order);
+  });
+});
+
+test('the page of a paused held order offers the re-check, which shows No, end this purchase', async (t) => {
+  const w = await startToDeliveryWorld(t);
+  const order = await recordedOrder(w, 'paused-page', 'awaiting_approval');
+  await w.restartApp();
+  pauseOrder(w, order);
+  const pausedView = (await w.route(order, 'view')).body, resumed = (await w.route(order, 'protocol/recheck', { resume: true })).body;
+  const page = await openPortal(t, pausedView, undefined);
+  assert.equal(page.button('dacs-decline'), null);
+  page.answers['protocol/recheck'] = resumed;
+  await page.button('dacs-recheck').events.get('click')[0]();
+  await flush();
+  assert.deepEqual(page.calls.find(([action]) => action === 'protocol/recheck'), ['protocol/recheck', { token: 'tok', resume: true }]);
+  assert.equal(page.button('dacs-decline')?.textContent, 'No, end this purchase');
 });
 
 test('unissuedPurchase refuses a payment_handoff event and a payment-capable relay capability', async (t) => {

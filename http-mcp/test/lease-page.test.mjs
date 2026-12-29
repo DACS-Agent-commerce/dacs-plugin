@@ -64,7 +64,7 @@ async function page(t, kind, initial, { history, send, status, change, during, o
       : Response.json({ id, ready: true });
     if (path.endsWith('/handoff')) {
       view.status = 'payment_handoff';
-      return Response.json({ ...view, payload: matchingPayment(view.terms, address) });
+      return Response.json({ ...view, serverNow: Date.now(), paymentEnd: view.terms.paymentPossibleUntil, payload: matchingPayment(view.terms, address) });
     }
     if (path.endsWith('/report')) {
       reports.push(JSON.parse(init.body));

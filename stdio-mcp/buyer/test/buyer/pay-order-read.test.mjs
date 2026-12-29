@@ -47,6 +47,23 @@ for (const kind of ['empty', 'matching', 'second', 'different', 'unverified', 'u
   });
 }
 
+test('Pay is refused before its page while an order of another purchase of the same wallet is undecided', async t => {
+  const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t)));
+  // The readback names no order, which alone would let Pay go on. The journal still has the other order as given out, so `freeFor` refuses.
+  world.on('protocol.readIssued', () => null);
+  world.on('journal.read', async run => {
+    const current = structuredClone(await run());
+    current.useIntents[other] = { '1:anchor-create': { ...current.useIntents[anchored.id]['1:anchor-create'], writeState: 'issued' } };
+    return current;
+  });
+  const before = world.effects(), result = await world.pay(anchored);
+  assert.equal(result.code, 'purchase_wallet_blocked', result.message);
+  assert.ok(result.message.includes(other), result.message);
+  assert.equal(world.pages.filter(page => page.kind === 'pay-approval').length, 0);
+  assert.deepEqual(world.effects(), before);
+  assert.deepEqual((await world.saved(anchored.id)).held, ['anchor', 'payment']);
+});
+
 for (const kind of ['withheld', 'retired']) test(`Pay asks once with a different ${kind} CREATE retained at the same nonce`, async t => {
   // The step rig gives both homes the same wallet. Retain the earlier pass
   // without changing the decision to hold or retire its original purchase.

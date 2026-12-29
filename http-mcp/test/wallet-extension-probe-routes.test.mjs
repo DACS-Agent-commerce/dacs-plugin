@@ -76,7 +76,7 @@ const legacy = {
   // The notice of a wallet permission names the possible next step, handles cancellation and unknown states, shares the lost-permission sentence with the recovery dialog, and preserves a newer wallet's notice on a late error answer.
   // The payment review shows the named notice and terms without payment controls or a report reminder.
   // The page carries the lost-permission sentence itself.
-  'portal.js': '25990a1fc6327d8208268e20e73401c89b2058a7afea155b0685c21bf00785c0',
+  'portal.js': 'c5115818f25aaf3252afd1a61188c392ba0774a62bfc46a75d2d93b66091d72e',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

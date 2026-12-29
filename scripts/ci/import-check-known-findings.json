@@ -75,6 +75,15 @@
     },
     {
       "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "buyer/src/reconcile.mjs",
+      "detail": "canonical-json:createReconciliation",
+      "count": 1,
+      "cause": "The scanner sees JSON.stringify and sort inside createReconciliation. The receipt check hashes the original transaction content. Separate sorts order delivery and payment reads.",
+      "removal": "Retire the entry when the checker distinguishes the separate receipt check and scheduling functions."
+    },
+    {
+      "plugin": "stdio-mcp",
       "rule": "local-dacs-module",
       "file": "src/dacs/agreement.ts",
       "count": 1,
@@ -611,6 +620,14 @@
     },
     {
       "plugin": "http-mcp",
+      "file": "src/portal/handoff-refusal.mjs",
+      "kind": "computed-member-read",
+      "detail": "p?.sellerRequests?.[payments]",
+      "count": 1,
+      "reason": "Look up the saved seller request at the SDK payment route to choose the payment warning."
+    },
+    {
+      "plugin": "http-mcp",
       "file": "src/portal/routes.mjs",
       "kind": "computed-member-read",
       "detail": "SCOPE_DESCRIPTIONS[s]",
@@ -688,6 +705,14 @@
       "detail": "p.delegatedCommandHandoffs?.[step?.requestId]",
       "count": 1,
       "reason": "saved handoff of one step, looked up by its request id; the value is data"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/start-disposition.mjs",
+      "kind": "computed-member-read",
+      "detail": "requests['session:' + id]",
+      "count": 1,
+      "reason": "Match the delegated handoff ID from the saved handoffs to its session request and validate the command and route."
     },
     {
       "plugin": "http-mcp",
@@ -835,6 +860,14 @@
     },
     {
       "plugin": "http-mcp",
+      "file": "src/sdk/restart-readback.mjs",
+      "kind": "computed-member-read",
+      "detail": "p.sellerRequests?.[DACS_SELLER_HTTP_PATHS.commitments]",
+      "count": 1,
+      "reason": "Read the SDK commitment route in the saved seller requests to keep a requested commitment held."
+    },
+    {
+      "plugin": "http-mcp",
       "file": "src/sdk/switch-on.mjs",
       "kind": "computed-export",
       "detail": "facade[name] = async (args) => { if (SESSION_RENEWALS.includes(name)) { return admitAction(name, args, () => { throw new OperationError('session_gone_reapprove'… sha256:9229a05383e214c99baf7c4837d8997aebbcd745e1f2f389ab063547db0f0e97",
@@ -864,6 +897,14 @@
       "detail": "service[name](args)",
       "count": 1,
       "reason": "passes a call on to the member of the SDK client service that the caller named, after the checks of that action"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-member-read",
+      "detail": "p.chainReadback?.[address]",
+      "count": 1,
+      "reason": "Read the saved projection at the SDK commitment address for the verified session job and check the returned signer and address."
     },
     {
       "plugin": "http-mcp",
@@ -1470,7 +1511,7 @@
       "file": "buyer/src/buyer-adapter.mjs",
       "kind": "computed-member-read",
       "detail": "entries[purchaseId]",
-      "count": 1,
+      "count": 2,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
     },
     {
@@ -1478,7 +1519,7 @@
       "file": "buyer/src/buyer-adapter.mjs",
       "kind": "computed-member-read",
       "detail": "journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT]",
-      "count": 1,
+      "count": 2,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
     },
     {
@@ -1488,6 +1529,22 @@
       "detail": "journal[name]",
       "count": 1,
       "reason": "passes a journal call on, for each name in the fixed list JOURNAL_LANE"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/claim-mark.mjs",
+      "kind": "computed-member-read",
+      "detail": "intents[slots[stage]]",
+      "count": 1,
+      "reason": "Inspect the saved intents for the two fixed claim stages when checking the previous claim mark."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/claim-mark.mjs",
+      "kind": "computed-member-read",
+      "detail": "savedApprovalSection(snapshot, purchaseId).useIntents?.[purchaseId]?.[slots[stage]]",
+      "count": 1,
+      "reason": "Select the order or payment slot for this purchase in the live or sealed approvals."
     },
     {
       "plugin": "stdio-mcp",
@@ -1580,6 +1637,22 @@
     {
       "plugin": "stdio-mcp",
       "file": "buyer/src/journal.mjs",
+      "kind": "computed-member",
+      "detail": "[id]: record.approvals",
+      "count": 1,
+      "reason": "Rebuild the one-purchase approvals map from its sealed archive record."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member",
+      "detail": "[id]: record.useIntents",
+      "count": 1,
+      "reason": "Rebuild the one-purchase intent map from its sealed archive record."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
       "kind": "computed-member-call",
       "detail": "LEAVES[node.kind](value)",
       "count": 1,
@@ -1614,7 +1687,7 @@
       "file": "buyer/src/journal.mjs",
       "kind": "computed-member-read",
       "detail": "document.entries[purchaseId]",
-      "count": 2,
+      "count": 3,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
     },
     {
@@ -1685,6 +1758,22 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/outcomes.mjs",
       "kind": "computed-member-read",
+      "detail": "PURCHASE_STATUS_HELP[operation.status]",
+      "count": 1,
+      "reason": "Use the saved operation status to select a display label from the SDK status table."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/outcomes.mjs",
+      "kind": "computed-member-read",
+      "detail": "PURCHASE_STATUS_HELP[status]",
+      "count": 1,
+      "reason": "Use the saved status to select an SDK display label for a pending payment."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/outcomes.mjs",
+      "kind": "computed-member-read",
       "detail": "slots[PAY_SLOT]",
       "count": 1,
       "reason": "saved use of the payment approval, under the fixed name '2:payment'; the value is data read from the journal"
@@ -1696,6 +1785,22 @@
       "detail": "slots[RECORD_SLOT]",
       "count": 1,
       "reason": "saved use of the order record's approval, under the fixed name '1:anchor-create'; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/outcomes.mjs",
+      "kind": "computed-member-read",
+      "detail": "snapshot.useIntents?.[purchaseId]?.[PAY_SLOT]",
+      "count": 1,
+      "reason": "Read the saved payment slot of this purchase before describing a possible payment."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/outcomes.mjs",
+      "kind": "computed-member-read",
+      "detail": "snapshot.useIntents?.[purchaseId]?.[RECORD_SLOT]",
+      "count": 3,
+      "reason": "Read the saved order slot of this purchase to describe a held or ended order."
     },
     {
       "plugin": "stdio-mcp",
@@ -1720,6 +1825,14 @@
       "detail": "BINDINGS[kind]",
       "count": 1,
       "reason": "member list or text from a fixed table"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "computed-member-read",
+      "detail": "ORDER_STATES[payment]",
+      "count": 1,
+      "reason": "Select the local payment label after checking that the table owns the payment state."
     },
     {
       "plugin": "stdio-mcp",
@@ -1805,6 +1918,14 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/purchase-gates.mjs",
       "kind": "computed-member-read",
+      "detail": "entries[id]",
+      "count": 1,
+      "reason": "Check the two saved write outcomes of the purchase against its closed approvals and linked reservations."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-gates.mjs",
+      "kind": "computed-member-read",
       "detail": "given[name]",
       "count": 1,
       "reason": "checks a tool input with the test of the fixed table MEMBERS"
@@ -1836,10 +1957,34 @@
     {
       "plugin": "stdio-mcp",
       "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member",
+      "detail": "[stage]: ++passiveTurn",
+      "count": 1,
+      "reason": "Record the next local readback turn for the order or payment stage in the scheduling map."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
       "kind": "computed-member-read",
       "detail": "(Object.hasOwn(approvals, purchaseId) ? useIntents[purchaseId] : journal.archivedApproval(owner, purchaseId)?.useIntents)?.[ANCHOR_SLOT]",
       "count": 1,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
+      "detail": "doc.entries[purchaseId]",
+      "count": 1,
+      "reason": "Set both write outcomes to failed only after the issued request and its retirement have been verified under the owner lock."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
+      "detail": "doc.useIntents[purchaseId]?.[ANCHOR_SLOT]",
+      "count": 1,
+      "reason": "Compare the order slot with the one already checked before saving retirement."
     },
     {
       "plugin": "stdio-mcp",
@@ -1853,9 +1998,57 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/reconcile.mjs",
       "kind": "computed-member-read",
+      "detail": "fullTurns.get(purchaseId)?.[stage]",
+      "count": 1,
+      "reason": "Read the previous local scheduling turn for this purchase and readback stage."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
+      "detail": "journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT]",
+      "count": 1,
+      "reason": "Read the saved order slot for the purchase under its journal owner lock."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
+      "detail": "journal.liveView().entries[purchaseId]",
+      "count": 1,
+      "reason": "Read the saved purchase entry to decide whether dispatch history can account for the claimed order."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
+      "detail": "orders[minute % orders.length]",
+      "count": 1,
+      "reason": "Rotate the first outstanding order read by minute within the nonempty list of pending orders."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
       "detail": "useIntents[purchaseId]",
       "count": 1,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
+      "detail": "useIntents[purchaseId]?.[ANCHOR_SLOT]",
+      "count": 1,
+      "reason": "Read the issued order slot while the client checks this purchase under the current owner lock."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/storage_tx.js",
+      "count": 1,
+      "reason": "Built file. The import check leaves the compiled storage address helper in stdio-mcp/dist and omits the buyer/dist staging copy."
     },
     {
       "plugin": "stdio-mcp",
@@ -2128,6 +2321,22 @@
       "detail": "value?.[name]",
       "count": 1,
       "reason": "checks that a value has the functions that the caller lists; nothing is called"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-ending.mjs",
+      "kind": "computed-member-read",
+      "detail": "snapshot.entries[id]",
+      "count": 1,
+      "reason": "Check the saved payment entry for the same operation as the closing evidence."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-ending.mjs",
+      "kind": "computed-member-read",
+      "detail": "view.entries[id]",
+      "count": 1,
+      "reason": "Read the current payment entry alongside the two saved approvals for the operation."
     },
     {
       "plugin": "stdio-mcp",

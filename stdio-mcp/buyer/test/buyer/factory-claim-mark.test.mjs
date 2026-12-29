@@ -1,9 +1,9 @@
 // Starts the real purchase factory over a scripted node. The keystore holds only its address, so nothing here can sign.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 process.env.NODE_ENV = 'test';
@@ -12,6 +12,7 @@ await import('../helpers/activation-hook.mjs');
 const { forget, observed } = await import('../helpers/factory-observer.mjs');
 const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
 const { SpendLedger } = await import('../../dist/spend.js');
+const { purchaseFolderRefusal } = await import('../../src/claim-mark.mjs');
 const { createPurchaseFactory, createPurchaseRuntime } = await import('../../src/runtime.mjs');
 const { createKeystoreWalletActions } = await import('../../src/wallet-seam.mjs');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
@@ -21,9 +22,10 @@ const { BLOCK_ONE_HASH } = await import('../helpers/block-one.mjs');
 const RPC_URL = 'https://rpc.example.invalid/', ADDRESS = '0x' + 'b'.repeat(64), DEM = 1_000_000_000n, { chainIdentity } = TP1_APPROVED_IDENTITY_RECORD;
 
 function home(t) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-claim-mark-'))), stateDir = join(dir, 'state'), keystorePath = join(dir, 'buyer.keystore');
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'factory-claim-mark-'))), stateDir = join(dir, 'state'), keystorePath = join(dir, 'keys', 'buyer.keystore');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(stateDir, { mode: 0o700 });
+  mkdirSync(dirname(keystorePath), { mode: 0o700 });
   writeFileSync(keystorePath, JSON.stringify({ version: 1, address: ADDRESS }), { mode: 0o600 });
   new SpendLedger(stateDir, 10_000n * DEM, () => new Date()).setUserLimit(1_000n * DEM);
   return { stateDir, keystorePath, mark: join(stateDir, 'purchase-claim-' + createHash('sha256').update(ADDRESS).digest('hex') + '.json') };
@@ -42,6 +44,18 @@ function scriptedNode() {
   }
   return { fetchImpl, refused };
 }
+
+test('the claim mark must be outside the real keystore folder even through a link in the path', t => {
+  const { stateDir, keystorePath } = home(t), keys = dirname(keystorePath), link = join(stateDir, 'alias');
+  symlinkSync(keys, link, 'dir');
+  mkdirSync(join(keys, '..old'));
+  for (const dir of [keys, join(keys, '..old'), join(link, '..old'), join(keys, 'missing')]) {
+    assert.equal(purchaseFolderRefusal({ stateDir: dir, keystorePath })?.code, 'funded_purchase_unavailable');
+  }
+  const sibling = keys + '-state';
+  mkdirSync(sibling);
+  assert.equal(purchaseFolderRefusal({ stateDir: sibling, keystorePath }), null);
+});
 
 async function openFactory(t, { stateDir, keystorePath }) {
   const node = scriptedNode(), env = { DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1',

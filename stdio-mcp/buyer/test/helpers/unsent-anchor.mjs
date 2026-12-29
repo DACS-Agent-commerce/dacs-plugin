@@ -1,10 +1,10 @@
 // What the tests of a claimed order record that was never sent share: where such a purchase stands, and whether the wallet can buy again.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, cpSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, cpSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { atDispatch, BOTH, coded, ONE_CREATE, sentOf } from './start-checks.mjs';
+import { atDispatch, BOTH, coded, NOTHING, ONE_CREATE, runStart, sentOf } from './start-checks.mjs';
 
 /** The journal, the ledger, the reconciliation and the wallet's own history as the server has them. */
 export const REAL = Object.freeze({ realReconciliation: true, realHistoryPort: true });
@@ -88,6 +88,19 @@ function once(world, hook) {
 }
 
 export const newHome = t => { const home = realpathSync(mkdtempSync(join(tmpdir(), 'unsent-anchor-'))); t.after(() => rmSync(home, { recursive: true, force: true })); return home; };
+export const RECORD = '1:anchor-create', documentOf = home => JSON.parse(readFileSync(`${home}/wallet.purchases.json`, 'utf8'));
+/** The files of a purchase that its own process ended because of `fault`, and the slots while the bytes of its order record were still saved. */
+export async function endUnsigned(t, fault) {
+  let claimed;
+  const home = newHome(t), { world, id } = await runStart(t, { home, ...REAL, before(given) {
+    fault(given);
+    given.on('guard.claimPreparedWrite', async run => { const done = await run(); claimed = documentOf(home).useIntents; return done; });
+  } });
+  assert.deepEqual([await standing(world, id), sentOf(world.effects())], [released(), NOTHING]);
+  const { debits } = await world.saved(id);
+  await world.close();
+  return { home, id, debits, claimed };
+}
 /** A copy with everything that proves which process held a lock. The copied folders are as private as the first ones. */
 export function copyHome(t, from) {
   const home = newHome(t);

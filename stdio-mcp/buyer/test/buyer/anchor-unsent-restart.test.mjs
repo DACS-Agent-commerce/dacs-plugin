@@ -1,4 +1,5 @@
-// A process that stops at any save between the claim of an order record and the free wallet: the next start needs proof that the wallet withheld the request.
+// A process that stops at any save between the claim of an order record and the free wallet: the next start needs the proof saved with the close, or
+// one in the wallet's history that the wallet withheld the request.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -20,7 +21,7 @@ async function restart(t, killAt, fault) {
 /** Nothing but reads, and never a request for the order record of the stopped process. */
 const assertSentNothing = world => assert.deepEqual([sentOf(world.effects()), world.node.included.length], [NOTHING, 0]);
 
-// A restart never inherits the original process's knowledge that the wallet stopped before sending.
+// Before the close is saved, a restart does not inherit the original process's knowledge that the wallet stopped before sending.
 async function proveWithheld(world, id) {
   await fileRecords(world, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
 }
@@ -34,31 +35,29 @@ const CUTS = {
   'before the client gives up its plan': [{ ...PLAN, when: 'before' }, 'connection'],
   'after the client gave up its plan': [{ ...PLAN, when: 'after' }, 'connection'],
   'before the wallet is free': [{ name: SAVE, call: 2, when: 'before' }, 'connection', true],
-  'after the wallet is free': [{ name: SAVE, call: 2, when: 'after' }, 'connection'],
+  'after the wallet is free': [{ name: SAVE, call: 2, when: 'after' }, 'connection', true],
 };
-test('after a stop at any save, only proof of withholding lets a restart finish the release once', async t => {
+test('after a stop at any save, only a saved proof lets a restart finish the release once', async t => {
   for (const [name, [killAt, fault, buysNext]] of Object.entries(CUTS)) await t.test(name, async t => {
     const { home, world: first, id } = await restart(t, killAt, fault);
     assertSentNothing(first);
-    assert.equal(first.reconciliation.heldStep(id), 'anchor-readback-unavailable');
     const closed = killAt.name === SAVE && killAt.call === 2 && killAt.when === 'after';
+    assert.equal(first.reconciliation.heldStep(id), closed ? null : 'anchor-readback-unavailable');
     const retiring = killAt.name === PLAN.name && killAt.when === 'before';
-    // Closing erases the original request. A key row already closed before plan retirement also cannot
-    // be reconciled with a later signature. Neither case lets a new process assume the wallet is free.
+    // The close saved the proof of the process that refused the key, so nothing has to be filed. A key row already closed
+    // before plan retirement cannot be reconciled with a later signature, so a new process may not assume the wallet is free.
     if (!closed) await proveWithheld(first, id);
     await first.close();
     const world = await createStartWorld(t, { home, startAt: START + HOUR / 60, ...REAL });
     assertSentNothing(world);
-    const expected = closed || retiring
-      ? { ...released(), isClosed: closed, heldStep: 'anchor-readback-unavailable' }
-      : released();
+    const expected = retiring ? { ...released(), isClosed: false, heldStep: 'anchor-readback-unavailable' } : released();
     assert.deepEqual(await standing(world, id), expected);
     // One more read of everything changes no byte.
     const before = readFileSync(world.journalFile, 'utf8');
     await world.journal.withLock(owner => world.reconciliation.run(owner));
     assert.equal(readFileSync(world.journalFile, 'utf8'), before);
     assert.deepEqual(await standing(world, id), expected);
-    if (closed || retiring) await assertBlocksNext(world, id);
+    if (retiring) await assertBlocksNext(world, id);
     if (buysNext) await assertBuysNext(world, id);
     await world.close();
   });

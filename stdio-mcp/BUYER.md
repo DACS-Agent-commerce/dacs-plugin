@@ -114,11 +114,12 @@ If the launcher says “Install the plugin again”, follow the checkout instruc
 ## Start the server
 
 Use a separate keystore for this server (see
-[Create a keystore](README.md#create-a-keystore)). Once buying is open, the first
-`dacs_buy` call writes `<keystore>.purchase-only`, which stops the `demos_*`
-server from signing with that keystore. Starting the server alone does not write
-that marker. If `DEMOS_KEYSTORE` is unset, the server uses
-`<DEMOS_STATE_DIR>/wallet.keystore.json`.
+[Create a keystore](README.md#create-a-keystore)). Before the first purchase, set
+`DEMOS_KEYSTORE` to a file in a private folder separate from `DEMOS_STATE_DIR`.
+The default, `<DEMOS_STATE_DIR>/wallet.keystore.json`, cannot start a new purchase.
+Once buying is open, starting a purchase writes `<keystore>.purchase-only`, which
+stops the `demos_*` server from signing with that keystore. Starting the server
+alone does not write that marker.
 
 From an interactive shell in `stdio-mcp/`:
 
@@ -145,7 +146,7 @@ runners print their own lines to stdout, where the host expects only MCP message
         "DEMOS_RPC_URL": "https://rpc.example/",
         "DACS_DIRECTORY_ORIGIN": "https://directory.v2.agentcommerce.network",
         "DEMOS_STATE_DIR": "/absolute/path/to/demos-state",
-        "DEMOS_KEYSTORE": "/absolute/path/to/purchase.keystore.json"
+        "DEMOS_KEYSTORE": "/absolute/path/to/purchase-wallet/purchase.keystore.json"
       }
     }
   }
@@ -315,18 +316,26 @@ still counts. The view says the same when a stop, an approval that ran out or a 
 step ends the call between the reservation and the opening of the wallet.
 
 If the wallet stops an approved order before its first request, the purchase can
-end once the client retires the plan and the approval closes. With this client the
-wallet can stay blocked even after a restart. Both reserved amounts still count
+end once the client retires the plan and the approval closes. If the key was never
+called for that order, the same server saves the proof of it in the purchase journal
+as it closes the approval. The client does not always retire the plan. The wallet
+then stays blocked, even after a restart. Both reserved amounts still count
 toward the limit for their original UTC day unless the saved records prove the
 order was never given out for sending.
 
 After a restart, the wallet checks a saved claim or an unsent mark, even a closed
-one. It matches the signed order to the approved data, wallet, address and transaction
-number. The same pass must show that the signature was held or that confirmation
-was withheld before sending. A signature alone or an empty history leaves it
-unknown whether the order record was sent. The seller was not paid. The wallet
-stays blocked before any new approval page opens. Time, a missing answer or an
-unreadable transaction number cannot clear the hold. A payment also needs its
+one. A closed order that was never signed frees the wallet only when its saved proof
+is there and matches the purchase, the approval, the wallet, the network and the
+exact order. The wallet's whole history must also show no signature and no started
+request for it. For a signed order, the wallet matches the order to the approved
+data, wallet, address and transaction number, and the same pass must show that the
+signature was held or that confirmation was withheld before sending. A signature
+alone, or an empty history without the saved proof, leaves it unknown whether the
+order record was sent. The seller was not paid. The wallet stays blocked before any
+new approval page opens. Time, a missing answer or an unreadable transaction number
+cannot clear the hold. If no saved record can ever clear a closed order, the refusal
+says that the wallet is blocked for good. Asking again or restarting then changes
+nothing: keep the saved files and buy with another wallet. A payment also needs its
 own saved purchase history.
 
 An order record that is still open with no answer keeps the wallet blocked. If its
@@ -411,9 +420,10 @@ When a purchase has a saved delivery at a delivery stage, `dacs_buy` (both forms
 - A purchase makes two paid writes: the order record and the payment. The network fees and the storage of both writes together are at most 18 DEM, on top of the price. If the network fee changes after you approved the order record and before it is sent, nothing is sent by itself: a new page shows the new amount, and only a new approval sends it. Until each write is done, the wallet holds 18 DEM for it, and for the order record also its storage. It holds the price and all of these amounts on the daily limit first, for example 39 or 40 DEM for a price of 1 DEM. That figure is a hold, not the cost.
 - A held amount is lowered only by verified evidence of what a write used, and the used part stays charged. An unknown outcome keeps the whole amount. When a purchase ends before its order record is sent, for example because you decline that page or let it expire, and the saved records prove that nothing can still be paid and that the order record was never given out for sending, both held amounts are free again and can be used on the same day. Without that proof, both still count for the day they were reserved, and the answer says so. That also holds for an order record that was given out and then never sent.
 - A purchase whose journal and ledger disagree stays held until every stage matches, and what the ledger holds for it stays charged. A release that a stop cut off is finished by the next call for the same Listing, once the 30 minutes of that purchase are over and the saved records prove that nothing can still be paid. For any other mismatch, a person can resolve one mismatched stage per call in three ways: abandoning a journal intent when no ledger debit exists, linking a ledger-only record to a matching journal row without charging again, or replaying an open settlement with verified outcome evidence. The person supplies the assertion and the wallet lane checks every record and proof before writing; each resolution is recorded in the journal with the operator ID and UTC assertion time. To run it, close the app first, open an interactive terminal in `stdio-mcp/`, and run `npm run resolve:purchase -- <purchase id>` with `DACS_BUYER_WALLET_MODE=keystore`, `DEMOS_WALLET_MODE=purchase-only`, `DEMOS_NETWORK=testnet`, `DEMOS_STATE_DIR`, `DEMOS_KEYSTORE`, `DEMOS_MCP_ENABLE_WRITES=1`, `DEMOS_DAILY_CAP_DEM`, `DACS_DIRECTORY_ORIGIN`, and `DEMOS_RPC_URL` set (plus any `DEMOS_RECIPIENT_ALLOWLIST`, `DACS_BUYER_NETWORK=demos-testnet`, or matching `DACS_DIRECTORY_URL`; conflicting `DACS_BUYER_FIXTURE_ORIGIN`, `DEMOS_ALLOW_MAINNET`, or `DEMOS_MNEMONIC_FILE` are refused). No keystore passphrase or passphrase file is needed or read. A `limits.json` that is missing or damaged, or a daily limit that is used up, does not stop the command, because it reserves nothing. In this version the command always stops before it opens the wallet, says so and changes nothing; a later version turns it on. Before opening the wallet, the command prints a notice that opening runs the same checks as starting the app and can finish work already proved for any purchase, including recording a payment or freeing a reserved amount, that stopping does not undo that work, and that your confirmation covers only the part shown. It displays the purchase ID, saved status, part, exact DEM amounts and day (or planned amounts on no day), what the records and chain or wallet history say, and what confirming changes, then asks for your name for the record (reusing the stored name and UTC time for an interrupted earlier try) and the exact purchase ID typed at the terminal. It signs and sends nothing, makes no operator call when the records or chain answer are unclear or changed, repairs at most one part per run, and asks you to restart the app afterwards so ordinary reconciliation checks the whole purchase and any remaining hold. If you stop it (Ctrl-C) while it opens the records, reads them under the lock, or applies the repair under the lock, it finishes the step it is in, starts nothing new and ends with exit code 1. If the repair call already started, it tells you it cannot confirm the result and to run the command again. At a question it ends at once, and no lock is held there. If that step hangs, the command ends itself 30 seconds after the first signal. The wallet lock `<keystore>.purchase-lock` can then stay behind, and so can a lock in the client's own journal. See Locks. A damaged ledger or journal stops every purchase of that wallet.
-- Keep the latest purchase files together with the wallet's claim mark. The buyer saves one private `purchase-claim-<address hash>.json` in the absolute state folder (`DEMOS_STATE_DIR`). It records the wallet, the purchase store and wallet journal identities, and the last claimed order or payment. The buyer checks it against the purchase journal and its sealed approvals archive before using the wallet. A journal can be newer than its mark.
+- Keep the latest purchase files together with the wallet's claim mark. The buyer saves one private `purchase-claim-<address hash>.json` in the absolute state folder (`DEMOS_STATE_DIR`). It records the wallet, the purchase store and wallet journal identities, and the last claimed order or payment. The buyer checks it against the purchase journal and its sealed approvals archive before using the wallet. A journal can be newer than its mark. The `.step` file belongs to the claim mark and must never be edited or deleted.
 - If the purchase files are older than the last ones used here, or the mark cannot be checked, the payment outcome is unknown. The wallet and amounts stay held. Stop both servers and put back the latest matching copy of the purchase files. Keep the current mark. If the mark itself is missing or damaged, restore its latest matching copy too. Never delete or edit the mark to start over. Without matching records, keep the wallet on hold.
-- Keep the state folder separate from the keystore folder for independent recovery. The default keystore is in the state folder. If the state folder is the keystore folder or inside it, restoring the whole keystore folder can restore the mark too. A matching older copy of both, or a different computer without the latest mark, cannot establish what this wallet last sent.
+- Keep the wallet's claim mark outside the keystore folder. Restoring an older copy of that folder could otherwise restore the mark too and let you pay twice. If the state folder is the keystore folder or inside it, the buyer refuses a new purchase before signing. It checks the real paths, including links. Before your first purchase, create the keystore in a separate private folder and set `DEMOS_KEYSTORE` to its file. Set `DEMOS_KEYSTORE_PASSPHRASE_FILE` too if you use a password file, because the default password file is no longer used.
+- For a saved purchase, keep the current files and settings. You can still check its status, report a payment and end it when the records prove it can end. A matching older copy of both folders, or a different computer without the latest mark, cannot establish what this wallet last sent.
 - While an order is open, never put back an older copy of the purchase folder or of the whole computer: the buyer cannot see what was sent after that copy was made and could pay twice. Use one wallet on one computer only.
 - Never put an older ledger file back. If the ledger is missing, or lacks a purchase that the journal has as reserved or half reserved, or a move of one to another day, its totals are too low: the wallet reserves nothing new and moves nothing to a new day until the current file is back. The other server does not read this journal, and neither does a second purchase server with another keystore and the same state directory. Stop them until then too.
 - The repair command checks the saved reservation before asking for confirmation. For a payment or order record sent to the network it checks the proof for the same transaction before and after confirmation. For a cancelled write it checks the wallet history for proof that the write was withdrawn before it was sent. An unclear answer leaves the amount held.
@@ -483,7 +493,7 @@ This applies once funded purchases open. On the first `dacs_buy` call after a st
 - Delivery checks need no new wallet signature, approval or payment. They start only when at least 15 seconds remain in the 42-second node budget. At startup each delivery request gets at most 2 seconds within the shared 8-second seller window. After a check or an update, allow 15 seconds. A timeout, rate limit or pending answer leaves delivery open. While the link is open, a later check can ask again. The client may return its saved answer. When a local stop ends, the buyer can resume the saved request immediately while the stop is still marked. If that attempt gets no answer and the mark is gone, the usual wait applies. For `explicit_resume_required` the buyer gives the client the current suspension ID.
 - If the seller rejects the payment for this order, the order is paid but the seller will not deliver it. Contact the seller with the purchase ID and the transaction hash if shown. Do not pay again.
 - A refusal of a delivery request can be the client's saved answer. The order is paid and delivery is still unknown. Contact the seller and do not pay again. For these messages and when the time to ask the seller is over, both `dacs_buy` and `dacs_purchase_status` show `purchaseId` and, when saved, `transactionHash` at the top level of the answer. The hash is the 64 hexadecimal characters of the verified payment.
-- If the wallet claimed a payment, even an ended purchase can have an unknown payment outcome. The wallet stays blocked and the outstanding amounts stay reserved. Keep the records and check the same purchase ID with `dacs_buy`. Do not pay again. You can buy other items with another wallet. A cancellation alone cannot settle a claimed payment. If the wallet signed a payment but never sent it, this version cannot free it.
+- If the wallet claimed a payment, even an ended purchase can have an unknown payment outcome. The wallet stays blocked and the outstanding amounts stay reserved. Keep the records and check the same purchase ID with `dacs_buy`. Do not pay again. You can buy other items with another wallet. A cancellation alone cannot settle a claimed payment. If the wallet signed a payment but never sent it, the wallet is freed only if the saved records prove that another verified purchase used the same wallet number. Otherwise it stays blocked.
 - `anchor-readback-unavailable`: the order record may have been sent before the wallet opened, or its purchase could not be ended yet. Its full amount stays charged. The buyer checks a recorded order against its saved receipt and the chain’s answer for the same transaction, wallet number and chain. Before a receipt is saved, the client can verify the claimed order from its retained plan and signed transaction. A missing or unclear answer keeps the wallet blocked. When the journal needs the remaining space for a payment, the order waits for a later check. If it was never sent, release a lock that a stopped server left in the client's journal (see Locks, step 3), and restart. This frees the wallet only if the saved records prove it.
 - `unmatched-reservation`: the journal and the ledger disagree about this purchase. Other purchases go on. If a stop cut off the release of its amounts, the next call for the same Listing after its 30 minutes finishes that release if the saved records prove that nothing can still be paid. Every other mismatch stays held. It also holds that release while it belongs to another purchase of the same wallet. See Limits and cost.
 - `retry-exhausted`: the records changed while they were read. The next read back tries again.

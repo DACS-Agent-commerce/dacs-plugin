@@ -3,7 +3,7 @@
 import {lstatSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import * as client from '@kynesyslabs/dacs-client';
-import {openDurableWalletJournal} from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import {openDurableWalletJournal, walletLaneKey} from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import {nativeWalletLaneKey} from '@kynesyslabs/dacs-client/wallet/effect-history';
 
 const RECONCILE = 'purchase_wallet_journal_missing_reconciliation_required';
@@ -70,6 +70,21 @@ export function createWalletRows({durableJournal, walletIdentity: {network, chai
 export function createWalletRecords({durableJournal, walletIdentity: {network, chainIdentity, address}}) {
   const lane = nativeWalletLaneKey({network, chainIdentity}, address);
   return async () => (await durableJournal.entries()).map(([, record]) => record).filter(record => record?.lane === lane && isText(record.artifactHash));
+}
+
+/**
+ * What the wallet's journal says about the key and one order record. The client saves a row for the storage address of the record before it
+ * calls the key, and files the signed bytes only afterwards, so a call that a stop cut off shows in that row alone. `called(storageAddress)`
+ * resolves false only without a row or with one that ended before the key. Any other row counts as a call. `wallet` names the wallet it reads.
+ */
+export function createKeyCalls({durableJournal, walletIdentity: {network, chainIdentity, address}}) {
+  return Object.freeze({
+    wallet: Object.freeze({wallet: address, walletJournalId: durableJournal.journalId, network, chainIdentity}),
+    async called(storageAddress) {
+      const row = await durableJournal.get(walletLaneKey(JSON.stringify([network, chainIdentity, address, storageAddress])));
+      return row !== undefined && row !== null && !['request-taken', 'key-closed'].includes(row.stage);
+    },
+  });
 }
 
 /**

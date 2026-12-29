@@ -152,10 +152,13 @@ test('the buyer guide keeps the wallet files together during a move', () => {
 test('the design note explains which writes block a new purchase', () => {
   const restart = sectionBody(read(DESIGN_NOTE), 'What a restart does')?.replace(/\s+/g, ' ');
   assert.ok(restart?.includes('An `approved` write has not been claimed and does not by itself block a new purchase.'));
-  assert.ok(restart.includes('After a restart, even a closed `unsent` order needs a matching held signature or withheld confirmation to free the wallet.'));
+  assert.ok(restart.includes('If the key was never called, the same write saves the proof of that, bound to the purchase, the claim, the wallet, the network and the hash of the order\'s bytes.'));
+  assert.ok(restart.includes('After a restart, a closed `unsent` order frees the wallet only with that proof and a whole wallet history that has no signature, started request or key call for it, or with a matching held signature or withheld confirmation.'));
   assert.ok(restart.includes('An answered confirmation or a started broadcast keeps it held. Both reserved amounts stay charged.'));
   const guide = read(GUIDE).replace(/\s+/g, ' ');
-  assert.ok(guide.includes('A signature alone or an empty history leaves it unknown whether the order record was sent.'));
+  assert.ok(guide.includes('A closed order that was never signed frees the wallet only when its saved proof is there and matches the purchase, the approval, the wallet, the network and the exact order. The wallet\'s whole history must also show no signature and no started request for it.'));
+  assert.ok(guide.includes('A signature alone, or an empty history without the saved proof, leaves it unknown whether the order record was sent.'));
+  assert.ok(guide.includes('If no saved record can ever clear a closed order, the refusal says that the wallet is blocked for good.'));
   assert.ok(guide.includes('The wallet stays blocked before any new approval page opens.'));
 });
 
@@ -366,6 +369,7 @@ test('buyer guide says when an unpaid purchase ends and what then becomes of its
     ['Held purchases', 'release a lock that a stopped server left in the client\'s journal (see Locks, step 3), and restart. This frees the wallet only if the saved records prove it.'],
     ['Held purchases', 'A purchase that has started and is not paid yet keeps both amounts charged. The call that ends it after its 30 minutes frees them only if the saved records prove that nothing can still be paid and that its order record was never given out for sending (see [Repeat purchases and the seller receipt](#repeat-purchases-and-the-seller-receipt)).'],
     ['Held purchases', 'If a stop cut off the release of its amounts, the next call for the same Listing after its 30 minutes finishes that release if the saved records prove that nothing can still be paid. Every other mismatch stays held. It also holds that release while it belongs to another purchase of the same wallet.'],
+    ['Limits and cost', 'The `.step` file belongs to the claim mark and must never be edited or deleted.'],
     ['Limits and cost', 'A release that a stop cut off is finished by the next call for the same Listing, once the 30 minutes of that purchase are over and the saved records prove that nothing can still be paid. For any other mismatch, a person can resolve one mismatched stage per call'],
     ['Saved purchases', 'A purchase that is not paid stays open for 30 minutes, and the next call for the same Listing then ends it if the saved records prove that nothing can still be paid. After 24 hours it can no longer be paid at all. Time alone frees none of its amounts: [Repeat purchases and the seller receipt](#repeat-purchases-and-the-seller-receipt) says when they are free again. While its payment may be out, only the network\'s own answer for that payment lowers what is held for it.'],
   ]) assert.ok(flat(heading).includes(text), text);

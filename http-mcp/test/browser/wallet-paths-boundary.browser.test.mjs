@@ -67,11 +67,12 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
     if (step === 'view') reviewed = value;
     return value;
   } });
-  let held = true;
+  let held = true, linkChanged = false;
   const posts = [];
   await page.route('**/purchase/example/**', (route) => {
     const path = route.request().url().split('/').at(-1);
     posts.push(path);
+    if (path === 'view') return route.fulfill({ json: { ...reviewed, ...unsignedAgreement(), linkChanged } });
     if (path === 'wallet-check') return route.fulfill({ json: { id: reviewed.id, ready: true } });
     if (path === 'request' && held) return route.fulfill({ status: 409, json: { error: 'native_completion_held' } });
     return route.fulfill({ json: { ...unsignedAgreement(),
@@ -103,9 +104,16 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
   await page.evaluate(() => window.setPageSdk(false));
   assert.equal(await invoke('countersign'), 'native_completion_held');
   held = false;
-  for (const site of ['planAgreement', 'signAgreement', 'broker', 'countersign']) assert.equal(await invoke(site), 'tp1_effect_context_required');
-  assert.deepEqual(posts, ['request', 'identity', 'wallet-check', 'view', 'plan', 'view', 'wallet-check', 'request', 'wallet-check']);
+  for (const site of ['planAgreement', 'signAgreement', 'broker', 'countersign']) {
+    assert.equal(await invoke(site), 'tp1_effect_context_required', site);
+    assert.deepEqual(await asked(), ['sign'], site);
+  }
+  assert.deepEqual(posts.splice(0), ['request', 'identity', 'wallet-check', 'view', 'plan', 'view', 'wallet-check', 'request', 'wallet-check']);
   assert.equal(await page.evaluate(() => window.primitives), 0);
+
+  linkChanged = true;
+  assert.equal(await invoke('signAgreement'), 'The saved purchase or wallet link changed. Signing is on hold. Check the purchase before trying again.');
+  assert.deepEqual([posts, await asked(), await page.evaluate(() => window.primitives)], [['view', 'plan', 'view'], [], 0]);
 });
 
 test("the page's step-by-step signing sites ask a testnet wallet for nothing on a testnet page or an unknown one, and the wallet itself signs none of their messages without an approved operation", async (t) => {

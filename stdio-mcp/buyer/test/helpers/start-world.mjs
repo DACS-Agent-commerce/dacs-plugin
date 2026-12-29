@@ -27,7 +27,7 @@ const { createPurchaseJournal, recordWalletJournalIdentity } = await import('../
 const { consumeApprovedSelection, createPageApproval } = await import('../../src/page.mjs');
 const { buildPurchaseService, openPurchaseStore, PURCHASE_HANDOFF_TTL_MS } = await import('../../src/purchase-store.mjs');
 const { createReconciliation, createSettlementEvidence } = await import('../../src/reconcile.mjs');
-const { createWalletRecords } = await import('../../src/wallet-journal.mjs');
+const { createKeyCalls, createWalletRecords } = await import('../../src/wallet-journal.mjs');
 const { createReservationLane } = await import('../../src/reservation-lane.mjs');
 const { createWalletFor } = await import('../../src/wallet-for.mjs');
 const { nativeWalletLaneKey, withCheckedOperationHistory } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
@@ -260,7 +260,8 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   // A fresh home needs the opening pass to distinguish this process’s claims from older ones.
   // Reopening an existing home remains opt-in for tests that stage a restart.
   const walletRecords = realHistoryPort ? createWalletRecords({ durableJournal, walletIdentity: { network, chainIdentity, address } }) : async () => [];
-  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, tokenOf: built.readers.token, walletRecords, clock, stopped: () => stopReason !== null });
+  const keyCalls = realHistoryPort ? createKeyCalls({ durableJournal, walletIdentity: { network, chainIdentity, address } }) : undefined;
+  const reconciliation = ending = createReconciliation({ journal: saves, ledger, lane, readers: evidenceReaders, settlementEvidence, service, accountId: built.accountId, tokenOf: built.readers.token, walletRecords, keyCalls, clock, stopped: () => stopReason !== null });
   let openBuys = 0;
   // This world ends with the Start: in each `buy` of its buyer the step frame of the payment is cut off before it does anything.
   const cutPayEntry = id => {

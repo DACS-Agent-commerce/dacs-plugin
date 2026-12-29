@@ -60,18 +60,21 @@ export function purchaseInput(args, flag) {
 /** What a person reads when an open order record may still be running or awaiting a restart check. */
 export const OPEN_ORDER_WAIT_TEXT = 'If its dacs_buy call is still running, wait for it. If the purchase is still open after that, restart this server and call dacs_buy with its purchase ID. If the answer stays unknown, the wallet stays blocked.';
 
-/** What a person reads when an earlier paid write of purchase `id` blocks the wallet. `paying` is true in a payment step. */
-export function walletBlockedText(id, stage, paying) {
+/** What a person reads when an earlier paid write of purchase `id` blocks the wallet. `paying` is true in a payment step, and `final` when no saved record can ever clear it. */
+export function walletBlockedText(id, stage, paying, final = false) {
+  const nothing = paying ? 'No payment was signed or sent for this purchase. The fee for starting it was already spent.' : 'Nothing was signed or paid for this new request.';
+  if (final && stage === 'anchor') return `This wallet is blocked for good by purchase ${id}. That purchase has ended, but the saved records do not prove that its order record was never signed or sent, and no saved record can ever prove it now. `
+    + `Asking again or restarting this server does not free the wallet. Keep the saved files. You can buy with another wallet. ${nothing}`;
   const [blocked, freed, unsent] = stage === 'payment'
     ? [`an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new purchase or payment can start from this wallet.`, paying
       ? 'that it was paid, restart this server to free the wallet.'
-      : 'that it was paid, try the Listing again or restart this server to check the payment.', 'this version cannot free the wallet.']
+      : 'that it was paid, try the Listing again or restart this server to check the payment.',
+      'the wallet can be freed only if the saved records prove it, for example when another verified purchase used the same wallet number. Otherwise it stays blocked.']
     : [`purchase ${id}. Its order record may or may not have been sent, so no new purchase or payment can start from this wallet.`, 'what happened to it, try again. A contested archived order keeps this wallet blocked even after a restart.',
       'restarting this server and trying again may free the wallet if the saved records prove it, but this version may keep it blocked even after a restart.'];
   const check = stage === 'anchor' && !paying ? `${OPEN_ORDER_WAIT_TEXT} Check again` : 'Check it';
   return `This wallet is blocked by ${blocked} ${check} with dacs_purchase_status and that purchase ID. If the network shows ${freed} `
-    + `If it was never sent, ${unsent} You can buy with another wallet. `
-    + (paying ? 'No payment was signed or sent for this purchase. The fee for starting it was already spent.' : 'Nothing was signed or paid for this new request.');
+    + `If it was never sent, ${unsent} You can buy with another wallet. ${nothing}`;
 }
 
 /** The text for a refusal of these checks that a person can act on, made from its closed code and details and never from its message.
@@ -82,8 +85,8 @@ export function gateRefusalText(error) {
     if (code === 'purchase_files_older') return OLDER_FILES;
     if (code === 'purchase_claim_mark_failed') return MARK_FAILED;
     if (code === 'buy_input_invalid') return inputText(details.fields);
-    const { blockingPurchaseId: id, stage, paying } = details;
-    if (code === 'purchase_wallet_blocked' && isPurchaseId(id) && Object.hasOwn(SLOTS, stage) && typeof paying === 'boolean') return walletBlockedText(id, stage, paying);
+    const { blockingPurchaseId: id, stage, paying, final } = details;
+    if (code === 'purchase_wallet_blocked' && isPurchaseId(id) && Object.hasOwn(SLOTS, stage) && typeof paying === 'boolean') return walletBlockedText(id, stage, paying, final === true);
   } catch { /* nothing to say */ }
   return null;
 }
@@ -108,8 +111,8 @@ export function retiredOrder(snapshot, id) {
 
 // The gate and the reconciliation share one reservation lane, including when each has its own journal reader.
 const closureChecks = new WeakMap();
-export function registerClosureCheck(lane, check, paymentHold) {
-  closureChecks.set(lane, {check, paymentHold});
+export function registerClosureCheck(lane, check, paymentHold, isFinal) {
+  closureChecks.set(lane, {check, paymentHold, isFinal});
 }
 
 /** The purchase and stage whose paid write may have left and is not settled yet, or null. */
@@ -144,7 +147,9 @@ export async function readForWrite(journal, paying) {
 }
 function requireFreeWallet(snapshot, paying, lane, except) {
   const blocking = blockingWrite(snapshot, except, lane);
-  if (blocking) refuse('purchase_wallet_blocked', walletBlockedText(blocking.id, blocking.stage, paying), { blockingPurchaseId: blocking.id, stage: blocking.stage, paying });
+  if (!blocking) return;
+  const { id, stage } = blocking, final = stage === 'anchor' && closureChecks.get(lane)?.isFinal?.(id) === true;
+  refuse('purchase_wallet_blocked', walletBlockedText(id, stage, paying, final), { blockingPurchaseId: id, stage, paying, ...(final && { final }) });
 }
 
 /** A valid purchase ID that is not yet in `snapshot`, so the journal measures room for a new purchase. */

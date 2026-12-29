@@ -1653,7 +1653,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
   }
 
-  async function signApproved({ demos, transaction, nonce, consent, arm, matches, started, view, checkEnvelope, refresh }) {
+  async function signApproved({ demos, transaction, nonce, consent, arm, matches, started, view, checkEnvelope, refresh, payBy }) {
     const tx = structuredClone(transaction);
     let network, chainIdentity;
     if (pin) {
@@ -1670,6 +1670,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       // The inner signer runs both in the tick in which it uses the key, on the one answer the runtime signs with.
       arm({ tx, signatureText: () => readableForkAnswer(network) ? txSignatureText(network, tx.hash, activatedChains) : null,
         check(content) {
+          // The end of the payment on this page's steady clock. One that came unreadable is over.
+          if (payBy !== undefined && !(performance.now() < payBy)) return 'approval_consumed';
           if (chainView(network, chainIdentity) !== view) return 'payload_mismatch';
           if (!matches(content) || !consent.matches(content) || !heightFixesUnit(network, content.reference_block)) return false;
           const contentText = JSON.stringify(content);
@@ -1781,7 +1783,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         if(demos.rpc_url !== transport.rpcUrl || lease.binding?.network !== networkFence.network || lease.binding?.chainIdentity !== networkFence.chainIdentity) throw new EmbeddedWalletError('network_binding_unavailable','the approved native binding differs; nothing was signed');
         if(await nextNonce(demos,started,address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan','the native nonce changed during approval; nothing was signed');
       }
-      ({ signed, answer } = await signApproved({ demos, refresh: context.refresh, transaction: tx, nonce: plan.nonce, consent, arm, matches, started, view }));
+      ({ signed, answer } = await signApproved({ demos, refresh: context.refresh, payBy: effect?.payBy, transaction: tx, nonce: plan.nonce, consent, arm, matches, started, view }));
       stillCurrent(started);
       return signed;
     };

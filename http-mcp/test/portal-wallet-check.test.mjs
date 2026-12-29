@@ -85,6 +85,49 @@ for (const page of ['plain', 'hooked', 'auto-advance']) for (const native of [tr
   });
 }
 
+for (const page of ['plain', 'hooked', 'auto-advance']) test(`${page} page refuses a payment without a readable end before asking the wallet`, async () => {
+  for (const [step, native, end] of [['approve', true], ['handoff', true], ['handoff', false], ['handoff', true, null], ['handoff', true, '123']]) {
+    const approving = step === 'approve', server = payment(native, approving ? 'awaiting_approval' : 'approved');
+    const handOut = enrich => {
+      server.view.status = 'payment_handoff';
+      const view = enrich(structuredClone(server.view));
+      if (end === undefined) delete view.paymentEnd;
+      else view.paymentEnd = end;
+      return { ok: true, data: { ...view, payload: enrich.payment({ nonce: 7 }), relayAccess: { capability: 'TEST-capability' } } };
+    };
+    const h = open(server, { page, answers: { [step]: handOut } }), grants = [];
+    h.context.fakeProvider.setRelayAccess = capability => grants.push(capability);
+    try {
+      await h.start();
+      await h.click(h.named(approving ? APPROVE : SEND));
+      assert.match(h.log(), /The payment end time cannot be verified/);
+      assert.deepEqual(grants, []);
+      assert.deepEqual([h.asked('sign'), h.asked('sendTransaction')], [approving ? 1 : 0, 0]);
+      assert.deepEqual([h.shared.notes(), server.reports, h.storage.getItem('dacs:auto:TEST:payment')], [[], [], null]);
+    } finally { h.destroy(); }
+  }
+});
+
+for (const page of ['plain', 'auto-advance']) test(`${page} page: the wallet gets the end of the payment on the page's own clock, also for a kept payment`, async () => {
+  const server = payment(true), LEFT = 90_000, handoff = enrich => {
+    server.view.status = 'payment_handoff';
+    const view = enrich(structuredClone(server.view));
+    return { ok: true, data: { ...view, payload: enrich.payment({ nonce: 7 }), relayAccess: { capability: 'TEST-capability' }, paymentEnd: view.serverNow + LEFT } };
+  };
+  const h = open(server, { page, answers: { handoff } });
+  try {
+    await h.start();
+    const before = performance.now();
+    server.check = () => refusal('writes_suspended');
+    await h.click(h.named(SEND));
+    assert.equal(h.asked('sendTransaction'), 0);
+    server.check = null;
+    await h.click(h.named(SEND));
+    const { payBy } = h.wallet.find(({ method }) => method === 'sendTransaction').effect;
+    assert.ok(payBy >= before + LEFT - 1000 && payBy <= performance.now() + LEFT, String(payBy - before));
+  } finally { h.destroy(); }
+});
+
 test('an approval whose payment meets a pause keeps the native payment, and the same click later sends it without a second approval', async () => {
   const server = payment(true, 'awaiting_approval'), h = open(server);
   await h.start();

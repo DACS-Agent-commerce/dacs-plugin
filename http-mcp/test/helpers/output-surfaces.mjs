@@ -60,7 +60,7 @@ const readActions = ['auto/recheck', 'protocol/recheck', 'report'];
 const purchaseKeys = 'serverNow id status terms termsHash delivery expiresAt linkExpiresAt sellerSuspension writesSuspended agreementSignatureSaved agreementWaitingForSeller evidence';
 const optional = 'paymentReview agreementSigningRevision recoveryHeld linkChanged linkReadbackOnly linkClosed nodeChanged planRunning canDecline writesStopped startPossible purchaseHeld walletHeld autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
-const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
+const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess paymentEnd', 'refusal'];
 const sometimes = { view: [...endings, 'paymentNotSent'], decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll', 'paymentNotSent'], 'protocol/recheck': ['paymentStatus', 'verification', 'paymentNotSent'], 'auto/recheck': ['paymentNotSent'] };
 const release = 'walletRelease.state walletRelease.purchaseId';
 const words = text => text.split(' ').filter(Boolean);
@@ -120,7 +120,7 @@ const plannedFields = prefix => [...bundleFields(prefix + 'identity.bundle.'), p
 const observed = [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation', ...observation, ...diagnostics];
 const extras = {
   view: 'ended.state ended.text paymentNotSent ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn note', 'wallet-check': 'id ready', 'native-payment/lane': 'state', 'native-payment/readback': 'record.readback record.retained.stage record.retained.hash record.retained.nonce',
-  approve: 'payload payload.message paymentFeeCeilingOs relayAccess.capability relayAccess.expiresAt refusal.code refusal.approvalValid refusal.message refusal.retryRead',
+  approve: 'payload payload.message paymentFeeCeilingOs relayAccess.capability relayAccess.expiresAt paymentEnd refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [...observed, 'paymentStatus', 'poll.pending poll.afterMs paymentNotSent'].join(' '),
   report: ['verification verification.outcome verification.chainMode paymentStatus poll.pending poll.afterMs paymentNotSent', ...expand('walletReports[].', 'seq txHash walletError walletErrorCode recordedAt')].join(' '),
   'agreement/identity': 'signRequest.kind signRequest.message signRequest.delegation',
@@ -713,8 +713,8 @@ function branches(path) {
   answers = combine(answers, [[], ['canDecline'], words('canDecline writesStopped purchaseHeld walletHeld')]);
   answers = combine(answers, sellers);
   const some = action === 'agreement/plan' ? ['signRequest'] : sometimes[action] ?? [];
-  answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !some.includes(key) && !(action === 'auto/recheck' && key === 'paymentStatus'))]);
-  if (path !== planPath) for (const option of some) answers = combine(answers, [[], [option]]);
+  answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !words(some.join(' ')).includes(key) && !(action ==='auto/recheck' && key === 'paymentStatus'))]);
+  if (path !== planPath) for (const option of some) answers = combine(answers, [[], words(option)]);
   if (action === 'report') answers = answers.filter(keys => !(keys.includes('walletReports') && (keys.includes('paymentStatus') || keys.includes('poll'))));
   const labels = answers.map(keys => branch(keys));
   if (path === planPath) labels.push(...planExits.map(exit => branch(['@' + exit])));
@@ -755,6 +755,7 @@ export function classify(discovered, id, body, prefix) {
       assert.ok(Number.isSafeInteger(value) && value > 0 && value === body.evidence?.protocol?.revision, 'expected a matching agreementSigningRevision');
     }
     if (field === 'answer.serverNow') assert.ok(Number.isSafeInteger(value) && value >= 0, 'expected serverNow');
+    if (field === 'answer.paymentEnd') assert.ok(value === null || Number.isSafeInteger(value), 'expected the end of a payment');
     if (['answer.linkClosed', 'answer.linkReadbackOnly', 'answer.linkChanged', 'answer.recoveryHeld'].includes(field)) assert.equal(value, true, 'expected true: ' + field);
     if (field === 'answer.terms.paymentPossibleUntil' || field === 'terms.paymentPossibleUntil') assert.ok(Number.isSafeInteger(value) && value > 0, 'expected a payment time');
     if (['answer.delivery.canProveUnused', 'answer.delivery.canReleaseRetired', 'answer.writesStopped', 'answer.startPossible', 'answer.purchaseHeld', 'answer.walletHeld'].includes(field)) assert.equal(typeof value, 'boolean', 'expected a boolean: ' + id + '#' + field);

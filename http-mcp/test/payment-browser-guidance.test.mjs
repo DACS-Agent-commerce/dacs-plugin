@@ -58,7 +58,10 @@ for (const [code, empty] of [['relay_access_denied', true], ['relay_access_denie
         return Response.json({ ...view, status: 'approved', serverNow, terms: { ...terms, paymentPossibleUntil: serverNow + 60_000 } });
       }
       if (path.endsWith('/wallet-check')) return Response.json({ id: view.id, ready: true });
-      if (path.endsWith('/handoff')) return Response.json({ ...view, status: 'payment_handoff', payload: matchingPayment(terms, address, { nonce: 7 }) });
+      if (path.endsWith('/handoff')) {
+        const serverNow = Date.now();
+        return Response.json({ ...view, status: 'payment_handoff', serverNow, paymentEnd: serverNow + 60_000, payload: matchingPayment(terms, address, { nonce: 7 }) });
+      }
       if (path.endsWith('/report')) {
         reports.push(JSON.parse(body));
         return Response.json({ ...view, status: 'payment_uncertain', verification: null });

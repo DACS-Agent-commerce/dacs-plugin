@@ -942,9 +942,10 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
     return parseCreateOrderFacts({ accountId, operationId, wallet, row, terms, state, events, deliveryRow: deliveryByOp.get(operationId) });
   }
 
-  async function canCancelRecorded({ accountId, operationId, wallet }) {
+  // `exceptPause` asks whether only the saved pause is in the way, for a click that ends that pause.
+  async function canCancelRecorded({ accountId, operationId, wallet, exceptPause = false }) {
     try {
-      if (stopped() || held.get(operationId) !== 'recovery_readback_only' || pausedRow.get(operationId)) return false;
+      if (stopped() || held.get(operationId) !== 'recovery_readback_only' || (!exceptPause && pausedRow.get(operationId))) return false;
       const journal = journalOf?.();
       if (!journal || accounts.walletOwner(wallet) !== accountId) return false;
       const row = rawOp.get(operationId, accountId), rec = recoveryRow.get(operationId);
