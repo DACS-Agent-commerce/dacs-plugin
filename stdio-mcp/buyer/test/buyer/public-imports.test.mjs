@@ -130,7 +130,6 @@ test('the buyer failure lists name only current test files, and the known list h
   const known = manifest('known');
   assert.deepEqual(known.map(({file, test}) => [file, test]), [
     ['midnight-order.test.mjs', 'the order record: a change of day after the signature sends nothing'],
-    ['factory-start.test.mjs', 'a new block at both tries of an order record ends that purchase in the real factory, and the next one goes through'],
     ['signer.test.mjs', 'with the testnet-tp1 activation > a node login for another request, a closed pass, no pass or any text is refused with no signature, and none is ever saved'],
     ['signer.test.mjs', 'with the testnet-tp1 activation'],
   ].map(([file, name]) => ['buyer/test/buyer/' + file, name]));
