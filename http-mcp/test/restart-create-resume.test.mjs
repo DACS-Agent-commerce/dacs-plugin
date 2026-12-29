@@ -53,7 +53,8 @@ for (const page of ['plain', 'auto-advance']) test(`${page} page: the re-check c
   const { id, terms, termsHash } = current();
   const h = portalHarness(null, null, { page, pageSdk: true, token: order.token, approval: false, fixture: { id, terms, termsHash, address: terms.buyer.wallet },
     async transport(path, { body }) {
-      const { token: _token, ...rest } = JSON.parse(body), action = path.split(`/${id}/`)[1];
+      const rest = JSON.parse(body), action = path.split(`/${id}/`)[1];
+      delete rest.token;
       asked.push([action, rest]);
       const answer = await w.post(order, action, rest);
       return { ok: answer.status === 200, status: answer.status, json: async () => answer.body };

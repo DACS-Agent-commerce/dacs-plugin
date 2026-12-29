@@ -11,7 +11,11 @@ import { createStartWorld } from '../helpers/start-world.mjs';
 import { assertBuysNext, documentOf, newHome, REAL, RECORD } from '../helpers/unsent-anchor.mjs';
 
 const { withClaimMark } = await import('../../src/claim-mark.mjs');
-const sealed = ({ checksum, ...data }) => JSON.stringify({ ...data, checksum: createHash('sha256').update(JSON.stringify(data)).digest('hex') });
+const sealed = saved => {
+  const data = { ...saved };
+  delete data.checksum;
+  return JSON.stringify({ ...data, checksum: createHash('sha256').update(JSON.stringify(data)).digest('hex') });
+};
 
 for (const [name, retry = ''] of [['fsyncSync'], ['linkSync'], ['linkSync', ' before link'], ['linkSync', ' after link'], ['linkSync', ' after link at an earlier revision']])
 test(`a first mark interrupted at ${name} can finish after the normal unsent ending${retry && ' and another stop' + retry}`, async t => {

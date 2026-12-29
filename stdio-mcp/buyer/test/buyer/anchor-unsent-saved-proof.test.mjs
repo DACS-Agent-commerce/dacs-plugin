@@ -59,7 +59,8 @@ test('a refusal that no saved record can clear says so and gives no advice to tr
     assert.deepEqual(blockedWalletDetails(blocked(details)), details);
     assert.equal(gateRefusalText(blocked(details)), text);
     // Anything but a plain true keeps the text that every other hold has.
-    const { final, ...open } = details;
+    const open = { ...details };
+    delete open.final;
     for (const given of [open, { ...open, final: 'yes' }]) assert.deepEqual([blockedWalletDetails(blocked(given)), gateRefusalText(blocked(given))], [open, walletBlockedText(id, 'anchor', paying)]);
   }
 });
