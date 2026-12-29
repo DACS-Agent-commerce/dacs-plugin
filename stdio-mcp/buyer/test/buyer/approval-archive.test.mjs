@@ -397,9 +397,13 @@ test('the guard moves only purchases that are over', async t => {
     finished: {settle: w.settle}, 'a finished purchase without a protocol': {operation: {status: 'settled_verified', terms: {}}}, cancelled: {operation: {status: 'cancelled'}},
     'its payment is not released': {stages: ['anchor'], stays: true}, 'its payment is uncertain': {operation: {status: 'payment_uncertain'}, stays: true},
     'its delivery is not finished': {operation: stage({stage: 'delivered'}), stays: true},
+    'its paid delivery was rejected': {operation: stage({stage: 'delivery-rejected', delivery: null})},
+    'its protocol state is missing': {operation: completed({state: {}}), stays: true},
     'its copy is not read back': {operation: stage({stage: 'completed', bundle: {buyerCopyReadBack: false}}), stays: true},
     'its saved purchase cannot be read': {operation: () => { throw new Error('unreadable'); }, stays: true},
     'its saved purchase is absent': {operation: null, stays: true}, 'its issued writes have no debit': {reserve: false, stays: true},
+    'delivery read back without a completed buyer copy': {operation: stage({stage: 'delivered', delivery: {status: 'delivered'},
+      nativeEvidence: {status: 'native-evidence-read-back', nativeReadback: 'present', deliveryReadback: {disposition: 'present'}}}), stays: true},
   };
   const ids = Object.keys(arms).map((_, n) => idOf(n + 1)), next = idOf(ids.length + 1), staying = ids.filter((_, n) => Object.values(arms)[n].stays);
   await locked(w, async owner => { for (const [n, options] of Object.values(arms).entries()) await finish(w, owner, ids[n], options); });

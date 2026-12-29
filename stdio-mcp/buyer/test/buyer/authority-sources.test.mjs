@@ -264,6 +264,36 @@ test('a saved job gives only its own purchase and its own Listing, before and af
   await s.admit([own, B.claim], J2);
 });
 
+test('two jobs for one Listing each read the same seller entry without a job id', async t => {
+  const s = await createStage(t), pin = s.market.publish(A, 'one');
+  const first = await s.buy('first', A, 'one'), second = await s.buy('second', A, 'one');
+  assert.notEqual(first.jobId, second.jobId);
+  for (const restart of [false, true]) {
+    if (restart) await s.restart();
+    for (const {jobId} of [first, second]) {
+      assert.deepEqual(await s.opens(async () => {
+        const entries = await s.entries(A, jobId);
+        assert.deepEqual(shown(entries), [current(A)]);
+        assert.equal(Object.hasOwn(entries[0], 'jobId'), false);
+      }), opening(pin));
+      assert.equal(s.opened.at(-1).calls.at(-1)[1].sessionId, jobId);
+    }
+  }
+});
+
+test('a prepared purchase with no saved job cannot read the seller entry using the job in its terms', async t => {
+  const s = await createStage(t), pin = s.market.publish(A, 'one');
+  const first = await s.buy('first', A, 'one');
+  s.world.store.db.prepare('UPDATE operations SET job_id = NULL WHERE id = ?').run(first.id);
+  const second = await s.buy('second', A, 'one');
+  for (const restart of [false, true]) {
+    if (restart) await s.restart();
+    assert.equal(s.sources.purchases.findByJobId(first.jobId), null);
+    assert.deepEqual(await s.opens(() => assert.rejects(s.entries(A, first.jobId), missing)), []);
+    assert.deepEqual(await s.opens(() => s.admit([s.own, A.claim], second.jobId)), opening(pin));
+  }
+});
+
 test("each read needs its own signed enrollment answer, and one seller's bad answer never reaches another", async t => {
   const s = await createStage(t), pins = [[A, s.market.publish(A, 'one')], [B, s.market.publish(B, 'two')]];
   for (const [, pin] of pins) s.sources.registerVerifiedListing(pin);
