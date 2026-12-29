@@ -214,6 +214,8 @@ function savedObject(text) {
 const SAVED_PURCHASE = `SELECT id, account_id AS accountId, kind, idempotency_key AS idempotencyKey, request_hash AS requestHash, status, subject_id AS subjectId,
   terms, terms_hash AS termsHash, state, expires_at AS expiresAt, created_at AS createdAt, updated_at AS updatedAt
   FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'`;
+const OF_LISTING = `SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.listing.listingId') = ?
+    AND json_extract(terms, '$.listing.version') = ? AND json_extract(terms, '$.seller.claim') = ? ORDER BY rowid`;
 const SAVED_ID = "SELECT id FROM operations WHERE account_id = ? AND kind = 'purchase' AND (id = ? OR idempotency_key = ?)";
 const LINK_END = "SELECT handoff_expires_at AS end FROM operations WHERE account_id = ? AND id = ? AND kind = 'purchase'";
 function hasEnded(end, now) {
@@ -221,7 +223,7 @@ function hasEnded(end, now) {
   return Number.isSafeInteger(expiry) && new Date(expiry).toISOString() === end && expiry <= now;
 }
 /** Open the saved purchases of one keystore to read them, without the wallet lock and without the handoff secret. The handle cannot write.
- * It creates no file except SQLite's own `-wal` and `-shm`. Resolves `{operation(accountId, purchaseId), history(purchaseId), idOf(accountId, purchaseId, key), close()}`, or null when neither the journal nor the
+ * It creates no file except SQLite's own `-wal` and `-shm`. Resolves `{operation(accountId, purchaseId), history(purchaseId), idOf(accountId, purchaseId, key), overdueStart(accountId, listing, now), close()}`, or null when neither the journal nor the
  * directory has a store. The caller ends a non-null handle with `close()`. Refuses runtime_unsupported first, then
  * purchase_store_option_invalid with the `option`, then with the journal's own refusal, then like openPurchaseStore for a file and a journal
  * that do not belong together, purchase_store_busy while the store is in use, and purchase_store_unavailable for other read errors. */
@@ -249,6 +251,8 @@ export async function openSavedPurchases({journal, keystoreRealPath} = {}) {
       history: purchaseId => readSaved(() => events.all(purchaseId).map(row => ({...row, data: JSON.parse(row.data)}))),
       // The ID of the purchase saved under this ID or this request key, or null. A null in either place finds nothing.
       idOf: (accountId, purchaseId, key) => readSaved(() => db.prepare(SAVED_ID).get(accountId, purchaseId, key)?.id ?? null),
+      overdueStart: (accountId, {listingId, version, seller}, now) => readSaved(() => db.prepare(OF_LISTING).all(accountId, listingId, version, seller)
+        .find(row => row.status === 'agreement_pending' && Date.parse(row.expiresAt) <= now)?.id ?? null),
       close() { db.close(); },
     });
   } catch (error) { db.close(); throw error; }
@@ -325,9 +329,7 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
     return linkEnded(operation.id) && paymentIssued(operation, ops.history(operation.id));
   }
   if (openHandles.has(db)) feeTies.set(service, {db, chain});
-  const ofListing = `SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND json_extract(terms, '$.listing.listingId') = ?
-    AND json_extract(terms, '$.listing.version') = ? AND json_extract(terms, '$.seller.claim') = ? ORDER BY rowid`;
-  const purchasesOf = ({listingId, version, seller}) => db.prepare(ofListing).all(accountId, listingId, version, seller);
+  const purchasesOf = ({listingId, version, seller}) => db.prepare(OF_LISTING).all(accountId, listingId, version, seller);
   const ofOpenStarts = "SELECT id, status, expires_at AS expiresAt FROM operations WHERE account_id = ? AND kind = 'purchase' AND status IN ('agreement_pending', 'awaiting_approval') AND expires_at > ? ORDER BY rowid";
   const openStarts = () => db.prepare(ofOpenStarts).all(accountId, new Date(now()).toISOString());
   return Object.freeze({service, protocol, accountId, purchasesOf, openStarts, useRetainedPayment, readers: Object.freeze({

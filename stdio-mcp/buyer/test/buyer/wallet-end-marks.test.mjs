@@ -52,13 +52,32 @@ test('wallet and purchase evidence must all name the recorded order before a clo
   }
   const rows = await durableJournal.entries();
   const [signedKey, signed] = rows.find(([, row]) => row.kind === 'create' && row.state === 'signed');
+  const { requestHash, nativeAddress } = world.readers.history(id).find(row => row.type === 'protocol_wallet_anchor_claimed').data;
+  const ownKey = 'sr2/wallet/' + JSON.stringify([network, domain.chainIdentity, address, nativeAddress]);
   const { payload } = db.prepare('SELECT payload FROM write_coordinates WHERE operation_id = ?').get(id);
   const dispatch = { lane: world.laneKey, state: 'dispatch-started', kind: 'native',
     bytes: Buffer.from(payload).toString('base64'), artifactHash: createHash('sha256').update(payload).digest('hex') };
+  const earlier = await durableJournal.get(ownKey);
+  assert.equal(earlier.stage, 'key-called');
+  assert.ok(earlier.nonce > 0 && earlier.nonce < expectedNonce);
   const marks = [
     ['devnet/transfer-claims/' + key, { transferClaims: 'dacs-chatgpt-plugin/native-transfer-claims/v1', claims: [{ nonce: expectedNonce, to: seller.payee, amountOs: price.amountOs, payloadDigest: 'a'.repeat(64), leaseId: 'earlier', expiresAt: new Date(0).toISOString() }] },
       { transferClaims: 'dacs-chatgpt-plugin/native-transfer-claims/v1', claims: [] }],
     ['test/key', { stage: 'key-called', nonce: expectedNonce }],
+    ['test/only-earlier-nonce', { stage: 'key-called', nonce: expectedNonce - 1 }],
+    ...['requestId', 'hash', 'requestHash', 'nonce', 'referenceBlock'].map(field => {
+      const row = { ...earlier };
+      delete row[field];
+      return ['test/earlier-without-' + field, row];
+    }),
+    ['test/earlier-bad-hash', { ...earlier, hash: 'unknown' }],
+    ['test/earlier-bad-request', { ...earlier, requestId: '' }],
+    ['test/earlier-zero-nonce', { ...earlier, nonce: 0 }],
+    ['test/key-without-nonce', { stage: 'key-called', requestHash }],
+    ['test/taken-without-nonce', { stage: 'request-taken', requestHash, requestId: 'earlier' }],
+    ['test/taken-without-id', { stage: 'request-taken', requestHash, nonce: expectedNonce - 1 }],
+    ['test/closed-without-proof', { stage: 'key-closed', requestHash }],
+    [ownKey, { stage: 'key-closed', requestHash }, await durableJournal.get(ownKey)],
     ['test/signature', { operationId: id, artifactHash: 'a'.repeat(64), state: 'signed', kind: 'native' }],
     ['test/dispatch', { operationId: id, artifactHash: 'a'.repeat(64), state: 'dispatch', kind: 'native' }],
     ['test/dispatch-bytes', dispatch],

@@ -62,17 +62,24 @@ function readMark(path, temp) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const opened = fstatSync(fd);
-    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== stat.size) hold();
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.size !== stat.size || opened.nlink !== stat.nlink) hold();
     return readFileSync(fd, 'utf8');
   } finally { closeSync(fd); }
 }
 
-// Different keystores for the same address have different locks. Only one can install the first mark.
-async function installFirst(stateDir, path, temp, text) {
-  await durableWrite(temp, text);
-  try { linkSync(temp, path); } finally { unlinkSync(temp); }
+function finishLink(stateDir, path, temp, text) {
+  if (readMark(path, temp) !== text || !isSameFile(temp, lstatSync(path))) hold();
+  unlinkSync(temp);
   const fd = openSync(stateDir, 'r');
   try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+// Different keystores for the same address have different locks. Only one can install the first mark.
+async function installFirst(stateDir, path, temp, text) {
+  if (readMark(temp) === null) await durableWrite(temp, text);
+  if (readMark(temp) !== text) hold();
+  linkSync(temp, path);
+  finishLink(stateDir, path, temp, text);
 }
 
 /** Bind the journal before opening the store or running reconciliation. Every check uses the current files. */
@@ -92,37 +99,52 @@ export function withClaimMark(journal, stateDir, wallet) {
       snapshot ??= await journal.read();
       checkArchivedAccounting(snapshot);
       if (!lstatSync(stateDir).isDirectory()) hold();
-      const file = stepPath(snapshot), prior = readMark(path, file + '.tmp'), text = readMark(file), step = text && JSON.parse(text);
-      if (step && (step.revision > snapshot.revision || stepText(snapshot, wallet, step) !== text)) hold();
-      const isBehind = Boolean(step) && step.prior === (prior && digest(prior)) && snapshot.revision > step.revision
-        && claimed(slotOf(snapshot, step)) !== step.withdraw;
-      if (!stands(snapshot, prior, isBehind ? step : null)) hold();
-      return { snapshot, prior, file, step, isBehind };
+      const file = stepPath(snapshot), temp = file + '.tmp', text = readMark(file), step = text === null ? null : JSON.parse(text);
+      if (text !== null && (!step || typeof step.stage !== 'string' || typeof step.withdraw !== 'boolean' || (step.withdraw && step.stage !== 'payment')
+        || (step.prior !== null && !(typeof step.prior === 'string' && /^[a-f0-9]{64}$/.test(step.prior))) || stepText(snapshot, wallet, step) !== text)) hold();
+      const changed = step && claimed(slotOf(snapshot, step)) !== step.withdraw;
+      if (changed && snapshot.revision <= step.revision) hold();
+      const first = step?.stage === 'anchor' && !hasClaims(snapshot, step);
+      if (step && (step.prior === null) !== first) hold();
+      const next = changed && contents(snapshot, wallet, { ...step, stage: step.withdraw ? 'anchor' : step.stage, revision: snapshot.revision });
+      // Only a first claim can stop between writing the temporary file, linking it and removing its old name.
+      const installing = first && slotOf(snapshot, step).writeState === 'claimed' && snapshot.revision === step.revision + 1;
+      const prior = readMark(path, installing && temp), pending = readMark(temp, path);
+      const installed = changed && prior === next;
+      // A refused first installation can leave its exact bytes while the normal ending advances the slot.
+      const ended = pending !== null && first && prior === null && snapshot.revision > step.revision + 1
+        && slotOf(snapshot, step).writeState === 'unsent' && pending === contents(snapshot, wallet, { ...step, revision: step.revision + 1 });
+      if (pending !== null && !ended && (!installing || pending !== next || (prior !== null && !isSameFile(temp, lstatSync(path))))) hold();
+      if (step && !installed && step.prior !== (prior && digest(prior))) hold();
+      if (!stands(snapshot, prior, changed && !installed ? step : null)) hold();
+      return { snapshot, prior, file, step, next, obsolete: ended && pending, linked: installed && pending !== null };
     } catch { hold(); }
   }
   const check = async snapshot => (await inspect(snapshot)).prior;
 
   async function write(owner, file, prior, text) {
-    if (!journal.isLive(owner) || readMark(path, file + '.tmp') !== prior) hold();
+    if (!journal.isLive(owner) || readMark(path) !== prior) hold();
     if (prior === null) await installFirst(stateDir, path, file + '.tmp', text);
     else await durableWrite(path, text);
   }
   // The step goes last, so a stop in between leaves it for the next locked start.
   function clear(file) {
-    rmSync(file + '.tmp', { force: true });
     rmSync(file, { force: true });
   }
   /** Finish the mark of an interrupted step, or drop a step that the journal never made. Nothing else is changed. */
   async function finish(owner) {
-    const { snapshot, prior, file, step, isBehind } = await inspect();
+    const { snapshot, prior, file, step, next, linked, obsolete } = await inspect();
     if (!step) return { snapshot, prior, file };
     try {
       if (!journal.isLive(owner)) hold();
-      const { purchaseId, stage, withdraw } = step;
-      // Only the guard's durable proof of no signature leaves the order as the last standing claim.
-      const text = isBehind ? contents(snapshot, wallet, { purchaseId, stage: withdraw ? 'anchor' : stage, revision: snapshot.revision }) : prior;
-      if (isBehind) await write(owner, file, prior, text);
-      if (readMark(path, file + '.tmp') !== text) hold();
+      const text = next || prior;
+      if (obsolete) {
+        if (readMark(file + '.tmp') !== obsolete) hold();
+        unlinkSync(file + '.tmp');
+      }
+      if (linked) finishLink(stateDir, path, file + '.tmp', text);
+      if (text !== prior) await write(owner, file, prior, text);
+      if (readMark(path) !== text || !journal.isLive(owner)) hold();
       clear(file);
       return { snapshot, prior: text, file };
     } catch { throw new ClaimRefusal('purchase_claim_mark_failed', MARK_FAILED); }
@@ -130,12 +152,22 @@ export function withClaimMark(journal, stateDir, wallet) {
   /** Save the step before the journal changes. The guard itself refuses a slot without a preview or in another state. */
   async function begin(owner, purchaseId, stage, withdraw) {
     const { snapshot, prior, file } = await finish(owner);
+    let retried = false;
     try {
       const slot = slotOf(snapshot, { purchaseId, stage });
       if (slot && claimed(slot) === withdraw) {
-        await durableWrite(file, stepText(snapshot, wallet, { purchaseId, stage, revision: snapshot.revision, withdraw, prior: prior && digest(prior) }));
+        const text = stepText(snapshot, wallet, { purchaseId, stage, revision: snapshot.revision, withdraw, prior: prior && digest(prior) });
+        try { await durableWrite(file, text); } catch (error) {
+          // Only the live guard can prove this refusal. Retry just the same withdrawal record, even on an uncertain rename.
+          if (!withdraw) throw error;
+          const current = await inspect();
+          if (!journal.isLive(owner) || current.snapshot.revision !== snapshot.revision || current.file !== file || current.prior !== prior
+            || (current.step && stepText(current.snapshot, wallet, current.step) !== text)) hold();
+          await durableWrite(file, text);
+          retried = true;
+        }
       }
-      return prior;
+      return { prior, retried };
     } catch { throw new ClaimRefusal('purchase_claim_mark_failed', MARK_FAILED); }
   }
   // The journal decides the answer. A step that can't be finished here stays saved for the next locked start.
@@ -155,7 +187,7 @@ export function withClaimMark(journal, stateDir, wallet) {
   function protect(guard) {
     return Object.freeze({ ...guard,
       async claimPreparedWrite(owner, input) {
-        const stage = input.kind === 'payment' ? 'payment' : 'anchor', prior = await begin(owner, input.purchaseId, stage, false);
+        const stage = input.kind === 'payment' ? 'payment' : 'anchor', { prior } = await begin(owner, input.purchaseId, stage, false);
         let saved;
         try { saved = await guard.claimPreparedWrite(owner, input); } catch (error) { await tryFinish(owner); throw error; }
         await save(owner, input.purchaseId, stage, saved.revision, prior);
@@ -170,8 +202,11 @@ export function withClaimMark(journal, stateDir, wallet) {
         const prior = await check();
         const last = prior && JSON.parse(prior);
         // A payment whose own mark was not saved leaves the order's mark as it is.
-        if (last?.stage === 'payment' && last.purchaseId === input.purchaseId) await begin(owner, input.purchaseId, 'payment', true);
-        try { return await guard.withdrawPreparedWrite(owner, input); } finally { await tryFinish(owner); }
+        const step = last?.stage === 'payment' && last.purchaseId === input.purchaseId && await begin(owner, input.purchaseId, 'payment', true);
+        try {
+          const saved = await guard.withdrawPreparedWrite(owner, input);
+          return step?.retried ? { ...saved, stepRetried: true } : saved;
+        } finally { await tryFinish(owner); }
       },
     });
   }

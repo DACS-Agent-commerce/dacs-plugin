@@ -19,11 +19,13 @@ export function stopAt(job) {
   });
 }
 
-async function main({ home, side, name, when, marked }) {
+async function main({ home, side, name, when, marked, startAt }) {
   const { mock } = await import('node:test'), { readdirSync, readFileSync } = await import('node:fs'), t = { mock, after() {} };
+  // The SDK dates a lock with new Date(), while the purchase fixture supplies Date.now().
+  if (startAt !== undefined) mock.timers.enable({ apis: ['Date'], now: startAt });
   const isOrder = side === 'order', leave = () => process.kill(process.pid, 'SIGKILL');
   const open = isOrder ? (await import('./start-world.mjs')).createStartWorld : (await import('./pay-world.mjs')).createPayWorld;
-  const world = await open(t, { ...withState(home), ...isOrder && { realReconciliation: true, realHistoryPort: true }, ...!isOrder && { allowAnchorHold: true } });
+  const world = await open(t, { ...withState(home), startAt, ...isOrder && { realReconciliation: true, realHistoryPort: true }, ...!isOrder && { allowAnchorHold: true } });
   const { OperationError } = await import('@kynesyslabs/dacs-client');
   let isReached = false;
   const isMarked = () => readdirSync(join(home, 'state')).some(file => /^purchase-claim-.*\.json$/.test(file) && JSON.parse(readFileSync(join(home, 'state', file))).stage === marked);

@@ -669,6 +669,8 @@ test('every refusal shows the same message, word for word', async (t) => {
       refusal: `The payment does not match the purchase you approved (amount). ${CHECK_STATUS}` },
     'the payment after a handoff differs': { answer: handing((view) => { view.payload.content.from = `0x${'9'.repeat(64)}`; }), steps: ['view', 'handoff'],
       refusal: `The payment does not match the purchase you approved (payer). ${CHECK_STATUS}` },
+    'the answer has a payment without an end or terms': { answer: handing((view) => { delete view.paymentEnd; delete view.terms; }), steps: ['view', 'handoff'],
+      refusal: `The payment end time cannot be verified. ${CHECK_STATUS}` },
     'the answer has a payment and no terms': { answer: handing((view) => { delete view.terms; }), steps: ['view', 'handoff'],
       refusal: `The payment does not match the purchase you approved (network). ${CHECK_STATUS}` },
     'the wallet is on another network': { prepare: onOtherNetwork, steps: ['view'],

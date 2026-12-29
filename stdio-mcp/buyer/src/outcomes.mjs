@@ -1,6 +1,6 @@
 // What an answer, a refusal or a saved purchase means for the buyer. Nothing here sends, signs, saves or releases anything, and no words
 // of an error or a seller are passed on.
-import { needsWalletProof, walletEndShown } from './wallet-ending.mjs';
+import { expiredLaneSession, needsWalletProof, walletEndShown } from './wallet-ending.mjs';
 import { WireError } from '@kynesyslabs/dacs/wire';
 import { OperationError, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { gateRefusalText, OPEN_ORDER_WAIT_TEXT, retiredOrder } from './purchase-gates.mjs';
@@ -97,8 +97,9 @@ export const UNCONFIRMED = Object.freeze(['commitment_unverified', 'agreement_un
 const RECHECK_STAGE = new Map([['awaiting_approval', 'pre-approval'], ['approved', 'handoff'], ['payment_handoff', 'wallet-native-lane-read']]);
 export const isRecheckStage = status => RECHECK_STAGE.has(status);
 /** A time refusal says nothing about the order. Use the last order check only if its stage still applies. */
-export function recheckReason({ status }, history) {
-  const stage = RECHECK_STAGE.get(status);
+export function recheckReason(operation, history) {
+  const stage = RECHECK_STAGE.get(operation.status);
+  if (operation.status === 'payment_handoff' && expiredLaneSession(operation, history.at(-1))) return 'session_key_expired';
   const check = history.findLast(row => row.type === 'commitment_recheck_refused' && row.data?.reason !== SHORT_WINDOW)?.data;
   return stage && check?.stage === stage && UNCONFIRMED.includes(check.reason) ? check.reason : null;
 }

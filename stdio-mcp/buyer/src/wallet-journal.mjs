@@ -72,17 +72,40 @@ export function createWalletRecords({durableJournal, walletIdentity: {network, c
   return async () => (await durableJournal.entries()).map(([, record]) => record).filter(record => record?.lane === lane && isText(record.artifactHash));
 }
 
-/**
- * What the wallet's journal says about the key and one order record. The client saves a row for the storage address of the record before it
- * calls the key, and files the signed bytes only afterwards, so a call that a stop cut off shows in that row alone. `called(storageAddress)`
- * resolves false only without a row or with one that ended before the key. Any other row counts as a call. `wallet` names the wallet it reads.
- */
+const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+
+/** The pinned client's key call records the finalized transaction, including its reference block. */
+export function calledKey(row) {
+  return row?.stage === 'key-called' && Object.keys(row).length === 6 && digest(row.requestHash) && digest(row.hash)
+    && isText(row.requestId) && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(row.requestId)
+    && Number.isSafeInteger(row.nonce) && row.nonce > 0 && Number.isSafeInteger(row.referenceBlock) && row.referenceBlock >= 0;
+}
+
+/** The two client key rows that precede or exclude a call. Unknown fields or a partial row prove nothing. */
+export function beforeKey(row) {
+  if (!digest(row?.requestHash)) return false;
+  if (row.stage === 'key-closed') return Object.keys(row).length === 2;
+  return row.stage === 'request-taken' && Object.keys(row).length === 4 && Number.isSafeInteger(row.nonce) && row.nonce > 0
+    && isText(row.requestId);
+}
+
+/** A stop can leave the key call as the only evidence of signing. Only a missing row or this very request before the key answers false. */
 export function createKeyCalls({durableJournal, walletIdentity: {network, chainIdentity, address}}) {
   return Object.freeze({
     wallet: Object.freeze({wallet: address, walletJournalId: durableJournal.journalId, network, chainIdentity}),
-    async called(storageAddress) {
-      const row = await durableJournal.get(walletLaneKey(JSON.stringify([network, chainIdentity, address, storageAddress])));
-      return row !== undefined && row !== null && !['request-taken', 'key-closed'].includes(row.stage);
+    // The pinned client holds this lock across submitAgreement, including the host's claim and the wallet call.
+    // inspectLocks checks the process lease in this journal's directory. Absence of the lock proves nothing.
+    exited(purchaseId) {
+      return durableJournal.inspectLocks().some(lock => lock.key === 'plugin/agreement/' + purchaseId && lock.holder === 'exited');
+    },
+    async called({nativeAddress, requestHash, nonce}, restart) {
+      const row = await durableJournal.get(walletLaneKey(JSON.stringify([network, chainIdentity, address, nativeAddress])));
+      if (row === undefined) return false;
+      // A keyless restart cannot retire a taken request. Leave the exited holder's lock in place.
+      if (restart && row?.stage === 'request-taken') return null;
+      if (!requestHash || row?.requestHash !== requestHash || (row?.stage !== 'key-closed' && row?.nonce !== nonce)) return null;
+      if (calledKey(row)) return true;
+      return beforeKey(row) ? false : null;
     },
   });
 }

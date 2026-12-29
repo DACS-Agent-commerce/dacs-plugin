@@ -1219,7 +1219,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     } else if (givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId requires resume: true');
     const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
     const check = async () => {
-      const held = restartCheck ? await restartCheck.recheck(operation, { resume: isResume }) : null;
+      // While purchases are held, even a click only reads the pending Agreement's receipt.
+      const readAgreement = operation.status === 'agreement_pending' && purchasePathHeld();
+      const held = restartCheck ? await restartCheck.recheck(operation, { resume: isResume && !readAgreement }) : null;
       // With nothing to read back, a held purchase gets the refusal of its hold below.
       if (held && !held.nothingToRead) {
         const saved = operations?.getByHandoff(operation.id, token(req));

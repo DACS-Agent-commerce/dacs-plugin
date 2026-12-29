@@ -1301,7 +1301,7 @@ async function purchaseFlow(id) {
   // When the wallet changed during the request that hands an approved payment out, it is kept for the right one. pay() refuses any other payment.
   const payHanded = async (next, checked = provider, checkedAddress = address) => {
     if (next.payload && !readableServerTime(next.paymentEnd)) {
-      render(next);
+      try { render(next); } catch { /* Missing terms must not hide the refusal. */ }
       refuse('The payment end time cannot be verified.', 'approval_consumed');
     }
     if (provider === checked && address === checkedAddress) {

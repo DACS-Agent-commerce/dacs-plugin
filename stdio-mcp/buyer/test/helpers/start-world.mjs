@@ -123,7 +123,7 @@ function createAdmission({ binding, currentLocal, clock, guards }) {
  * - rail is what the reader of the Listing answers about its rail.
  * - saved(purchaseId) reads back what is stored, and close() ends everything that a process would hold.
  */
-export async function createStartWorld(t, { home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}), approvalReader = real => real, realReconciliation = false, realHistoryPort = false, skipReconcileRun = false, historyPort, passivePort, hooks = {} } = {}) {
+export async function createStartWorld(t, { home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}), approvalReader = real => real, realReconciliation = false, realHistoryPort = false, skipReconcileRun = false, historyPort, passivePort, hooks = {}, bindJournal = journal => journal } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(join(tmpdir(), 'start-world-'))), began = performance.now(), listings = new Map();
   let offset = 0, stopReason = null, readers = null, isClosed = false;
   // Time moves ten times slower than real time, so that a slow disk cannot use up the ten seconds of a wallet pass.
@@ -182,7 +182,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
         currentDeadline: Date.parse(operation.expiresAt), approvedAt: null, approvedAmountOs: null, terminal: false, withdrawn: false };
     } }) }) });
 
-  const journal = createPurchaseJournal({ keystorePath }), keystoreRealPath = realpathSync(keystorePath);
+  const journal = bindJournal(createPurchaseJournal({ keystorePath }), address), keystoreRealPath = realpathSync(keystorePath);
   await journal.open();
   await journal.withLock(owner => recordWalletJournalIdentity(journal, owner, durableJournal.journalId));
   opened = await journal.withLock(owner => openPurchaseStore({ owner, journal, keystoreRealPath, clock }));

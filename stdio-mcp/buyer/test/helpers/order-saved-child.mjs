@@ -13,11 +13,12 @@ let world;
 const leave = () => { writeFileSync(file, JSON.stringify(world.saved())); process.kill(process.pid, 'SIGKILL'); };
 world = await createFactoryWorld({ mock, after() {} }, before ? { from: JSON.parse(readFileSync(before, 'utf8')) } : { startAt: Date.now() });
 
-if (moment === 'receipt') {
+if (['receipt', 'handoff-issued', 'request-taken'].includes(moment)) {
   const { run } = StatementSync.prototype, { exec } = DatabaseSync.prototype;
   let isWritten = false;
   mock.method(StatementSync.prototype, 'run', function (...args) {
-    isWritten ||= args.some(value => typeof value === 'string' && value.startsWith('{') && Boolean(JSON.parse(value).protocol?.agreement?.anchorReceipt));
+    isWritten ||= args.some(value => typeof value === 'string' && value.startsWith('{')
+      && (moment === 'receipt' ? Boolean(JSON.parse(value).protocol?.agreement?.anchorReceipt) : JSON.parse(value).stage === moment));
     return Reflect.apply(run, this, args);
   });
   mock.method(DatabaseSync.prototype, 'exec', function (sql) {

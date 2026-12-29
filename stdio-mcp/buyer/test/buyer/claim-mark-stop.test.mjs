@@ -1,14 +1,16 @@
 // A process that stops, or a write that fails, between the journal and the claim mark. The next locked start finishes only what the journal proves.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, linkSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, linkSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { stopAt, withState } from '../helpers/claim-mark-child.mjs';
 import { createPayWorld } from '../helpers/pay-world.mjs';
-import { NOTHING, sentOf } from '../helpers/start-checks.mjs';
+import { BOTH, NOTHING, sentOf } from '../helpers/start-checks.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
-import { assertBlocksNext, assertBuysNext, copyHome, fileRecords, newHome, REAL, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { assertBlocksNext, assertBuysNext, copyHome, fileRecords, newHome, REAL, RECORD, unlockKilled } from '../helpers/unsent-anchor.mjs';
 
 const { createPurchaseJournal, recordWalletJournalIdentity } = await import('../../src/journal.mjs');
 const { withClaimMark } = await import('../../src/claim-mark.mjs');
@@ -59,21 +61,46 @@ async function stoppedWithdrawal(t, cut) {
   return { home, id, before };
 }
 
-test('a stop between the first claim and its mark is finished by the next start, and the next purchase goes on', async t => {
+const WITHHELD = ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld'];
+test('a start finishes the first mark but signing records without a client claim keep the wallet held across starts', async t => {
   const home = await stoppedOrder(t, { when: 'after' });
   assert.equal(marks(home).length, 0);
   assert.equal(steps(home).length, 1);
-  const world = await openStart(t, home), { id } = world.newest();
-  assert.equal((await world.saved(id)).writeState, 'claimed');
-  // The mark no longer blocks the wallet. The order itself stays held until the wallet's records prove that it was not sent.
+  const world = await openStart(t, home), { id, state } = world.newest(), before = await world.saved(id);
+  assert.deepEqual([before.writeState, before.held], ['claimed', BOTH]);
+  assert.notEqual(state.protocol.walletAnchorClaimed, true);
+  assert.equal(world.history(id).includes('protocol_wallet_anchor_claimed'), false);
   await assertBlocksNext(world, id);
   const mark = markOf(home), slot = documentOf(home).useIntents[id]['1:anchor-create'];
   assert.deepEqual([mark.purchaseId, mark.stage, mark.originalRequestHash], [id, 'anchor', slot.originalRequestHash]);
   assert.deepEqual(steps(home), []);
   assert.deepEqual(sentOf(world.effects()), NOTHING);
-  await fileRecords(world, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
+  await fileRecords(world, id, WITHHELD);
+  await world.close();
+  for (const minutes of [1, 2]) {
+    const next = await openStart(t, home, minutes);
+    await assertBlocksNext(next, id);
+    const saved = await next.saved(id);
+    assert.deepEqual(saved.slots[RECORD], before.slots[RECORD]);
+    assert.deepEqual(saved.debits, before.debits);
+    assert.deepEqual(sentOf(next.effects()), NOTHING);
+    await next.close();
+  }
+});
+
+test('a withheld confirmation after the client claim ends the order unsent and the next purchase goes on', async t => {
+  const home = await stoppedOrder(t, { name: 'bridgeWallet.request', when: 'before', startAt: START });
+  const world = await createStartWorld(t, { ...withState(home), ...REAL, skipReconcileRun: true });
+  const { id, state } = world.newest(), before = await world.saved(id);
+  const claims = world.readers.history(id).filter(row => row.type === 'protocol_wallet_anchor_claimed');
+  assert.deepEqual([state.protocol.walletAnchorClaimed, claims.length], [true, 1]);
+  assert.deepEqual([before.writeState, before.held], ['claimed', BOTH]);
+  await fileRecords(world, id, WITHHELD);
   await world.close();
   const older = copyHome(t, home), next = await openStart(t, home);
+  const saved = await next.saved(id), slot = saved.slots[RECORD];
+  assert.deepEqual([slot.writeState, slot.closed, slot.clientRequestHash], ['unsent', true, claims[0].data.requestHash]);
+  assert.deepEqual([saved.held, saved.debits, sentOf(next.effects())], [BOTH, before.debits, NOTHING]);
   await assertBuysNext(next, id);
   assert.notEqual(markOf(home).purchaseId, id);
   await next.close();
@@ -81,6 +108,52 @@ test('a stop between the first claim and its mark is finished by the next start,
   const reopened = await openStart(t, home);
   await refusesOlder(reopened);
   assert.deepEqual(sentOf(reopened.effects()), NOTHING);
+});
+
+test('a stopped order needs its exited Agreement holder and a complete unsigned wallet history', async t => {
+  const source = await stoppedOrder(t, { when: 'after', startAt: START });
+  const open = (t, home) => createStartWorld(t, { home, ...REAL, startAt: START + 60_000, skipReconcileRun: true,
+    bindJournal: (journal, address) => withClaimMark(journal, join(home, 'state'), address) });
+  const check = world => world.journal.withLock(owner => world.reconciliation.run(owner));
+  for (const reason of ['missing lock', 'live', 'lease-unproven', 'other order', 'unreadable rows', 'key-called']) await t.test(reason, async t => {
+    const world = await open(t, copyHome(t, source)), { id, terms } = world.newest(), wallet = world.durableJournal;
+    const locks = wallet.inspectLocks();
+    let readFault;
+    if (reason === 'unreadable rows') {
+      // Replacing entries itself would invalidate the SDK handle before the read.
+      const { prepare } = DatabaseSync.prototype;
+      readFault = t.mock.method(DatabaseSync.prototype, 'prepare', function (sql) {
+        if (sql === 'SELECT key, value, digest, bytes FROM records ORDER BY seq') throw new Error('unreadable');
+        return prepare.call(this, sql);
+      });
+    } else if (reason === 'key-called') {
+      const { originalRequest } = (await world.saved(id)).slots['1:anchor-create'];
+      const { from, to } = JSON.parse(originalRequest).params[0].transaction.content;
+      await wallet.put('sr2/wallet/' + JSON.stringify([terms.network, terms.domain.chainIdentity, from, to]), { stage: 'key-called' });
+    } else t.mock.method(wallet, 'inspectLocks', () => reason === 'missing lock' ? [] : locks.map(lock =>
+      reason === 'other order' ? { ...lock, key: lock.key + 'x' } : { ...lock, holder: reason }));
+    if (readFault) {
+      try { await assert.rejects(check(world), { code: 'eb_history_unavailable' }); } finally { readFault.mock.restore(); }
+    } else await check(world);
+    const saved = await world.saved(id);
+    assert.deepEqual([saved.writeState, saved.approval1.closed, saved.held], ['claimed', false, ['anchor', 'payment']]);
+    assert.deepEqual(sentOf(world.effects()), NOTHING);
+  });
+  const first = await open(t, source), { id } = first.newest(), before = await first.saved(id);
+  assert.equal(first.durableJournal.inspectLocks().find(row => row.key === 'plugin/agreement/' + id)?.holder, 'exited');
+  await check(first);
+  const saved = await first.saved(id);
+  assert.equal(saved.writeState, 'unsent');
+  assert.equal(saved.approval1.closed, true);
+  assert.equal(saved.slots['1:anchor-create'].unsigned.purchaseId, id);
+  assert.deepEqual(saved.debits, before.debits);
+  assert.deepEqual(sentOf(first.effects()), NOTHING);
+  await first.close();
+  const again = await open(t, source);
+  await check(again);
+  assert.deepEqual((await again.saved(id)).debits, before.debits);
+  assert.deepEqual(sentOf(again.effects()), NOTHING);
+  await assertBuysNext(again, id);
 });
 
 test('a stop between a withdrawal and its mark is finished by the next start, and the next purchase goes on', async t => {
@@ -136,11 +209,37 @@ test('a stop before the journal change leaves the earlier mark, and a stop after
   });
 });
 
+test('only the first installation may leave a temporary name for the mark', async t => {
+  const source = await stoppedOrder(t, { marked: 'anchor' }), step = stepOf(source);
+  for (const [name, damage] of [
+    ['no step', (mark, file) => { linkSync(mark, file + '.tmp'); rmSync(file); }],
+    ['empty step', (_, file) => writeFileSync(file, '')],
+    ['another file', (_, file) => writeFileSync(file + '.tmp', 'other', { mode: 0o600 })],
+    ['another copy', (mark, file) => writeFileSync(file + '.tmp', readFileSync(mark), { mode: 0o600 })],
+    ['another name', mark => linkSync(mark, mark + '.other')],
+  ]) await t.test(name, async t => {
+    const home = copyHome(t, source), [mark] = marks(home), [file] = steps(home);
+    damage(mark, file);
+    const state = () => filesOf(home, /^purchase-claim-/).map(path => [path, statSync(path).ino, statSync(path).nlink, readFileSync(path, 'utf8')]);
+    const before = state();
+    await assert.rejects(boundJournal(home, step).withLock(assert.fail), { code: OLDER });
+    assert.deepEqual(state(), before);
+  });
+  const [mark] = marks(source), [file] = steps(source), bytes = readFileSync(mark);
+  renameSync(mark, file + '.tmp');
+  await boundJournal(source, step).withLock(() => {});
+  assert.deepEqual(readFileSync(mark), bytes);
+  assert.deepEqual(steps(source), []);
+});
+
 test('only the exact step of this journal is finished', async t => {
+  const preview = await stoppedOrder(t, { when: 'before' });
   const order = await stoppedOrder(t, { when: 'after' }), { home: withdrawal, before } = await stoppedWithdrawal(t, { when: 'after' });
   const change = (home, edit) => { const step = stepOf(home); edit(step); writeFileSync(steps(home)[0], JSON.stringify(step)); };
   const reseal = (home, edit) => change(home, step => { delete step.checksum; edit(step); step.checksum = createHash('sha256').update(JSON.stringify(step)).digest('hex'); });
   for (const [name, from, damage] of [
+    ['wrong prior before the first claim', preview, home => reseal(home, step => { step.prior = '0'.repeat(64); })],
+    ['unrelated temporary file', order, home => writeFileSync(steps(home)[0] + '.tmp', 'other', { mode: 0o600 })],
     ['no step beside an unmarked claim', order, home => rmSync(steps(home)[0])],
     ['no step beside an unmarked withdrawal', withdrawal, home => rmSync(steps(home)[0])],
     ['a changed step', order, home => change(home, step => { step.revision--; })],
@@ -158,6 +257,33 @@ test('only the exact step of this journal is finished', async t => {
     await assert.rejects(boundJournal(home, stepOf(from)).withLock(() => assert.fail('the lock was given')), { code: OLDER });
     assert.deepEqual([...marks(home), ...steps(home)].map(path => [path, readFileSync(path, 'utf8')]), kept);
   });
+});
+
+for (const persistent of [false, true]) test('a failed withdrawal step retries the file alone' + (persistent ? ' and stays held if storage still fails' : ''), async t => {
+  const home = newHome(t), world = await openPay(t, home), start = await world.startAnchored(), before = sentOf(world.effects());
+  let requests = 0, writes = 0;
+  world.on('wallet.request', (run, request) => {
+    if (request.method !== 'sendTransaction') return run();
+    requests++;
+    throw new OperationError('paid_approval_height', 'paid_approval_height');
+  });
+  const rename = fs.renameSync;
+  const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (requests && to.endsWith('.step') && (++writes === 1 || persistent)) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try { await world.pay(start); } finally { fault.mock.restore(); syncBuiltinESMExports(); }
+  assert.deepEqual([requests, writes, world.count(WITHDRAW)], [1, 2, persistent ? 0 : 1]);
+  assert.deepEqual(sentOf(world.effects()), before);
+  const saved = await world.saved(start.id);
+  assert.equal(saved.slots['2:payment'].writeState, persistent ? 'issued' : 'approved');
+  assert.equal(markOf(home).stage, persistent ? 'payment' : 'anchor');
+  assert.deepEqual(steps(home), []);
+  if (!persistent) {
+    assert.equal(world.count('service.reportWalletResult'), 0);
+    assert.equal(world.readers.operation(start.id).status, 'cancelled');
+  }
 });
 
 test('when only the mark of a withdrawal cannot be written, the answer says that nothing was sent and the next purchase goes on', async t => {

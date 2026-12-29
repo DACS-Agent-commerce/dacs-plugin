@@ -204,7 +204,7 @@ export function createPayDriver({
     return Object.freeze({ ...view, message });
   }
   /** Whether the guard took this claim back on its proof that nothing was signed. Without the proof, or if anything fails here, the claim stays. */
-  const claimWithdrawn = (owner, claim) => guard.withdrawPreparedWrite(owner, claim).then(() => true, () => false);
+  const claimWithdrawn = (owner, claim) => guard.withdrawPreparedWrite(owner, claim).then(saved => saved ?? {}, () => null);
   const requireLive = (owner, purchaseId, deadlineAt, isStopped) => {
     requireOwner(owner);
     if (isStopped?.()) refuse('writes_stopped');
@@ -627,9 +627,11 @@ export function createPayDriver({
             const refused = failure ?? sendError ?? (sendAnswer?.success === true ? null : sendAnswer?.error ?? {});
             const refusal = isSellerAnswer(refused) ? 'buyer_operation_refused' : codeOf(refused);
             if (shortWindow(refused) || shortWindow(sendAnswer)) return { view: holdWindow() };
-            isOpen = claimDone && refused !== null && await claimWithdrawn(owner, { purchaseId, ...PAY_WRITE, operationId, refusal });
-            if (isOpen && isUnconfirmed(failure)) throw failure;
-            if (isOpen && (failure || !['paid_approval_mismatch', 'paid_approval_height'].includes(refusal))) {
+            const withdrawal = claimDone && refused !== null && await claimWithdrawn(owner, { purchaseId, ...PAY_WRITE, operationId, refusal });
+            isOpen = !!withdrawal;
+            if (isOpen && (isUnconfirmed(failure) || (failure?.code === 'session_key_expired'
+              && recheckReason(readers.operation(purchaseId), readers.history(purchaseId)) === failure.code))) throw failure;
+            if (isOpen && (withdrawal.stepRetried || failure || !['paid_approval_mismatch', 'paid_approval_height'].includes(refusal))) {
               // Each noted refusal has its own identity, even when two observations have the same timestamp.
               const current = guard.lastRefusal(purchaseId);
               const fromGuard = (!failure || claimFailed) && current !== priorRefusal && current?.code === 'unavailable';

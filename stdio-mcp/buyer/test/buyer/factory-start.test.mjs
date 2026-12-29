@@ -144,6 +144,7 @@ async function countWalletSignatures(t, onMessageSigned) {
 async function createFactoryWorld(t, {
   password = () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE }),
   isDefaultKeystore = false,
+  defaultPassword = false,
   settings = {},
   answer = () => 'approve',
   onPagePrepared = null,
@@ -363,7 +364,7 @@ async function createFactoryWorld(t, {
     DEMOS_MCP_ENABLE_WRITES: '1',
     DEMOS_DAILY_CAP_DEM: '1000',
     DEMOS_STATE_DIR: stateDir,
-    ...(!isDefaultKeystore && { DEMOS_KEYSTORE: keystorePath }),
+    ...(!isDefaultKeystore && !defaultPassword && { DEMOS_KEYSTORE: keystorePath }),
     ...password({ dir, stateDir }),
     DEMOS_RPC_URL: RPC_URL,
     DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN,
@@ -374,7 +375,9 @@ async function createFactoryWorld(t, {
     now: clock.now,
     purchaseConfig: { trustedNode, approvalOrigin: APPROVAL_ORIGIN, ...purchase },
   };
-  const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
+  const { purchaseConfig: configured } = await createPurchaseRuntime(env, runtimeDeps);
+  // Setting DEMOS_KEYSTORE disables the password default. Keep the resolved default and move only the fixture's wallet.
+  const purchaseConfig = defaultPassword ? Object.freeze({ ...configured, keystorePath }) : configured;
   let asked = 0;
   const answerFetch = (input, init) => { asked++; return new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input) : nodeFetch(input, init); };
   /** The tools of the real server over the same files, node and Directory. */
@@ -993,9 +996,11 @@ test('a lock file that is replaced during the last node read before a signature 
     assert.deepEqual([signed(w), w.node.confirms, w.node.broadcasts], [count, sent, sent], inspect(answer));
     assert.deepEqual(w.budgetLedger().keyedAll().map(record => [record.stage, !!record.released]).sort(), [['anchor', false], ['payment', false]]);
     if (count === 4) {
-      assert.equal(answer.value.status, 'cancelled');
-      assert.equal(answer.value.outcome.code, 'ended_record_unknown');
-      assert.equal(answer.value.message, `Purchase ${answer.value.purchaseId} has ended. Its order record was not sent to the network. The seller was not paid. ${KEPT}`);
+      const { purchaseId, status, outcome, message } = answer.value;
+      const slot = JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).useIntents[purchaseId]['1:anchor-create'];
+      assert.deepEqual([status, message, slot.writeState, slot.closed], ['agreement_pending', OPEN_CLAIM_TEXT, 'claimed', false], inspect(answer));
+      assert.deepEqual(outcome, { class: 'unknown', code: 'buyer_operation_refused', retry: 'none', transportInvoked: null });
+      assert.deepEqual(answer.value.diagnostics, { ended: false, plan: 'none', reservation: 'purchase_release_unproven' });
     } else assert.equal(answer.value?.message, said, inspect(answer));
   });
 });
@@ -1159,6 +1164,41 @@ test('with the mark beside the keystore a saved payment can still be read and re
   assert.deepEqual([leftWallet(w), w.links.length], [sent, pages]);
 });
 
+test('a concurrent saved payment retry does not inherit the new purchase folder refusal', async t => {
+  const { w, purchaseId, sent } = await preparedWorld(t, sendUnconfirmed);
+  copyPrivate(w.stateDir, dirname(w.keystorePath));
+  w.env.DEMOS_STATE_DIR = dirname(w.keystorePath);
+  const call = await w.serverTools(), pages = w.links.length;
+  w.node.include();
+  const [fresh, retry] = await Promise.all([call('dacs_buy', { ...w.request, new_purchase: true }), call('dacs_buy', { purchaseId })]);
+  expectResult(fresh, FOLDER_REFUSAL, true);
+  const view = retry.structuredContent;
+  assert.deepEqual([view.purchaseId, view.status, paymentMarkOf(w, purchaseId)], [purchaseId, 'settled_verified', 'done'], inspect(view));
+  assert.deepEqual([leftWallet(w), w.links.length], [sent, pages]);
+});
+
+test('with the old folders the same listing ends an overdue explicit Start before the first approval', async t => {
+  const w = await createFactoryWorld(t, { around: {
+    createSourceDemoSellerTransport: (make, given) => make({ ...given, sessionPolicyFor() { throw new Error('interrupted'); } }),
+  } });
+  const { adapter, readers } = await w.factory.get();
+  await settle(adapter.buy({ ...w.request, newPurchase: true }));
+  const purchaseId = savedRows(t, w).lastId(), { status, expiresAt } = readers.operation(purchaseId);
+  assert.deepEqual([status, w.links, stagesOf(w)], ['agreement_pending', [], []]);
+  await w.factory.close();
+  copyPrivate(w.stateDir, dirname(w.keystorePath));
+  w.env.DEMOS_STATE_DIR = dirname(w.keystorePath);
+  const call = await w.serverTools(), saved = async () => (await call('dacs_purchase_status', { purchaseId })).structuredContent;
+  expectResult(await call('dacs_buy', w.request), FOLDER_REFUSAL, true);
+  w.advance(Date.parse(expiresAt) - w.clock.now() + 1);
+  expectResult(await call('dacs_buy', { ...w.request, new_purchase: true }), FOLDER_REFUSAL, true);
+  expectResult(await call('dacs_buy', { ...w.request, version: 2 }), FOLDER_REFUSAL, true);
+  assert.equal((await saved()).status, 'agreement_pending');
+  expectResult(await call('dacs_buy', w.request), FOLDER_REFUSAL, true);
+  assert.equal((await saved()).status, 'expired');
+  assert.deepEqual([w.links, stagesOf(w), leftWallet(w), w.seller.requests], [[], [], [0, 0, 0, 0], []]);
+});
+
 test('with state inside the keystore folder a saved Start can still end on its proof', async t => {
   const { w, answer } = await buyFromSellerThatStops(t), { purchaseId } = answer.value, sent = leftWallet(w);
   const { readers } = await w.factory.get(), end = Date.parse(readers.operation(purchaseId).expiresAt);
@@ -1178,8 +1218,9 @@ test('with state inside the keystore folder a saved Start can still end on its p
 });
 
 const named = { fileOf: ({ dir }) => join(dir, 'unlock'), settings: file => ({ DEMOS_KEYSTORE_PASSPHRASE_FILE: file }) };
-for (const [name, { isDefaultKeystore = false, fileOf, settings }] of Object.entries({
+for (const [name, { isDefaultKeystore = false, defaultPassword = false, fileOf, settings }] of Object.entries({
   'the file that is named': named,
+  'the default file with the wallet in its own folder': { defaultPassword: true, fileOf: ({ stateDir }) => join(stateDir, 'wallet.passphrase'), settings: () => ({}) },
   'the default file beside the default keystore': { isDefaultKeystore: true, fileOf: ({ stateDir }) => join(stateDir, 'wallet.passphrase'), settings: () => ({}) },
 })) {
   test(isDefaultKeystore ? 'the default keystore and password file refuse a new purchase before any signature' :
@@ -1187,11 +1228,12 @@ for (const [name, { isDefaultKeystore = false, fileOf, settings }] of Object.ent
     const output = watchOutput(t), EARLIER = 'TEST-an-earlier-password', put = (file, text) => putFile(file, text + '\n');
     let file;
     const w = await createFactoryWorld(t, {
-      isDefaultKeystore,
+      isDefaultKeystore, defaultPassword,
       password(folders) { put(file = fileOf(folders), EARLIER); return settings(file); },
       // The checks before the first approval find another password, so a kept one would not open the wallet.
       answer({ kind }) { if (kind === 'start') put(file, PASSPHRASE); return 'approve'; },
     });
+    if (defaultPassword) assert.deepEqual([w.purchaseConfig.keystorePassphraseFile, w.env.DEMOS_KEYSTORE_PASSPHRASE_FILE], [file, undefined]);
     if (isDefaultKeystore) {
       const call = await w.serverTools(), before = filesOf(w.dir);
       for (const args of [w.request, { ...w.request, new_purchase: true }]) expectResult(await call('dacs_buy', args), FOLDER_REFUSAL, true);

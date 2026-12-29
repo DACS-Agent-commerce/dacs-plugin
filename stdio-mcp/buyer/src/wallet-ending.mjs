@@ -1,9 +1,11 @@
 import {isDeepStrictEqual as same} from 'node:util';
-import {canonicalize, contentHash, sha256Hex} from '@kynesyslabs/dacs';
-import {purchaseApprovalChallengeText, readAnchorReservedWriteId} from '@kynesyslabs/dacs-client';
+import {canonicalize, contentHash, fixedPriceAgreementLogicalAddress, logicalToStorageProgramName, sha256Hex} from '@kynesyslabs/dacs';
+import {agreementRequestHash, purchaseApprovalChallengeText, readAnchorReservedWriteId} from '@kynesyslabs/dacs-client';
 import {nativeWalletLaneKey, withCheckedOperationHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
+import {deriveStorageAddress} from '../dist/storage_tx.js';
 import {purchaseRecords} from './approval-records.mjs';
 import {savedApprovalSection} from './journal.mjs';
+import {beforeKey, calledKey} from './wallet-journal.mjs';
 
 // The wallet recheck and the client's checked close identify this cancellation across restarts.
 export function needsWalletProof(operation, history) {
@@ -17,6 +19,34 @@ const digest = value => sha256Hex(canonicalize(value));
 const iso = value => Number.isSafeInteger(Date.parse(value)) && new Date(value).toISOString() === value;
 const reason = 'native payment closed before signing; the source refuses this transfer';
 
+/** The client claims before handoff. Bind either its single claim or the absence of one to this CREATE. */
+export function unsignedOrder({id, terms, state, status}, history, slot, wallet) {
+  const {bindingHash, requestHash, originalRequestHash} = slot, protocol = state.protocol;
+  const claims = history.filter(row => row.type === 'protocol_wallet_anchor_claimed'), claim = claims[0]?.data;
+  const address = fixedPriceAgreementLogicalAddress(terms.protocol.jobId);
+  if (!wallet?.chainIdentity || terms.buyer.wallet !== wallet.wallet || terms.network !== wallet.network || terms.domain?.chainIdentity !== wallet.chainIdentity
+    || protocol.agreement || protocol.walletAnchorReceipt || !history.length || !history.every(({seq}, i) => seq === i + 1)) return null;
+  const neverClaimed = claims.length === 0;
+  if (neverClaimed) {
+    if (![undefined, false].includes(protocol.walletAnchorClaimed) || !['claimed', 'unsent'].includes(slot.writeState)
+      || !cleanHistory(history) || !history.every(row => typeof row.type === 'string' && row.type)) return null;
+  } else if (protocol.walletAnchorClaimed !== true || claims.length !== 1 || claim?.logicalAddress !== address) return null;
+  const create = slot.closed ? null : JSON.parse(slot.originalRequest).params[0];
+  const nonce = neverClaimed ? (slot.closed ? protocol.anchorWrite?.expectedNonce : create.transaction.content.nonce) : claim.nonce;
+  const clientRequestHash = slot.closed ? slot.clientRequestHash : agreementRequestHash(create);
+  if (!Number.isSafeInteger(nonce) || nonce < 1 || typeof clientRequestHash !== 'string' || !/^[a-f0-9]{64}$/.test(clientRequestHash)) return null;
+  const storageAddress = deriveStorageAddress(wallet.wallet, logicalToStorageProgramName(address), nonce);
+  if (!neverClaimed && (claim.nativeAddress !== storageAddress || claim.requestHash !== clientRequestHash)) return null;
+  if (slot.closed) {
+    if (!['expired', 'cancelled', 'agreement_rejected'].includes(status) || slot.writeState !== 'unsent') return null;
+  } else {
+    const {from, to, nonce: number} = create.transaction.content;
+    if (create.logicalAddress !== address || from !== wallet.wallet || number !== nonce || to !== storageAddress) return null;
+  }
+  const proof = {purchaseId: id, bindingHash, requestHash, originalRequestHash, storageAddress, ...wallet, ...neverClaimed && {neverClaimed, clientRequestHash}};
+  return slot.closed && !same(slot.unsigned, proof) ? null : {proof, claim, address, clientRequestHash};
+}
+
 function pairMatches(history, payloadHash, nonceFence) {
   const [checked, cancelled] = history.slice(-2);
   return checked?.type === 'payment_close_checked' && same(checked.data, {payloadHash, nonceFence})
@@ -27,11 +57,22 @@ const cleanHistory = history => history.every(({seq, type, data}, i) => seq === 
   && !['protocol_native_wallet_guard_issued', 'protocol_native_transfer_observed', 'payment_nonce_used', 'payment_uncertain',
     'broadcast_reported', 'reported_hash_replaced', 'handoff_nonce_consumed'].includes(type));
 
-function walletRecheck(history, event, ended) {
+// A delegated session can expire during the client's lane recheck. Require its recorded refusal
+// at or after the first saved deadline. Ending still needs the wallet check and the closing pair.
+export function expiredLaneSession(operation, row) {
+  if (row?.type !== 'commitment_recheck_refused' || !same(row.data, {stage: 'wallet-native-lane-read', reason: 'session_key_expired'})
+    || !iso(row.at) || !operation.terms?.protocol?.sellerTransport?.delegation) return false;
+  const protocol = operation.state?.protocol;
+  const ends = [Date.parse(operation.terms.approvalExpiresAt), Date.parse(operation.expiresAt),
+    protocol?.sessionBegin?.scope?.expiresAt, protocol?.sessionDelegation?.payload?.expiresAt];
+  return ends.every(Number.isSafeInteger) && Date.parse(row.at) >= Math.min(...ends);
+}
+
+function walletRecheck(operation, history, event, ended) {
   const checks = history.slice(event.seq, ended ? -2 : undefined);
   return checks.length && checks.every(row => row.type === 'commitment_recheck_refused' && !row.data.txHash && !row.data.hashNamed
     && row.data.nonce === undefined && row.data.usedNonce === undefined) && checks.at(-1).data.stage === 'wallet-native-lane-read'
-    && ['agreement_unverified', 'commitment_unverified'].includes(checks.at(-1).data.reason);
+    && (['agreement_unverified', 'commitment_unverified'].includes(checks.at(-1).data.reason) || expiredLaneSession(operation, checks.at(-1)));
 }
 
 function matchesEntry(entry, {id, termsHash, terms}) {
@@ -50,7 +91,7 @@ export function walletEndShown(operation, history, snapshot, archived) {
   const approval = records[2], proof = slots['2:approval-proof'], payment = slots['2:payment'], entry = snapshot.entries[id];
   const intents = snapshot.settlementIntents?.filter(row => row.purchaseId === id && row.stage === 'payment' && row.state !== 'closed-refused');
   const intent = intents?.[0];
-  return !!event && !more.length && walletRecheck(history, event, true) && !protocol.nativePaymentLaneIssued && !protocol.payment?.txHash && !protocol.settlement?.txHash
+  return !!event && !more.length && walletRecheck(operation, history, event, true) && !protocol.nativePaymentLaneIssued && !protocol.payment?.txHash && !protocol.settlement?.txHash
     && /^[a-f0-9]{64}$/.test(event.data.payloadHash) && Number.isSafeInteger(event.data.nonceFence) && event.data.nonceFence >= 0
     && event.data.expectedNonce === event.data.nonceFence + 1
     && pairMatches(history, event.data.payloadHash, event.data.nonceFence)
@@ -75,7 +116,7 @@ function transferOf(operation, history, coords, ended) {
     && cleanHistory(history));
   const [event, ...more] = history.filter(row => row.type === 'payment_handoff');
   need(!more.length && event.data.payloadHash === payloadHash && event.data.nonceFence === nonceFence && event.data.expectedNonce === nonce);
-  need(walletRecheck(history, event, ended));
+  need(walletRecheck(operation, history, event, ended));
   if (ended) need(pairMatches(history, payloadHash, nonceFence));
   // The client's digest covers the normalized native content, independent of the envelope hash.
   const address = value => '0x' + value.toLowerCase().replace(/^0x/, '');
@@ -141,7 +182,7 @@ function amounts(view, ledger, operation, coords, ended, historyLength) {
   return debits;
 }
 
-function sourceEntry(rows, records, question, operation, ended, released) {
+function sourceEntry(rows, records, question, operation, ended, released, earlierOrder) {
   const {operationId, network, chainIdentity, payer, nonceFence, payloadDigest} = question;
   const key = JSON.stringify([network, chainIdentity, payer]), byKey = new Map(rows);
   const {agreement, sellerReceipt} = operation.state.protocol, receipt = agreement.anchorReceipt, hash = receipt.transactionRef.value;
@@ -152,7 +193,7 @@ function sourceEntry(rows, records, question, operation, ended, released) {
   if (!ended) need(guard?.stage === 'broadcast-accepted' && guard.hash === hash);
   const nonce = nonceFence + 1, lane = nativeWalletLaneKey({network, chainIdentity}, payer);
   // After settlement the unused number may belong to a later order. Identify its CREATE by the signed content and its own key row.
-  const creates = new Map(), reused = [];
+  const creates = new Map(), signedOrders = new Map(), reused = [];
   for (const [, row] of rows) {
     if (row.lane !== lane || (row.state !== 'signed' && row.bytes === undefined)) continue;
     const bytes = Buffer.from(row.bytes, 'base64');
@@ -161,7 +202,10 @@ function sourceEntry(rows, records, question, operation, ended, released) {
     need(Number.isSafeInteger(tx.content?.nonce) && tx.content.nonce >= 0);
     const {content} = tx, program = content.data?.[1];
     if (row.state === 'signed' && row.kind === 'create' && content.type === 'storageProgram' && content.from === payer && program?.operation === 'CREATE_STORAGE_PROGRAM'
-      && program.storageAddress === content.to && sha256Hex(JSON.stringify(content)) === tx.hash) creates.set(tx.hash, content);
+      && program.storageAddress === content.to && sha256Hex(JSON.stringify(content)) === tx.hash) {
+      creates.set(tx.hash, content);
+      signedOrders.set(row.artifactHash, content);
+    }
     if (content.from === payer && content.nonce === nonce) reused.push(tx);
   }
   for (const {hash: signedHash, content} of reused) {
@@ -171,7 +215,18 @@ function sourceEntry(rows, records, question, operation, ended, released) {
   need(same(creates.get(hash), agreement.signedProjection.content));
   for (const [name, row] of rows) {
     if (name.startsWith('devnet/transfer-claims/')) need(row.claims.length === 0);
-    if (['key-called', 'key-closed', 'request-taken'].includes(row.stage)) {
+    if (row.stage === 'key-closed') {
+      need(beforeKey(row));
+      const {claim, proof} = earlierOrder(row.requestHash);
+      need(name === 'sr2/wallet/' + JSON.stringify([network, chainIdentity, payer, claim.nativeAddress]));
+      // Even a matching close cannot excuse bytes or an unidentified dispatch on the lane.
+      for (const [, record] of rows) {
+        if (record.lane !== lane || !record.artifactHash || record.kind === 'native') continue;
+        const content = signedOrders.get(record.artifactHash), address = content?.data[1].metadata?.logicalAddress;
+        need(record.operationId !== proof.purchaseId && address && address !== claim.logicalAddress && content.to !== claim.nativeAddress);
+      }
+    } else if (['key-called', 'request-taken'].includes(row.stage)) {
+      need(row.stage === 'key-called' ? calledKey(row) : beforeKey(row));
       const create = creates.get(row.hash);
       need(row.operationId !== operationId && (row.nonce < nonce || (released && create && create.nonce === row.nonce
         && name === 'sr2/wallet/' + JSON.stringify([network, chainIdentity, payer, create.to]))));
@@ -196,6 +251,28 @@ export function createWalletEnding({db, coordinates, ops, accountId, wallet, sou
   const approval = db.prepare('SELECT terms_hash, signer_address, challenge_id FROM approvals WHERE operation_id = ?');
   const saved = db.prepare('SELECT record, charged_os FROM stdio_saved_purchases JOIN stdio_purchase_charges USING (purchase_id) WHERE purchase_id = ?');
   const lane = nativeWalletLaneKey(source.pins, wallet);
+  // The client's closed row has no nonce. Only an earlier purchase's own saved, never-signed CREATE can account for it.
+  function earlierOrder(snapshot, id, requestHash) {
+    const first = purchaseRecords(savedApprovalSection(snapshot, id), id).records[1];
+    const {network, chainIdentity} = source.pins, walletJournalId = source.journal.journalId;
+    need(first.closed && snapshot.walletJournalId === walletJournalId);
+    let found;
+    for (const {purchaseId, stage, state, binding} of snapshot.reservations) {
+      if (purchaseId === id || stage !== 'anchor' || state !== 'linked') continue;
+      const {records, slots} = purchaseRecords(savedApprovalSection(snapshot, purchaseId), purchaseId);
+      const slot = slots['1:anchor-create'];
+      if (slot?.clientRequestHash !== requestHash) continue;
+      const previous = ops.get(accountId, purchaseId), history = ops.history(purchaseId);
+      need(!found && slot.closed && slot.unsigned && !records[2] && records[1].closed && records[1].closedRevision < first.closedRevision
+        && slot.bindingHash === records[1].bindingHash && previous.id === purchaseId && previous.accountId === accountId
+        && binding.operationId === purchaseId && binding.reservedWriteId === readAnchorReservedWriteId(previous)
+        && cleanHistory(history) && !history.some(row => row.type === 'payment_handoff'));
+      found = unsignedOrder(previous, history, slot, {wallet, network, chainIdentity, walletJournalId});
+      need(found?.claim);
+    }
+    need(found);
+    return found;
+  }
   function approvalsOf({owner, journal, id}, ended) {
     const live = journal.approvalView(owner);
     if (!ended) return live;
@@ -229,7 +306,7 @@ export function createWalletEnding({db, coordinates, ops, accountId, wallet, sou
       && same(purchaseRecords(ended ? savedApprovalSection(snapshot, id) : snapshot, id), purchaseRecords(approvalsOf(scope, ended), id)));
     const rows = await source.journal.entries();
     const released = ended && before.debits.find(row => row.stage === 'payment').released && walletEndShown(before.operation, before.history, snapshot);
-    const ownEntry = sourceEntry(rows, records, before.question, before.operation, ended, released);
+    const ownEntry = sourceEntry(rows, records, before.question, before.operation, ended, released, hash => earlierOrder(snapshot, id, hash));
     const current = () => same(before, read(scope, ended, closed)) && (ended || journal.liveView().revision === revision);
     need(current());
     return {question: {...before.question, ownEntry}, current};

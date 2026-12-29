@@ -1245,16 +1245,21 @@ export function createBuyerAdapter({ accountId, stateDir, service, readback = se
       const idempotencyKey = newPurchase ? `stdio-new:${randomUUID()}` : firstPurchaseKey(request);
       const known = newPurchase ? null : readers.operationByKey(idempotencyKey), isKnown = known !== null, prepare = () => gates.prepare({ accountId, ...request, idempotencyKey });
       // No repeat finds a purchase that was started as a new one, so each call first ends the overdue ones of its Listing. A failure ends nothing.
+      let folderError;
       if (!isKnown) {
-        requireSeparateFolders();
-        await payDriver.endUnclaimed();
+        try { requireSeparateFolders(); } catch (error) {
+          if (newPurchase || !isClaimRefusal(error) || error.code !== 'funded_purchase_unavailable') throw error;
+          folderError = error;
+        }
+        if (!folderError) await payDriver.endUnclaimed();
       }
       const purchases = orElse(() => purchasesOf(request), []);
       resuming.requireRunning();
-      for (const found of purchases) if (found.id !== known?.id) {
+      for (const found of purchases) if (found.id !== known?.id && (!folderError || found.status === 'agreement_pending')) {
         try { if (isOverdue(found)) await endOverdue(readers.operation(found.id)); } catch { /* It stays as it is. */ }
         resuming.requireRunning();
       }
+      if (folderError) throw folderError;
       if (isKnown && !isJustOpened) await recheckOrder(known);
       if (isKnown && isOverdue(known)) {
         // A failure ends nothing, and the saved purchase says how far it came.

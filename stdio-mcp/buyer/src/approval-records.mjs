@@ -1,5 +1,5 @@
 import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
-import {isPurchaseOperationId} from '@kynesyslabs/dacs-client';
+import {agreementRequestHash, isPurchaseOperationId} from '@kynesyslabs/dacs-client';
 
 /** The SDK's check of a purchase ID, shared with the journal: returns a boolean and never throws. */
 export {isPurchaseOperationId};
@@ -288,8 +288,9 @@ const CLAIM_STATES = ['claimed', 'unsent'], WRITE_STEPS = {approved: ['issued', 
  * What the process that ended an order record as `unsent` saves with the close when the key was never called for it. Only the shape is
  * checked here. Whether it fits the purchase, the claim, the wallet, the network and the order's bytes is for the reconciliation to say.
  */
-const unsignedProof = shape({purchaseId: string, bindingHash: hex, requestHash: hex, originalRequestHash: hex, storageAddress: string,
-  wallet: string, walletJournalId: string, network: string, chainIdentity: string});
+const proofFields = {purchaseId: string, bindingHash: hex, requestHash: hex, originalRequestHash: hex, storageAddress: string,
+  wallet: string, walletJournalId: string, network: string, chainIdentity: string};
+const unsignedProof = shape(proofFields), neverClaimedProof = shape({...proofFields, neverClaimed: value => value === true, clientRequestHash: hex});
 
 function readSlot(slot, intent, records, bindings) {
   const descriptor = parseSlot(slot);
@@ -312,8 +313,13 @@ function readSlot(slot, intent, records, bindings) {
     if (hasState) hashes.writeState = state;
   }
   if (closed) {
+    // Older closes lack the client's digest. They can still be read, but cannot prove an unsigned CREATE.
+    if (Object.hasOwn(intent, 'clientRequestHash')) {
+      requireValid(kind === 'anchor-create' && state === 'unsent' && hex(intent.clientRequestHash));
+      hashes.clientRequestHash = intent.clientRequestHash;
+    }
     if (Object.hasOwn(intent, 'unsigned')) {
-      requireValid(kind === 'anchor-create' && state === 'unsent' && unsignedProof(intent.unsigned));
+      requireValid(kind === 'anchor-create' && state === 'unsent' && (unsignedProof(intent.unsigned) || neverClaimedProof(intent.unsigned)));
       hashes.unsigned = intent.unsigned;
     }
     requireValid(canonicalize(intent) === canonicalize(hashes));
@@ -460,8 +466,9 @@ export function endClaim(section, {purchaseId, slot, writeState}) {
   return commitSection(section, purchaseId, records, {...slots, [slot]: {...current, writeState}});
 }
 
-function hashesOnly({version, bindingHash, requestHash, materialHashes, originalRequestHash, writeState}) {
+function hashesOnly({version, bindingHash, requestHash, materialHashes, originalRequestHash, writeState, originalRequest}) {
   return {version, closed: true, bindingHash, requestHash, materialHashes,
+    ...writeState === 'unsent' ? {clientRequestHash: agreementRequestHash(JSON.parse(originalRequest).params[0])} : {},
     ...originalRequestHash ? {originalRequestHash, writeState: writeState ?? 'issued'} : {}};
 }
 

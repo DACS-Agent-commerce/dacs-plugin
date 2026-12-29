@@ -587,6 +587,7 @@ export function createPurchaseFactory(config, seams = {}) {
     unfinished.add(failure);
     done.then(() => unfinished.delete(failure));
   }
+  const folderRefusals = new WeakSet();
   // The stop check of the current attempt, from the moment it exists until that attempt is unwound.
   let attemptStopped = null;
   const factoryStopped = () => closed || isStopped(attemptStopped);
@@ -624,7 +625,10 @@ export function createPurchaseFactory(config, seams = {}) {
       const folderError = asked && !asked.purchaseId && purchaseFolderRefusal(config);
       if (folderError) {
         const { startedPurchase } = await import('./cold-status.mjs');
-        if (!await startedPurchase(config, () => undefined, asked)) throw folderError;
+        if (!await startedPurchase(config, () => undefined, asked, clock.now())) {
+          folderRefusals.add(folderError);
+          throw folderError;
+        }
       }
       passphraseOf(config);
     }
@@ -796,8 +800,19 @@ export function createPurchaseFactory(config, seams = {}) {
       return published;
     } catch (error) { attemptStopped = null; unwinding = true; clearForwarding(); attemptAbort.abort(); await closer.unwind(error); }
   }
+  function get(asked) {
+    if (closed) return Promise.reject(closedNow());
+    if (published) return Promise.resolve(published);
+    if (!pending) return pending = construct(asked).finally(() => { if (!published) pending = null; });
+    // The opening call's folder refusal says nothing about a saved request waiting for it.
+    if (!asked || asked.newPurchase) return pending;
+    return pending.catch(error => {
+      if (!folderRefusals.has(error)) throw error;
+      return get(asked);
+    });
+  }
   return Object.freeze({
-    get: asked => (closed ? Promise.reject(closedNow()) : published ? Promise.resolve(published) : (pending ??= construct(asked).finally(() => { if (!published) pending = null; }))),
+    get,
     close() {
       if (closePromise) return closePromise;
       closed = true; published = null; const inflight = pending, closerToEnd = activeCloser;

@@ -16,7 +16,7 @@ import {recheckReason} from './outcomes.mjs';
 import {registerClosureCheck, retiredOrder} from './purchase-gates.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import {canReadIssuance, recordedEnd, HOST_STOPS, PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
-import {needsWalletProof, walletEndShown} from './wallet-ending.mjs';
+import {needsWalletProof, unsignedOrder, walletEndShown} from './wallet-ending.mjs';
 import {noneGivenOut, UNSENT} from './reservation-lane.mjs';
 
 /** How often one run decides about a stage while newer client events or journal writes keep overtaking it. */
@@ -536,7 +536,8 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (!Number.isSafeInteger(nonce) || nonce < 1 || (create && create.logicalAddress !== address)) return null;
     if (claims.length || protocol.walletAnchorClaimed || slot.writeState === 'issued') {
       if (claims.length !== 1 || protocol.walletAnchorClaimed !== true || claim?.logicalAddress !== address || claim.nonce !== nonce
-        || (create && agreementRequestHash(create) !== claim.requestHash)) return null;
+        || claim.nativeAddress !== deriveStorageAddress(operation.terms.buyer.wallet, logicalToStorageProgramName(address), nonce)
+        || !isText(claim.requestHash) || (create ? agreementRequestHash(create) : slot.clientRequestHash) !== claim.requestHash) return null;
     }
     return {address, nonce};
   }
@@ -569,21 +570,29 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
       && proof.artifactHash === rows[0].artifactHash && matchesWithheld(rows, proof.artifactHash)
       && withheldOrder({...view, ...journal.approvalView(owner)}, proof.purchaseId, anchorSlot(journal, owner, proof.purchaseId)) === proof);
   }
-  /** What the saved proof of an unsigned order record has to name, all of it read again from the purchase, its slot and the open wallet. */
-  const unsignedProof = ({id, terms}, {bindingHash, requestHash, originalRequestHash}, storageAddress) =>
-    keyCalls && terms.buyer.wallet === keyCalls.wallet.wallet && terms.network === keyCalls.wallet.network
-      ? {purchaseId: id, bindingHash, requestHash, originalRequestHash, storageAddress, ...keyCalls.wallet} : null;
-  /** Whether the whole wallet history has neither a signed or started order record of this purchase nor a call of the key for it. */
-  async function isUnsigned(operation, own, laneRows, storageAddress) {
-    const address = fixedPriceAgreementLogicalAddress(operation.terms.protocol.jobId);
-    return own.length === 0 && Object.values(Object.groupBy(laneRows, row => row.artifactHash)).every(rows => !mayBeOrder(rows, address))
-      && !await keyCalls.called(storageAddress);
+  async function checkKey(operation, slot, restart) {
+    const history = readers.history(operation.id);
+    const order = unsignedOrder(operation, history, slot, keyCalls?.wallet);
+    if (!order || paymentTraced(operation, history, readers)) return null;
+    const called = await keyCalls.called(order.claim ?? {nativeAddress: order.proof.storageAddress}, restart);
+    return called === null ? null : {...order, called};
   }
-  /** The proof to save with the close of an order record that this process refused, or undefined when its signing had started. */
-  const readUnsigned = (owner, operation, slot, create) => withSettlementHistory(settlementEvidence, owner, operation.id, 'anchor', async ({readChecked}) => {
-    const records = ofStage(await readChecked(), 'anchor'), storageAddress = create.transaction.content.to;
-    const proof = isText(storageAddress) && walletRecords && unsignedProof(operation, slot, storageAddress);
-    return proof && await isUnsigned(operation, records, ofStage(await walletRecords(), 'anchor'), storageAddress) ? proof : undefined;
+  /** Whether the whole wallet history has neither a signed or started order record of this purchase nor a call of the key for it. */
+  const isUnsigned = (order, own, laneRows) => order?.called === false && own.length === 0
+    && Object.values(Object.groupBy(laneRows, row => row.artifactHash)).every(rows => !mayBeOrder(rows, order.address));
+  /** Read every wallet row under the lane lock. Only storage CREATEs have a durable key-call row before signing. */
+  const readUnsigned = (owner, operation, slot, create, restart) => withSettlementHistory(settlementEvidence, owner, operation.id, 'anchor', async ({laneOwner, readChecked}) => {
+    const records = ofStage(await readChecked(), 'anchor'), laneRows = ofStage(await walletRecords(), 'anchor');
+    const order = await checkKey(operation, slot, restart);
+    if (!order) throw incomplete(ANCHOR_OPEN);
+    if (restart) {
+      const claim = savedClaim(operation, slot), {from, type, to} = create.transaction.content, {proof} = order;
+      if (!laneOwner || !claim || type !== 'storageProgram' || from !== proof.wallet || operation.accountId !== accountId
+        || proof.walletJournalId !== journal.liveView().walletJournalId || proof.chainIdentity !== operation.terms.domain.chainIdentity
+        || to !== proof.storageAddress || to !== deriveStorageAddress(from, logicalToStorageProgramName(claim.address), claim.nonce)
+        || agreementRequestHash(create) !== order.clientRequestHash) return;
+    }
+    return isUnsigned(order, records, laneRows) ? order.proof : undefined;
   });
   /**
    * Whether the history shows no started request for a purchase's order record. The client files one under the pass that sends it, so next to
@@ -594,19 +603,19 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (!walletRecords) return false;
     const own = ofStage(records, 'anchor'), named = new Set(own.map(({artifactHash}) => artifactHash));
     const laneRows = ofStage(await walletRecords(), 'anchor');
+    const slot = anchorSlot(journal, owner, operation.id), view = journal.liveView();
+    if (slot?.unsigned) return slot.closed && isUnsigned(await checkKey(operation, slot), own, laneRows);
     if (isDecided) {
+      if (!slot.closed && keyCalls) {
+        const order = await checkKey(operation, slot);
+        if (!order) return false;
+        if (!order.claim) return isUnsigned(order, own, laneRows) && order.proof;
+      }
       const address = fixedPriceAgreementLogicalAddress(operation.terms.protocol.jobId);
       return Object.entries(Object.groupBy([...own, ...laneRows], row => row.artifactHash)).every(([hash, rows]) =>
         consistentWithRefusal(rows) || (!named.has(hash) && !mayBeOrder(rows, address, nonce)));
     }
-    const slot = anchorSlot(journal, owner, operation.id), view = journal.liveView();
-    if (slot?.unsigned) {
-      const claim = slot.closed && savedClaim(operation, slot);
-      if (!claim) return false;
-      // The address chooses the key row, so it comes from the purchase and never from the proof.
-      const storageAddress = deriveStorageAddress(operation.terms.buyer.wallet, logicalToStorageProgramName(claim.address), claim.nonce);
-      return isDeepStrictEqual(slot.unsigned, unsignedProof(operation, slot, storageAddress)) && isUnsigned(operation, own, laneRows, storageAddress);
-    }
+    if (keyCalls && operation.state.protocol.walletAnchorClaimed !== true) return false;
     // An issued order's sealed proof already binds the checked request to the exact signed bytes.
     const claim = artifactHash ? ordersIn(laneRows.filter(row => row.artifactHash === artifactHash))[0] : savedClaim(operation, slot);
     if (!claim || claim.address !== fixedPriceAgreementLogicalAddress(operation.terms.protocol.jobId)) return false;
@@ -689,7 +698,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   }
   async function release(owner, purchaseId) {
     unsentRequests.delete(purchaseId);
-    if (journal.claimMark) await journal.claimMark.check();
+    const mark = journal.claimMark && await journal.claimMark.check();
     const saved = () => purchaseRecords(journal.approvalView(owner), purchaseId).slots['1:anchor-create'], operation = readers.operation(purchaseId), request = {accountId, operationId: operation?.id};
     const save = change => journal.updateApprovals(owner, change, undefined, purchaseId);
     const issued = saved()?.writeState === 'issued';
@@ -711,8 +720,14 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     })
       : await withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({readChecked}) =>
         isUnrequested(owner, operation, await readChecked(), isDecided, nonce));
+    // Only the exited holder of this exact order can no longer reach the key. Retirement takes its lock, so check first.
+    const last = mark && JSON.parse(mark);
+    const restart = !proven && !issued && !isDecided && claimedEarlier.has(purchaseId) && last?.stage === 'anchor'
+      && last.purchaseId === purchaseId && journal.isInOwnerCallback(owner) && !journal.isLockLost() && keyCalls?.exited(purchaseId)
+      && await readUnsigned(owner, operation, saved(), create, true);
     const ownWallet = issued && !proven, revision = journal.liveView().revision;
-    if (stopped?.() !== false || (ownWallet ? issuedRequest(owner, purchaseId, revision) !== agreementRequestHash(create) : !proven)) return false;
+    if (stopped?.() !== false || (ownWallet ? issuedRequest(owner, purchaseId, revision) !== agreementRequestHash(create) : !proven && !restart)) return false;
+    if (restart && (await journal.claimMark.check() !== mark || journal.isLockLost() || !keyCalls.exited(purchaseId))) return false;
     // The save reads the journal again. From here on no signed bytes of this order record can be sent, whatever stops next.
     if (isClaimed) await save(section => endClaim(section, {purchaseId, slot: ANCHOR_SLOT, writeState: 'unsent'}));
     if (!issued) unsentRequests.set(purchaseId, saved().originalRequestHash);
@@ -734,8 +749,10 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (!['expired', 'cancelled', 'agreement_rejected'].includes(current?.status) || current.id !== purchaseId
       || current.state?.protocol?.agreement || current.state?.protocol?.walletAnchorReceipt || stopped?.() !== false) return false;
     if (issued) return withheld(owner, purchaseId, create, true);
-    // Only this process knows that it refused the key. A restart has nothing but what this one write saves.
-    const unsigned = isDecided ? await readUnsigned(owner, current, saved(), create) : undefined;
+    // Check the whole wallet again after the client retires the plan. Save the proof with the closure.
+    const unsigned = (isDecided && keyCalls) || restart ? await readUnsigned(owner, current, saved(), create, restart) : undefined;
+    if (!restart && (proven?.neverClaimed || unsigned?.neverClaimed) && !isDeepStrictEqual(proven, unsigned)) return false;
+    if (restart && (!isDeepStrictEqual(restart, unsigned) || journal.isLockLost() || stopped?.() !== false)) return false;
     await closeApproval(owner, {purchaseId, approval: 1, unsigned});
     unsentRequests.delete(purchaseId);
     checkedClosures.set(purchaseId, saved().originalRequestHash);

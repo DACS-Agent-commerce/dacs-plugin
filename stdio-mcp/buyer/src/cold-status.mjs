@@ -52,12 +52,17 @@ export function createColdStatus(config, heldStep) {
 
 /**
  * Resolve that view of the purchase that a `dacs_buy` request, as `purchaseInput` makes it, names or repeats, or null when none is saved. A
- * request for a new purchase repeats none. It rejects like `status` when records cannot be read, and looks at the keystore only beside saved ones.
+ * request for a new purchase repeats none. Only the folder check passes a time to include an overdue Start of that Listing.
+ * It rejects like `status` when records cannot be read, and looks at the keystore only beside saved ones.
  */
-export async function startedPurchase(config, heldStep, {purchaseId = null, newPurchase, ...listing}) {
+export async function startedPurchase(config, heldStep, {purchaseId = null, newPurchase, ...listing}, overdueAt) {
   const {keystorePath} = config, saved = newPurchase ? null : await openSavedPurchases({journal: createPurchaseJournal({keystorePath}), keystoreRealPath: realPathOf(keystorePath)});
   if (!saved) return null;
   let id;
-  try { id = saved.idOf(`local:${readKeystoreAddress(keystorePath)}`, purchaseId, purchaseId ? null : firstPurchaseKey(listing)); } finally { saved.close(); }
+  try {
+    const accountId = `local:${readKeystoreAddress(keystorePath)}`;
+    id = saved.idOf(accountId, purchaseId, purchaseId ? null : firstPurchaseKey(listing));
+    if (!id && !purchaseId && overdueAt !== undefined) id = saved.overdueStart(accountId, listing, overdueAt);
+  } finally { saved.close(); }
   return id && createColdStatus(config, heldStep)(id);
 }
