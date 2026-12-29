@@ -360,17 +360,17 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
         const request = { access: first, rawBody: req.rawBody, body: req.body, headers };
         const proof = () => provenAccount(req, res);
         const [account, own] = phase === 'bind' || phase === 'signature' ? await takeConnection(request, abort.signal, proof, phase) : [await proof(), null];
-        let access, requestHash;
+        let access, requestHash, receipt;
         try {
           if (abort.signal.aborted) throw new RelayAborted();
           if (isStopped()) throw new RelayStopped();
           access = sameAccess(ownedBy(account, admit()), first);
-          ({ requestHash } = admitSigned({ ...request, access }));
+          ({ requestHash, receipt } = admitSigned({ ...request, access }));
         } catch (error) {
           if (own) endHolder(own);
           throw error;
         }
-        return checkedAfter(() => send({ access, headers, requestHash, signal: abort.signal, own }), async () => {
+        return checkedAfter(() => send({ access, headers, requestHash, receipt, signal: abort.signal, own }), async () => {
           if (await provenAccount(req, res) !== access.accountId) throw Object.assign(new Error('the account proof ended before the answer'), { code: 'account_proof_ended' });
         });
       });
@@ -390,8 +390,10 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
         answer = await signedTransport.walletBinding(body, headers);
         if (signal?.aborted) throw new RelayAborted();
         own.expiresAt = Number.isSafeInteger(answer?.expiresAt) ? answer.expiresAt : now() + 30_000;
-        try { signedAdmission.recordLease({ access, leaseId: answer?.leaseId }); }
-        catch { throw new Error('signature permission outcome unknown'); }
+        try {
+          signedAdmission.recordLease({ access, leaseId: answer?.leaseId });
+          own.capabilityHash = access.capabilityHash;
+        } catch { throw new Error('signature permission outcome unknown'); }
       } catch (error) {
         // Keep the connection until the client returns the unsaved lease or its release budget ends.
         try {
@@ -488,6 +490,19 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   const rpcJson = async (req, res, next) => ((await allowsLargeCreateRpc(req, res)) ? createJson : json)(req, res, next);
   const executeUnknown = () => ({ result: 500, response: 'native transport held or outcome unknown; read back, never resend', require_reply: false, extra: null });
   router.post(DEVNET_NATIVE_RPC_PATH, sameOrigin, capabilityShape, rpcJson, async (req, res) => {
+    if (signedAdmission && req.body?.method === 'saveKey') {
+      try {
+        const key = { phase: 'rpc', wallet: req.body.content?.from };
+        const save = request => {
+          if (!isBusy() || holder.capabilityHash !== request.access.capabilityHash) throw new RelayAccessError();
+          return { receipt: signedAdmission.saveKey({ ...request, leaseMs: holder.expiresAt - now() }) };
+        };
+        return res.json(await signedRelayed(req, res, key, save, ({ receipt }) => receipt));
+      } catch (error) {
+        signedRefused('saveKey', error);
+        return relayFailure(res, error, () => ({ error: 'key_save_unavailable' }));
+      }
+    }
     const method = relayedCall(req.body);
     if (signedAdmission && method?.startsWith('execute:')) {
       try {

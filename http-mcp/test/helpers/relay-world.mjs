@@ -91,6 +91,7 @@ export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock, s
     nodeRequests.push({ url: String(input), body: init?.body ?? null });
     const body = JSON.parse(init?.body ?? 'null');
     const answer = readNode?.(new URL(input), body?.params?.[0] ?? {});
+    if (answer instanceof Response) return answer;
     if (answer !== undefined) return Response.json(answer);
     assert.deepEqual(body, nodeRead, 'only a read-only network query may reach the node');
     return Response.json({ result: 200, response: { chainId: 1 }, require_reply: false, extra: null });

@@ -33,6 +33,29 @@ async function world(t, options) {
     } };
 }
 
+test('a missing session row prevents the unused mark but leaves the spent proof available', async t => {
+  const { w, spent, record } = await world(t), { buyer, purchase } = await spent(), { operationId } = purchase;
+  const { db, services: { ops, switchOn: { delivery } } } = w.h.app;
+  const { protocol } = w.stored(buyer, purchase).state, { planId, nonce, nativeAddress, logicalAddress, hash } = await purchase.plan();
+  const requestHash = w.delivered(purchase).request_hash;
+  ops.transition(operationId, 'agreement_pending', 'agreement_pending', { event: 'protocol_wallet_anchor_claimed',
+    data: { planId, requestHash, nonce, nativeAddress, logicalAddress, agreementHash: hash },
+    state: { protocol: { ...protocol, walletAnchorClaimed: true, walletAnchorDelivery: true } } });
+  assert.equal(delivery.unsignedRequest(operationId, true).mark.planId, planId);
+  db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id=?').run(operationId);
+  const proof = await delivery.readRequestProof(operationId, true);
+  assert.equal(proof?.nonce?.planned, nonce);
+  assert.equal(proof.mark, undefined);
+  const { network, chainIdentity } = w.stored(buyer, purchase).terms.domain;
+  const lane = walletLane({ network, chainIdentity, address: buyer.wallet });
+  assert.equal(delivery.retire({ operationId, hash: null, history: [], lane, proof }).state, 'retired');
+  assert.deepEqual(record(buyer, purchase).delivery, { state: 'retired', requestHash });
+  const history = marks(w, purchase);
+  assert.deepEqual(history.map(event => event.state), ['pending', 'retired']);
+  assert.equal(history[0].proofs, undefined);
+  assert.deepEqual(history[1].proofs.nonce, proof.nonce);
+});
+
 test('the installed client keeps the wallet of a purchase that ended on proof, and the page and the tools say so', async t => {
   const { w, record, spent } = await world(t), { buyer, purchase } = await spent(), { operationId } = purchase;
   const fetched = record(buyer, purchase);

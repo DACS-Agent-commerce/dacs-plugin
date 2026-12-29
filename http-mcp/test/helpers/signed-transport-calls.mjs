@@ -11,7 +11,7 @@ registerHooks({
     const loaded = next(url, context);
     if (!url.endsWith('/wallet/keyless-signed-relay.mjs')) return loaded;
     const source = String(loaded.source)
-      .replace('async walletBinding(request, headers) {', observe('request?.phase'))
+      .replace(/async walletBinding\(request, headers(?:, options)?\) \{/, observe('request?.phase'))
       .replace('async rpc(body, headers, ...relay) {', observe('body?.params?.[0]?.extra ?? body?.params?.[0]?.message'));
     return { ...loaded, source };
   },

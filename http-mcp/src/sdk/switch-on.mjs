@@ -700,13 +700,13 @@ function invalidProtocolInputs({ stopped, chain, feeCeilingOs, db, store, ops, c
 /**
  * Returns `buildProtocolForBuyer(options)`, the one place a buyer session with a seller transport builds its protocol
  * purchases. It calls `createProtocolPurchases` once with `{ admission, stopped, chain, feeCeilingOs, db, store, ops,
- * coordinates, now, fetchImpl, buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier, service }`,
- * each member the caller's own, and returns that protocol; the factory's own error propagates. Throws TypeError before
+ * coordinates, now, fetchImpl, buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier, service, onAgreementCreateClaimed }`,
+ * adding the host claim hook only for the web approval flow. The factory's own error propagates. Throws TypeError before
  * that call when an input is missing or malformed, `dacsProtocol` names `sellerEndpoint` or `buyerAccess`, or
  * `listingVerifier` and `admission` are not those `sessionOf` knows for `accountId` and `wallet`. `buyerAccess` is null
  * only without a native seller commitment.
  */
-function createProtocolSlot({ createProtocolPurchases, sessionOf }) {
+function createProtocolSlot({ createProtocolPurchases, sessionOf, onAgreementCreateClaimed }) {
   return function buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain, feeCeilingOs, db, store, ops, coordinates, now, fetchImpl,
     buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier, service }) {
     const options = { admission, stopped, chain, feeCeilingOs, db, store, ops, coordinates, now, fetchImpl, buyerAccess, receiptFeeCeilings, buyerMandateCapOs,
@@ -718,6 +718,7 @@ function createProtocolSlot({ createProtocolPurchases, sessionOf }) {
     }
     const invalid = invalidProtocolInputs(options);
     if (invalid.length > 0) throw new TypeError(`invalid protocol purchase inputs: ${invalid.join(', ')}`);
+    if (onAgreementCreateClaimed) options.onAgreementCreateClaimed = onAgreementCreateClaimed;
     return createProtocolPurchases(options);
   };
 }
@@ -1403,8 +1404,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return answer;
   });
   /**
-   * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`), or whose fetched request is proven spent, and then
-   * frees its wallet. A plain view (`expired`) reads no chain itself; the release of the wallet can try another fetched request of it. Resolves `{ ended, walletRelease }`, the release being null when there
+   * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`), or whose fetched request is proven spent or unused.
+   * A view can check an expired unused request. Resolves `{ ended, walletRelease }`, the release being null when there
    * was none to make. It opens no session of its own, and rejects with the refusal of a purchase action before it writes.
    */
   async function endPurchase({ accountId, operationId, why }) {
@@ -1427,7 +1428,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       return { ended: { state: 'ended', page: 'agreement', recordedOrder: true, message: recordedOrderEndedText(operationId) }, walletRelease: null };
     }
     let ended = end({ accountId, operationId, why });
-    if (why !== 'expired' && ended.state === 'already-started' && await fetchedRequest.retireFetched(operationId)) ended = { state: 'ended', page: 'agreement', retired: true };
+    if (ended.state === 'already-started' && (why !== 'expired' || delivery.unsignedRequest(operationId)?.mark)
+      && await fetchedRequest.retireFetched(operationId, why === 'agreement')) ended = { state: 'ended', page: 'agreement', retired: true };
+    if (ended.retired && delivery.releaseRecord({ accountId, operationId }).delivery?.signer === 'closed-unused') ended.unused = true;
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
   }
   // The relay records a signature lease against this purchase's approved payload.
@@ -1539,7 +1542,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return admitAction(action, args, buyer => sellerGate.dispatchBuyerBegin({ ...buyer, action, args }), { accountId, wallet });
   }
   // The slot takes only the verifier and admission of a session this facade opened.
-  const buildProtocolForBuyer = createProtocolSlot({ createProtocolPurchases, sessionOf: sellerGate.sessionOf });
+  const buildProtocolForBuyer = createProtocolSlot({ createProtocolPurchases, sessionOf: sellerGate.sessionOf,
+    onAgreementCreateClaimed: config.intentApproval === 'on' ? claim => delivery.onAgreementCreateClaimed(claim) : undefined });
   sellerSessionParts.set(purchases, Object.freeze({ dispatchBuyerBegin: markRefusals(dispatchBuyerBegin), buildProtocolForBuyer, effectBoundary }));
   // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
@@ -1567,7 +1571,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
     recoveryHeld, grantMissing: () => grantMissing, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
-    endRetired: purchase => endRetired({ ...purchase, ops, signedLane, now }), readRequestProof: id => fetchedRequest.readRequestProof(id),
+    endRetired: purchase => endRetired({ ...purchase, ops, signedLane, now }), readRequestProof: (...args) => fetchedRequest.readRequestProof(...args),
     deliveryIdFor(id) {
       const row = rows.get(id);
       if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');

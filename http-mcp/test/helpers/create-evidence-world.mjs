@@ -168,7 +168,7 @@ export function seedPlannedAgreement({ db, ops, clock }, held, { wallet, jobId, 
   const { listingRef: listingPin } = draft, listing = { seller: { publicEndpoint: UNREACHABLE_SELLER } };
   const approvalExpiresAt = new Date(expiresAt).toISOString();
   const terms = { approvalExpiresAt, buyer: { accountId, wallet: wallet.address }, seller: { claim: seller.primaryClaim, payee: seller.address }, network: held.transport.pins.network,
-    protocol: { jobId, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgent: new URL(UNREACHABLE_SELLER).origin,
+    listing: listingPin, protocol: { jobId, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgent: new URL(UNREACHABLE_SELLER).origin,
       sellerTransport: sellerTransport.declaration, transportBinding: held.transport.transportBinding } };
   const protocol = { stage: 'agreement-signing', listing, buyerBundle: fixtureIdentityBundle(wallet, now),
     planned: { draft, plan, agreementMessage, anchorAddress: 'dacs3:agreement:' + jobId, anchorMessage: null },

@@ -113,7 +113,17 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
       w.onRead?.(w.reads);
       return Response.json(authority(w.changed ? { network: 'changed' } : w.genesis ? { chainIdentity: w.genesis } : {}));
     }
-    if (String(url) === transactionTransport.rpcUrl) return w.receive?.(init) ?? relayRpc(JSON.parse(init.body), init);
+    if (String(url) === transactionTransport.rpcUrl) {
+      const body = JSON.parse(init.body);
+      if (body.method === 'saveKey') {
+        if (w.saveKey) return w.saveKey(init);
+        const { hash, referenceBlock, lane, leaseId, content } = body;
+        assert.equal(hash, digest(JSON.stringify(content)));
+        assert.equal(referenceBlock, content.reference_block);
+        return Response.json({ saved: true, hash, referenceBlock, lane, leaseHash: digest(leaseId), validForMs: 30_000 });
+      }
+      return w.receive?.(init) ?? relayRpc(body, init);
+    }
     assert.equal(String(url), pin.bindingUrl);
     const { phase } = JSON.parse(init.body);
     w.events.push(phase);

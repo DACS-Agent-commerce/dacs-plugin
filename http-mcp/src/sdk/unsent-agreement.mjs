@@ -141,12 +141,13 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
  * Ends an open purchase whose fetched request is proven spent, inside the caller's own write transaction. Returns whether the purchase
  * is over unpaid; one with an Agreement, a payment lane or any other status stays as it is.
  */
-export function endRetired({ ops, signedLane, accountId, operationId, now, missingClaim = false }) {
+export function endRetired({ ops, signedLane, accountId, operationId, now, missingClaim = false, unused = false }) {
   const operation = ops.get(accountId, operationId);
   if (!operation || isAnchored(operation) || payLaneState(signedLane, operationId) !== 'unsigned') return false;
   if (operation.status === 'agreement_pending') {
     ops.transition(operationId, 'agreement_pending', elapsed(operation, now) ? 'expired' : 'cancelled',
-      { data: { reason: missingClaim ? 'another transaction of this wallet used the account number of the claimed request and its Agreement address is empty'
+      { data: { reason: unused ? 'the Agreement signer closed unused and the Agreement address is empty'
+        : missingClaim ? 'another transaction of this wallet used the account number of the claimed request and its Agreement address is empty'
         : 'a wallet fetched the Agreement request; another transaction of that wallet used its account number, and no Agreement stands at its address' } });
     return true;
   }

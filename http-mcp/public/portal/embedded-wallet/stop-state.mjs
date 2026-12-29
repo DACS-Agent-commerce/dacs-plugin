@@ -9,7 +9,9 @@ export const STOP_STATE_MAX_BYTES = 256;
 /** Returns a reader that resolves stopped on every failure, including a stalled stream. */
 export function createStopStateReader({ fetchImpl = fetch, clock = () => Date.now(), setTimer = setTimeout,
   clearTimer = clearTimeout, url = STOP_STATE_PATH } = {}) {
-  return async () => {
+  let latest;
+  const read = async () => {
+    const observation = latest = { at: clock(), stopped: true };
     try {
       const { json } = await boundedJson(url, {
         fetchImpl, maxBytes: STOP_STATE_MAX_BYTES, deadlineMs: STOP_STATE_DEADLINE_MS,
@@ -21,7 +23,13 @@ export function createStopStateReader({ fetchImpl = fetch, clock = () => Date.no
         acceptText: text => /^\s*\{\s*"stopped"\s*:\s*false\s*\}\s*$/.test(text),
         accept: (answer, { status }) => status === 200 && answer?.stopped === false,
       });
-      return json.stopped;
+      observation.stopped = json.stopped;
+      return observation.stopped;
     } catch { return true; }
   };
+  read.current = () => {
+    const age = clock() - latest?.at;
+    return latest?.stopped === false && age >= 0 && age <= STOP_STATE_DEADLINE_MS;
+  };
+  return read;
 }

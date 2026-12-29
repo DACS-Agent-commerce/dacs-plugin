@@ -132,6 +132,8 @@ export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () =
   return Object.freeze({
     ensure: async () => (cached && young(cached.fetchedAt) && young(cached.binding.observedAt, OBSERVED_AHEAD_LIMIT_MS) ? cached.binding : read()),
     refresh: () => read(),
+    current: binding => cached !== null && cached.binding === binding && young(cached.fetchedAt)
+      && young(binding.observedAt, OBSERVED_AHEAD_LIMIT_MS),
     check(binding) {
       if (!cached) throw new Tp1PinError('tp1_binding_required');
       if (binding === null || typeof binding !== 'object' || !matchesRecord(binding)) {

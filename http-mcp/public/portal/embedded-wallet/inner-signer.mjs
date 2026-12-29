@@ -1,4 +1,4 @@
-import { ebSign } from './effect-boundary.mjs';
+import { checkKeyNow, ebSign } from './effect-boundary.mjs';
 import { refuse } from './wallet-fence.mjs';
 
 const utf8 = new TextEncoder();
@@ -31,9 +31,11 @@ export function createInnerSigner({ profile }) {
       if (!armed) throw refuse('eb_inner_unarmed');
       const { mode, spec } = armed;
       armed = null;
+      let began = false;
       const invoke = () => {
         if (demos.dual_sign || algorithm !== 'ed25519') throw refuse('eb_inner_unsupported');
         counts[mode]++;
+        began = true;
         return sign(algorithm, bytes);
       };
       if (mode !== 'step') {
@@ -43,23 +45,33 @@ export function createInnerSigner({ profile }) {
         return invoke();
       }
       const { kind, tx } = spec;
+      const content = spec.beforeKey && JSON.stringify(tx.content);
+      const hash = spec.beforeKey && tx.hash;
       const checkInput = () => {
         if (kind === 'transaction') {
+          if (spec.beforeKey && (tx.hash !== hash || JSON.stringify(tx.content) !== content)) throw refuse('eb_inner_content_mismatch');
           const text = spec.signatureText();
           if (!text || !matches(bytes, utf8.encode(text))) throw refuse('eb_inner_bytes_mismatch');
           const allowed = spec.check(tx.content);
           if (allowed !== true) throw refuse(typeof allowed === 'string' ? allowed : 'eb_inner_content_mismatch');
         } else if (kind !== 'message' || !matches(bytes, spec.bytes)) throw refuse('eb_inner_bytes_mismatch');
       };
-      // Check the input before committing the key step and again after the final authority reads.
-      if (spec.beforeKey) {
-        checkInput();
-        await spec.beforeKey();
-      }
+      if (spec.beforeKey) checkInput();
       let result;
       await ebSign(async () => {
         checkInput();
-        result = await invoke();
+        const restore = spec.beforeKey && await spec.beforeKey(hash, content);
+        try {
+          if (spec.beforeKey) {
+            checkInput();
+            checkKeyNow(spec.handle);
+            if (spec.keyCurrent() !== true) throw refuse('approval_consumed');
+          }
+          result = await invoke();
+        } catch (error) {
+          if (!began && restore) await restore();
+          throw error;
+        }
         const signature = result?.signature;
         if (!(signature instanceof Uint8Array) || signature.length !== 64) throw refuse('eb_signed_bytes_invalid');
         if (kind === 'message') return Uint8Array.from(signature);

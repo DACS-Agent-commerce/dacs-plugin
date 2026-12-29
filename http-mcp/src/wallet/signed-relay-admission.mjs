@@ -240,6 +240,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   const grantByHash = db.prepare('SELECT * FROM signed_relay_grants WHERE capability_hash=?');
+  const keyUse = db.prepare('SELECT * FROM signed_relay_keys WHERE capability_hash=?');
   const capability = db.prepare('SELECT * FROM relay_capabilities WHERE capability_hash=?');
   const purchase = db.prepare("SELECT * FROM operations WHERE id=? AND kind='purchase'");
   const paused = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id=?');
@@ -458,6 +459,9 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       return;
     }
     // The hash covers the content only. The canonical digest covers the signature and every other field too.
+    const saved = keyUse.get(grant.capability_hash);
+    if (saved) requireRelay(saved.lease_hash === grant.lease_hash && saved.tx_hash === hash
+      && saved.reference_block === transaction.content.reference_block, 'signed_relay_request_mismatch');
     const claimed = hasPhase(grant, 'broadcast'), canonical = digest(transaction);
     const confirmed = grant.confirmed_hash === hash && grant.confirmed_canonical_hash === canonical;
     if (phase === 'broadcastTx') {
@@ -577,6 +581,35 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     return { wallet, kind, phase: read.phase, requestHash };
   }
 
+  // The key may be called as soon as the answer leaves. No confirmation, retry or return can replace this fact.
+  function saveKey({ access, rawBody, body, leaseMs }) {
+    requireRelay(!db.isTransaction && validAccess(access) && rawBody != null && object(body)
+      && body.method === 'saveKey' && Object.keys(body).length === 6);
+    const { lane, leaseId, hash, referenceBlock, content } = body;
+    requireRelay(typeof leaseId === 'string' && /^[a-f0-9]{32}$/.test(leaseId)
+      && object(content) && isHash(hash) && sha256Hex(JSON.stringify(content)) === hash
+      && Number.isSafeInteger(referenceBlock) && referenceBlock >= 0 && referenceBlock === content.reference_block);
+    const leaseHash = sha256Hex(leaseId);
+    return transaction(db, () => {
+      const { grant, row } = live(access, true);
+      checkPurchase(grant);
+      const validForMs = Math.min(leaseMs, Math.min(grant.expires_at, Date.parse(access.expiresAt)) - now());
+      requireRelay(Number.isSafeInteger(validForMs) && validForMs > 0);
+      const create = grant.kind === 'create';
+      checked(checkSizes({ rawBody, rawBodyLimit: create ? CREATE_RPC_MAX_BYTES : undefined }));
+      requireRelay(lane === JSON.stringify(create ? ['create', grant.operation_id] : ['pay', grant.operation_id, content.nonce])
+        && grant.lease_hash === leaseHash && hasPhase(grant, 'signature') && grant.confirmed_hash === null
+        && !keyUse.get(grant.capability_hash));
+      // Include the eventual signature's size when checking the CREATE journal bound.
+      const signature = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
+      compare({ transaction: { content, hash, signature, status: '', blockNumber: null } }, grant, row);
+      requireRelay(db.prepare(`INSERT INTO signed_relay_keys
+        (capability_hash,lease_hash,tx_hash,reference_block,nonce,key_called_at) VALUES (?,?,?,?,?,?)`)
+        .run(grant.capability_hash, leaseHash, hash, referenceBlock, content.nonce, now()).changes === 1);
+      return { saved: true, hash, referenceBlock, lane, leaseHash, validForMs };
+    });
+  }
+
   function recordLease({ access, leaseId }) {
     requireRelay(typeof leaseId === 'string' && /^[a-f0-9]{32}$/.test(leaseId));
     transaction(db, () => {
@@ -591,7 +624,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   const returns = typeof registeredNativeTransport.giveBackLease === 'function' && createLeaseReturn({
     db, now, giveBackLease: input => registeredNativeTransport.giveBackLease(input),
     checkGrant(row, { key, address, leaseHash, fromPage }) {
-      requireRelay(row.capability_hash === key && isHash(leaseHash) && row.lease_hash === leaseHash
+      requireRelay(row.capability_hash === key && !keyUse.get(key) && isHash(leaseHash) && row.lease_hash === leaseHash
         && row.wallet === address && accounts.walletOwner(address) === row.account_id
         && row.confirmed_hash === null && row.confirmed_canonical_hash === null);
       if (fromPage) {
@@ -664,6 +697,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     grantCreate: guarded(({ operationId, relay, issuer }) => grant(operationId, relay, 'create', issuer)),
     admitBinding: guarded(input => admit(input, false)),
     admitExecute: guarded(input => admit(input, true)),
+    saveKey: guarded(saveKey),
     recordLease: guarded(recordLease),
     giveBackLease: async input => endLease(beginReturn(input)),
     resumeLeaseReturns,

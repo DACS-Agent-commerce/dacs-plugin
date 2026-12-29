@@ -77,11 +77,15 @@ async function underResultLock(journal, deliveryId, work) {
   }
 }
 
+/** Whether the wallet journal holds signed bytes of the request, in the wallet's lane or in the client's plan. */
+export const hasSignedCopy = (entries, { logicalAddress, transaction: { content: { to } } }) => entries.some(([, value]) => value?.approved?.logicalAddress === logicalAddress
+  || [value?.signedTransaction, value?.authorizedTransaction].some(signed => signed?.content?.to === to));
+
 /**
  * Retires the fetched request in `row`, or leaves it pending. Only the proof that `readRequestProof(operationId)` reads from the chain
  * retires it. `mayRetire(proof)` is asked last, under the result lock: while it is false nothing is saved and the state is null.
  */
-export async function retireRequest({ delivery, journal, recorder, jobId, row, hash = null, history = [], readRequestProof, mayRetire = () => true }) {
+export async function retireRequest({ delivery, journal, recorder, jobId, row, hash = null, history = [], decline = false, recovery = false, readRequestProof, mayRetire = () => true }) {
   const binding = retainedRetirementBinding(row), operationId = row.operation_id;
   if (!binding) fail('evidence_conflict');
   const { network, chainIdentity, wallet } = binding;
@@ -93,14 +97,35 @@ export async function retireRequest({ delivery, journal, recorder, jobId, row, h
   // The proof releases only a request whose signing never started, or whose signature lease never came and cannot come; any
   // other stays pending without a read.
   if (hash === null && typeof readRequestProof === 'function'
-    && (history.length === 0 ? !retirementStarted(retained) : delivery.neverLeased(operationId)) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
+    && (history.length === 0 ? !retirementStarted(retained) : delivery.neverLeased(operationId) || (decline && delivery.unsignedRequest(operationId, true)?.mark))
+    && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
     await requireNoStoredResults(recorder, jobId);
-    try { proof = await readRequestProof(operationId); } catch { /* A failed read leaves the request pending. */ }
+    try { proof = await readRequestProof(operationId, decline || recovery); } catch { /* A failed read leaves the request pending. */ }
   }
-  return underResultLock(journal, jobId, async () => {
+  const mark = proof?.mark;
+  const finish = () => underResultLock(journal, jobId, async () => {
     if (!isRetired()) await requireNoStoredResults(recorder, jobId);
-    return mayRetire(proof) ? delivery.retire({ operationId, hash, history, lane, proof }) : { state: null };
+    const commit = () => mayRetire(proof) ? delivery.retire({ operationId, hash, history, lane, proof, decline, recovery }) : { state: null };
+    if (!mark) return commit();
+    return createLaneView({ journal }).withWalletLock(lane, async () => {
+      const request = JSON.parse(Buffer.from(row.request_bytes)), { planId, logicalAddress, agreementHash, nativeAddress, nonce } = mark;
+      const entries = await journal.entries(), plan = entries.find(([key]) => key === 'sr2/adapter/' + planId)?.[1];
+      const keyCall = 'sr2/wallet/' + JSON.stringify([network, chainIdentity, wallet, nativeAddress]);
+      if (hasSignedCopy(entries, request) || entries.some(([key]) => key === keyCall)
+        || (plan && ('authorizedTransaction' in plan || 'signedTransaction' in plan || 'transactionHash' in plan))) fail('readback_only');
+      if (proof.mark && (plan?.stage !== 'handoff-issued' || plan.handoffMark !== 1
+        || plan.authorizationProfile !== 'embedded-storage-anchor-create' || plan.planId !== planId || plan.owner !== wallet || plan.writer !== request.owner
+        || plan.logicalAddress !== logicalAddress || plan.hash !== agreementHash || plan.nativeAddress !== nativeAddress || plan.nonce !== nonce
+        || plan.envelopeHash !== request.envelopeHash || canonicalize(plan.payload) !== canonicalize(request.transaction))) return null;
+      return commit();
+    });
   });
+  const result = await finish();
+  if (result !== null) return result;
+  // The plan could not prove an unused signer. Read the spent proof outside both locks, then repeat the final checks.
+  try { proof = await readRequestProof(operationId, false, true); } catch { fail('readback_only'); }
+  if (proof?.mark || !proof?.nonce?.transaction) fail('readback_only');
+  return finish();
 }
 
 function validDebit(debit) {
@@ -234,7 +259,7 @@ export function createAgreementCreateEvidenceRouter({ delivery, journal, readPur
         return operation;
       };
       const operation = checkRead();
-      if (action === 'retire') return res.json({ retirement: await retireRequest({ delivery, journal, recorder, jobId: operation.terms?.protocol?.jobId, row, hash: body.hash, history: body.history, readRequestProof }) });
+      if (action === 'retire') return res.json({ retirement: await retireRequest({ delivery, journal, recorder, jobId: operation.terms?.protocol?.jobId, row, hash: body.hash, history: body.history, recovery: true, readRequestProof }) });
       if (action === 'result') return resultRequest(res, recorder, operation.terms.protocol.jobId, body);
       const answer = await journalRequest(delivery, view, row, body, now, checkRead, stopGuard);
       if (body.op === 'get') checkRead();
