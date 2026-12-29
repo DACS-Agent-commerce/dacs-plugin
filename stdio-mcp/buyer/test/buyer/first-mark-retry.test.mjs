@@ -13,7 +13,8 @@ import { assertBuysNext, documentOf, newHome, REAL, RECORD } from '../helpers/un
 const { withClaimMark } = await import('../../src/claim-mark.mjs');
 const sealed = ({ checksum, ...data }) => JSON.stringify({ ...data, checksum: createHash('sha256').update(JSON.stringify(data)).digest('hex') });
 
-for (const name of ['fsyncSync', 'linkSync']) test(`a first mark interrupted at ${name} can finish after the normal unsent ending`, async t => {
+for (const [name, retry = ''] of [['fsyncSync'], ['linkSync'], ['linkSync', ' before link'], ['linkSync', ' after link'], ['linkSync', ' after link at an earlier revision']])
+test(`a first mark interrupted at ${name} can finish after the normal unsent ending${retry && ' and another stop' + retry}`, async t => {
   const home = newHome(t), state = join(home, 'state'), world = await createStartWorld(t, { ...withState(home), ...REAL });
   const pending = () => readdirSync(state).find(file => file.endsWith('.step.tmp'));
   const original = fs[name];
@@ -35,12 +36,37 @@ for (const name of ['fsyncSync', 'linkSync']) test(`a first mark interrupted at 
   const journal = withClaimMark(world.journal, state, world.address);
   const revision = documentOf(home).revision;
   assert.ok(revision > mark.revision);
-  for (const bad of [text + ' ', sealed({ ...mark, revision }), sealed({ ...mark, bindingHash: 'f'.repeat(64) })]) {
+  for (const bad of [text + ' ', sealed({ ...mark, revision: step.revision }), sealed({ ...mark, revision: revision + 1 }),
+    sealed({ ...mark, revision, walletJournalId: 'another' }), sealed({ ...mark, bindingHash: 'f'.repeat(64) })]) {
     writeFileSync(interrupted, bad);
     await assert.rejects(journal.withLock(assert.fail), { code: 'purchase_files_older' });
     assert.equal(readFileSync(interrupted, 'utf8'), bad);
   }
   writeFileSync(interrupted, text);
+  const file = interrupted.slice(0, -4);
+  writeFileSync(file, sealed({ ...step, walletJournalId: 'another' }));
+  await assert.rejects(journal.withLock(assert.fail), { code: 'purchase_files_older' });
+  assert.equal(readFileSync(interrupted, 'utf8'), text);
+  writeFileSync(file, sealed(step));
+  if (retry) {
+    let path;
+    const again = t.mock.method(fs, 'linkSync', (from, to) => {
+      if (from !== interrupted) return original(from, to);
+      path = to;
+      if (retry.startsWith(' after link')) original(from, to);
+      throw Object.assign(new Error('interrupted retry'), { code: 'EIO' });
+    });
+    syncBuiltinESMExports();
+    try { await assert.rejects(journal.withLock(assert.fail), { code: 'purchase_claim_mark_failed' }); }
+    finally { again.mock.restore(); syncBuiltinESMExports(); }
+    assert.ok(path);
+    assert.equal(readFileSync(interrupted, 'utf8'), sealed({ ...mark, revision }));
+    assert.equal(fs.existsSync(path), retry.startsWith(' after link'));
+    if (retry.startsWith(' after link')) {
+      assert.equal(fs.statSync(interrupted).ino, fs.statSync(path).ino);
+      if (retry.endsWith('earlier revision')) writeFileSync(interrupted, text);
+    }
+  }
   await journal.withLock(() => {});
   assert.equal(readdirSync(state).some(file => file.includes('.step')), false);
   assert.equal(await journal.claimMark.check(), sealed({ ...mark, revision }));

@@ -109,15 +109,19 @@ export function withClaimMark(journal, stateDir, wallet) {
       const next = changed && contents(snapshot, wallet, { ...step, stage: step.withdraw ? 'anchor' : step.stage, revision: snapshot.revision });
       // Only a first claim can stop between writing the temporary file, linking it and removing its old name.
       const installing = first && slotOf(snapshot, step).writeState === 'claimed' && snapshot.revision === step.revision + 1;
-      const prior = readMark(path, installing && temp), pending = readMark(temp, path);
-      const installed = changed && prior === next;
-      // A refused first installation can leave its exact bytes while the normal ending advances the slot.
-      const ended = pending !== null && first && prior === null && snapshot.revision > step.revision + 1
-        && slotOf(snapshot, step).writeState === 'unsent' && pending === contents(snapshot, wallet, { ...step, revision: step.revision + 1 });
-      if (pending !== null && !ended && (!installing || pending !== next || (prior !== null && !isSameFile(temp, lstatSync(path))))) hold();
+      const ended = first && slotOf(snapshot, step).writeState === 'unsent' && snapshot.revision > step.revision + 1;
+      const prior = readMark(path, (installing || ended) && temp), pending = readMark(temp, path);
+      // Each retry can leave this step's mark at its then current revision, under one or both names.
+      if (ended && (pending ?? prior) !== null) {
+        const text = pending ?? prior, { revision } = JSON.parse(text);
+        if (revision <= step.revision || text !== contents(snapshot, wallet, { ...step, revision })) hold();
+      }
+      if (pending !== null && !ended && (!installing || pending !== next)) hold();
+      if (pending !== null && prior !== null && (pending !== prior || !isSameFile(temp, lstatSync(path)))) hold();
+      const installed = changed && (prior === next || (ended && prior !== null));
       if (step && !installed && step.prior !== (prior && digest(prior))) hold();
       if (!stands(snapshot, prior, changed && !installed ? step : null)) hold();
-      return { snapshot, prior, file, step, next, obsolete: ended && pending, linked: installed && pending !== null };
+      return { snapshot, prior, file, step, next, obsolete: ended && !installed && pending, linked: installed && pending !== null };
     } catch { hold(); }
   }
   const check = async snapshot => (await inspect(snapshot)).prior;
@@ -142,7 +146,7 @@ export function withClaimMark(journal, stateDir, wallet) {
         if (readMark(file + '.tmp') !== obsolete) hold();
         unlinkSync(file + '.tmp');
       }
-      if (linked) finishLink(stateDir, path, file + '.tmp', text);
+      if (linked) finishLink(stateDir, path, file + '.tmp', prior);
       if (text !== prior) await write(owner, file, prior, text);
       if (readMark(path) !== text || !journal.isLive(owner)) hold();
       clear(file);

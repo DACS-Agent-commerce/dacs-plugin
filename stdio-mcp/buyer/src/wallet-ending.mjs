@@ -32,7 +32,9 @@ export function unsignedOrder({id, terms, state, status}, history, slot, wallet)
       || !cleanHistory(history) || !history.every(row => typeof row.type === 'string' && row.type)) return null;
   } else if (protocol.walletAnchorClaimed !== true || claims.length !== 1 || claim?.logicalAddress !== address) return null;
   const create = slot.closed ? null : JSON.parse(slot.originalRequest).params[0];
-  const nonce = neverClaimed ? (slot.closed ? protocol.anchorWrite?.expectedNonce : create.transaction.content.nonce) : claim.nonce;
+  const older = slot.closed && !Object.hasOwn(slot.unsigned ?? {}, 'nonce');
+  const nonce = !neverClaimed ? claim.nonce : !slot.closed ? create.transaction.content.nonce
+    : older ? protocol.anchorWrite?.expectedNonce : slot.unsigned.nonce;
   const clientRequestHash = slot.closed ? slot.clientRequestHash : agreementRequestHash(create);
   if (!Number.isSafeInteger(nonce) || nonce < 1 || typeof clientRequestHash !== 'string' || !/^[a-f0-9]{64}$/.test(clientRequestHash)) return null;
   const storageAddress = deriveStorageAddress(wallet.wallet, logicalToStorageProgramName(address), nonce);
@@ -43,7 +45,8 @@ export function unsignedOrder({id, terms, state, status}, history, slot, wallet)
     const {from, to, nonce: number} = create.transaction.content;
     if (create.logicalAddress !== address || from !== wallet.wallet || number !== nonce || to !== storageAddress) return null;
   }
-  const proof = {purchaseId: id, bindingHash, requestHash, originalRequestHash, storageAddress, ...wallet, ...neverClaimed && {neverClaimed, clientRequestHash}};
+  const proof = {purchaseId: id, bindingHash, requestHash, originalRequestHash, storageAddress, ...wallet,
+    ...neverClaimed && {neverClaimed, clientRequestHash, ...!older && {nonce}}};
   return slot.closed && !same(slot.unsigned, proof) ? null : {proof, claim, address, clientRequestHash};
 }
 

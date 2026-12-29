@@ -290,7 +290,8 @@ const CLAIM_STATES = ['claimed', 'unsent'], WRITE_STEPS = {approved: ['issued', 
  */
 const proofFields = {purchaseId: string, bindingHash: hex, requestHash: hex, originalRequestHash: hex, storageAddress: string,
   wallet: string, walletJournalId: string, network: string, chainIdentity: string};
-const unsignedProof = shape(proofFields), neverClaimedProof = shape({...proofFields, neverClaimed: value => value === true, clientRequestHash: hex});
+const unclaimedFields = {...proofFields, neverClaimed: value => value === true, clientRequestHash: hex};
+const unsignedProof = shape(proofFields), olderProof = shape(unclaimedFields), neverClaimedProof = shape({...unclaimedFields, nonce: positive});
 
 function readSlot(slot, intent, records, bindings) {
   const descriptor = parseSlot(slot);
@@ -319,13 +320,14 @@ function readSlot(slot, intent, records, bindings) {
       hashes.clientRequestHash = intent.clientRequestHash;
     }
     if (Object.hasOwn(intent, 'unsigned')) {
-      requireValid(kind === 'anchor-create' && state === 'unsent' && (unsignedProof(intent.unsigned) || neverClaimedProof(intent.unsigned)));
+      requireValid(kind === 'anchor-create' && state === 'unsent' && (unsignedProof(intent.unsigned) || olderProof(intent.unsigned) || neverClaimedProof(intent.unsigned)));
       hashes.unsigned = intent.unsigned;
     }
     requireValid(canonicalize(intent) === canonicalize(hashes));
     return null;
   }
   requireValid(!replaced && !record.closed && string(intent.request) && object(intent.material));
+  if (slot === '1:anchor-create' && CLAIM_STATES.includes(state) && hex(intent.settledRefusal)) hashes.settledRefusal = intent.settledRefusal;
   const decoded = {slot, request: JSON.parse(intent.request), material: mapValues(intent.material, JSON.parse)};
   if (paid) decoded.originalRequest = JSON.parse(intent.originalRequest);
   const {slot: encodedSlot, ...encoded} = keptRequest(decoded);
@@ -342,6 +344,7 @@ function inspectSection(section, selector) {
     requireValid(object(section) && Object.keys(section).every(key => ['approvals', 'useIntents'].includes(key)));
     const {approvals = {}, useIntents = {}} = section;
     requireValid(object(approvals) && object(useIntents));
+    requireValid(Object.values(useIntents).filter(slots => slots['1:anchor-create']?.settledRefusal).length <= 1);
     if (Object.keys(section).length < 2) encode({approvals, useIntents}, MAX_APPROVAL_SECTION_BYTES);
     const purchases = new Set([...Object.keys(approvals), ...Object.keys(useIntents)]);
     let result;
@@ -588,6 +591,8 @@ function checkSlots(before, after, records) {
     const binding = records[approval];
     if (binding.closed || (round && round < binding.round)) {
       requireValid(same(next, {...hashesOnly(old), ...next.unsigned && {unsigned: next.unsigned}}));
+    } else if (!old.settledRefusal && next.settledRefusal) {
+      requireValid(old.writeState === 'claimed' && same(next, {...old, settledRefusal: next.settledRefusal}));
     } else if (WRITE_STEPS[old.writeState]?.includes(next.writeState)) {
       requireValid(same(next, {...old, writeState: next.writeState}));
     } else {

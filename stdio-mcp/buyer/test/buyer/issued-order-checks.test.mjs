@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {BOTH, NOTHING, runStart, sentOf} from '../helpers/start-checks.mjs';
+import {BOTH, coded, NOTHING, runStart, sentOf} from '../helpers/start-checks.mjs';
 import {createStartWorld, HOUR, START} from '../helpers/start-world.mjs';
-import {assertBlocksNext, assertBuysNext, fileRecords, newHome, orderRecords, REAL} from '../helpers/unsent-anchor.mjs';
+import {assertBlocksNext, assertBuysNext, assertClientClaim, fileRecords, newHome, orderRecords, REAL} from '../helpers/unsent-anchor.mjs';
 
 const {sha256Hex} = await import('@kynesyslabs/dacs');
 const {LISTING} = await import('../helpers/admitted-inputs.mjs');
@@ -91,10 +91,9 @@ for (const withheld of [false, true]) {
         };
         return;
       }
-      given.on('guard.claimPreparedWrite', async run => {
-        const answer = await run();
+      given.on('bridgeWallet.request', () => {
         given.stop('kill');
-        return answer;
+        throw coded('connection_gone');
       });
     }});
     assert.equal(saved.writeState, withheld ? 'issued' : 'claimed');
@@ -117,6 +116,7 @@ for (const withheld of [false, true]) {
       assert.equal(first.reconciliation.heldStep(purchaseId), 'anchor-readback-unavailable');
       await assertBlocksNext(first, purchaseId);
       assert.deepEqual(sentOf(first.effects()), NOTHING);
+      assertClientClaim(first, purchaseId);
       await fileRecords(first, purchaseId, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
       await first.close();
     }

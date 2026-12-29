@@ -696,6 +696,21 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     }
     return true;
   }
+  const refusalNote = (mark, revision, proof) => sha256Hex(canonicalize([mark, revision, proof]));
+  async function noteRefusal(owner, purchaseId) {
+    if (stopped?.() !== true || !completed || claimedEarlier.has(purchaseId) || !journal.isInOwnerCallback(owner) || journal.isLockLost()) return;
+    const slot = anchorSlot(journal, owner, purchaseId), operation = readers.operation(purchaseId);
+    if (slot?.writeState !== 'claimed' || slot.settledRefusal || operation?.id !== purchaseId || !agrees(purchaseId)) return;
+    const mark = await journal.claimMark.check(), last = mark && JSON.parse(mark), {revision} = journal.liveView();
+    if (last?.stage !== 'anchor' || last.purchaseId !== purchaseId || last.revision !== revision) return;
+    const proof = await readUnsigned(owner, operation, slot, JSON.parse(slot.originalRequest).params[0], 'untaken');
+    if (!proof || await journal.claimMark.check() !== mark) return;
+    await journal.update(doc => {
+      const current = doc.useIntents[purchaseId][ANCHOR_SLOT];
+      if (journal.isLockLost() || !isDeepStrictEqual(current, slot)) throw incomplete(ANCHOR_OPEN);
+      current.settledRefusal = refusalNote(mark, revision + 1, proof);
+    }, {owner, expectedRevision: revision});
+  }
   async function release(owner, purchaseId) {
     unsentRequests.delete(purchaseId);
     const mark = journal.claimMark && await journal.claimMark.check();
@@ -720,14 +735,15 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     })
       : await withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({readChecked}) =>
         isUnrequested(owner, operation, await readChecked(), isDecided, nonce));
-    // Only the exited holder of this exact order can no longer reach the key. Retirement takes its lock, so check first.
-    const last = mark && JSON.parse(mark);
+    // A settled refusal substitutes only for an exited holder. Check the note against this revision and fresh proof.
+    const last = mark && JSON.parse(mark), note = isClaimed && saved().settledRefusal;
     const restart = !proven && !issued && !isDecided && claimedEarlier.has(purchaseId) && last?.stage === 'anchor'
-      && last.purchaseId === purchaseId && journal.isInOwnerCallback(owner) && !journal.isLockLost() && keyCalls?.exited(purchaseId)
-      && await readUnsigned(owner, operation, saved(), create, true);
+      && last.purchaseId === purchaseId && journal.isInOwnerCallback(owner) && !journal.isLockLost() && (keyCalls?.exited(purchaseId) || note)
+      && await readUnsigned(owner, operation, saved(), create, note ? 'untaken' : true);
     const ownWallet = issued && !proven, revision = journal.liveView().revision;
     if (stopped?.() !== false || (ownWallet ? issuedRequest(owner, purchaseId, revision) !== agreementRequestHash(create) : !proven && !restart)) return false;
-    if (restart && (await journal.claimMark.check() !== mark || journal.isLockLost() || !keyCalls.exited(purchaseId))) return false;
+    if (restart && (await journal.claimMark.check() !== mark || journal.isLockLost()
+      || !(keyCalls.exited(purchaseId) || note === refusalNote(mark, revision, restart)))) return false;
     // The save reads the journal again. From here on no signed bytes of this order record can be sent, whatever stops next.
     if (isClaimed) await save(section => endClaim(section, {purchaseId, slot: ANCHOR_SLOT, writeState: 'unsent'}));
     if (!issued) unsentRequests.set(purchaseId, saved().originalRequestHash);
@@ -1207,5 +1223,5 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (named) served = true;
   }
   const endWallet = (owner, id, guard) => readers.walletEnding.end({owner, journal, ledger, id}, guard);
-  return Object.freeze({run, requireReconciled, heldStep, unsentRequest, endWallet, release, completeOrder, readAgreementDelivery, recheckPayments});
+  return Object.freeze({run, requireReconciled, heldStep, unsentRequest, endWallet, noteRefusal, release, completeOrder, readAgreementDelivery, recheckPayments});
 }

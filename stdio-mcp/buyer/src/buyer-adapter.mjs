@@ -708,12 +708,18 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
           if (journal.claimMark) await journal.claimMark.check();
           await (number === 2 ? guard.recordPreparedWrite(owner, write) : guard.refreshPreparedWrite(owner, write));
           const submit = ask('agreementSubmit');
-          let failure;
+          let failure, settled;
           for (;;) {
             step.arm({ prepared, content });
             isOut = true;
             let sent;
-            try { sent = await step.runPass(number++, () => submit.next()); } catch (error) { failure = error; break; }
+            settled = false;
+            try {
+              sent = await step.runPass(number++, () => submit.next().finally(async () => {
+                settled = true;
+                if (step.sendResult().claim === 'issued' && isStopped()) await reconciliation.noteRefusal(owner, purchaseId).catch(() => {});
+              }));
+            } catch (error) { failure = error; break; }
             if (sent.done) break;
             if (step.sendResult().claim !== 'none' || !await isUnused(captured)) return settle(step.sendResult().refusal ?? new OperationError('approval_write_spent', 'approval_write_spent'));
             isOut = false;
@@ -726,6 +732,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
           const { writeState } = slotOf(owner, purchaseId) ?? {}, isUnsent = UNSENT_CLAIM.includes(writeState);
           isOut = !isUnsent && (claim !== 'none' || writeState !== 'approved');
           if (isUnsent) {
+            if (!settled) return { isUnsent: false, clientResult: reason, historyMark: mark };
             // The saved order record says that its first request never started, so none is without its answer. The client may name no reason.
             isUnanswered = false;
             return settle(typeof reason?.code === 'string' ? reason : new OperationError('buyer_operation_refused', 'buyer_operation_refused'), true);

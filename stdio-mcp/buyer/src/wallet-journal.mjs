@@ -101,6 +101,7 @@ export function createKeyCalls({durableJournal, walletIdentity: {network, chainI
     async called({nativeAddress, requestHash, nonce}, restart) {
       const row = await durableJournal.get(walletLaneKey(JSON.stringify([network, chainIdentity, address, nativeAddress])));
       if (row === undefined) return false;
+      if (restart === 'untaken') return null;
       // A keyless restart cannot retire a taken request. Leave the exited holder's lock in place.
       if (restart && row?.stage === 'request-taken') return null;
       if (!requestHash || row?.requestHash !== requestHash || (row?.stage !== 'key-closed' && row?.nonce !== nonce)) return null;

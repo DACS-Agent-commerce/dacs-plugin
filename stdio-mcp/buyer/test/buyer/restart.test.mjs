@@ -10,7 +10,7 @@ import { assertHeld, BOTH, finished, NOTHING, ONE_CREATE, runStart, sentOf } fro
 import { CEILING_OS, createStartWorld, DEM, HOUR, LISTING_ID, settle, START } from '../helpers/start-world.mjs';
 import { OPEN_CLAIM_TEXT } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
-import { fileRecords, REAL, released, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
+import { assertClientClaim, fileRecords, REAL, released, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
 
 const NEW = { newPurchase: true }, OTHER = 'another-report';
 function newHome(t) {
@@ -57,7 +57,8 @@ async function assertNoBudgetForPay(world) {
 
 test('a process that stops between the signature of the CREATE and its answer never sends it again, and only the readback decides', async t => {
   const STOPS = {
-    'after the claim, before the signature': { killAt: { name: 'guard.claimPreparedWrite', when: 'after' }, taken: 0, writeState: 'claimed' },
+    'after the plugin claim, before the client claim': { killAt: { name: 'guard.claimPreparedWrite', when: 'after' }, taken: 0, writeState: 'claimed' },
+    'after the claim, before the signature': { killAt: { name: 'bridgeWallet.request', when: 'before' }, taken: 0, writeState: 'claimed' },
     'after the signature, before the send': { killAt: { name: 'guard.finalCheck', phase: 'confirmTx', when: 'before' }, taken: 0 },
     'after the send, before its answer': { killAt: { name: 'sent' }, taken: 1 },
   };
@@ -84,9 +85,18 @@ test('a process that stops between the signature of the CREATE and its answer ne
     await world.close();
     const held = await reopen(t, home, REAL);
     assert.deepEqual(await standing(held, id), stillHeld({ writeState, heldStep: 'anchor-readback-unavailable' }));
+    const claimed = killAt.name === 'bridgeWallet.request';
+    if (claimed) assertClientClaim(held, id);
+    else assert.deepEqual([protocol.walletAnchorClaimed === true, held.history(id).includes('protocol_wallet_anchor_claimed')], [false, false]);
     await fileRecords(held, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
     await held.close();
-    assert.deepEqual(await standing(await reopen(t, home, REAL), id), released());
+    const next = await reopen(t, home, REAL);
+    if (claimed) assert.deepEqual(await standing(next, id), released());
+    else {
+      assert.deepEqual(await standing(next, id), stillHeld({ writeState, heldStep: 'anchor-readback-unavailable' }));
+      await assertBlocked(next, id);
+      assertNothingNew(next);
+    }
   });
 });
 

@@ -6,7 +6,7 @@ import test from 'node:test';
 import { NOTHING, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
-import { assertBlocksNext, assertBuysNext, fileRecords, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { assertBlocksNext, assertBuysNext, assertClientClaim, fileRecords, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
 
 const CLAIM = 'guard.claimPreparedWrite', SENDING = { name: 'guard.startSending', phase: 'confirmTx' }, SAVE = 'saves.updateApprovals';
 const PLAN = { name: 'plans.put', stage: 'denied-unsigned' };
@@ -23,12 +23,13 @@ const assertSentNothing = world => assert.deepEqual([sentOf(world.effects()), wo
 
 // Before the close is saved, a restart does not inherit the original process's knowledge that the wallet stopped before sending.
 async function proveWithheld(world, id) {
+  assertClientClaim(world, id);
   await fileRecords(world, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
 }
 
 /** Each stop, what the step meets, and whether a next purchase runs too: once per kind of plan that the client can have left behind. */
 const CUTS = {
-  'after the claim': [{ name: CLAIM, when: 'after' }, undefined, true],
+  'after the claim': [{ name: 'bridgeWallet.request', when: 'before' }, undefined, true],
   'before the closing mark': [{ name: SAVE, call: 1, when: 'before' }, 'connection'],
   'after the closing mark': [{ name: SAVE, call: 1, when: 'after' }, 'connection'],
   'after the purchase ended': [{ name: 'service.cancel', when: 'after' }, 'connection'],
@@ -64,8 +65,8 @@ test('after a stop at any save, only a saved proof lets a restart finish the rel
 });
 
 test('a stop that comes while a start is running leaves a claimed or an unsent order record as it is, and the next start releases it with proof of withholding', async t => {
-  for (const [name, killAt, writeState] of [['claimed', { name: CLAIM, when: 'after' }, 'claimed'], ['unsent', { name: SAVE, call: 1, when: 'after' }, 'unsent']]) await t.test(name, async t => {
-    const home = newHome(t), { signal, log } = await startChild(t, { home, ...REAL, fault: 'connection', killAt }).ended, startAt = START + HOUR / 60;
+  for (const [name, killAt, writeState] of [['claimed', { name: 'bridgeWallet.request', when: 'before' }, 'claimed'], ['unsent', { name: SAVE, call: 1, when: 'after' }, 'unsent']]) await t.test(name, async t => {
+    const home = newHome(t), { signal, log } = await startChild(t, { home, ...REAL, fault: writeState === 'unsent' ? 'connection' : undefined, killAt }).ended, startAt = START + HOUR / 60;
     assert.equal(signal, 'SIGKILL', log);
     await unlockKilled(home);
     const world = await createStartWorld(t, { home, startAt, ...REAL, skipReconcileRun: true }), { id } = world.newest(), before = [readFileSync(world.journalFile, 'utf8'), world.history(id)];

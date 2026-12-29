@@ -648,7 +648,8 @@ export function createPurchaseFactory(config, seams = {}) {
     const closer = createCloser({ onStuck: noteUnfinished, ...(seams.partDelay && { partDelay: seams.partDelay }) }), attemptAbort = new AbortController(), closeSignal = attemptAbort.signal;
     activeCloser = closer; activeAbort = attemptAbort;
     let unwinding = false, boundReaders = null, boundSavedPurchases = null, walletJournal = null, attachment = null, port = null, reconciliation = null;
-    clearForwarding = () => { boundReaders = null; boundSavedPurchases = null; if (port && attachment) portInternals.get(port).detach(attachment); };
+    clearForwarding = () => { boundSavedPurchases = null; if (port && attachment) portInternals.get(port).detach(attachment); };
+    closer.own('readers', () => { boundReaders = null; }); // A draining pass can still check its local refusal.
     try {
       const address = readKeystoreAddress(config.keystorePath), keystoreRealPath = realpathSync(config.keystorePath), ownClaim = claimForAddress(address), accountId = `local:${address}`;
       const nodeAdmission = createTestnetAdmission({ rpcUrl: endpoint, fetchImpl, now: () => clock.now() });
@@ -676,7 +677,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const guards = Object.freeze({
         stopCheck: () => walletGuards.stopCheck() || clientGone(),
         effectsStoppedReason: () => walletGuards.effectsStoppedReason() ?? (clientGone() ? 'client_disconnected' : null),
-        effectsStopped: () => clientGone() || walletGuards.effectsStopped(),
+        effectsStopped: () => closeSignal.aborted || clientGone() || walletGuards.effectsStopped(),
       });
       walletJournal = journal;
       const { db, store, savedPurchases, coordinates } = await journal.withLock(async lockOwner => {

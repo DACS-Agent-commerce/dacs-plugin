@@ -1,11 +1,12 @@
 // The plugin can save its claim before the client decides whether to hand this CREATE to the wallet.
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { stopAt } from '../helpers/claim-mark-child.mjs';
 import { assertReleased, BOTH, coded, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { createStartWorld, START } from '../helpers/start-world.mjs';
-import { assertBlocksNext, assertBuysNext, copyHome, fileRecords, newHome, REAL, RECORD, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { assertBlocksNext, assertBuysNext, copyHome, documentOf, fileRecords, newHome, REAL, RECORD, unlockKilled } from '../helpers/unsent-anchor.mjs';
 
 const { agreementRequestHash } = await import('@kynesyslabs/dacs-client');
 const { withClaimMark } = await import('../../src/claim-mark.mjs');
@@ -33,6 +34,28 @@ test('a coded refusal after the plugin claim and before the client claim ends on
   assert.deepEqual([again.slots[RECORD], again.debits, sentOf(next.effects())], [slot, saved.debits, NOTHING]);
   await assertBuysNext(next, id);
   await next.close();
+});
+
+for (const moved of [false, true]) test(`the CREATE nonce is checked after restart when the prepare nonce ${moved ? 'changed' : 'stayed'}`, async t => {
+  for (const change of ['unchanged', 'another nonce', 'older proof']) await t.test(change, async t => {
+    const home = newHome(t);
+    const run = await runStart(t, { home, ...REAL, before(w) {
+      if (moved) w.on('service.agreementPlan', run => { w.node.nonce++; return run(); });
+      w.on(claim, async run => { await run(); throw coded('purchase_journal_commit_uncertain'); });
+    } });
+    assertReleased(run, { code: 'purchase_journal_commit_uncertain' });
+    const { world, id, operation, saved } = run, prepared = operation.state.protocol.anchorWrite.expectedNonce;
+    assert.deepEqual([world.history(id).includes(event), saved.slots[RECORD].unsigned.nonce], [false, prepared + Number(moved)]);
+    await world.close();
+    const journal = documentOf(home), proof = journal.useIntents[id][RECORD].unsigned;
+    if (change === 'another nonce') proof.nonce += moved ? -1 : 1;
+    if (change === 'older proof') delete proof.nonce;
+    writeFileSync(join(home, 'wallet.purchases.json'), JSON.stringify(journal));
+    const next = await createStartWorld(t, { home, ...REAL, startAt: START + 60_000 });
+    assert.deepEqual([(await next.saved(id)).debits, sentOf(next.effects())], [saved.debits, NOTHING]);
+    if (change === 'another nonce' || (moved && change === 'older proof')) await assertBlocksNext(next, id);
+    else await assertBuysNext(next, id);
+  });
 });
 
 test('a stopped order without a client claim needs two matching reads and no key or dispatch record', async t => {

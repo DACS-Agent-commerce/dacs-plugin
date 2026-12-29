@@ -5,7 +5,7 @@ import test from 'node:test';
 import { BOTH, coded, NOTHING, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
-import { appendRecord, assertBlocksNext, assertBuysNext, copyHome, FAULTS, fileRecords, newHome, orderRecords, OTHER_LISTING, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { appendRecord, assertBlocksNext, assertBuysNext, copyHome, FAULTS, assertClientClaim, fileRecords, newHome, orderRecords, OTHER_LISTING, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
 
 const reopen = (t, home, more) => createStartWorld(t, { home, startAt: START + HOUR / 60, ...REAL, ...more });
 const HELD_CLAIM = { writeState: 'claimed', heldStep: 'anchor-readback-unavailable' };
@@ -37,7 +37,7 @@ test('an order record whose request started stays held with an older copy of the
 });
 
 test('a start judges a claimed order record by the records of its address and of its nonce on the whole lane of the wallet', async t => {
-  const seed = newHome(t), { signal, log } = await startChild(t, { home: seed, ...REAL, killAt: { name: 'guard.claimPreparedWrite', when: 'after' } }).ended, STARTED = ['p1:signed', 'p1:confirm-started'], ACKNOWLEDGED = [...STARTED, 'p1:confirm-acknowledged'];
+  const seed = newHome(t), { signal, log } = await startChild(t, { home: seed, ...REAL, killAt: { name: 'bridgeWallet.request', when: 'before' } }).ended, STARTED = ['p1:signed', 'p1:confirm-started'], ACKNOWLEDGED = [...STARTED, 'p1:confirm-acknowledged'];
   assert.equal(signal, 'SIGKILL', log);
   await unlockKilled(seed);
   const elsewhere = content => { content.to = '0x' + 'e'.repeat(64); content.data[1].metadata.logicalAddress += '-other'; };
@@ -56,6 +56,7 @@ test('a start judges a claimed order record by the records of its address and of
     ['a request without its signed bytes', false, ['p1:confirm-started']],
   ]) await t.test(name, async t => {
     const world = await reopen(t, copyHome(t, seed), { skipReconcileRun: true }), { id } = world.newest();
+    assertClientClaim(world, id);
     await fileRecords(world, id, states, more);
     await world.journal.withLock(owner => world.reconciliation.run(owner));
     assert.deepEqual([await standing(world, id), sentOf(world.effects())], [isFree ? released() : stillHeld(HELD_CLAIM), NOTHING]);
@@ -64,6 +65,7 @@ test('a start judges a claimed order record by the records of its address and of
 });
 
 test('a restart ends the signed order after the closing mark', async t => {
+  const { validateApprovalSection } = await import('../../src/approval-records.mjs');
   const seed = newHome(t), cut = await startChild(t, { home: seed, ...REAL, fault: 'connection', killAt: { name: 'saves.updateApprovals', call: 1, when: 'after' } }).ended;
   assert.equal(cut.signal, 'SIGKILL', cut.log);
   await unlockKilled(seed);
@@ -80,7 +82,14 @@ test('a restart ends the signed order after the closing mark', async t => {
     ['the journal has it as closed and unsent', true, () => ({}), () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, released()))],
     ['but its request was answered', false, () => ({}), async world => { const answered = { ...(await orderRecords(world))[0], state: 'confirm-acknowledged' }; delete answered.bytes; await appendRecord(world, answered); }],
     ['the journal has it as closed and issued', false, home => {
-      editJournal(home, doc => { doc.useIntents[firstId]['1:anchor-create'].writeState = 'issued'; });
+      editJournal(home, ({ approvals, useIntents }) => {
+        const slot = useIntents[firstId]['1:anchor-create'];
+        slot.writeState = 'issued';
+        // A closed issued slot cannot carry the digest saved only at an unsent close.
+        assert.throws(() => validateApprovalSection({ approvals, useIntents }), { code: 'approval_intent_invalid' });
+        delete slot.clientRequestHash;
+        validateApprovalSection({ approvals, useIntents });
+      });
       return {};
     }, () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, { ...released(), writeState: 'issued', held: BOTH, heldStep: 'anchor-readback-unavailable' }))],
     ['the journal has it as open and unsent', false, home => {
@@ -94,12 +103,13 @@ test('a restart ends the signed order after the closing mark', async t => {
   ]) await t.test(name, async t => {
     const home = copyHome(t, seed);
     const writer = await reopen(t, home, { skipReconcileRun: true });
+    assertClientClaim(writer, firstId);
     await fileRecords(writer, firstId, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
     await writer.close();
     const finished = await startChild(t, { home: home, startAt: START + HOUR / 120, ...REAL, openOnly: true }).ended;
     assert.deepEqual([finished.code, finished.result?.stands], [0, released()], finished.log);
 
-    const { signal, log } = await startChild(t, { home: home, startAt: START + HOUR / 120, ...REAL, buy: { listingId: OTHER_LISTING, more: { newPurchase: true } }, killAt: { name: 'guard.claimPreparedWrite', when: 'after' } }).ended;
+    const { signal, log } = await startChild(t, { home: home, startAt: START + HOUR / 120, ...REAL, buy: { listingId: OTHER_LISTING, more: { newPurchase: true } }, killAt: { name: 'bridgeWallet.request', when: 'before' } }).ended;
     assert.equal(signal, 'SIGKILL', log);
     await unlockKilled(home);
     const more = prepare(home);
@@ -107,6 +117,7 @@ test('a restart ends the signed order after the closing mark', async t => {
     assert.notEqual(id, firstId);
     assert.deepEqual(records.map(({ state }) => state), ['signed', 'confirm-started', 'confirm-withheld']);
     assert.equal(await nonceOf(world, id), JSON.parse(Buffer.from(records[0].bytes, 'base64').toString('utf8')).content.nonce);
+    assertClientClaim(world, id);
     await fileRecords(world, id, ['p2:signed', 'p2:signed-held']);
     await change(world);
     await world.journal.withLock(owner => world.reconciliation.run(owner));
@@ -141,9 +152,10 @@ test('an unanswered confirmation retains the signed order and both amounts', asy
 
 test('a withheld confirmation closes its own order before another purchase at the same nonce', async t => {
   const home = newHome(t), stopped = await runStart(t, { home, ...REAL, before(given) {
-    given.on('guard.claimPreparedWrite', async run => { const result = await run(); given.stop('kill'); return result; });
+    given.on('bridgeWallet.request', () => { given.stop('kill'); throw coded('connection_gone'); });
   } });
   const { id } = stopped, closed = released();
+  assertClientClaim(stopped.world, id);
   await fileRecords(stopped.world, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
   await stopped.world.close();
   const world = await reopen(t, home), records = await orderRecords(world);
@@ -171,8 +183,9 @@ test('a withheld confirmation closes its own order before another purchase at th
 
 test('a later answer on the same pass holds the closed purchase', async t => {
   const home = newHome(t), { world, id } = await runStart(t, { home, ...REAL, before(given) {
-    given.on('guard.claimPreparedWrite', async run => { const result = await run(); given.stop('kill'); return result; });
+    given.on('bridgeWallet.request', () => { given.stop('kill'); throw coded('connection_gone'); });
   } });
+  assertClientClaim(world, id);
   await fileRecords(world, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
   await world.close();
   const prior = await reopen(t, home), [{ bytes, ...signed }] = await orderRecords(prior);

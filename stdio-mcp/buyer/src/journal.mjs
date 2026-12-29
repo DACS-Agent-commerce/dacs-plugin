@@ -665,6 +665,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     try { document = JSON.parse(text); } catch { throw journalError(INVALID); }
     if ([1, 2].includes(document?.version)) throw journalError(INVALID, undefined, {earlierVersion: true});
     validateJournal(document);
+    if (Object.values(document.useIntents ?? {}).some(slots => slots['1:anchor-create']?.settledRefusal) && text !== JSON.stringify(document)) throw journalError(INVALID);
     // An uncertain handle gets here only after settle(), so that state ends with a validated read and not before.
     uncertain = false;
     return document;

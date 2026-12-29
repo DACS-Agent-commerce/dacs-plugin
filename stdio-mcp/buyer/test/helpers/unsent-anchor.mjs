@@ -10,6 +10,12 @@ import { atDispatch, BOTH, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '
 export const REAL = Object.freeze({ realReconciliation: true, realHistoryPort: true });
 export const OTHER_LISTING = 'other-report', LOCK = '.purchase-lock';
 
+// The client saves both facts together before asking the wallet for this order.
+export function assertClientClaim(world, id) {
+  const { protocol } = world.readers.operation(id).state;
+  assert.deepEqual([protocol.walletAnchorClaimed, world.history(id).filter(type => type === 'protocol_wallet_anchor_claimed').length], [true, 1]);
+}
+
 /** What is saved for a purchase, and whether anything of it holds the wallet. */
 export async function standing(world, id) {
   const { status } = world.readers.operation(id), { writeState, slots, held, approval1 } = await world.saved(id), events = world.history(id);

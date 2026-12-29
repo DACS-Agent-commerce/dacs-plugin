@@ -7,7 +7,7 @@ import { atDispatch, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '../hel
 import { startChild } from '../helpers/start-child.mjs';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { createStartWorld, HOUR, settle, START } from '../helpers/start-world.mjs';
-import { assertBlocksNext, assertBuysNext, copyHome, FAULTS, fileRecords, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { assertBlocksNext, assertBuysNext, copyHome, FAULTS, assertClientClaim, fileRecords, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
 
 const { createPurchaseJournal } = await import('../../src/journal.mjs');
 const { createStartResume } = await import('../../src/start-resume.mjs');
@@ -120,12 +120,13 @@ test('a second process respects the journal lock and the next start checks the c
 
 async function saveRefusal(t, home) {
   const writer = await reopen(t, home, { skipReconcileRun: true }), { id } = writer.newest();
+  assertClientClaim(writer, id);
   await fileRecords(writer, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
   await writer.close();
 }
 
 test('two starts at once release one order record once', async t => {
-  const home = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' });
+  const home = await killedAt(t, { name: 'bridgeWallet.request', when: 'before' });
   await saveRefusal(t, home);
   const first = startChild(t, { home, ...REAL, startAt: LATER, openOnly: true, holdAt: { name: 'service.cancel' } });
   await first.held;
@@ -140,8 +141,8 @@ test('two starts at once release one order record once', async t => {
   assert.deepEqual(sentOf(next.effects()), ONE_CREATE);
 });
 
-test('a start that stops at any save of its release is followed by one that finishes it', async t => {
-  const seed = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' }), plan = { name: 'plans.put', stage: 'denied-unsigned' };
+test('a start that stops at any save of its release is followed by one that finishes it, or holds it before the plan is saved', async t => {
+  const seed = await killedAt(t, { name: 'bridgeWallet.request', when: 'before' }), plan = { name: 'plans.put', stage: 'denied-unsigned' };
   for (const killAt of [{ name: SAVE, call: 1, when: 'before' }, { name: SAVE, call: 1, when: 'after' }, { name: 'service.cancel', when: 'after' },
     { ...plan, when: 'before' }, { ...plan, when: 'after' }, { name: SAVE, call: 2, when: 'after' }]) await t.test(`${killAt.name} ${killAt.call ?? ''} ${killAt.when}`, async t => {
     const home = copyHome(t, seed);
@@ -150,7 +151,15 @@ test('a start that stops at any save of its release is followed by one that fini
     assert.equal(signal, 'SIGKILL', log);
     await unlockKilled(home);
     const world = await reopen(t, home), { id } = world.newest();
-    assert.deepEqual([await standing(world, id), sentOf(world.effects())], [released(), NOTHING]);
+    // Between closing the key row and saving the refused plan, the client keeps no record that tells its checked signed copy from
+    // one that arrived later. It cannot finish the plan's end, so the ended order keeps its approval open and blocks the next one.
+    const isPlanOpen = killAt.name === plan.name && killAt.when === 'before';
+    const left = isPlanOpen ? { ...released(), isClosed: false, heldStep: 'anchor-readback-unavailable' } : released();
+    assert.deepEqual([await standing(world, id), sentOf(world.effects())], [left, NOTHING]);
+    if (isPlanOpen) {
+      await assertBlocksNext(world, id);
+      assert.deepEqual(sentOf(world.effects()), NOTHING);
+    }
     await world.close();
   });
 });
