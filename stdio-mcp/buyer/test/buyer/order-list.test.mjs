@@ -10,7 +10,11 @@ for (const missing of [true, false]) test(`Start ends when the list is unavailab
   const world = await createPayWorld(t, {
     serviceMethods: { acknowledgePaidOrders() { throw new OperationError('open_paid_order_unknown', 'store detail'); } },
   });
-  if (!missing) world.on('service.prepare', async run => ({ ...await run(), openPaidOrders: [order(1)] }));
+  world.on('service.prepare', async run => {
+    const {openPaidOrders, ...prepared} = await run();
+    assert.deepEqual(openPaidOrders, []);
+    return missing ? prepared : {...prepared, openPaidOrders: [order(1)]};
+  });
   const answer = await createPurchaseTools(world.buyer).buy(world.requestOf());
   assert.deepEqual(answer, { isError: true, result: { code: 'open_paid_order_unknown', message: 'Open orders could not be read. The purchase cannot continue.' } });
   assert.equal(world.pages.length, missing ? 0 : 1);
