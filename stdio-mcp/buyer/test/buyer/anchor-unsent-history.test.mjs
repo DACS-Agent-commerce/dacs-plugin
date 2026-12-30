@@ -42,8 +42,8 @@ async function fileEndedOrder(world, id, states) {
 }
 
 const WITHHELD = ['confirm-started', 'confirm-withheld'];
-async function withheldHome(t) {
-  const home = await signedHome(t);
+async function withheldHome(t, home) {
+  home ??= await signedHome(t);
   const world = await reopen(t, home, { skipReconcileRun: true, startAt: START + 10_000 }), { id } = world.newest();
   await fileEndedOrder(world, id, WITHHELD);
   await world.close();
@@ -129,14 +129,9 @@ test('a start judges a claimed order record by the records of its address and of
 
 test('a restart ends the signed order after the closing mark', async t => {
   const { validateApprovalSection } = await import('../../src/approval-records.mjs');
-  const { home: seed } = await withheldHome(t);
-  // Interrupt the first restart between marking the claim unsent and retiring the plan.
-  const cut = await startChild(t, { home: seed, ...REAL, openOnly: true, startAt: START + 20_000, killAt: { name: 'saves.updateApprovals', call: 1, when: 'after' } }).ended;
-  assert.equal(cut.signal, 'SIGKILL', cut.log);
-  await unlockKilled(seed);
-  const cutDoc = JSON.parse(readFileSync(`${seed}/wallet.purchases.json`, 'utf8')), firstId = Object.keys(cutDoc.useIntents)[0];
-  const firstOpen = { approvals: cutDoc.approvals[firstId], useIntents: cutDoc.useIntents[firstId] };
-  assert.deepEqual([firstOpen.approvals[1].closed, firstOpen.useIntents['1:anchor-create'].closed, firstOpen.useIntents['1:anchor-create'].writeState], [false, false, 'unsent']);
+  // Copy only the child's files. Opening the seed here would copy this process's lifetime lease too.
+  const seed = await signedHome(t);
+  const firstId = Object.keys(JSON.parse(readFileSync(`${seed}/wallet.purchases.json`, 'utf8')).useIntents)[0];
   const nonceOf = async (world, id) => JSON.parse((await world.saved(id)).slots['1:anchor-create'].originalRequest).params[0].transaction.content.nonce;
   const editJournal = (home, change) => {
     const file = `${home}/wallet.purchases.json`, doc = JSON.parse(readFileSync(file, 'utf8'));
@@ -157,7 +152,7 @@ test('a restart ends the signed order after the closing mark', async t => {
       });
       return {};
     }, () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, { ...released(), writeState: 'issued', held: BOTH, heldStep: 'anchor-readback-unavailable' }))],
-    ['the journal has it as open and unsent', false, home => {
+    ['the journal has it as open and unsent', false, (home, firstOpen) => {
       editJournal(home, doc => {
         doc.approvals[firstId] = firstOpen.approvals;
         doc.useIntents[firstId] = firstOpen.useIntents;
@@ -166,12 +161,19 @@ test('a restart ends the signed order after the closing mark', async t => {
       return { hooks: { 'service.retireUnsentAgreementPlan': (run, request) => { if (request?.operationId === firstId) throw coded('store_unavailable'); return run(); } } };
     }, () => {}, world => standing(world, firstId).then(got => assert.deepEqual(got, { ...released(), isClosed: false, held: BOTH, heldStep: 'anchor-readback-unavailable' }))],
   ]) await t.test(name, async t => {
-    const home = copyHome(t, seed);
+    const { home } = await withheldHome(t, copyHome(t, seed));
+    // Interrupt the first restart between marking the claim unsent and retiring the plan.
+    const cut = await startChild(t, { home, ...REAL, openOnly: true, startAt: START + 20_000, killAt: { name: 'saves.updateApprovals', call: 1, when: 'after' } }).ended;
+    assert.equal(cut.signal, 'SIGKILL', cut.log);
+    await unlockKilled(home);
+    const cutDoc = JSON.parse(readFileSync(`${home}/wallet.purchases.json`, 'utf8'));
+    const firstOpen = { approvals: cutDoc.approvals[firstId], useIntents: cutDoc.useIntents[firstId] };
+    assert.deepEqual([firstOpen.approvals[1].closed, firstOpen.useIntents['1:anchor-create'].closed, firstOpen.useIntents['1:anchor-create'].writeState], [false, false, 'unsent']);
     const finished = await startChild(t, { home: home, startAt: START + HOUR / 120, ...REAL, openOnly: true }).ended;
     assert.deepEqual([finished.code, finished.result?.stands], [0, released()], finished.log);
 
     await signedHome(t, home, { startAt: START + HOUR / 120, buy: { listingId: OTHER_LISTING, more: { newPurchase: true } } });
-    const more = prepare(home);
+    const more = prepare(home, firstOpen);
     const world = await reopen(t, home, { skipReconcileRun: true, ...more }), { id } = world.newest(), records = await orderRecords(world);
     assert.notEqual(id, firstId);
     assert.deepEqual(records.map(({ state }) => state), ['signed', 'confirm-started', 'confirm-withheld', 'signed']);
