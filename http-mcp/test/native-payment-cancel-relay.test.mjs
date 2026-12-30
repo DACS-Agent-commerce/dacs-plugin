@@ -149,7 +149,8 @@ async function checkAndPrepare(app, payment, status, saved) {
   const recheck = await readBack(world, order);
   assert.deepEqual([recheck.status, recheck.body.error], [409, 'payment_recovery_uncertain']);
   await assertHeld(app, payment, status, saved);
-  await assert.rejects(world.prepare('next'), { code: 'unresolved_payment', details: { operationId: order.id, status } });
+  await assert.rejects(world.prepare('next'), { code: 'unresolved_payment', details: { operationId: order.id, status,
+    openPaidOrders: [{ operationId: order.id, listingId: 'fixture-report', version: 1, payment: 'unknown', paidAt: null, txHash: null }] } });
   await assertHeld(app, payment, status, saved);
 }
 
@@ -208,7 +209,8 @@ test('a recorded signature lease holds the payment through report, recheck and a
   await assertHeld(app, payment, 'payment_uncertain', saved);
   assert.deepEqual(await world.cancelTool(order), cancel);
   assert.deepEqual(world.events(order, 'cancelled'), []);
-  await assert.rejects(world.prepare('next'), { code: 'unresolved_payment', details: { operationId: order.id, status: 'payment_uncertain' } });
+  await assert.rejects(world.prepare('next'), { code: 'unresolved_payment', details: { operationId: order.id, status: 'payment_uncertain',
+    openPaidOrders: [{ operationId: order.id, listingId: 'fixture-report', version: 1, payment: 'unknown', paidAt: null, txHash: null }] } });
   await assertHeld(app, payment, 'payment_uncertain', saved);
 });
 
