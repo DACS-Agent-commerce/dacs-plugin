@@ -93,3 +93,114 @@ test('a used job id is retried once and the new purchase keeps its own link expi
   assert.deepEqual([recoveryRow(h, id).account_id, recoveryRow(h, taken).account_id], [second.accountId, first.accountId]);
   assert.deepEqual(Object.keys(attempts[1].input).sort(), Object.keys(purchaseArgs(h, second.user, { jobId: next })).sort(), 'the arguments the fixtures of the store tests use');
 });
+
+test('a handoff cannot read another purchase or outlive either clock', async (t) => {
+  const wall = Date.now, clock = { read: () => wall() }, world = await admittedSessionWorld(t, { appOptions: { now: () => clock.read() } }), { h } = world, { purchases, ops } = h.app.services;
+  const buyers = [await world.linkBuyer(), await world.linkBuyer()], [a, b] = buyers.map(({ accountId, wallet }) => ({ accountId, ...seedHandoffPurchase(h, { accountId, wallet }) }));
+  const missing = { code: 'not_found' }, state = async () => [await effects(world), opened(world)];
+  /** Both readers of a link refuse `id` with `token`, open no session and read, save and send nothing. */
+  async function refused(name, id, token) {
+    const before = await state();
+    assert.throws(() => purchases.portalOperation(id, token), missing, name);
+    await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), missing, name);
+    assert.deepEqual(await state(), before, name);
+  }
+  const reads = ({ id, token, accountId }) => { const found = purchases.portalOperation(id, token); assert.deepEqual([found.id, found.accountId], [id, accountId]); };
+  for (const own of [a, b]) reads(own);
+
+  await refused("the other purchase's token", a.id, b.token);
+  await refused("this purchase's token on the other", b.id, a.token);
+  for (const [name, token] of Object.entries({ long: a.token.repeat(4096), 'one letter longer': `${a.token}x`, 'a number': 1, 'a list': [a.token], 'an object': { token: a.token }, nothing: null })) await refused(`token: ${name}`, a.id, token);
+  for (const [name, id] of Object.entries({ empty: '', long: a.id.repeat(4096), 'one letter longer': `${a.id}x` })) await refused(`id: ${name}`, id, a.token);
+
+  // The store itself never answers with another row, so it is made to here.
+  const mismatch = t.mock.method(ops, 'getByHandoff', () => ops.get(b.accountId, b.id));
+  await refused('the store answers with another purchase', a.id, a.token);
+  mismatch.mock.restore();
+
+  for (const read of [() => wall() + 7_200_000, () => NaN, () => -1, () => 'later', () => { throw new Error('TEST no time'); }]) {
+    clock.read = read;
+    await refused(`app clock ${read}`, a.id, a.token);
+  }
+  clock.read = () => wall();
+  const later = t.mock.method(Date, 'now', () => wall() + 7_200_000);
+  await refused('the wall clock is past the end', a.id, a.token);
+  later.mock.restore();
+
+  for (const [own, other] of [[a, b], [b, a]]) {
+    const before = await state();
+    assert.throws(() => purchases.status(other.accountId, own.id), missing);
+    for (const attachOnly of [undefined, true]) await assert.rejects(purchases.verifyDeal({ accountId: other.accountId, operationId: own.id, attachOnly }), missing);
+    assert.deepEqual(await state(), before);
+  }
+  for (const own of [a, b]) reads(own);
+});
+
+test('purchase views use only the authenticated buyer and the current plan', async (t) => {
+  const calls = [], paused = { gate: null };
+  // Each session's and the process's own service, with what it was asked and what it answered.
+  const purchaseClientNamespace = clientWith((options) => {
+    const service = installedClient.createPurchaseService(options), recorded = { ...service };
+    for (const name of ['status', 'portalEvidence', 'verifyDeal']) recorded[name] = (...args) => {
+      const call = { name, args }, { gate } = paused;
+      calls.push(call);
+      call.result = service[name](...args);
+      if (name !== 'verifyDeal' || !gate) return call.result;
+      return Promise.resolve(call.result).then(async (answer) => { gate.reached(); await gate.open; return answer; });
+    };
+    return recorded;
+  });
+  const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace } }), { h } = world, { purchases, ops, coordinates } = h.app.services, missing = { code: 'not_found' };
+  const owners = [];
+  for (const buyer of [await world.linkBuyer(), await world.linkBuyer()]) {
+    const { prepared: { id }, approvalUrl } = await world.openSession(buyer);
+    owners.push({ buyer, accountId: buyer.accountId, id, token: tokenFrom(approvalUrl) });
+  }
+  const [a, b] = owners, asked = (work) => { calls.length = 0; return work(); };
+
+  for (const round of [1, 2]) for (const [own, other] of [[a, b], [b, a]]) {
+    const { accountId, id, token, buyer } = own, snapshot = purchases.portalOperation(id, token), at = `round ${round}, ${id}`;
+    assert.deepEqual([snapshot.accountId, snapshot], [accountId, ops.getByHandoff(id, token)], at);
+    const evidence = asked(() => purchases.portalEvidence(snapshot));
+    assert.deepEqual(calls.map(({ name, args }) => [name, args]), [['portalEvidence', [id, token]]], at);
+    assert.deepEqual(evidence, calls[0].result, at);
+    assert.equal(evidence.protocol.stage, 'identity', at);
+    const status = asked(() => purchases.status(accountId, id));
+    assert.equal(typeof status.then, 'undefined', at);
+    assert.deepEqual(calls.map(({ name, args }) => [name, args]), [['status', [accountId, id, token]]], at);
+    for (const [field, value] of Object.entries(calls[0].result)) assert.deepEqual(status[field], value, `${at}: ${field}`);
+    assert.deepEqual([status.operation.id, status.operation.accountId, status.recoveryHeld], [id, accountId, false], at);
+    assert.equal(purchases.planRunning(snapshot), false, at);
+    asked(() => {
+      for (const copy of [{ ...snapshot }, structuredClone(snapshot), ops.get(accountId, id)]) {
+        assert.throws(() => purchases.portalEvidence(copy), missing, at);
+        assert.throws(() => purchases.planRunning(copy), missing, at);
+      }
+      assert.throws(() => purchases.status(other.accountId, id), missing, at);
+    });
+    assert.deepEqual(calls, [], `${at}: a refused view asks no client`);
+    // The same prepare again gives this buyer's saved purchase and its own link.
+    const again = await world.openSession(buyer);
+    assert.deepEqual([again.prepared.id, tokenFrom(again.approvalUrl)], [id, token], at);
+  }
+  assert.equal(h.app.db.prepare("SELECT count(*) AS n FROM operations WHERE kind = 'purchase'").get().n, 2);
+
+  // The first buyer's check waits while the second buyer reads, and the first wallet is unlinked before it ends.
+  const gate = {}, reached = new Promise((resolve) => { gate.reached = resolve; });
+  let release;
+  gate.open = new Promise((resolve) => { release = resolve; });
+  paused.gate = gate;
+  const waiting = purchases.verifyDeal({ accountId: a.accountId, operationId: a.id }), ended = assert.rejects(waiting, missing);
+  await Promise.race([reached, ended]);
+  paused.gate = null;
+  const { operation } = await asked(() => purchases.verifyDeal({ accountId: b.accountId, operationId: b.id }));
+  assert.deepEqual(calls.map(({ name, args: [{ accountId, operationId, token }] }) => [name, accountId, operationId, token]), [['verifyDeal', b.accountId, b.id, b.token]]);
+  assert.deepEqual([operation.id, operation.accountId], [b.id, b.accountId]);
+  assert.deepEqual(asked(() => purchases.portalEvidence(operation)), calls[0].result);
+  h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(a.buyer.wallet);
+  release();
+  await ended;
+  assert.throws(() => purchases.portalOperation(a.id, a.token), missing);
+  assert.equal(purchases.portalOperation(b.id, b.token).id, b.id, 'the second buyer still reads its purchase');
+  assert.deepEqual([world.counters.writes, world.counters.walletRequests, world.counters.sellerRequests, owners.map(({ id }) => coordinates.get(id) ?? null)], [{}, 0, 0, [null, null]]);
+});
