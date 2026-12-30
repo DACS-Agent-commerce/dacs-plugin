@@ -3,13 +3,12 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { entropyToMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { NODE_VERSION } from '../helpers/node-version.mjs';
 import { START } from '../helpers/start-world.mjs';
 import { assertClientClaim, fileRecords, RECORD } from '../helpers/unsent-anchor.mjs';
 
 // Resolve the SDK after start-world has installed its seller and chain doubles.
 const { sha256Hex } = await import('@kynesyslabs/dacs');
-const { EXECUTION_WINDOW_BLOCKS } = await import('@kynesyslabs/dacs/substrate');
+const { EXECUTION_WINDOW_BLOCKS, windowVersion } = await import('@kynesyslabs/dacs/substrate');
 const { agreementRequestHash } = await import('@kynesyslabs/dacs-client');
 const { walletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
 const { SDK_GAS_OS, storageFeeOs } = await import(new URL('./wallet/signed-write-fees.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href);
@@ -49,8 +48,11 @@ export async function fileWithheldOrder(world, id) {
     { bytes: Buffer.from(JSON.stringify(transaction)).toString('base64'), pinVersion: observed.pinVersion });
 
   // A withheld confirmation alone does not close the execution window. Save the wallet's proof for these exact bytes.
-  const number = node.height + EXECUTION_WINDOW_BLOCKS;
+  // The earlier wallet read the closing block on a build that enforces reference heights.
+  // The scripted node's 0.9.8 does not establish that a signature has expired.
+  const build = '1.0.0-rc.33', number = node.height + EXECUTION_WINDOW_BLOCKS;
+  assert.ok(windowVersion(build));
   await journal.put('devnet/native-transfer/' + hash, { stage: 'failed', signedTransaction: transaction, networkBinding, hash, nonce,
-    closing: { build: NODE_VERSION.version, block: { number, hash: sha256Hex('block-' + number) } },
+    closing: { build, block: { number, hash: sha256Hex('block-' + number) } },
     failure: { blockNumber: number, nonceFence: nonce - 1 } });
 }
