@@ -411,7 +411,7 @@ test('real finished sr2/wallet and sr2/adapter rows from CREATE recheck pass rec
   // The fetch and the send leave the claimed row with its relay grant and admissions.
   const capabilityHash = sha256Hex('create-capability'), sentAt = Date.now();
   const buyerSigner = asSigner('buyer', buyer.user.wallet);
-  const baseRecord = await signedCreateRecord(buyerSigner, capturedRequest, '1000000000');
+  const baseRecord = { ...await signedCreateRecord(buyerSigner, capturedRequest, '1000000000'), signatureDomain: { activated: false, chainId: null } };
   const signedCreate = baseRecord.signedTransaction, lane = baseRecord.lane;
   const { start_id: startId } = db.prepare('SELECT start_id FROM purchase_session_recovery WHERE operation_id = ?').get(operationId);
   db.prepare("UPDATE agreement_create_deliveries SET state = 'claimed', claimed_at = ?, start_record_id = ?, claim_expires_at = ?, journal_capability_hash = ? WHERE operation_id = ?")
