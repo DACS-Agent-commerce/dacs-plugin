@@ -6,9 +6,22 @@ import {deriveStorageAddress} from '../dist/storage_tx.js';
 import {beforeKey, calledKey, purchaseRecords} from './approval-records.mjs';
 import {savedApprovalSection} from './journal.mjs';
 
+// The client also records payment_close_checked when the source never issued the transfer.
+// That cancellation has no wallet recheck. Require the exact pair for the sole handoff.
+function unissuedClose(history) {
+  const [handoff, checked, cancelled] = history.slice(-3);
+  if (handoff?.type !== 'payment_handoff' || checked?.type !== 'payment_close_checked' || cancelled?.type !== 'cancelled'
+    || !cleanHistory(history) || history.slice(0, -3).some(row => ['payment_handoff', 'payment_close_checked', 'cancelled'].includes(row.type))) return false;
+  const {payloadHash, nonceFence, expectedNonce} = handoff.data;
+  return typeof payloadHash === 'string' && /^[a-f0-9]{64}$/.test(payloadHash)
+    && Number.isSafeInteger(nonceFence) && nonceFence >= 0 && Number.isSafeInteger(expectedNonce) && expectedNonce === nonceFence + 1
+    && same(checked.data, {payloadHash, nonceFence}) && same(cancelled.data, {nonceFence,
+      reason: 'native payment cancelled before issue; chain nonce and source journal show nothing sent, and the source refuses this transfer'});
+}
+
 // The wallet recheck and the client's checked close identify this cancellation across restarts.
 export function needsWalletProof(operation, history) {
-  return operation?.status === 'cancelled' && history.some(({type, data}) => type === 'payment_close_checked'
+  return operation?.status === 'cancelled' && history.some(({type, data}) => (type === 'payment_close_checked' && !unissuedClose(history))
     || (type === 'commitment_recheck_refused' && data?.stage === 'wallet-native-lane-read')
     || (type === 'cancelled' && data?.reason === reason));
 }
