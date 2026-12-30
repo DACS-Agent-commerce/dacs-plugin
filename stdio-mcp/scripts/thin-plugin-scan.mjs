@@ -35,10 +35,13 @@ export function registrationPositions(rows = []) {
   const positions = new Map(builtInCalls.map(callee => [callee, {at: 0, strict: false}])), named = new Set();
   for (const row of rows) {
     const strict = typeof row !== 'string', callee = strict ? row?.callee : row;
-    if (strict && (Object.keys(row ?? {}).sort().join() !== 'callee,nameArg' || ![0, 1].includes(row.nameArg) || builtInCalls.includes(callee))) return null;
+    const keys = strict ? Object.keys(row ?? {}).sort().join() : '';
+    const hasHandler = keys === 'callee,handlerArg,nameArg';
+    if (strict && ((keys !== 'callee,nameArg' && !hasHandler) || ![0, 1].includes(row.nameArg) || builtInCalls.includes(callee)
+      || (hasHandler && (!Number.isInteger(row.handlerArg) || row.handlerArg <= row.nameArg)))) return null;
     if (typeof callee !== 'string' || !identifier.test(callee) || named.has(callee)) return null;
     named.add(callee);
-    positions.set(callee, {at: strict ? row.nameArg : 0, strict});
+    positions.set(callee, hasHandler ? {at: row.nameArg, strict: true, handlerArg: row.handlerArg} : {at: strict ? row.nameArg : 0, strict});
   }
   return positions;
 }
@@ -148,13 +151,22 @@ export function createModuleScanner(context) {
 
   return function scan(file) {
     if (modules.has(file)) return modules.get(file);
-    const result = {file: rel(file), imports: [], registrations: [], waivedReadback: new Map()}; modules.set(file, result);
+    const result = {file: rel(file), imports: [], registrations: [], handlers: [], calls: [], waivedReadback: new Map()}; modules.set(file, result);
     if (['src/dacs/', ...(config.forbiddenDirs ?? [])].some(d => result.file.startsWith(d))) flag('violation', 'local-dacs-module', file);
     if (file.endsWith('.json')) { try { JSON.parse(fs.readFileSync(file, 'utf8')); } catch { flag('unverifiable', 'unreadable-json', file); } return result; }
     if (!/\.(?:[mc]?[jt]s|[jt]sx)$/.test(file)) { flag('unverifiable', 'unsupported-module-kind', file); return result; }
     let text; try { text = fs.readFileSync(file, 'utf8'); } catch { flag('unverifiable', 'unreadable-module', file); return result; }
     const ast = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+    result.ast = ast;
     if (ast.parseDiagnostics.length) flag('unverifiable', 'parse-error', file);
+    const isUntraceableHandler = node => {
+      const h = unparen(node);
+      if (!h) return true;
+      return ts.isStringLiteralLike(h) || ts.isNumericLiteral(h) || ts.isBigIntLiteral(h) || ts.isRegularExpressionLiteral(h)
+        || ts.isTemplateExpression(h) || ts.isObjectLiteralExpression(h) || ts.isArrayLiteralExpression(h)
+        || h.kind === ts.SyntaxKind.TrueKeyword || h.kind === ts.SyntaxKind.FalseKeyword || h.kind === ts.SyntaxKind.NullKeyword
+        || (ts.isIdentifier(h) && h.text === 'undefined');
+    };
     const lineOf = n => ast.getLineAndCharacterOfPosition(n.getStart(ast)).line + 1;
     // A name on its own says too little, so its finding shows the expression that uses it.
     const placeOf = n => { if (!ts.isIdentifier(n)) return n; const p = n.parent; return ts.isPropertyAccessExpression(p) && p.name === n ? outerOf(p).parent : p; };
@@ -452,6 +464,9 @@ export function createModuleScanner(context) {
       }
       if (ts.isImportEqualsDeclaration(n) && ts.isExternalModuleReference(n.moduleReference)) addImport(n, n.moduleReference.expression, 'require', n.isTypeOnly);
       if (ts.isCallExpression(n)) {
+        const rawCallee = unparen(n.expression);
+        if (ts.isIdentifier(rawCallee)) result.calls.push({name: rawCallee.text, node: n});
+        else if (ts.isPropertyAccessExpression(rawCallee)) result.calls.push({name: rawCallee.name.text, node: n});
         if (n.expression.kind === ts.SyntaxKind.ImportKeyword || n.expression.getText(ast) === 'require' || n.expression.getText(ast).endsWith('.require')) {
           const mode = n.expression.kind === ts.SyntaxKind.ImportKeyword ? 'import' : 'require', r = addImport(n, n.arguments[0], mode);
           // The value a dynamic import or require() returns is not followed, so a waived dependency is unverifiable there.
@@ -461,8 +476,17 @@ export function createModuleScanner(context) {
         if (position) {
           // Behind a spread argument the written position is not the one the callee receives.
           const toolName = n.arguments.slice(0, position.at).some(ts.isSpreadElement) ? undefined : n.arguments[position.at];
-          if (toolName && ts.isStringLiteralLike(toolName)) result.registrations.push(toolName.text);
-          else if (position.strict) flagAt('unverifiable', 'nonliteral-registration-name', n, `${calleeName}(${n.arguments.slice(0, position.at + 1).map(a => codeText(a, ast)).join(', ')})`);
+          if (toolName && ts.isStringLiteralLike(toolName)) {
+            result.registrations.push(toolName.text);
+            const handlerIndex = position.handlerArg !== undefined ? position.handlerArg
+              : calleeName === 'registerTool' ? 2
+              : calleeName === 'register' ? 3
+              : n.arguments.length - position.at >= 4 ? position.at + 3 : position.at + 2;
+            const spreadBefore = n.arguments.slice(0, handlerIndex + 1).some(ts.isSpreadElement);
+            const handlerArg = spreadBefore ? null : n.arguments[handlerIndex];
+            result.handlers.push({name: toolName.text, callee: calleeName, line: lineOf(n), node: n, detail: codeText(n, ast),
+              handler: handlerArg && !isUntraceableHandler(handlerArg) ? unparen(handlerArg) : null});
+          } else if (position.strict) flagAt('unverifiable', 'nonliteral-registration-name', n, `${calleeName}(${n.arguments.slice(0, position.at + 1).map(a => codeText(a, ast)).join(', ')})`);
         }
         if (['require.resolve', 'import.meta.resolve'].includes(n.expression.getText(ast))) flagAt('unverifiable', 'reflective-loader', n);
         // A call through a non-literal key (x[k](), x['a' + 'b']()) can reach a readback member unseen.

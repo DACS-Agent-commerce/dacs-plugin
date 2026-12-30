@@ -28,35 +28,45 @@
       "modules": [
         "src/server.ts"
       ],
-      "reachesClient": true
+      "reachesClient": true,
+      "callbackReachesClient": true,
+      "terminal": "client"
     },
     {
       "name": "dacs_get_listing",
       "modules": [
         "src/server.ts"
       ],
-      "reachesClient": true
+      "reachesClient": true,
+      "callbackReachesClient": true,
+      "terminal": "client"
     },
     {
       "name": "dacs_buy_prepare",
       "modules": [
         "src/server.ts"
       ],
-      "reachesClient": true
+      "reachesClient": true,
+      "callbackReachesClient": true,
+      "terminal": "client"
     },
     {
       "name": "dacs_buy",
       "modules": [
         "src/server.ts"
       ],
-      "reachesClient": true
+      "reachesClient": true,
+      "callbackReachesClient": true,
+      "terminal": "client"
     },
     {
       "name": "dacs_purchase_status",
       "modules": [
         "src/server.ts"
       ],
-      "reachesClient": true
+      "reachesClient": true,
+      "callbackReachesClient": true,
+      "terminal": "client"
     }
   ],
   "modules": [
