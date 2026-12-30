@@ -6,6 +6,8 @@ import {createReconciliation, createSettlementEvidence, withSettlementHistory, w
 const {approvalsOf, paidRequest} = await import('./approval-archive-child.mjs');
 const {addBinding, addIntent, closeSlots, keptRequest} = await import('../../src/approval-records.mjs');
 
+const CANCELLED_UNISSUED = 'native payment cancelled before issue; chain nonce and source journal show nothing sent, and the source refuses this transfer';
+
 async function withdrawn(t) {
   const w = await world(t), id = await w.buy('withdrawn', {slot: 'approved'});
   w.ports.paymentCoordinates = key => w.store.coordinates.get(key);
@@ -16,11 +18,14 @@ async function withdrawn(t) {
       {purchaseId, approval, binding: approvalsOf(id).approval2}), {purchaseId, slot: write.slot, kept: keptRequest(write)}));
     await w.journal.updateApprovals(owner, section => closeSlots(section, {purchaseId, approval, closedRevision: w.journal.liveView().revision + 1}));
   });
-  const {nonceFence} = w.ports.paymentCoordinates(id);
+  const {payloadHash, nonceFence} = w.ports.paymentCoordinates(id);
   w.ops().record(id, 'seller_suspended', {cause: 'writes_stopped'});
-  w.ops().transition(id, w.readers.operation(id).status, 'cancelled', {data: {nonceFence}});
+  // The client saves its check of the unissued transfer and the end together, in these exact forms.
+  w.ops().record(id, 'payment_close_checked', {payloadHash, nonceFence});
+  w.ops().transition(id, w.readers.operation(id).status, 'cancelled', {data: {reason: CANCELLED_UNISSUED, nonceFence}});
   const history = w.readers.history(id);
-  assert.deepEqual(history.slice(-3).map(row => row.type), ['protocol_native_wallet_guard_issued', 'seller_suspended', 'cancelled']);
+  assert.deepEqual(history.slice(-4).map(row => row.type),
+    ['protocol_native_wallet_guard_issued', 'seller_suspended', 'payment_close_checked', 'cancelled']);
   assert.ok(w.saved().approvals[id][2].closed);
   assert.equal(w.saved().useIntents[id]['2:payment'].writeState, 'approved');
   return {w, id};
@@ -52,11 +57,15 @@ const insert = (index, type) => changeHistory(history => {
   history.forEach((row, i) => { row.seq = i + 1; });
 });
 const cases = {
-  'an observed transfer': insert(-3, 'protocol_native_transfer_observed'),
-  'two guards': insert(-3, 'protocol_native_wallet_guard_issued'),
+  'an observed transfer': insert(-4, 'protocol_native_transfer_observed'),
+  'two guards': insert(-4, 'protocol_native_wallet_guard_issued'),
   'no client issuance flag': ({protocol}) => { delete protocol.nativePaymentLaneIssued; },
   'an intervening event': insert(-1, 'approval_changed'),
-  'a suspension for another cause': changeHistory(history => { history.at(-2).data.cause = 'another'; }),
+  'an event between the guard and the check': insert(-2, 'approval_changed'),
+  'a suspension for another cause': changeHistory(history => { history.at(-3).data.cause = 'another'; }),
+  'no reason at cancellation': atEnd(data => { delete data.reason; }),
+  'another reason at cancellation': atEnd(data => { data.reason = 'setup'; }),
+  'a check of another payload': changeHistory(history => { history.at(-2).data.payloadHash = 'a'.repeat(64); }),
   'a signed payment record': ({records}) => { records.push({kind: 'native', state: 'signed', artifactHash: 'a'.repeat(64), passId: 'pass'}); },
   'only the approval open': ({approval}) => { approval.closed = false; },
   'only the slot open': ({slot}) => { slot.closed = false; },
@@ -71,6 +80,9 @@ const cases = {
   'a sequence gap': changeHistory(history => { history.at(-2).seq++; }),
   'a handoff with another payload': changeHistory(history => { history.find(row => row.type === 'payment_handoff').data.payloadHash = 'a'.repeat(64); }),
 };
+// With these the saved check and end no longer match the handoff. The history read itself then refuses, before any proof is asked for.
+const unmatched = ['an intervening event', 'no reason at cancellation', 'another reason at cancellation', 'a check of another payload', 'a named hash at cancellation',
+  'another nonce fence', 'no nonce fence', 'a sequence gap', 'a handoff with another payload'];
 
 for (const [name, change] of Object.entries(cases)) test(`withdrawal remains pending with ${name}`, async t => {
   const {w, id} = await withdrawn(t), before = w.bytes();
@@ -83,19 +95,23 @@ for (const [name, change] of Object.entries(cases)) test(`withdrawal remains pen
   w.effects = (key, stage, work) => work({laneOwner: {}, records, readChecked: async () => records});
   const journal = {...w.journal, approvalView: () => section, liveView: () => ({...w.journal.liveView(), entries: section.entries})};
   const evidence = readback(w, journal);
+  const refusedRead = unmatched.includes(name);
   await w.locked(owner => withSettlementHistory(evidence, owner, id, 'payment', async ({readChecked}) => {
-    const checked = await readChecked();
+    if (refusedRead) await assert.rejects(readChecked(), {code: 'wallet_close_unproven'});
+    const checked = refusedRead ? records : await readChecked();
     assert.throws(() => evidence.acceptRevocation(w.binding(id, 'payment'), {records: checked}), {code: 'purchase_revocation_unproven'});
   }));
   await w.run();
-  assert.equal(w.gate(id), 'payment-readback-unavailable');
+  assert.equal(w.gate(id), refusedRead ? 'unmatched-reservation' : 'payment-readback-unavailable');
+  assert.notEqual(w.charged(id, 'payment'), 0n);
+  assert.deepEqual(w.record(id, 'payment').settlements, []);
   assert.deepEqual(w.bytes(), before);
   assert.equal(w.seen.some(([type]) => type === 'passive'), false);
 });
 
 const {createWalletRecords} = await import('../../src/wallet-journal.mjs');
 const {sayStart, KEPT, UNSIGNED_PAYMENT_TEXT} = await import('../../src/outcomes.mjs');
-const {wire} = await import('./purchase-world.mjs');
+const {report, wire} = await import('./purchase-world.mjs');
 
 for (const [name, kind, difference, held] of [
   ['a payment using the reserved nonce', 'native', 0, true],
@@ -162,7 +178,9 @@ for (const [name, walletRecords] of [
 test('two purchases with one wallet number keep the withdrawal held and leave the wallet available after the other settles', async t => {
   const {w, id} = await withdrawn(t), charge = w.charged(id, 'payment');
   const other = await w.buy('second'), lane = w.laneKey, passId = 'second-payment';
-  await w.pay(other, {states: []});
+  // The client gives no second guard for the same transfer and number. The payment below was reported all the same.
+  await assert.rejects(w.pay(other, {states: []}), {code: 'paid_approval_used'});
+  await report(w, other, 'f'.repeat(64));
   const nonce = w.nonceOf(other);
   assert.equal(nonce, w.nonceOf(id));
   const bytes = Buffer.from(JSON.stringify({content: {from: w.wallet.address, nonce}}));

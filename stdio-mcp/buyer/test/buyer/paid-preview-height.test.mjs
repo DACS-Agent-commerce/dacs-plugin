@@ -4,7 +4,7 @@ import { checkPages, counts, open, previews, refused } from '../helpers/paid-pre
 import { settle } from '../helpers/pay-world.mjs';
 
 const { createPurchaseGates } = await import('../../src/purchase-gates.mjs');
-const { UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
+const { FEE_CHANGED_TEXT, HEIGHT_REFUSED_TEXT, UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
 
 const isPayment = request => request?.method === 'sendTransaction';
 const walletIsFree = async world => (await settle(createPurchaseGates(world.options).beforeNew())).code === null;
@@ -15,13 +15,15 @@ async function assertHeld(world, id) {
   assert.equal(await walletIsFree(world), false);
 }
 
-// A local withdrawal alone cannot close an issued client guard.
-async function heldGuard(world, order, value) {
+// A withdrawal alone closes nothing. The client's own check of the uncalled key ends the payment once, and only the payment's amount is freed.
+async function endedGuard(world, order, value, cause, message) {
   assert.deepEqual([value.status, value.outcome.class, value.outcome.code, value.outcome.cause, value.message],
-    ['payment_handoff', 'unknown', 'purchase_release_unproven', undefined, null]);
+    ['cancelled', 'readback-only', 'cancelled', cause, message]);
   const saved = await world.saved(order.id);
-  assert.deepEqual([saved.entry.payment, saved.slots['2:payment'].writeState, saved.held], ['approved', 'approved', ['anchor', 'payment']]);
-  assert.deepEqual([world.count('service.nativePaymentLane'), world.count('service.cancel')], [1, 0]);
+  assert.deepEqual([saved.entry.payment, saved.slots['2:payment'].writeState, saved.slots['2:payment'].closed, saved.approval2.closed, saved.active, saved.held],
+    ['failed', 'approved', true, true, null, ['anchor']]);
+  assert.deepEqual(world.history(order.id).slice(-3), ['protocol_native_wallet_guard_issued', 'payment_close_checked', 'cancelled']);
+  assert.deepEqual([world.count('service.nativePaymentLane'), world.count('service.cancel')], [1, 1]);
 }
 
 test('A fee change before signing without a preview height asks again and finishes once', async t => {
@@ -57,7 +59,7 @@ test('Three fee changes before signing without a preview height stop at the page
     return { success: false, data: null, error: { code: 'paid_approval_mismatch' } };
   });
   const { value } = await world.pay(order);
-  await heldGuard(world, order, value);
+  await endedGuard(world, order, value, 'paid_approval_stale', FEE_CHANGED_TEXT);
   checkPages(world, 'payment', [false, false, false]);
   assert.deepEqual([requests, world.count('guard.withdrawPreparedWrite')], [3, 3]);
   assert.deepEqual(counts(world), [1, 1, 1]);
@@ -126,7 +128,7 @@ test('paid_approval_height after the sign check withdraws, asks again, and stops
     throw refused('paid_approval_height');
   });
   const { value } = await world.pay(order);
-  await heldGuard(world, order, value);
+  await endedGuard(world, order, value, 'paid_approval_height', HEIGHT_REFUSED_TEXT);
   assert.doesNotMatch(JSON.stringify(value), /private wallet detail/);
   checkPages(world, 'payment', [false, false, false]);
   assert.deepEqual([requests, signChecks, world.count('guard.withdrawPreparedWrite')], [3, 3, 3]);
@@ -216,7 +218,7 @@ test('paid_approval_height from guard claim does not ask again', async t => {
   assert.equal(await walletIsFree(world), true);
 });
 
-test('Three pages with a fee change between height refusals keep the issued guard held', async t => {
+test('Three pages with a fee change between height refusals end the unsigned payment on the client\'s proof',async t => {
   const world = await open(t), order = await world.startAnchored();
   previews(world, 'wallet', () => false);
   let requests = 0;
@@ -231,7 +233,7 @@ test('Three pages with a fee change between height refusals keep the issued guar
     throw refused('paid_approval_height');
   });
   const { value } = await world.pay(order);
-  await heldGuard(world, order, value);
+  await endedGuard(world, order, value, 'paid_approval_height', UNSIGNED_PAYMENT_TEXT);
   checkPages(world, 'payment', [false, false, false]);
   assert.deepEqual([requests, world.count('guard.withdrawPreparedWrite')], [3, 3]);
   assert.deepEqual(counts(world), [1, 1, 1]);

@@ -302,7 +302,7 @@ export function createPayDriver({
     // The local binding is closed. Only describe a failed cancellation as still open if the same withdrawn guard remains.
     if (cancelErr && ['paid_approval_stale', 'paid_approval_height'].includes(reason) && !isStopped()
       && step === reconciliation.heldStep(id) && isDeepStrictEqual(closed, savedState(owner, id))) {
-      return { view: withCause(mapPurchaseView(after, { historyMark: mark }), reason, message(false)) };
+      return { view: withCause(mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr }), reason, message(false)) };
     }
     const events = readers.history(id), end = events.at(-1), handoff = history.findLast(row => row.type === 'payment_handoff');
     if (isStopped() || after.status !== 'cancelled' || after.termsHash !== operation.termsHash || after.accountId !== operation.accountId
