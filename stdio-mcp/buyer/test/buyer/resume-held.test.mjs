@@ -31,6 +31,7 @@ test('adapter resume checks the ID and shipped activation before reading the cla
   const buyer = createBuyerAdapter({
     ...base,
     journal,
+    async getListing() { used.push('getListing'); },
     page: { prepare() { used.push('page.prepare'); } },
     terminal: { acquire() { used.push('terminal.acquire'); } },
     guards: { effectsStopped: () => false, effectsStoppedReason: () => null },
