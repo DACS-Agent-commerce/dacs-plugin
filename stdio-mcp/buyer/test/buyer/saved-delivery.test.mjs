@@ -12,7 +12,7 @@ const end = new Date(0).toISOString();
 const history = [{type: 'payment_handoff'}, {type: 'settled_verified', data: {txHash: hash}}];
 
 // The test supplies only the account, journal identity and saved events.
-export const readKeystoreAddress = () => 'buyer', isReserved = () => false;
+export const readKeystoreAddress = () => 'buyer', isReserved = () => false, withMoved = snapshot => snapshot;
 export const createPurchaseJournal = () => ({read: async () => ({store: {identity: 'saved'}})});
 export const createPurchaseOperations = () => ({history: () => history});
 export const createLocalPurchaseAccount = () => ({accountId});

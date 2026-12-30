@@ -8,7 +8,7 @@ import { FAULTS, newHome, OTHER_LISTING, REAL, released, standing } from '../hel
 
 // These load the product too, so they come after the test world.
 const { idOf, leaveRoom } = await import('./approval-archive-child.mjs');
-const { archivableStages } = await import('../../src/journal.mjs');
+const { archivableStages, withMoved } = await import('../../src/journal.mjs');
 const { plainRefusal } = await import('../../src/outcomes.mjs');
 const MAKES_ROOM = /A purchase that ended before its order record was sent makes room once the day of its reservation is over \(UTC\)\./;
 const documentOf = world => JSON.parse(readFileSync(world.journalFile, 'utf8'));
@@ -29,10 +29,11 @@ test('a full history refuses a new purchase on the day of the reservation and sa
   world.advance(24 * HOUR);
   const next = await world.buy(OTHER_LISTING, { newPurchase: true });
   assert.deepEqual([next.code, next.value?.status, sentOf(world.effects())], [null, 'awaiting_approval', ONE_CREATE], next.message);
-  const { approvals, useIntents, reservations } = documentOf(world), { useIntents: moved, approvals: closed } = await world.journal.withLock(owner => world.journal.archivedApproval(owner, id));
+  const { approvals, useIntents, reservations } = documentOf(world), whole = withMoved(await world.journal.read(), id), { useIntents: moved, approvals: closed } = await world.journal.withLock(owner => world.journal.archivedApproval(owner, id));
   assert.deepEqual([id in approvals, id in useIntents, moved['1:anchor-create'].writeState, closed[1].closed], [false, false, 'unsent', true]);
-  // Nothing was freed or moved to another day, and both reservations are still saved.
-  assert.deepEqual([debitsOf(world, id), reservations.filter(row => row.purchaseId === id).map(({ state }) => state)], [charged, ['linked', 'linked']]);
+  // Nothing was freed or moved to another day. Both reservations left the full file with the purchase and are still saved, in the archive.
+  assert.deepEqual(reservations.filter(row => row.purchaseId === id), []);
+  assert.deepEqual([debitsOf(world, id), whole.reservations.filter(row => row.purchaseId === id).map(({ state }) => state)], [charged, ['linked', 'linked']]);
 
   // A repeat of the same request shows the ending and changes nothing.
   const before = [readFileSync(world.journalFile, 'utf8'), world.history(id)], again = await world.buy();
