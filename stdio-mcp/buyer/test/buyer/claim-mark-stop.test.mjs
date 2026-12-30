@@ -108,7 +108,11 @@ test('after the client claim only the unsigned order frees the wallet and lets t
   await held.close();
 
   // The same stop without that signature has the exited holder and an unsigned wallet history.
-  const older = copyHome(t, home), next = await openStart(t, home);
+  // The startup reconciler needs the mark before the adapter itself is built.
+  const older = copyHome(t, home), next = await createStartWorld(t, {
+    home, ...REAL, startAt: START + 60_000,
+    bindJournal: (journal, address) => withClaimMark(journal, join(home, 'state'), address),
+  });
   const saved = await next.saved(id), slot = saved.slots[RECORD];
   assert.deepEqual([slot.writeState, slot.closed, slot.clientRequestHash], ['unsent', true, claims[0].data.requestHash]);
   assert.deepEqual([saved.held, saved.debits, sentOf(next.effects())], [BOTH, before.debits, NOTHING]);
