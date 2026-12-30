@@ -182,8 +182,8 @@ export function createServer(deps: Deps): McpServer {
         const r = conduct.decide(action);
         requireDecision(r);
         conduct.heartbeat();
-        if (!read && !name.endsWith('_prepare') && name !== 'demos_tx_submit' && name !== 'demos_onboard_create_wallet' && name !== 'demos_onboard_set_limit' && name !== 'demos_onboard_test_payment') {
-          // Effectful onboarding also uses the existing off-chat exact-action channel.
+        if (!read && !name.endsWith('_prepare') && name !== 'demos_tx_submit' && name !== 'demos_onboard_create_wallet' && name !== 'demos_onboard_set_limit' && name !== 'demos_onboard_test_payment' && name !== 'dacs_buy') {
+          // Effectful onboarding also uses the existing off-chat exact-action channel. dacs_buy asks for its own two approvals on the terminal.
           return ok(await requestContext.run({name, args}, () => stage(name,
             {headline: name, rows: [['action', name]], digest: ''}, [], {args}, 0n,
             async () => ({output: {result: throwIfToolFailed(await handler(args, extra))}, actualSpendOs: 0n}), {args})));

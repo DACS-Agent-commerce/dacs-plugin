@@ -47,7 +47,7 @@ run against a live wallet or node.
 
 `buyer/` holds a second MCP server (`dacs-stdio-buyer`), which finds a Listing,
 checks it, and is structured around two local human approvals for a purchase. The
-Claude Code plugin does not start it.
+Claude Code plugin does not start it, but can offer the same four tools itself.
 
 - **Funded purchases are closed.** Keystore mode starts for read-only discovery and
   Listing checks on testnet, and refuses `dacs_buy` with
@@ -62,8 +62,9 @@ default to `off`. Leave them off for legacy discovery. Choosing `purchase-only` 
 signing. With `buyer_wallet_mode` set to `keystore` as well, the plugin requires
 testnet, no mainnet opt-in and a `directory_origin` for the buyer Directory.
 The plugin checks the two modes, the network and that a Directory origin is set.
-The node and key options have no effect yet. The four buyer tools still run
-only on the separate server, which uses `DEMOS_RPC_URL` for purchases.
+With both modes on it has the four buyer tools over stdio, never over HTTP. They
+use `chain_rpc_url` for Listing checks. The separate server has the same tools and
+uses `DEMOS_RPC_URL`. Funded purchases stay closed on both.
 
 The three text options `directory_origin`, `chain_rpc_url` and
 `trusted_node_public_key` default to empty. The `rpc_url` option configures

@@ -46,8 +46,10 @@ and `npm run test:buyer:floor` on this server.
 ## Settings
 
 **Plugin settings.** The plugin checks the two modes, the network and that a
-Directory origin is set. The node and key options have no effect yet. Use the
-separate server for the buyer tools. Funded purchases stay closed.
+Directory origin is set. With both modes on it then has the four buyer tools of
+the separate server, and refuses to start without the buyer's own packages. The
+node option is for Listing checks and purchases, the key option for purchases.
+Funded purchases stay closed.
 
 - `wallet_mode` and `buyer_wallet_mode` default to `off` in the plugin. Empty
   mode values stop startup. `purchase-only` hides legacy DACS tools and disables
