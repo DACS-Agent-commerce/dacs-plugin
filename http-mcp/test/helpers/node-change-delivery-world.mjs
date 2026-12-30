@@ -76,7 +76,7 @@ export async function paidDeliveryWorld(t, { client = {}, verified = true, late 
   let txHash;
   if (!verified) {
     const { target, amountOs, expectedNonce: nonce } = world.coordinates.get(order.id), signed = signedPayment({ wallet, payee: target, amountOs, nonce });
-    world.transfers.set(txHash = signed.hash, { content: signed.content, state: 'included' });
+    world.transfers.set(txHash = signed.hash, { content: signed.content, signature: signed.signature, state: 'included' });
     keepRelayCopy({ w, signed, operationId: order.id, accountId, wallet: wallet.address });
   } else {
     txHash = await world.pay(order, 'included');
