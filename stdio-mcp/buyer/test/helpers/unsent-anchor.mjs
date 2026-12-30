@@ -57,12 +57,12 @@ export const orderRecords = async world => (await world.durableJournal.entries()
  * bytes in the record `signed`, whose SHA-256 is the artifact hash. `states` are `pass:state` texts. `change(content)` makes it another one than the one saved for `id`, and `kind`
  * names what it is.
  */
-export async function fileRecords(world, id, states, { change = () => {}, bytes, kind = 'create' } = {}) {
+export async function fileRecords(world, id, states, { change = () => {}, bytes, pinVersion, kind = 'create' } = {}) {
   const transaction = JSON.parse((await world.saved(id)).slots['1:anchor-create'].originalRequest).params[0].transaction, lane = world.walletLane;
   change(transaction.content);
   const signed = bytes ?? Buffer.from(JSON.stringify(transaction)).toString('base64'), artifactHash = createHash('sha256').update(Buffer.from(signed, 'base64')).digest('hex'), operationId = randomUUID();
   for (const [passId, state] of states.map(each => each.split(':')))
-    await appendRecord(world, { operationId, lane, kind, paidWrite: true, debitOs: '0', artifactHash, passId, state, ...(state === 'signed' && { bytes: signed }) });
+    await appendRecord(world, { operationId, lane, kind, paidWrite: true, debitOs: '0', artifactHash, passId, state, ...(pinVersion !== undefined && { pinVersion }), ...(state === 'signed' && { bytes: signed }) });
 }
 export async function appendRecord({ durableJournal }, record) {
   const { lane, artifactHash, passId, state } = record;

@@ -7,6 +7,7 @@ import { NOTHING, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
 import { assertBlocksNext, assertBuysNext, assertClientClaim, fileRecords, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { fileWithheldOrder } from './unsent-withheld.mjs';
 
 const CLAIM = 'guard.claimPreparedWrite', SENDING = { name: 'guard.startSending', phase: 'confirmTx' }, SAVE = 'saves.updateApprovals';
 const PLAN = { name: 'plans.put', stage: 'denied-unsigned' };
@@ -21,8 +22,8 @@ async function restart(t, killAt, fault) {
 /** Nothing but reads, and never a request for the order record of the stopped process. */
 const assertSentNothing = world => assert.deepEqual([sentOf(world.effects()), world.node.included.length], [NOTHING, 0]);
 
-// Before the close is saved, a restart does not inherit the original process's knowledge that the wallet stopped before sending.
-async function proveWithheld(world, id) {
+// A late copy after the client closed the key cannot supply an earlier call of that key.
+async function fileLateCopy(world, id) {
   assertClientClaim(world, id);
   await fileRecords(world, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
 }
@@ -45,9 +46,10 @@ test('after a stop at any save, only a saved proof lets a restart finish the rel
     const closed = killAt.name === SAVE && killAt.call === 2 && killAt.when === 'after';
     assert.equal(first.reconciliation.heldStep(id), closed ? null : 'anchor-readback-unavailable');
     const retiring = killAt.name === PLAN.name && killAt.when === 'before';
-    // The close saved the proof of the process that refused the key, so nothing has to be filed. A key row already closed
-    // before plan retirement cannot be reconciled with a later signature, so a new process may not assume the wallet is free.
-    if (!closed) await proveWithheld(first, id);
+    // The unsigned retirement already closed the key at the plan save. Preserve those late-copy cases.
+    if (killAt.name === PLAN.name || killAt.call === 2) {
+      if (!closed) await fileLateCopy(first, id);
+    } else await fileWithheldOrder(first, id);
     await first.close();
     const world = await createStartWorld(t, { home, startAt: START + HOUR / 60, ...REAL });
     assertSentNothing(world);
@@ -75,7 +77,7 @@ test('a stop that comes while a start is running leaves a claimed or an unsent o
     await world.journal.withLock(owner => world.reconciliation.run(owner));
     assert.deepEqual([[readFileSync(world.journalFile, 'utf8'), world.history(id)], ['saves.updateApprovals', 'service.cancel', 'service.retireUnsentAgreementPlan'].map(world.count)], [before, [0, 0, 0]]);
     assert.deepEqual(await standing(world, id), stillHeld({ writeState, heldStep: 'anchor-readback-unavailable' }));
-    await proveWithheld(world, id);
+    await fileWithheldOrder(world, id);
     await world.close();
     const next = await createStartWorld(t, { home, startAt, ...REAL });
     assert.deepEqual([await standing(next, id), sentOf(next.effects())], [released(), NOTHING]);

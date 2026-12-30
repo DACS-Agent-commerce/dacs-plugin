@@ -294,6 +294,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const world = {
     home: dir, journalFile: `${keystorePath}.purchases.json`, clock, guards, node, rig, seller, listings, journal, ledger, lane, guard, service, protocol, reconciliation: gate, settlementEvidence, readers, savedPurchases, ops, db: opened.db, address, binding, allowed, rail, pages, links, events, bridges, bridgeWallets,
     anchorPermit, options, requestOf, names, close, durableJournal, walletLane: laneKey, accountId: built.accountId,
+    observeBinding: () => sourceCapability.observeBinding(),
     buyer,
     advance, stop: reason => { stopReason = reason; }, closePages: () => real.close(),
     /** Change what is saved for the newest purchase, as another writer of the store would. */
