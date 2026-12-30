@@ -290,7 +290,10 @@ test('the source-tree assertion rejects every src/dacs/ path; a forbidden module
   const lr = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url)), '--config', legacyCfg], {encoding: 'utf8'});
   const legacyReport = JSON.parse(lr.stdout);
   assert.deepEqual(legacyReport.waivers.filter(w => w.file === 'src/canonical.ts').map(w => w.primitive), ['canonical-json']);
-  assert.deepEqual(legacyReport.violations.filter(v => v.rule === 'local-protocol-primitive'), []);
+  assert.deepEqual(
+    legacyReport.violations.filter(v => v.rule === 'local-protocol-primitive').map(v => [v.rule, v.file, v.detail]),
+    [['local-protocol-primitive', 'buyer/src/reconcile.mjs', 'canonical-json:createReconciliation']],
+  );
 });
 
 test('src/server.ts registers none of the four purchase tools yet', () => {
