@@ -3,7 +3,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { doubles, loadWithTransaction } from './purchase-doubles.mjs';
+import { doubles, loadShareIssuanceReader, loadWithTransaction } from './purchase-doubles.mjs';
 import { adapterClient } from './start-client.mjs';
 
 // Hooks must be in place before loading the installed client or buyer modules.
@@ -20,7 +20,7 @@ const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/pu
 const { createKeylessPurchaseSource, demosNetworkBindingId } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { TP1_DELIVERY_SOURCE_OPTIONS } = await import('@kynesyslabs/dacs-client/wallet/devnet-delivery-transport');
 const { nativeWalletLaneKey, withCheckedOperationHistory } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
-const withTransaction = await loadWithTransaction();
+const withTransaction = await loadWithTransaction(), shareIssuanceReader = await loadShareIssuanceReader();
 const { createDevnetAgreementTransport, createDevnetSettlementTransport, DEVNET_SETTLEMENT_POLICY } = await import(new URL('./wallet/devnet-native-transport.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href);
 const { canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
 const { assertTp1Binding, DACS_SELLER_HTTP_PATHS, TP1_APPROVED_IDENTITY_RECORD: record } = await import('@kynesyslabs/dacs/wire');
@@ -413,8 +413,10 @@ export async function createPayWorld(t, {
   const { getListing } = traced('host', { getListing: async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', ...rail } }) });
   doubles.change = (name, made) => keyless && name === 'createPurchaseService' ? traced('service', made) : made;
 
+  const tracedProtocol = traced('protocol', protocol);
+  shareIssuanceReader(tracedProtocol, protocol);
   const options = {
-    accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers),
+    accountId: built.accountId, service, protocol: tracedProtocol, readers: traced('readers', readers),
     getListing, walletFor: tracedWalletFor, guard, lane, reconciliation, journal: traced('journal', journal),
     page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, openStarts: built.openStarts, isSellerAdmitted: async () => true,
   };

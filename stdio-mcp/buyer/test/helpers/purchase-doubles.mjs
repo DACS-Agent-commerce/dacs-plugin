@@ -12,6 +12,13 @@ export async function loadWithTransaction() {
   return (await import(url)).withTransaction;
 }
 
+// A traced protocol is another object. The client reads the order proof by object, and the real host passes the original one.
+export async function loadShareIssuanceReader() {
+  const url = new URL('./dacs/purchase-issuance.mjs', import.meta.resolve('@kynesyslabs/dacs-client'));
+  if (!statSync(url, {throwIfNoEntry: false})) return () => {};
+  return (await import(url)).shareIssuanceReader;
+}
+
 /**
  * What the replaced functions answer from: the open sellers by origin and the saved Agreements by address and job. `factories` holds
  * the last options and result of each client factory the purchase store called; `change(name, made)` may put another result in its place.
@@ -88,6 +95,9 @@ export function commitmentReadback() {
     const saved = doubles.agreements.get(jobId);
     if (!saved) return unread;
     count(saved.calls, 'readCommitment');
-    return saved.unread ? unread : {status: 'verified', ...saved.commitment};
+    if (saved.unread) return unread;
+    // The real readback names the record that it read, at the one address that the job gives it.
+    const {finalityCommitmentAddress} = await import('@kynesyslabs/dacs'), address = finalityCommitmentAddress(jobId), {contentHash, signer} = saved.commitment;
+    return {status: 'verified', ...saved.commitment, address, ref: {anchor: {kind: 'storage-program', locator: address}, contentHash, signer}};
   }};
 }
