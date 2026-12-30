@@ -87,10 +87,14 @@ test('a session that ends while the node answers changes nothing of the purchase
   running.catch(() => {});
   await asked;
   db.prepare('DELETE FROM wallets WHERE address = ?').run(p.wallet);
-  const rows = databaseRows(db);
+  // The running check holds a claim on the purchase, which it gives back when it ends. Every other row stays as it was.
+  const claims = () => db.prepare('SELECT key FROM meta WHERE key = ?').all(`report/${p.operationId}`).length;
+  const others = () => JSON.parse(databaseRows(db)).map(([name, rows]) => [name, name === 'meta' ? rows.filter(({ key }) => key !== `report/${p.operationId}`) : rows]);
+  const rows = others();
+  assert.equal(claims(), 1);
   release();
   await assert.rejects(running, { code: 'not_found' });
-  assert.equal(databaseRows(db), rows);
+  assert.deepEqual([claims(), others()], [0, rows]);
   const reads = p.node.reads.length + p.node.asked.length;
   await assert.rejects(chain.getTransaction(p.signed.hash), { code: 'not_found' });
   await assert.rejects(chain.getIdentities(p.wallet), { code: 'not_found' });

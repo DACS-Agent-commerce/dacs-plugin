@@ -68,13 +68,13 @@ export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet
 // Tells `hear` each row once the journal has saved it, also each record it adds to a payment's dispatch history.
 function hearPuts(journal, hear) {
   const { put, putPaymentPair, appendUnderLock } = journal;
+  // A payment's lane and intent rows are saved together.
+  journal.putPaymentPair = async (lane, intent, row, ...expected) => {
+    await putPaymentPair(lane, intent, row, ...expected);
+    for (const key of [intent, lane]) hear(key, row);
+  };
   journal.put = async (key, row) => {
     await put(key, row);
-    hear(key, row);
-  };
-  // The transport saves the lane and the intent of a payment in one write.
-  journal.putPaymentPair = async (lane, key, row, expected) => {
-    await putPaymentPair(lane, key, row, expected);
     hear(key, row);
   };
   journal.appendUnderLock = async (lane, key, row) => {

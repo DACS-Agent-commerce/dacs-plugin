@@ -589,7 +589,7 @@ test('restart readback keeps allowUnretained false on observeTransfer while obse
     { hash: tx.hash, allowUnretained: true },
   ]);
   assert.notEqual(observeTransferResult?.status, 'included');
-  assert.equal(observePurchaseResult?.sourceDisposition, 'included');
+  assert.equal(observePurchaseResult?.status, 'included');
 });
 
 test('the session chain reader uses the saved copy bound to its wallet and rejects when the session ends during the read', async (t) => {
@@ -609,7 +609,7 @@ test('the session chain reader uses the saved copy bound to its wallet and rejec
   // Without sourceDisposition and without a saved copy, answers unavailable.
   assert.deepEqual(await sessionChain.observePurchaseTransfer(tx.hash), { status: 'unavailable', reason: 'no signed copy to compare with' });
 
-  // With a saved copy for this wallet, verifies through the real source reader and sets sourceDisposition: 'included'.
+  // With a saved copy for this wallet, verifies through the real source reader and answers its observation.
   transaction(db, () => {
     const relay = relayAccess.mint({ operationId: prepared.id, phases: RELAY_PHASES });
     const now = () => Date.now();
@@ -619,7 +619,7 @@ test('the session chain reader uses the saved copy bound to its wallet and rejec
       .run(relay.capabilityHash, prepared.id, buyer.accountId, buyer.wallet, tx.hash, now(), now() + 60_000, tx.hash, digest(tx));
     saveConfirmedPaymentCopy({ db, operationId: prepared.id, capabilityHash: relay.capabilityHash, wallet: buyer.wallet, hash: tx.hash, canonicalHash: digest(tx), transaction: tx, now });
   });
-  assert.equal((await sessionChain.observePurchaseTransfer(tx.hash)).sourceDisposition, 'included');
+  assert.equal((await sessionChain.observePurchaseTransfer(tx.hash)).status, 'included');
 
   // Another wallet's confirmed payment copy is never returned for this session.
   const other = createEphemeralWallet();

@@ -20,7 +20,8 @@ async function assertHeld(w, order, { message, ...extra } = {}) {
   assert.equal(w.events(order, 'payment_uncertain').length, 1);
   assert.deepEqual(w.events(order, 'cancelled'), []);
   assert.deepEqual(w.coordinates(order), coordinates);
-  await assert.rejects(w.prepare('next'), { code: 'unresolved_payment', details: { operationId: id, status: 'payment_uncertain' } });
+  await assert.rejects(w.prepare('next'), { code: 'unresolved_payment', details: { operationId: id, status: 'payment_uncertain',
+    openPaidOrders: [{ operationId: id, listingId: 'fixture-report', version: 1, payment: 'unknown', paidAt: null, txHash: null }] } });
   assert.deepEqual(w.seen(), seen);
   assert.deepEqual([seen.signatures, seen.confirms, seen.broadcasts], [0, [], []]);
 }

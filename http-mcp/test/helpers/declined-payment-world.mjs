@@ -26,11 +26,11 @@ const LATE_LEASE = 'a'.repeat(32);
 const nonceOf = (node, address) => Math.max(0, ...[...node.applied.values()].filter(({ hash, content }) => content.from === address && !node.failed.has(hash)).map(({ content }) => content.nonce));
 const answered = (response) => Response.json({ result: 200, response, require_reply: false, extra: null });
 
-// The four edits and the fee the wallet adds to a payment it signs.
+// The four edits and the fee the wallet adds to a payment it signs, in the wallet SDK's order: the reference block comes last.
 function signedContent(content) {
   const { from, to, amount } = content, edit = (type, operation, account, value) => ({ type, operation, isRollback: false, account, txhash: '', amount: value });
-  return { ...content, transaction_fee: fee(), reference_block: 41, from_ed25519_address: from,
-    gcr_edits: [edit('balance', 'remove', from, amount), edit('balance', 'add', to, amount), edit('balance', 'remove', from, 1), edit('nonce', 'add', from, 1)] };
+  return { ...content, transaction_fee: fee(), from_ed25519_address: from,
+    gcr_edits: [edit('balance', 'remove', from, amount), edit('balance', 'add', to, amount), edit('balance', 'remove', from, 1), edit('nonce', 'add', from, 1)], reference_block: 41 };
 }
 
 /**
