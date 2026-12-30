@@ -131,7 +131,9 @@ test('every file of the packed buyer loads in its own process with only the inst
 
   // The symlinks stay unresolved, so no package is found through the repository's own folders.
   const probe = consumer(dir);
-  const failed = [], queue = [...modules];
+  // A type declaration is no module, so nothing can load it. The module that it describes is loaded.
+  const isDeclaration = path => path.endsWith('.d.mts') && modules.includes(path.replace(/\.d\.mts$/, '.mjs'));
+  const failed = [], queue = modules.filter(path => !isDeclaration(path));
   async function load() {
     for (let path; (path = queue.shift());) {
       await promisify(execFile)(process.execPath, ['--preserve-symlinks', probe, 'load', join(dest, path)],

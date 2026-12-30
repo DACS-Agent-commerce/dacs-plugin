@@ -62,6 +62,8 @@
     "src/purchase-record.mjs",
     "src/purchase-settings.mjs",
     "src/purchase-store.mjs",
+    "src/purchase-tools.d.mts",
+    "src/purchase-tools.mjs",
     "src/reconcile.mjs",
     "src/reservation-lane.mjs",
     "src/resolve-purchase.mjs",

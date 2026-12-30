@@ -9,7 +9,7 @@
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { listenKeyless } from './http_transport.js';
 import { loadConfig, readPassphrase, writeBlocker } from './config.js';
-import { pluginPurchaseMode } from './purchase-entry.js';
+import { pluginPurchaseSettings } from './purchase-entry.js';
 import { SecretGuard } from './secrets.js';
 import { installConsoleGuard, log } from './log.js';
 import { DemosChain } from './chain.js';
@@ -149,7 +149,7 @@ async function serveHttp(): Promise<void> {
 
 async function serve(): Promise<void> {
   const config = loadConfig();
-  pluginPurchaseMode(config);
+  const purchaseSettings = await pluginPurchaseSettings(config);
   const guard = processGuard;
   installConsoleGuard(guard);
   const chain = new DemosChain(config.rpcUrl, guard);
@@ -175,7 +175,14 @@ async function serve(): Promise<void> {
   });
   const blocker = writeBlocker(config, true);
   log(`v${VERSION} network=${config.network} rpc=${config.rpcUrl} writes=${blocker ? 'off (' + blocker + ')' : 'ON, confirm via ' + config.confirmChannels.join('+')}`);
-  await server.connect(new StdioServerTransport());
+  const transport = new StdioServerTransport();
+  if (!purchaseSettings) return server.connect(transport);
+  // Loaded only here, because the buyer has its own dependencies.
+  const { BUYER_APPROVAL_ORIGIN, registerPurchaseTools, wireEntryShutdown } = await import('../buyer/src/purchase-tools.mjs');
+  const { close } = registerPurchaseTools(server, { ...purchaseSettings, approvalOrigin: BUYER_APPROVAL_ORIGIN });
+  await server.connect(transport);
+  // The purchase parts close first. Then the process ends by itself, or after five seconds if something else keeps it alive.
+  wireEntryShutdown({ stdin: process.stdin, transport, proc: process, close, onDone: () => { setTimeout(() => process.exit(), 5_000).unref(); } });
 }
 
 async function main(): Promise<void> {

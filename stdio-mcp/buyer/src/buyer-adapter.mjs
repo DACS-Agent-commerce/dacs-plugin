@@ -1225,6 +1225,16 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     }).catch(() => {});
   }
 
+  /** Read this purchase alone back from the chain under the wallet's lock, unless the opening of this part has just done that for every purchase.
+   * The view says `verified: true` only when the client's saved status and the journal then name the same proven end of the payment and no step
+   * holds the purchase. It asks no seller, opens no page and signs nothing. */
+  const freshStatus = (purchaseId, isJustOpened) => journal.withLock(async owner => {
+    const isRead = !isStopped() && (isJustOpened || await reconciliation.run(owner, { purchaseId }) !== 'pending');
+    const operation = readers.operation(purchaseId), payment = journal.liveView().entries[purchaseId]?.payment;
+    const isDecided = (operation.status === 'settled_verified' && payment === 'done') || (operation.status === 'superseded' && payment === 'failed');
+    return Object.freeze({ ...await mapWithBinding(operation), verified: isRead && isDecided && !reconciliation.heldStep(purchaseId) });
+  });
+
   const isUnmatched = purchaseId => reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
   /** A held approval uses the same saved view even before its deadline. Only the locked check can end it. */
   const isOverdue = kept => (approvalDeadlineMs(kept) <= clock.now() && (UNPAID.includes(kept.status) || (ENDED.includes(kept.status) && (isKept(kept.id) || isUnmatched(kept.id)))))
@@ -1366,11 +1376,14 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
       }
       return paidViews.has(view) ? paidView(purchaseId, view) : nameKept(view, isKept(purchaseId, await mayBeReserved(readers.operation(purchaseId))));
     },
-    /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */
-    async status(purchaseId) {
+    /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. With `isFresh` it reads the chain first
+     * and says in `verified` whether that proved the end of the payment. `isJustOpened` is used as in `buy`. */
+    async status(purchaseId, { isFresh = false, isJustOpened = false } = {}) {
       if (!isPurchaseId(purchaseId)) refuse('purchase_id_invalid');
       if (journal.claimMark) await journal.claimMark.check();
-      const view = await mapWithBinding(readers.operation(purchaseId) ?? refuse('purchase_not_found'));
+      const saved = readers.operation(purchaseId) ?? refuse('purchase_not_found');
+      if (isFresh) return freshStatus(purchaseId, isJustOpened);
+      const view = await mapWithBinding(saved);
       return !canReadIssuance && (view.status === 'payment_handoff' || PURCHASE_FINISHED_STATUSES.includes(view.status)
         || reconciliation.heldStep(purchaseId) === 'payment-readback-unavailable')
         ? sayStart(view, () => savedOf(purchaseId)) : view;
