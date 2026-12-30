@@ -517,7 +517,7 @@ export async function createAnchoredTemplate(_t, opts = {}) {
   } finally {
     await world.close();
   }
-  return { dir, id: anchored.id, priceOs: anchored.priceOs, deadlineAt: anchored.deadlineAt, startAt: opts.startAt ?? START };
+  return { dir, id: anchored.id, priceOs: anchored.priceOs, deadlineAt: anchored.deadlineAt, startAt: world.clock.now() };
 }
 
 /** Open an isolated Pay world cloned from a real Start template. */
