@@ -12,6 +12,8 @@ import { sha256Hex } from '@kynesyslabs/dacs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const { transaction } = await import('../src/store/database.mjs');
+const { clientLaneReader } = await import('../src/sdk/switch-on.mjs');
+const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { endCancelled, ownEntry, recordOf, relayPayment, stoppedPayment } = await import('./helpers/payment-close-world.mjs');
 
 const CHILD = fileURLToPath(new URL('./helpers/payment-close-child.mjs', import.meta.url)), LEASE = 'ab'.repeat(16), HASH = 'e5'.repeat(32), LIMIT = { timeout: 180_000 };
@@ -210,16 +212,21 @@ test('W13 a late report or old cancel cannot finish it', LIMIT, async t => {
   assert.throws(() => endCancelled(w.parts(), input), held);
   await blocked(w, 'after a hash was attached');
 
-  // The installed client's own cancel does not know the close, so it can write its source entry and no more.
-  const old = await stoppedPayment(t);
+  // Direct cancellation without payment_close_checked is still refused by the database trigger (src/store/database.mjs).
+  // With signedLane wired as in src/sdk/switch-on.mjs and closePayment omitted, the client cannot finish the closed signed grant.
+  // Without signedLane on a source with .rpc, dacs-client src/devnet-demo/issued-readback.mjs:581-585 answers 'unsigned' and
+  // dacs-client src/purchases.mjs:2347 records payment_close_checked for open-paid-orders.mjs:33-39 (added since sdk-alpha3).
+  const old = await stoppedPayment(t, { web: async ({ world, now }) => ({ protocol: { signedLane: clientLaneReader(createSignedLaneReader({ db: world.db, now })) } }) });
   old.bind();
   const asked = await old.input();
   assert.equal(old.parts().closePayment(asked), 'closed');
-  await assert.rejects(old.purchase.cancel(), unproven);
-  assert.equal(old.purchase.status(), 'payment_handoff');
+  assert.throws(() => old.opened.ops.transition(old.id, old.purchase.status(), 'cancelled', { data: { nonceFence: asked.nonceFence } }), unproven);
+  assert.equal((await old.purchase.cancel()).cancelled, false);
+  assert.equal(old.purchase.status(), 'payment_uncertain');
+  assert.equal(old.opened.ops.history(old.id).filter(({ type }) => type === 'payment_close_checked').length, 0);
   await blocked(old, 'after a cancel without the close\'s mark');
   // The control: after a restart the same buyer's explicit cancellation, with every check, ends it.
-  old.reopen();
+  await old.reopen();
   await blocked(old, 'after a restart');
   assert.equal(old.parts().closePayment(asked), 'closed');
   assert.equal(endCancelled(old.parts(), asked).status, 'cancelled');
