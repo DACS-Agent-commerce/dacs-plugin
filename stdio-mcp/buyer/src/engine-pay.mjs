@@ -276,13 +276,19 @@ export function createPayDriver({
       const view = mapPurchaseView(readers.operation(id), { isHeldBack: isStopped() });
       return { view: justWithdrawn ? withCause(view, reason, UNSIGNED_PAYMENT_TEXT) : view };
     };
-    const current = () => !isStopped() && [null, 'anchor-readback-unavailable'].includes(reconciliation.heldStep(id))
-      && isDeepStrictEqual(saved, savedState(owner, id));
+    const step = reconciliation.heldStep(id), paymentHeld = step === 'payment-readback-unavailable';
+    const current = () => !isStopped() && (paymentHeld || [null, 'anchor-readback-unavailable'].includes(step))
+      && reconciliation.heldStep(id) === step && isDeepStrictEqual(saved, savedState(owner, id));
     if (!current()) return held();
     const key = JSON.stringify([terms.network, terms.domain.chainIdentity, terms.buyer.wallet]);
     let record;
     try { ({ record } = await service.nativePaymentLaneRead({ operationId: id, token: readers.token(id), key })); }
     catch { return held(); }
+    // An opening read may have held this issued guard. Only the client's locked
+    // proof that this exact request was closed before signing can resolve that hold.
+    const refusal = record?.refusal;
+    if (paymentHeld && (refusal?.code !== 'payment_refused_before_signature' || refusal.operationId !== id
+      || refusal.requestHash !== state.protocol.nativePaymentRequestHash)) return held();
     const receipt = state.protocol.agreement.anchorReceipt;
     if (record?.readback !== true || record.retained?.stage !== 'broadcast-accepted' || record.retained.hash !== receipt.transactionRef.value
       || record.retained.nonce !== Number(receipt.nonce) || !current()) return held();
@@ -291,7 +297,7 @@ export function createPayDriver({
     if (!saved.records[2].closed) await guard.closeBinding(owner, { purchaseId: id, approval: 2, reason });
     const closed = savedState(owner, id);
     if (isStopped() || !withdrawnGuard(closed) || !closed.records[2].closed || !isDeepStrictEqual(operation, closed.operation)
-      || !isDeepStrictEqual(history, closed.history) || reconciliation.heldStep(id) === 'unmatched-reservation') return held();
+      || !isDeepStrictEqual(history, closed.history) || reconciliation.heldStep(id) !== step) return held();
     const { after, mark } = await cancelAndReread(id, id, markHistory);
     const events = readers.history(id), end = events.at(-1), handoff = history.findLast(row => row.type === 'payment_handoff');
     if (isStopped() || after.status !== 'cancelled' || after.termsHash !== operation.termsHash || after.accountId !== operation.accountId
