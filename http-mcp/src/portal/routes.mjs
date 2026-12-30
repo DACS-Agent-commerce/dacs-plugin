@@ -573,7 +573,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     canDecline = answer.delivery?.state !== 'claimed' || answer.delivery.retirement === 'retired',
     notice = status === 'settled_verified' && paymentRefused(operation.state?.protocol) ? 'Paid. The seller refused the payment report.'
       : deliveryOpen && sellerReview(operation.state.protocol) ? 'The seller has to check this payment.'
-      : deliveryOpen && restartCheck && !linkChanged && !held && !stopped && !paused && !['delivery-ready', 'delivered'].includes(operation.state.protocol?.nativeEvidence?.delivery) ? 'Paid. We are still telling the seller.' : null,
+      // The payment is reported again only under the purchase's own saved link, so a purchase without that row is not named here.
+      : deliveryOpen && restartCheck && !isLinkChanged(operation, true) && !held && !stopped && !paused && !['delivery-ready', 'delivered'].includes(operation.state.protocol?.nativeEvidence?.delivery) ? 'Paid. We are still telling the seller.' : null,
     told = notice ? `${notice} Do not pay again. Keep your order number: ${operation.id}.`
       : earlierVersion ? earlierVersionText({ held, canDecline: Boolean(pendingAction && canDecline) })
       : cancelledPause && holdsWallet ? `This purchase was cancelled.${releaseNotice} Its wallet may still be locked. Do not send its request again.${held || stopped ? '' : ' Preparing another purchase in ChatGPT tries the release again.'}`
@@ -583,7 +584,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       : shown.recordedOrderEnded ? recordedOrderEndedText(operation.id) : null,
     // The sentence about a changed node stands after the text of the state and never in its place. A paid purchase also names a network
     // that is not proven; an open payment names it with its payment status.
-    evidence = purchases.portalEvidence(operation),
+    // The client's text of an ended purchase does not stand beside an outcome that is not known.
+    portalEvidence = purchases.portalEvidence(operation),
+    evidence = outcomeUnknown && status === 'agreement_pending' && hasEnded(operation) ? withNext(portalEvidence, null) : portalEvidence,
     progress = agreementProgress(operation.state?.protocol, { status, outcomeUnknown, stage: evidence.protocol?.stage, revision: evidence.protocol?.revision, jobId: operation.terms.protocol?.jobId ?? null, history: historyOf(operation), delivery: answer.delivery }),
     // For an issued CREATE the client gives the specific readback instructions for that one request.
     advice = progress.advice && progress.agreementSignatureSaved && answer.delivery && evidence.protocol?.stage === 'agreement-signing'
