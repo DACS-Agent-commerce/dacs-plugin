@@ -151,8 +151,8 @@ export function admissionOver(db, { accounts, now, stopped = () => false }) {
  * `signature()` and `lease(id)`. `parts()` returns the stores and the closing action over the open database, `input()` the
  * client's question about this payment, and `reopen()` restarts the service over the same files.
  */
-export async function stoppedPayment(t) {
-  const world = await openInstalledPurchases(t), { purchase, second, opened, clock, buyer } = world, now = clock.now, state = { binding: BINDING_DIGEST };
+export async function stoppedPayment(t, options = {}) {
+  const world = await openInstalledPurchases(t, options), { purchase, second, opened, clock, buyer } = world, now = clock.now, state = { binding: BINDING_DIGEST };
   // The helper saves both purchases with a fixture terms hash; the client's own prepare hashes the terms it saves.
   for (const { id } of [purchase, second]) opened.db.prepare('UPDATE operations SET terms_hash=? WHERE id=?').run(contentHash(opened.ops.get('buyer', id).terms), id);
   const parts = () => closeParts(opened.db, { now, state });
