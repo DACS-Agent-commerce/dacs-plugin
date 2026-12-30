@@ -344,14 +344,14 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
           if (clearPaymentNonce(await parts.walletRecords(), binding)) read.clearWrite = binding.reservedWriteId;
         } catch { /* Without readable wallet history the withdrawal remains unproven. */ }
       }
-      const history = operation?.status === 'cancelled' && readers.history(purchaseId);
-      if (history && recordedWithdrawal(operation, history)) {
+      const events = operation?.status === 'cancelled' && readers.history(purchaseId);
+      if (events && recordedWithdrawal(operation, events)) {
         // The pre-guard verifier excludes issued guards. Keep checking the same
         // operation, history and clear nonce across the settlement intent write.
         read.current = () => !!read.clearWrite && read.clearWrite === effect.read.clearWrite
           && isDeepStrictEqual(records, effect.read.records) && isDeepStrictEqual(operation, readers.operation(purchaseId))
-          && isDeepStrictEqual(history, readers.history(purchaseId));
-      } else if (history && needsWalletProof(operation, history)) {
+          && isDeepStrictEqual(events, readers.history(purchaseId));
+      } else if (events && needsWalletProof(operation, events)) {
         const unproven = () => refusal('wallet_close_unproven');
         try {
           const current = await readers.walletEnding.verify({owner: open.owner, journal, ledger, id: purchaseId}, records);
