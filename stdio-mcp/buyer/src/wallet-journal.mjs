@@ -82,6 +82,8 @@ export function createKeyCalls({durableJournal, walletIdentity: {network, chainI
     exited(purchaseId) {
       return durableJournal.inspectLocks().some(lock => lock.key === 'plugin/agreement/' + purchaseId && lock.holder === 'exited');
     },
+    /** Whether this wallet ever took an order record for this address. It says nothing about a signature. */
+    taken: async nativeAddress => await durableJournal.get(walletLaneKey(JSON.stringify([network, chainIdentity, address, nativeAddress]))) !== undefined,
     async called({nativeAddress, requestHash, nonce}, restart) {
       const row = await durableJournal.get(walletLaneKey(JSON.stringify([network, chainIdentity, address, nativeAddress])));
       if (row === undefined) return false;

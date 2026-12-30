@@ -505,8 +505,8 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     const scope = ending.getStore();
     try {
       if (!scope?.active || question?.accountId !== accountId || question?.operationId !== scope.purchaseId) return {complete: false};
-      const {owner, purchaseId: operationId, revision, state} = scope;
-      const requestHash = state === 'own-wallet' ? issuedRequest(owner, operationId, revision)
+      const {owner, purchaseId: operationId, revision, state, ownWallet} = scope;
+      const requestHash = ownWallet ? issuedRequest(owner, operationId, revision)
         : agreementRequestHash(JSON.parse(anchorSlot(journal, owner, operationId).originalRequest).params[0]);
       if (requestHash) return {complete: true, operationId, delivery: {requestHash, state}};
     } catch { /* No readable request. */ }
@@ -750,7 +750,11 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (isDecided) refusedHere.add(purchaseId);
     // When the time is over, the client saves the expiry and then refuses the cancel. Its own refusal below decides.
     if (!operationIsOver(readers.operation(purchaseId))) await service.cancel(request).catch(error => { if (error?.code !== 'invalid_state') throw error; });
-    const scope = {owner, purchaseId, revision, state: ownWallet ? 'own-wallet' : 'issued', active: true};
+    // Only this wallet gets the request. Once it took it, the client proves the end from the wallet's own records and asks for that answer.
+    // A request that the client has saved as never fetched keeps the answer it was saved with.
+    const isTaken = ownWallet || (await keyCalls?.taken(create.transaction.content.to) === true
+      && readers.history(purchaseId).findLast(({type}) => type === 'protocol_wallet_anchor_not_issued')?.data?.reason !== 'request-not-fetched');
+    const scope = {owner, purchaseId, revision, ownWallet, state: isTaken ? 'own-wallet' : 'issued', active: true};
     let result;
     try {
       result = await ending.run(scope, () => service.retireUnsentAgreementPlan(request));
