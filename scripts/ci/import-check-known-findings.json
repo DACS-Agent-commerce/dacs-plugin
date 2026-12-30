@@ -1205,6 +1205,14 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-paid-writes.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/storage_tx.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/approval-records.mjs",
       "kind": "computed-member",
       "detail": "[approval]: {...binding, closed: true, closedRevision}",
@@ -1573,6 +1581,14 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/daily-limit.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/spend.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/directory.mjs",
       "kind": "computed-member-read",
       "detail": "raw.revocation[member]",
@@ -1642,6 +1658,22 @@
       "detail": "useIntents[purchaseId]",
       "count": 1,
       "reason": "saved slots of one purchase, looked up by its id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine-pay.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/fee-ceilings.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
     },
     {
       "plugin": "stdio-mcp",
@@ -1738,6 +1770,14 @@
       "detail": "value[key]",
       "count": 2,
       "reason": "member of a journal record, by its own names or a fixed list"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/listing-terms.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
     },
     {
       "plugin": "stdio-mcp",
@@ -1877,6 +1917,30 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/approval.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/confirm-text.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/purchase-gates.mjs",
       "kind": "computed-member",
       "detail": "[flag]: newPurchase = false",
@@ -1941,11 +2005,27 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-settings.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/config.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/purchase-store.mjs",
       "kind": "computed-member-read",
       "detail": "useIntents[id]",
       "count": 1,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/purchase-store.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
     },
     {
       "plugin": "stdio-mcp",
@@ -2042,6 +2122,14 @@
       "detail": "useIntents[purchaseId]?.[ANCHOR_SLOT]",
       "count": 1,
       "reason": "Read the issued order slot while the client checks this purchase under the current owner lock."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/storage_tx.js",
+      "count": 1,
+      "reason": "Built file. The import check leaves the compiled storage address helper in stdio-mcp/dist and omits the buyer/dist staging copy."
     },
     {
       "plugin": "stdio-mcp",
@@ -2221,6 +2309,22 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/config.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/seller-data.mjs",
       "kind": "computed-member-read",
       "detail": "item[key]",
@@ -2317,11 +2421,43 @@
     },
     {
       "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-ending.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/storage_tx.js",
+      "count": 1,
+      "reason": "Built file. The import check leaves the compiled storage address helper in stdio-mcp/dist and omits the buyer/dist staging copy."
+    },
+    {
+      "plugin": "stdio-mcp",
       "file": "buyer/src/wallet-seam.mjs",
       "kind": "computed-member-read",
       "detail": "entries[id]",
       "count": 1,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/spend.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/config.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
     }
   ]
 }

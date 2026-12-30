@@ -1005,7 +1005,7 @@ test('a lock file that is replaced during the last node read before a signature 
       assert.deepEqual(outcome, { class: 'readback-only', code: 'agreement_rejected', retry: 'none', transportInvoked: null });
       assert.deepEqual(answer.value.diagnostics, { ended: false, plan: 'none', reservation: 'purchase_release_unproven' });
     } else {
-      const { purchaseId, outcome, status, message } = answer.value;
+      const { outcome, status, message } = answer.value;
       assert.deepEqual([outcome.class, outcome.code, status], ['suspended', 'writes_stopped', count === 0 ? 'agreement_pending' : 'payment_handoff']);
       assert.equal(message, count === 0 ? KEPT
         : 'Purchases are stopped. The payment status is unknown. All reserved amounts stay held.', inspect(answer));

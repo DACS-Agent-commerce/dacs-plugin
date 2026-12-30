@@ -268,7 +268,7 @@ function discoveryTree(t) {
   const dir = setup(t);
   for (const folder of ['test/browser', 'test/fixtures', 'test/helpers', 'test/sub/deeper', 'test/sub/fixtures', 'deploy/test']) mkdirSync(join(dir, folder), { recursive: true });
   for (const file of ['test/unit.test.mjs', 'test/sub/nested.test.mjs', 'test/sub/deeper/leaf.test.mjs', 'test/top.browser.test.mjs', 'test/browser/other.test.mjs']) copyFileSync(join(root, fixture('pass')), join(dir, file));
-  for (const file of ['deploy/test/unit.test.mjs', 'test/fixtures/fail.test.mjs', 'test/helpers/fail.test.mjs',
+  for (const file of ['deploy/test/unit.test.mjs', 'test/dacs-loopback-fixture.test.mjs', 'test/fixtures/fail.test.mjs', 'test/helpers/fail.test.mjs',
     'test/sub/fixtures/fail.test.mjs', 'test/helper.mjs', 'test/old.test.js', 'test/unit.test.mjs.bak', 'test/sub/notes.test.mjs.txt']) copyFileSync(join(root, fixture('fail')), join(dir, file));
   return dir;
 }
@@ -300,12 +300,12 @@ test('discovery has one root, test/; a missing root fails', async (t) => {
 });
 
 // The test files on disk, walked independently of the runner: every *.test.mjs under test/, outside fixtures/ and
-// helpers/ directories; without the browser flag also outside browser/ directories
+// helpers/ directories, except the runner's module file; without the browser flag also outside browser/ directories
 // and not named *.browser.test.mjs.
 function onDisk(browser) {
   return readdirSync(join(root, 'test'), { recursive: true }).map((name) => `test/${name.split('\\').join('/')}`).filter((file) => {
     const dirs = file.split('/').slice(1, -1);
-    return file.endsWith('.test.mjs') && !dirs.some((dir) => dir === 'fixtures' || dir === 'helpers')
+    return file.endsWith('.test.mjs') && file !== 'test/dacs-loopback-fixture.test.mjs' && !dirs.some((dir) => dir === 'fixtures' || dir === 'helpers')
       && (browser || (!dirs.includes('browser') && !file.endsWith('.browser.test.mjs')));
   }).sort();
 }

@@ -53,8 +53,7 @@ See the [buyer guide](BUYER.md) to install and start it.
 
 The plugin accepts five buyer options. Both `wallet_mode` and `buyer_wallet_mode`
 default to `off`. Leave them off for legacy discovery. Choosing `purchase-only` for
-`wallet_mode` hides the legacy DACS tools on both transports and disables legacy
-signing. With `buyer_wallet_mode` set to `keystore` as well, the plugin requires
+`wallet_mode` disables legacy signing on both transports. With `buyer_wallet_mode` set to `keystore` as well, the plugin requires
 testnet, no mainnet opt-in and a `directory_origin` for the buyer Directory.
 The plugin checks the two modes, the network and that a Directory origin is set.
 With both modes on it has the four buyer tools over stdio, never over HTTP. They

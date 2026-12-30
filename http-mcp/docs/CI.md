@@ -122,9 +122,10 @@ deferred tests follows, over the joined results. The last step passes only when
 ## The test command
 
 `npm run test:ci` discovers `*.test.mjs` files under `test/`, the only root,
-excluding `fixtures/` and `helpers/` directories. It passes `--browser`, which
-adds `*.browser.test.mjs` files and `browser/` directories; without that flag
-the runner leaves them out. A run
+excluding `fixtures/` and `helpers/` directories and
+`test/dacs-loopback-fixture.test.mjs`, a shared fixture module that registers
+no tests. It passes `--browser`, which adds `*.browser.test.mjs` files and
+`browser/` directories; without that flag the runner leaves them out. A run
 whose `test/` is missing fails at once. Each file runs sequentially in a separate
 Node process, with `NODE_ENV=test`, and a 600-second deadline. A deadline kills the
 entire process group; so does interrupting the run (Ctrl-C or `SIGTERM`), which

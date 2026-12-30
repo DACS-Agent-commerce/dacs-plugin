@@ -17,7 +17,7 @@ import { demToOs, OS_PER_DEM } from './amount.js';
 import { maybeParseJson } from './json.js';
 import { denomination } from '@kynesyslabs/demosdk';
 import { createHash } from 'node:crypto';
-import { installWriteAttemptGuard } from '@kynesyslabs/dacs/write-attempt-guard';
+import { installWriteAttemptGuard, WriteAttemptRefusedError } from '@kynesyslabs/dacs/write-attempt-guard';
 import { canonicalBytes } from './canonical.js';
 import { READ_MAX_BYTES, readExecutionRpc } from './execution_read.js';
 import type { SecretGuard } from './secrets.js';
@@ -196,7 +196,9 @@ function readTxAmount(v: unknown, osActive: boolean | null): string {
 }
 
 function sanitizeError(e: unknown, guard: SecretGuard): Error {
-  const msg = e instanceof Error ? e.message : String(e);
+  // The guard's own text names no reason. Its cause says why nothing was signed or sent.
+  const told = e instanceof WriteAttemptRefusedError && e.cause instanceof Error ? e.cause : e;
+  const msg = told instanceof Error ? told.message : String(told);
   return new Error(guard.redact(msg).slice(0, 500));
 }
 

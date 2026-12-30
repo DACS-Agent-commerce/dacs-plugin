@@ -769,6 +769,8 @@ test('each legacy effect guard uses its own opener configuration', async (t) => 
   const mnFile = join(a.dir, 'mnemonic');
   writeFileSync(mnFile, MNEMONIC, { mode: 0o600 });
   a.cfg.mnemonicFile = mnFile;
+  // The key comes from the mnemonic file for this one opening; the keystore's own marker is checked afterwards.
+  a.cfg.keystorePath = undefined;
   let seenSecond: (() => void) | undefined;
   let seenThird: (() => undefined) | undefined;
   const open = createLegacyWalletOpener(a.cfg, new SecretGuard(), {
@@ -779,6 +781,7 @@ test('each legacy effect guard uses its own opener configuration', async (t) => 
     },
   });
   await assert.rejects(open(), /stop after capture/);
+  a.cfg.keystorePath = a.keystorePath;
   assert.equal(typeof seenSecond, 'function');
   assert.equal(typeof seenThird, 'function');
   assert.equal(seenThird!(), undefined);

@@ -34,6 +34,8 @@ const KEPT_READ_TOOLS = [
   'demos_storage_read',
   'demos_tx_get',
 ] as const;
+// The keyless surface has no wallet, so it registers no onboarding or alignment session.
+const FULL_SURFACE_ONLY = new Set<string>(['demos_onboard_status']);
 
 test('none of the seven demos_dacs_* names register on full or keyless surfaces in any wallet mode', async (t) => {
   for (const surface of ['full', 'keyless'] as const) {
@@ -55,7 +57,7 @@ test('none of the seven demos_dacs_* names register on full or keyless surfaces 
         assert.ok(!tools.includes(retired), `${surface} ${walletMode} registered ${retired}`);
       }
       for (const kept of KEPT_READ_TOOLS) {
-        assert.ok(tools.includes(kept), `${surface} ${walletMode} missing ${kept}`);
+        assert.equal(tools.includes(kept), surface === 'full' || !FULL_SURFACE_ONLY.has(kept), `${surface} ${walletMode} missing ${kept}`);
       }
     }
   }

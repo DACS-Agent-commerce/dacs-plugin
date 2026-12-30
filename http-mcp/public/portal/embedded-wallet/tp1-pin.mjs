@@ -65,7 +65,7 @@ export function readTp1Transport(candidate, origin, fixtureChainIdentity) {
 
 /**
  * Creates the pin of an approved transport from readTp1Transport (throws TypeError for any other). `clock.now()` is its
- * time and `setTimer`/`clearTimer` its deadline timer. Returns `{ ensure, refresh, check, digest, generation, reset, setRelayAccess, relayHeaders }`:
+ * time, the optional `clock.elapsed()` a time that never runs backwards, and `setTimer`/`clearTimer` its deadline timer. Returns `{ ensure, refresh, check, digest, generation, reset, setRelayAccess, relayHeaders }`:
  * ensure() resolves the cached binding while it is fresh and otherwise reads the authority route; refresh() always
  * reads; check(binding) returns a binding answer whose network, chain identity and pin version equal the record;
  * digest() names the cached binding and its generation; generation() counts dropped bindings; reset() drops the binding and relay access.
@@ -73,13 +73,15 @@ export function readTp1Transport(candidate, origin, fixtureChainIdentity) {
  * tp1_clock_mismatch (observed more than 10 s ahead of this device's clock), tp1_identity_fixture, tp1_identity_unapproved,
  * tp1_local_binding_changed or the server's own tp1_* code.
  */
-export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () => Date.now() }, setTimer = setTimeout, clearTimer = clearTimeout }) {
+export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () => Date.now(), elapsed: () => performance.now() }, setTimer = setTimeout, clearTimer = clearTimeout }) {
   if (!fixtureOfApproved.has(transport)) throw new TypeError('createTp1Pin needs an approved transport from readTp1Transport');
   const fixtureChainIdentity = fixtureOfApproved.get(transport);
   let capability;
   let cached = null;
   let dropped = 0;
   const drop = () => { cached = null; dropped += 1; };
+  // A time that never runs backwards, for the age of this device's own reading right before a signature.
+  const elapsed = () => (clock.elapsed ?? clock.now)();
   // `aheadMs` is for a time from the server's clock; a time from this device's own clock gets none.
   const young = (at, aheadMs = 0) => { const age = clock.now() - at; return age >= -aheadMs && age <= TP1_AUTHORITY_MAX_AGE_MS; };
 
@@ -115,7 +117,7 @@ export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () =
   // Reads and caches a binding. A failure drops the cached one; a reset during the read installs nothing.
   async function read() {
     const started = dropped;
-    const fetchedAt = clock.now();
+    const fetchedAt = clock.now(), readAt = elapsed();
     let binding;
     try {
       binding = await readWithinDeadline();
@@ -125,15 +127,20 @@ export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () =
       throw error;
     }
     if (started !== dropped) throw new Tp1PinError('tp1_binding_required');
-    cached = { binding, fetchedAt };
+    cached = { binding, fetchedAt, readAt };
     return binding;
   }
 
   return Object.freeze({
     ensure: async () => (cached && young(cached.fetchedAt) && young(cached.binding.observedAt, OBSERVED_AHEAD_LIMIT_MS) ? cached.binding : read()),
     refresh: () => read(),
-    current: binding => cached !== null && cached.binding === binding && young(cached.fetchedAt)
-      && young(binding.observedAt, OBSERVED_AHEAD_LIMIT_MS),
+    // Synchronous, for the moment before a signature: a small step back of this device's time is not an old reading.
+    current: (binding) => {
+      if (cached === null || cached.binding !== binding) return false;
+      const age = elapsed() - cached.readAt;
+      return age >= 0 && age <= TP1_AUTHORITY_MAX_AGE_MS && clock.now() - cached.fetchedAt <= TP1_AUTHORITY_MAX_AGE_MS
+        && young(binding.observedAt, OBSERVED_AHEAD_LIMIT_MS);
+    },
     check(binding) {
       if (!cached) throw new Tp1PinError('tp1_binding_required');
       if (binding === null || typeof binding !== 'object' || !matchesRecord(binding)) {

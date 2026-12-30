@@ -213,7 +213,14 @@ async function mount() {
   return { frame, frameId };
 }
 
+// The server keeps at most eight prepared purchases per account, so another buyer takes over there. The probe is the first.
+let preparedForBuyer = 1;
 async function preparePurchase() {
+  if (preparedForBuyer === 8) {
+    buyer = await linkedUser(h);
+    preparedForBuyer = 0;
+  }
+  preparedForBuyer += 1;
   const prepared = await toolRaw(h, buyer, 'prepare_purchase', {
     listingId,
     version: 1,

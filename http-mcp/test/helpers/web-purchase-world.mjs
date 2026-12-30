@@ -104,7 +104,7 @@ export async function setup(t, session = web) {
     w.server = null;
   };
   async function mount() {
-    const { db, ops, world, session: { rows }, journal, signedLane, service } = opened;
+    const { db, ops, world, journal, signedLane, service } = opened;
     const { relayAccess, accounts, delivery, logger } = world, feeCeilingOs = client.PAID_WRITE_FEE_CEILING_OS;
     const stopped = () => false, { nativeTransport } = await client.createKeylessSignedRelayTransport({
       admission: held.admission, owner: held.owner, journal, stopped, feeCeilingOs });

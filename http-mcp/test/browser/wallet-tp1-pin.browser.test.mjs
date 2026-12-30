@@ -466,6 +466,31 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
     await pin.ensure();
     assert.equal(reads, 3, 'read again when this device\'s clock steps back');
   });
+  await t.test('right before a signature, a small step back of this device\'s clock keeps the reading; its real age, a long sleep and another reading do not', async () => {
+    const start = 1_000_000;
+    let at = start, passed = 0;
+    const transport = readTp1Transport(announced('http://127.0.0.1:1'), 'http://127.0.0.1:1', DACS_STORAGE_ANCHOR_CHAIN_IDENTITY);
+    const pin = createTp1Pin({ transport, fetchImpl: async () => json(authorityAnswer({ observedAt: at })), clock: { now: () => at, elapsed: () => passed } });
+    assert.equal(pin.current(null), false, 'nothing was read yet');
+    const binding = await pin.refresh();
+    at -= 50;
+    assert.equal(pin.current(binding), true, 'a step back of 50 ms');
+    at = start - MAX_AGE_MS - 1;
+    assert.equal(pin.current(binding), false, 'more than 10,000 ms behind the observation');
+    at = start;
+    passed = MAX_AGE_MS;
+    assert.equal(pin.current(binding), true, 'read 10,000 ms ago');
+    passed += 1;
+    assert.equal(pin.current(binding), false, 'read 10,001 ms ago while this device\'s clock stood still');
+    passed = 0;
+    at = start + MAX_AGE_MS + 1;
+    assert.equal(pin.current(binding), false, 'this device\'s clock moved on 10,001 ms during a sleep');
+    at = start;
+    const next = await pin.refresh();
+    assert.deepEqual([pin.current(binding), pin.current(next)], [false, true], 'only the latest reading counts');
+    pin.reset();
+    assert.equal(pin.current(next), false, 'a dropped reading never counts');
+  });
 });
 
 test('a delayed login approval refreshes the authority before signing', async (t) => {

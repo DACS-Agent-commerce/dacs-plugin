@@ -53,6 +53,29 @@ test('the portal checks its stop file on every request and limits each origin cl
   for (const status of [403, 429]) assert.equal(await createStopStateReader({ fetchImpl: () => Response.json({ stopped: false }, { status }) })(), true);
 });
 
+test('a stop answer counts for 10,000 ms, a small step back of the device clock keeps it, and a refused or missing answer never counts', async (t) => {
+  const { createStopStateReader, STOP_STATE_DEADLINE_MS } = await import('../public/portal/embedded-wallet/stop-state.mjs');
+  const start = 1_000_000;
+  let passed = 0, at = start, stopped = false;
+  t.mock.method(Date, 'now', () => at);
+  const read = createStopStateReader({ fetchImpl: async () => Response.json({ stopped }), clock: () => passed });
+  assert.equal(read.current(), false, 'nothing was read yet');
+  assert.equal(await read(), false);
+  at = start - 50;
+  assert.equal(read.current(), true, 'a step back of 50 ms');
+  passed = STOP_STATE_DEADLINE_MS;
+  assert.equal(read.current(), true);
+  passed += 1;
+  assert.equal(read.current(), false, 'an answer 10,001 ms old');
+  passed = 0;
+  at = start + STOP_STATE_DEADLINE_MS + 1;
+  assert.equal(read.current(), false, 'the device slept');
+  at = start;
+  stopped = true;
+  assert.equal(await read(), true);
+  assert.equal(read.current(), false);
+});
+
 test('held requests, unsupported proof requests and a payment without an operation show only fixed wording', async (t) => {
   const { messages } = await import('./helpers/tp1-messages.mjs');
   const w = await messages(t);

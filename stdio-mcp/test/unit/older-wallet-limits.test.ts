@@ -15,7 +15,7 @@ import { SpendLedger, reservationKey } from '../../src/spend.js';
 import { harness, readLedgerFile, ADDR_B, MNEMONIC, MockWallet, type Harness } from '../helpers.js';
 import { httpReply, mockExecutionRpc, rpcBody, RPC_URL } from '../execution-rpc.js';
 
-const DEM = 1_000_000_000n, NOW = '2026-10-05T12:00:00Z', DAY = '2026-10-05';
+const DEM = 1_000_000_000n, NOW = '2026-10-05T12:00:00Z', DAY = '2026-10-05', FROM = '0x' + '11'.repeat(32);
 /** The quoted fee is 2 DEM, so the payment holds 3 DEM and the attestation 2 DEM. */
 const WRITES = {
   payment: { tool: 'demos_tx_prepare', args: { to: ADDR_B, amount_dem: '1' }, spend: 3n * DEM },
@@ -179,6 +179,7 @@ test("a limit lowered after the reservation stops the older wallet's send and ke
     const h = await harness({}, { wallet: new MockWallet() });
     // On a node without fees an attestation is sent without a reservation too.
     h.chain.networkInfo = async () => ({ rpcUrl: h.chain.rpcUrl, lastBlock: 1000, nodeVersion: 'mock@0', osDenominationActive: true, params: { networkFee: 0 } });
+    h.ledger.setUserLimit(20n * DEM);
     registerBuyer(h);
     writeFileSync(limitFile(h), limit(20n * DEM));
     h.wallet.feeOs = 0n;

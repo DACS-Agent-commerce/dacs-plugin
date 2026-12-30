@@ -841,7 +841,7 @@ test('real tree cases 9-12: all five entries pass callback proofs, and mutations
       'return saved;', ['dacs_purchase_status']],
   ]) {
     if (label === 'stub projectListing') {
-      withMutated(file, s => s.replace(/const projectListing = async \(result, request\) => \{[\s\S]*?\n  \};/, 'const projectListing = async result => result;'), r => {
+      withMutated(file, s => s.replace(/const projectListing = async \(result, request\) => \{[\s\S]*?\n {2}\};/, 'const projectListing = async result => result;'), r => {
         assert.equal(r.status, 1, label);
         for (const name of expected) {
           assert.ok(r.report.violations.some(v => v.rule === 'handler-does-not-reach-client' && v.detail === name), `${label}: ${name}`);
@@ -851,7 +851,7 @@ test('real tree cases 9-12: all five entries pass callback proofs, and mutations
       continue;
     }
     if (label === 'stub status delegate') {
-      withMutated(file, s => s.replace(/const status = async id => \{[\s\S]*?\n  \};/, 'const status = async () => ({ ok: true });'), r => {
+      withMutated(file, s => s.replace(/const status = async id => \{[\s\S]*?\n {2}\};/, 'const status = async () => ({ ok: true });'), r => {
         assert.equal(r.status, 1, label);
         for (const name of expected) {
           assert.ok(r.report.violations.some(v => v.rule === 'handler-does-not-reach-client' && v.detail === name), `${label}: ${name}`);

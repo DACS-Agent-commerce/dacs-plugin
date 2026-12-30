@@ -381,7 +381,10 @@ export async function sayStart(view, read) {
         && ((isRecorded && ended) || (isPending && status === 'payment_handoff' && operation.status === status))) return view;
       // A stop does not undo what an answer says about an open recorded order and its reserved amount.
       if (outcome.code === STOPPED && !possible && !ended && operation.id === purchaseId && operation.status === status && message !== KEPT && message?.endsWith(KEPT)) return view;
-      if (isPending || possible || !ended) return pendingPayment(view, operation, Boolean(possible), Boolean(ended));
+      if (isPending || possible || !ended) {
+        const pending = pendingPayment(view, operation, Boolean(possible), Boolean(ended));
+        return nameKept(pending, outcome.code === STOPPED && !possible && !ended && message === KEPT);
+      }
       const free = snapshot.settlementIntents?.some(row => row.purchaseId === purchaseId && row.stage === 'payment'
         && row.state === 'done' && row.release === true && row.settlementId.endsWith(':revoked')
         && Object.values(row.retained).every(amount => amount === '0'));

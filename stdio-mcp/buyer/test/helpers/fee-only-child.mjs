@@ -13,7 +13,7 @@ const binding = await bindTp1Profile({
     provenance: 'test', sessionId: scope.sessionId, participants: []}),
 });
 const operationId = 'purchase', token = 'example', accountId = 'buyer';
-const expiresAt = new Date(Date.now() + 60_000).toISOString();
+const createdAt = new Date(Date.now()).toISOString(), expiresAt = new Date(Date.now() + 60_000).toISOString();
 // Retained signed CREATE charge: 3 DEM storage, 1 gas, 1 network and 1 RPC.
 const content = {from: 'buyer', transaction_fee: {network_fee: 1, rpc_fee: 1, additional_fee: 0},
   gcr_edits: [3, 1].map(amount => ({type: 'balance', operation: 'remove', account: 'buyer', amount}))};
@@ -35,8 +35,8 @@ try {
   db.exec("INSERT INTO accounts (id,auth_issuer,auth_subject,created_at) VALUES ('buyer','test','buyer','test')");
   db.prepare(`INSERT INTO operations (id,account_id,kind,idempotency_key,request_hash,status,terms,terms_hash,
     handoff_token_hash,handoff_expires_at,expires_at,created_at,updated_at)
-    VALUES (?,?,'purchase','first','test','approved','{}','test',?,?,?,'test','test')`)
-    .run(operationId, accountId, createHash('sha256').update('dacs-handoff-hash:' + token).digest('hex'), expiresAt, expiresAt);
+    VALUES (?,?,'purchase','first','test','approved',?,'test',?,?,?,?,?)`)
+    .run(operationId, accountId, JSON.stringify(operation.terms), createHash('sha256').update('dacs-handoff-hash:' + token).digest('hex'), expiresAt, expiresAt, createdAt, createdAt);
   let reads = 0;
   const listingRead = new Error('listing read');
   const service = createPurchaseService({
