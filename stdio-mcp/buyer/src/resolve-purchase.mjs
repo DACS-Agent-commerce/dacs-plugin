@@ -15,9 +15,10 @@ import {isLimitRefusal} from './daily-limit.mjs';
 import {stepFeeCeilings} from './fee-ceilings.mjs';
 import {endingOf} from './outcomes.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
+import {loadResolutionSettings} from './purchase-settings.mjs';
 import {paymentIssued} from './purchase-store.mjs';
 import {UNSENT} from './reservation-lane.mjs';
-import {createPurchaseFactory, createPurchaseRuntime, resolutionPortsOf} from './runtime.mjs';
+import {createPurchaseFactory, resolutionPortsOf} from './runtime.mjs';
 
 const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation', SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'], STOP_MS = 30_000;
 const LINE_BYTES = 256, LINE_END = 10, NAME_LENGTH = 128, CONTROLS = /[\x00-\x1f\x7f-\x9f]/;
@@ -307,7 +308,7 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
     say(TEXT.notice);
     ports = await orEnd(() => deferSignals(() => openPorts(config)).catch(error => {
       if (isLimitRefusal(error)) throw new Ending(withCode(TEXT.limit, error));
-      // The factory names a missing setting before it opens anything, and no setting of this version gives these two.
+      // The factory names a missing setting before it opens anything. The settings loader always gives these two.
       const field = error?.code === 'purchase_composition_invalid' && error.details?.field;
       throw ['approvalOrigin', 'trustedNode'].includes(field) && config[field] === undefined ? new Ending(withCode(TEXT.notYet, error)) : error;
     }), TEXT.opening, 'check-again');
@@ -361,26 +362,17 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
 }
 
 const REQUIRED_SETTINGS = ['DACS_BUYER_WALLET_MODE', 'DEMOS_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_STATE_DIR', 'DEMOS_KEYSTORE',
-  'DEMOS_MCP_ENABLE_WRITES', 'DEMOS_DAILY_CAP_DEM', 'DACS_DIRECTORY_ORIGIN', 'DEMOS_RPC_URL'];
-const PUBLIC_REFUSAL_SETTINGS = ['DEMOS_ALLOW_MAINNET', 'DEMOS_MNEMONIC_FILE', 'DEMOS_RECIPIENT_ALLOWLIST'];
+  'DEMOS_MCP_ENABLE_WRITES', 'DEMOS_DAILY_CAP_DEM', 'DACS_DIRECTORY_ORIGIN', 'DACS_CHAIN_RPC_URL', 'DACS_TRUSTED_NODE_PUBLIC_KEY'];
 const isUnset = value => typeof value !== 'string' || value.trim() === '' || value.trim().startsWith('${');
 const refused = code => Object.assign(new Error(code), {code});
 
-/** Builds one checked purchase config from named public settings only, excluding passphrase and secret inputs before parsing. */
+/** The purchase config of the shared settings loader, which never reads a password. The person has to name every required setting: no default stands in. */
 async function loadProductionSettings(source) {
   if (Object.hasOwn(source, 'DACS_BUYER_FIXTURE_ORIGIN')) throw refused('fixture_origin_refused');
-  if (source.DACS_BUYER_NETWORK && source.DACS_BUYER_NETWORK !== 'demos-testnet') throw refused('non_testnet_refused');
-  const snapshot = Object.create(null);
-  for (const name of REQUIRED_SETTINGS) {
-    const value = source[name];
-    if (isUnset(value)) throw refused('purchase_configuration_refused');
-    snapshot[name] = value;
-  }
-  for (const name of PUBLIC_REFUSAL_SETTINGS) if (Object.hasOwn(source, name)) snapshot[name] = source[name];
-  const runtime = await createPurchaseRuntime(snapshot);
-  if (runtime.purchaseConfig.writesEnabled !== true) throw refused('purchase_configuration_refused');
-  if (runtime.purchaseConfig.keystorePassphrase !== undefined || runtime.config.keystorePassphraseFile !== undefined) throw refused('purchase_configuration_refused');
-  return runtime.purchaseConfig;
+  if (REQUIRED_SETTINGS.some(name => isUnset(source[name]))) throw refused('purchase_configuration_refused');
+  const config = await loadResolutionSettings(source);
+  if (config.writesEnabled !== true) throw refused('purchase_configuration_refused');
+  return config;
 }
 
 /** Opens the wallet's own recovery and lane ports over the purchase factory, closing any partial attempt on failure. */
