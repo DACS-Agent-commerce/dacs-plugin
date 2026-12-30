@@ -74,12 +74,15 @@ test('a payment is sent once after the page saved its Agreement record, and with
     // The server reads the CREATE back before it hands a payment out.
     const { signedTransport } = d.h.app.services.switchOn.routeInputs.portal;
     for (const { hash } of d.node.broadcasts) assert.equal((await signedTransport.binding({ phase: 'readback', address: d.address, hash })).disposition, 'included');
+    const beforeSign = d.signEvents.length;
     const pay = handOut(d, p), before = d.innerSignCalls.length, from = d.relayRequests.length, answer = await pay(w.session);
     assert.deepEqual([answer.success, sent(d, 'native')], [kept, kept ? 1 : 0], JSON.stringify([answer.error, phases(d, from)]));
     // Without the record the server refuses before the wallet key is used, so nothing is signed.
     const asked = phases(d, from).filter(([phase]) => ['saveKey', 'confirmTx', 'broadcastTx'].includes(phase));
     assert.deepEqual(asked, kept ? [['saveKey', 200], ['confirmTx', 200], ['broadcastTx', 200]] : [['saveKey', 403]]);
-    const signed = d.innerSignCalls.length;
+    // Demos.sign starts in either case. Only the successful save reaches the key.
+    const attempts = d.signEvents.length, signed = d.innerSignCalls.length;
+    assert.equal(attempts - beforeSign, 1);
     assert.equal(signed - before, kept ? 1 : 0);
     if (kept) return;
 
@@ -88,6 +91,7 @@ test('a payment is sent once after the page saved its Agreement record, and with
     assert.equal((await pay(w.session)).success, false);
     await d.h.restart();
     assert.equal((await pay(w.session)).success, false);
+    assert.equal(d.signEvents.length, attempts);
     assert.deepEqual([d.innerSignCalls.length, sent(d, 'native'), phases(d, from).filter(([phase]) => phase === 'confirmTx' || phase === 'broadcastTx').length], [signed, 0, 0]);
   });
 });
