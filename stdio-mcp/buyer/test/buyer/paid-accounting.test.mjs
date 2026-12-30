@@ -154,6 +154,83 @@ test('legacy approvals stay readable, a missing copy or failed readback keeps ro
   await assert.rejects(w.locked(() => w.journal.liveView()), {code: 'approval_archive_invalid'});
 });
 
+const LISTS = ['reservations', 'moves', 'settlementIntents', 'resolutionAudit'];
+/** What the lane, the ledger and the gate say about one purchase, wherever its rows are saved. */
+const answers = (w, id) => w.locked(owner => {
+  const view = w.journal.liveView();
+  return {entry: view.entries[id], rows: LISTS.map(name => view[name].filter(row => row.key.includes(id))), released: w.lanes.releasedStages()(id, false, true),
+    approval: w.journal.archivedApproval(owner, id).approvals, charged: STAGES.map(stage => w.charged(id, stage)), left: w.ledger.remainingToday(), gate: w.gate(id)};
+});
+
+test('a paid purchase leaves whole only once it is rejected, and every answer about it stays the same', async t => {
+  const w = await world(t);
+  await w.run();
+  const id = await purchase(w, 'rejected');
+  // An older version filed the approvals of such a purchase and left its other rows.
+  for (const [stage, more] of [['payment-evidenced'], ['delivered'], ['awaiting-countersignature'], ['completed', {bundle: {buyerCopyReadBack: false}}]]) {
+    setStage(w, id, stage, more);
+    await w.run({purchaseId: id});
+    assert.equal(w.entry(id).payment, 'done', stage);
+    assert.equal((await archived(w, id)).accounting, undefined, stage);
+  }
+  const older = w.saved(), before = await answers(w, id), [ledger] = w.bytes(), effects = {...w.transport};
+  assert.equal(before.rows[0].length, 2);
+  setStage(w, id, 'delivery-rejected', {delivery: null});
+  await w.start();
+  assert.deepEqual(w.saved(), older, 'opening alone changes nothing');
+  await w.run();
+  const moved = w.saved();
+  assert.deepEqual(moved.entries, {});
+  for (const name of LISTS) assert.deepEqual(moved[name] ?? [], [], name);
+  assert.equal(moved.revision, older.revision + 1);
+  assert.deepEqual(await answers(w, id), before);
+  const files = w.bytes(), archive = fs.readFileSync(file(w), 'utf8');
+  assert.equal(files[0], ledger);
+
+  // A repeat and a restart write nothing more.
+  await w.run({purchaseId: id});
+  await w.start();
+  await w.run();
+  assert.deepEqual([w.bytes(), fs.readFileSync(file(w), 'utf8'), w.transport], [files, archive, effects]);
+  assert.deepEqual(await answers(w, id), before);
+
+  // An older purchase store that shows the delivery as open holds the wallet and changes no file.
+  setStage(w, id, 'delivered');
+  await w.start();
+  await assert.rejects(w.run(), {code: 'purchase_budget_reconciliation_required'});
+  assert.deepEqual(w.bytes(), files);
+});
+
+test('a stop between the two writes leaves a rejected purchase in both files, and the next start finishes the move once', async t => {
+  const w = await world(t);
+  await w.run();
+  const id = await purchase(w, 'cut'), path = file(w);
+  setStage(w, id, 'delivered');
+  await w.run({purchaseId: id});
+  setStage(w, id, 'delivery-rejected', {delivery: null});
+  const before = w.bytes(), rows = await answers(w, id);
+  const cut = createPurchaseJournal({keystorePath: w.keystorePath, fsImpl: {...fs, renameSync(from, to) {
+    if (to === w.journalFile) throw Object.assign(new Error('stopped'), {code: 'EIO'});
+    fs.renameSync(from, to);
+  }}});
+  await cut.open();
+  await assert.rejects(cut.withLock(owner => cut.archiveApprovals(owner, () => true, undefined, id, w.readers.operation(id))), {code: 'EIO'});
+  const copy = fs.readFileSync(path, 'utf8');
+  assert.deepEqual(JSON.parse(copy).moved[id].accounting.entry, w.entry(id));
+  assert.deepEqual(w.bytes(), before);
+  await w.start();
+  assert.deepEqual(w.bytes(), before);
+  await w.run();
+  assert.equal(w.entry(id), undefined);
+  assert.equal(w.saved().revision, JSON.parse(before[1]).revision + 1);
+  assert.equal(fs.readFileSync(path, 'utf8'), copy);
+  assert.deepEqual(await answers(w, id), rows);
+  const done = w.bytes();
+  await w.start();
+  await w.run();
+  assert.deepEqual([w.bytes(), fs.readFileSync(path, 'utf8')], [done, copy]);
+});
+
 test('a fresh group stays active until its complete file reads back, including operator history', async t => {
   const w = await world(t);
   await w.run();
