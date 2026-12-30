@@ -405,7 +405,7 @@ test('a purchase whose request a wallet fetched is never called expired, also af
   for (const text of texts) assert.ok(!text?.includes('It is not known whether'), text);
 });
 
-test('after a restart a declined, an expired and a rejected purchase that nobody fetched are freed, and everything else stays held', async t => {
+test('after a restart only a proven unfetched request frees a declined, expired or rejected purchase', async t => {
   const w = await releaseWorld(t), buyer = await w.linkBuyer(), { accountId, wallet } = buyer;
   const others = PURCHASE_SERVICE_ACTIVE.filter(name => !['prepare', 'retireUnsentAgreementPlan'].includes(name));
   async function onlyReleased({ operationId, token }) {
@@ -416,12 +416,14 @@ test('after a restart a declined, an expired and a rejected purchase that nobody
 
   for (const status of ['cancelled', 'expired', 'agreement_rejected']) {
     // The purchase ends between the client's handoff mark and the wallet's request, so the delivery saves none.
-    const missing = await strandedAgreement(w, buyer, { read: null, beforeRequest: purchase => w.end(buyer, purchase, status) });
+    const heldBuyer = await w.linkBuyer();
+    const missing = await strandedAgreement(w, heldBuyer, { read: null, beforeRequest: purchase => w.end(heldBuyer, purchase, status) });
     assert.equal(w.delivered(missing), undefined);
     await w.restart();
     await onlyReleased(missing);
     const row = w.row(missing);
-    assert.deepEqual(await w.nextPrepare(buyer), released('free', missing), `${status}, no request`);
+    assert.deepEqual(await w.nextPrepare(heldBuyer), released('record-unreadable', missing), `${status}, no request`);
+    assert.equal(await stageOf(missing), 'handoff-issued', 'a missing row cannot prove that the request was never fetched');
     assert.deepEqual(w.row(missing), row, 'the recovery row is read and not written');
     const issued = await strandedAgreement(w, buyer, { read: null });
     w.end(buyer, issued, status);

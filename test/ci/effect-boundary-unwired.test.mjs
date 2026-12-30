@@ -20,7 +20,7 @@ const ADAPTER_IMPORTS = new Map([
     "import { ebTransmit } from './effect-boundary.mjs';",
   ]],
   ['http-mcp/public/portal/embedded-wallet/inner-signer.mjs', [
-    "import { ebSign } from './effect-boundary.mjs';",
+    "import { checkKeyNow, ebSign } from './effect-boundary.mjs';",
   ]],
   ['http-mcp/public/portal/embedded-wallet/session-boundary.mjs', [
     "import { createDurableEffectBoundary, createDurableRecordStore } from './effect-records.mjs';",

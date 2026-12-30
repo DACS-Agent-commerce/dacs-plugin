@@ -278,6 +278,8 @@ test('the text of an earlier version hides neither that a wallet may have the re
   const second = await read(paid);
   assert.ok(second.next.startsWith(deliveryOpenText(paid.id, { place: 'on the purchase page' })), second.next);
   assert.equal(second.evidence.protocol.next, deliveryOpenText(paid.id));
+  // Without its saved link the server cannot report this payment again.
+  assert.doesNotMatch(second.shown, /We are still telling the seller/);
   for (const told of [second.next, second.shown]) assert.ok(!told.includes('does not know whether something was signed or paid'), told);
   for (const purchase of delivered) {
     const { next, evidence, shown } = await read(purchase);

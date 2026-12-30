@@ -8,6 +8,7 @@ import { CEILING_OS, createAnchoredTemplate, DEM, openFromTemplate, PRICE_OS, se
 import { resumeWithEarlierApproval } from '../helpers/pay-retained-input.mjs';
 
 const { OperationError, PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs } = await import('@kynesyslabs/dacs-client');
+const { endingTexts } = await import('../../src/outcomes.mjs');
 const { PAYMENT_FEES_ROSE_TEXT } = await import('../../src/page.mjs');
 const { walletBlockedText } = await import('../../src/purchase-gates.mjs');
 
@@ -61,8 +62,11 @@ test('33w-13: plain decline/expiry before recordApproval2 skips closeBinding and
       const res = await world.pay(anchored);
       assert.equal(res.code, null, res.message);
       assert.equal(res.value.status, 'order_recorded_never_paid');
-      // The amount stays on the daily limit of its day, also after a clean-up run, and the answer says until when.
-      assert.match(res.value.message, / The amount reserved for this payment counts toward your daily limit until midnight UTC\.$/);
+      // The driver names the ending. The saved status explains which day's limit still applies.
+      const ending = endingTexts(anchored.id)[1];
+      assert.equal(res.value.message, ending);
+      const status = await world.buyer.status(anchored.id);
+      assert.equal(status.message, `${ending} The order fee counts toward the daily limit for the day it was reserved. The amount reserved for payment still counts toward the limit for the day it was reserved.`);
       await world.journal.withLock(owner => world.reconciliation.run(owner));
       assert.deepEqual([(await world.saved(anchored.id)).held, world.ledger.remainingToday()], [['anchor', 'payment'], left]);
       assert.equal(world.count('guard.closeBinding'), closesBefore);

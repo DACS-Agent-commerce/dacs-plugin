@@ -4,13 +4,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { doubles } from './purchase-doubles.mjs';
+import { doubles, loadShareIssuanceReader } from './purchase-doubles.mjs';
 import { adapterClient } from './start-client.mjs';
 
 // The hooks above and below must be in place before anything loads the client or the activation.
 process.env.NODE_ENV = 'test';
 process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
 await import('./activation-hook.mjs');
+const shareIssuanceReader = await loadShareIssuanceReader();
 const { createDemDeliveryContextRouteCaller, createDevnetNativeCommitmentCapability, createNativePaymentEvidenceConsumer, createPurchaseOperations, createSourceDemoSellerTransport, OperationError,
   PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
 const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
@@ -118,8 +119,8 @@ function createAdmission({ binding, currentLocal, clock, guards }) {
  * `approvalReader(real)` another reader of the buyer's approval for the seller requests.
  * - events is `{name, args}` of every call of the readers, service, guard, lane, saved purchases, wallet, bridge wallet and page, in order.
  * - on(name, handler) runs `handler(run, ...args)` in place of the named call, where `run()` makes it. `on(name, null)` ends that. `hooks` are
- *   such handlers by name from the very start. `saves.updateApprovals` is each save of the approval records by the reconciliation, and
- *   `plans.put` each save of the client in its wallet journal, as `(key, record)`.
+ *   such handlers by name from the very start. `saves.updateApprovals` is each save of the approval records by the reconciliation.
+ *   `history.signed` wraps the signed CREATE append when set at open. `plans.put` wraps each save in the wallet journal as `(key, record)`.
  * - rail is what the reader of the Listing answers about its rail.
  * - saved(purchaseId) reads back what is stored, and close() ends everything that a process would hold.
  */
@@ -146,6 +147,13 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const rig = createStepSessionRig(t, { clock, guards, home: dir, seller: SELLER.claim, isRegistered: claim => claim === SELLER.claim, findPurchase: byJob }), { node } = (await rig.prepare()).opening;
   const { expectedAddress: address, binding, currentLocal, keystorePath, opening: { owner: transport, durableJournal } } = await rig.prepare();
   const advance = ms => { offset += ms; }, { put } = durableJournal;
+  if (hooks['history.signed']) {
+    const { appendUnderLock } = durableJournal;
+    durableJournal.appendUnderLock = (lane, key, record) => {
+      const append = () => appendUnderLock(lane, key, record);
+      return record.kind === 'create' && record.state === 'signed' ? hooks['history.signed'](append, record) : append();
+    };
+  }
   durableJournal.put = (...args) => handlers.has('plans.put') ? handlers.get('plans.put')(() => put(...args), ...args) : put(...args);
   includeBroadcasts(node, clock, advance, join(dir, 'node.json'));
   t.mock.method(globalThis, 'fetch', (input, init) => new URL(input?.url ?? input).origin === new URL(ENDPOINT).origin ? node.fetch(input, init) : nativeFetch(input, init));
@@ -271,7 +279,9 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   };
   const gate = { ...reconciliation, requireReconciled(...given) { cutPayEntry(given[0]); return realReconciliation ? reconciliation.requireReconciled(...given) : undefined; }, ...(!realReconciliation && { heldStep: () => null }) };
   if ((home === undefined || realReconciliation) && !skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
-  const options = { accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,
+  const tracedProtocol = traced('protocol', protocol);
+  shareIssuanceReader(tracedProtocol, protocol);
+  const options = { accountId: built.accountId, service, protocol: tracedProtocol, readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,
     reconciliation: traced('reconciliation', gate), journal: traced('journal', journal), page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, openStarts: built.openStarts, isSellerAdmitted: async () => true };
   Object.assign(options, ports(options));
   adapterClient.onRead = () => { events.push({ name: 'client.readAnchorReservedWriteId', args: [] }); };
@@ -294,6 +304,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const world = {
     home: dir, journalFile: `${keystorePath}.purchases.json`, clock, guards, node, rig, seller, listings, journal, ledger, lane, guard, service, protocol, reconciliation: gate, settlementEvidence, readers, savedPurchases, ops, db: opened.db, address, binding, allowed, rail, pages, links, events, bridges, bridgeWallets,
     anchorPermit, options, requestOf, names, close, durableJournal, walletLane: laneKey, accountId: built.accountId,
+    observeBinding: () => sourceCapability.observeBinding(),
     buyer,
     advance, stop: reason => { stopReason = reason; }, closePages: () => real.close(),
     /** Change what is saved for the newest purchase, as another writer of the store would. */

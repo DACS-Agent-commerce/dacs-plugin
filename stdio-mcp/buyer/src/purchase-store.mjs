@@ -357,7 +357,7 @@ function isOwnJob({terms, state}, jobId, ownClaim) {
       && pin !== null && state.protocol.listing.seller.identity.presentedBy === pin.seller;
   } catch { return false; }
 }
-/** Read one wallet's saved purchases by their job, on the `db` of an open store. `findByJobId` answers `{accountId, status, expiresAt, terms, state}`
+/** Read one wallet's saved purchases by their job, on the `db` of an open store. `findByJobId` answers `{id, accountId, status, expiresAt, terms, state}`
  * as saved, or null for a job that is unknown, another buyer's or not saved in full. The client's wallet signs only while the purchase has the
  * status and the time for that signature. It writes nothing and asks no handoff value. Throws
  * purchase_store_option_invalid with the `option`, the refusal of a store that cannot be read, or purchase_record_refused. */
@@ -365,7 +365,7 @@ export function createAuthorityJobLookup({db, accountId, ownClaim} = {}) {
   requireOptions({db: openHandles.has(db), accountId: isText(accountId), ownClaim: claimIdentity(ownClaim) !== null});
   const find = readable(() => {
     if (!db.prepare(UNIQUE_JOB).get()) throw refusal(MISSING);
-    return db.prepare("SELECT account_id AS accountId, status, expires_at AS expiresAt, terms, state FROM operations WHERE job_id = ? AND account_id = ? AND kind = 'purchase' LIMIT 2");
+    return db.prepare("SELECT id, account_id AS accountId, status, expires_at AS expiresAt, terms, state FROM operations WHERE job_id = ? AND account_id = ? AND kind = 'purchase' LIMIT 2");
   });
   // The parser's error quotes the text it read, so it is not kept.
   const parse = text => { try { return JSON.parse(text); } catch { throw refusal('purchase_record_refused'); } };
@@ -429,6 +429,38 @@ function unpaid({ state: { protocol } }, history) {
     && history.length > 0 && history.every(({ seq, type, data }, i) => seq === i + 1
       && !['protocol_native_wallet_guard_issued', 'protocol_native_transfer_observed', 'broadcast_reported', 'reported_hash_replaced', 'payment_uncertain'].includes(type)
       && !(['payment_failed', 'cancelled'].includes(type) && data?.txHash));
+}
+
+/** Match the one issued guard to the recorded order and handoff. This alone proves no withdrawal. */
+export function recordedGuard(operation, history) {
+  const order = recorded(operation), p = operation.state.protocol;
+  const [handoff, another] = history.filter(event => event.type === 'payment_handoff');
+  const [guard, extra] = history.filter(event => event.type === 'protocol_native_wallet_guard_issued');
+  return !!order && p.nativePaymentLaneIssued === true && !p.payment?.txHash && !p.settlement?.txHash
+    && history.every(({seq}, i) => seq === i + 1) && !!handoff && !another && !!guard && !extra
+    && guard.seq > handoff.seq && guard.data.createHash === order.hash && guard.data.createNonce === order.content.nonce
+    && typeof p.nativePaymentRequestHash === 'string' && p.nativePaymentRequestHash === handoff.data.payloadHash
+    && Number.isSafeInteger(handoff.data.nonceFence) && handoff.data.nonceFence >= order.content.nonce
+    && handoff.data.expectedNonce === handoff.data.nonceFence + 1
+    && !history.some(({type, data}) => ['protocol_native_transfer_observed', 'broadcast_reported', 'reported_hash_replaced',
+      'payment_uncertain', 'payment_failed', 'wallet_error'].includes(type) || data?.hashNamed || (type === 'cancelled' && data?.txHash));
+}
+
+/** A terminal Listing change before any handoff cannot use either approval again. */
+export function recordedTermsChange(operation, history) {
+  return operation.status === 'terms_changed' && history.at(-1)?.type === 'terms_changed'
+    && recorded(operation) !== null && unpaid(operation, history) && !history.some(event => event.type === 'payment_handoff');
+}
+
+/** Reconciliation also needs the exact cancellation for the recorded guard and handoff. */
+export function recordedWithdrawal(operation, history) {
+  if (operation.status !== 'cancelled' || !recordedGuard(operation, history)) return false;
+  const order = recorded(operation), handoff = history.find(row => row.type === 'payment_handoff');
+  const guard = history.find(row => row.type === GUARD_ISSUED), last = history.at(-1);
+  const reason = 'native payment cancelled before issue; chain nonce and source journal show nothing sent, and the source refuses this transfer';
+  return last?.type === 'cancelled' && /^[a-f0-9]{64}$/.test(handoff.data.payloadHash)
+    && isDeepStrictEqual(guard.data, {stage: 'seller-committed', createHash: order.hash, createNonce: order.content.nonce})
+    && isDeepStrictEqual(last.data, {reason, nonceFence: handoff.data.nonceFence});
 }
 
 /** A complete saved end for this order, without a payment hash or a guard issued to the wallet. */

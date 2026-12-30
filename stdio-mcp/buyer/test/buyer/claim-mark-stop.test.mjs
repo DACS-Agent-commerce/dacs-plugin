@@ -39,8 +39,8 @@ async function killed(job) {
   await unlockKilled(job.home);
 }
 const openStart = (t, home, minutes = 1) => createStartWorld(t, { ...withState(home), ...REAL, startAt: START + minutes * HOUR / 60 });
-const openPay = async (t, home) => {
-  const world = await createPayWorld(t, { ...withState(home), allowAnchorHold: true });
+const openPay = async (t, home, startAt) => {
+  const world = await createPayWorld(t, { ...withState(home), allowAnchorHold: true, ...(startAt !== undefined && { startAt }) });
   await world.journal.withLock(owner => recordWalletJournalIdentity(world.journal, owner, world.durableJournal.journalId));
   return world;
 };
@@ -55,10 +55,12 @@ async function stoppedOrder(t, cut) {
 async function stoppedWithdrawal(t, cut) {
   const home = newHome(t), first = await openPay(t, home), { id, startRes } = await first.startAnchored();
   assert.equal(startRes.code, null, startRes.message);
+  // Keep the child's and reopened world's clocks at or after commitment.verifiedAt.
+  const startAt = first.clock.now();
   await first.close();
   const before = copyHome(t, home);
-  await killed({ home, side: 'payment', name: WITHDRAW, ...cut });
-  return { home, id, before };
+  await killed({ home, side: 'payment', name: WITHDRAW, ...cut, startAt });
+  return { home, id, before, startAt };
 }
 
 const WITHHELD = ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld'];
@@ -88,16 +90,31 @@ test('a start finishes the first mark but signing records without a client claim
   }
 });
 
-test('a withheld confirmation after the client claim ends the order unsent and the next purchase goes on', async t => {
+test('after the client claim only the unsigned order frees the wallet and lets the mark advance', async t => {
   const home = await stoppedOrder(t, { name: 'bridgeWallet.request', when: 'before', startAt: START });
-  const world = await createStartWorld(t, { ...withState(home), ...REAL, skipReconcileRun: true });
+  const signed = copyHome(t, home);
+  const world = await createStartWorld(t, { ...withState(signed), ...REAL, skipReconcileRun: true });
   const { id, state } = world.newest(), before = await world.saved(id);
   const claims = world.readers.history(id).filter(row => row.type === 'protocol_wallet_anchor_claimed');
   assert.deepEqual([state.protocol.walletAnchorClaimed, claims.length], [true, 1]);
   assert.deepEqual([before.writeState, before.held], ['claimed', BOTH]);
   await fileRecords(world, id, WITHHELD);
   await world.close();
-  const older = copyHome(t, home), next = await openStart(t, home);
+  // A withheld confirmation cannot undo the signed history. An open slot keeps the full request.
+  const held = await openStart(t, signed), retained = await held.saved(id);
+  assert.deepEqual(retained.slots[RECORD], { ...before.slots[RECORD], writeState: 'unsent' });
+  assert.deepEqual([retained.approval1.closed, retained.held, retained.debits], [false, BOTH, before.debits]);
+  await assertBlocksNext(held, id);
+  assert.equal(markOf(signed).purchaseId, id);
+  assert.deepEqual(sentOf(held.effects()), NOTHING);
+  await held.close();
+
+  // The same stop without that signature has the exited holder and an unsigned wallet history.
+  // The startup reconciler needs the mark before the adapter itself is built.
+  const older = copyHome(t, home), next = await createStartWorld(t, {
+    home, ...REAL, startAt: START + 60_000,
+    bindJournal: (journal, address) => withClaimMark(journal, join(home, 'state'), address),
+  });
   const saved = await next.saved(id), slot = saved.slots[RECORD];
   assert.deepEqual([slot.writeState, slot.closed, slot.clientRequestHash], ['unsent', true, claims[0].data.requestHash]);
   assert.deepEqual([saved.held, saved.debits, sentOf(next.effects())], [BOTH, before.debits, NOTHING]);
@@ -157,12 +174,17 @@ test('a stopped order needs its exited Agreement holder and a complete unsigned 
 });
 
 test('a stop between a withdrawal and its mark is finished by the next start, and the next purchase goes on', async t => {
-  const { home, id, before } = await stoppedWithdrawal(t, { when: 'after' });
+  const { home, id, before, startAt } = await stoppedWithdrawal(t, { when: 'after', refuseInWallet: true });
   assert.equal(markOf(home).stage, 'payment');
   assert.equal(steps(home).length, 1);
   const { entries, useIntents, active } = documentOf(home);
   assert.deepEqual([entries[id].payment, useIntents[id]['2:payment'].writeState, active], ['approved', 'approved', null]);
-  const stopped = copyHome(t, home), world = await openPay(t, home), broadcasts = world.node.included.length;
+  const stopped = copyHome(t, home), world = await openPay(t, home, startAt + 60_000), broadcasts = world.node.included.length;
+  const keys = (await world.durableJournal.entries()).filter(([key, row]) => key.startsWith('devnet/payment-key/') && row.operationId === id);
+  assert.equal(keys.length, 1);
+  const [, refusal] = keys[0];
+  assert.deepEqual([refusal.stage, refusal.code, refusal.requestHash],
+    ['key-closed', 'payment_refused_before_signature', world.newest().state.protocol.nativePaymentRequestHash]);
   const { priceOs, deadlineAt } = { priceOs: BigInt(world.newest().terms.price.amountOs), deadlineAt: Date.parse(world.newest().expiresAt) };
   const { code, message, value } = await world.pay({ id, priceOs, deadlineAt });
   assert.notEqual(code, OLDER, message);

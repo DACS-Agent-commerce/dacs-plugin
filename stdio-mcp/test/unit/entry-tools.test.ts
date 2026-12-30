@@ -1,8 +1,9 @@
 /**
- * The plugin entry (src/index.ts, src/server.ts, src/keyless.ts) does not register
- * the four buyer tools yet; the buyer server is a separate program. This test
- * starts the entry in a child process for every wallet-mode and buyer-wallet-mode
- * combination accepted by loadConfig and checks the exact tool list over MCP.
+ * The plugin entry registers the four buyer tools over stdio, only with both
+ * wallet modes on, and never over keyless http. This test starts the entry in a
+ * child process for every wallet-mode and buyer-wallet-mode combination accepted
+ * by loadConfig and checks the exact tool list over MCP. The combination with both
+ * modes on needs the buyer's packages and `npm run build` first.
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -28,8 +29,7 @@ const BUYER_TOOLS = [
   'dacs_purchase_status',
 ] as const;
 
-const REPLACE_THIS_TEST =
-  'Replace this test by the entry tests of the change that registers the buyer tools on the plugin entry.';
+const WRONG_BUYER_TOOLS = 'The buyer tools belong on stdio with both wallet modes on, and nowhere else.';
 
 const WALLET_MODES = [undefined, 'off', 'purchase-only'] as const;
 const BUYER_WALLET_MODES = [undefined, 'off', 'keystore'] as const;
@@ -48,10 +48,6 @@ const EXPECTED_STDIO_TOOLS = [
   'demos_alignment_status',
   'demos_alignment_verify',
   'demos_balance',
-  'demos_dacs_discover',
-  'demos_dacs_listing_check',
-  'demos_dacs_listing_verify',
-  'demos_dacs_receipt_verify',
   'demos_identity_lookup',
   'demos_network_info',
   'demos_onboard_status',
@@ -61,9 +57,6 @@ const EXPECTED_STDIO_TOOLS = [
 
 const EXPECTED_STDIO_WRITE_TOOLS = [
   ...EXPECTED_STDIO_TOOLS,
-  'demos_dacs_accept_prepare',
-  'demos_dacs_create_offer_prepare',
-  'demos_dacs_listing_prepare',
   'demos_identity_attest_prepare',
   'demos_identity_proof_payload',
   'demos_onboard_check_proof',
@@ -93,13 +86,6 @@ const EXPECTED_HTTP_TOOLS = [
   'demos_alignment_status',
   'demos_alignment_verify',
   'demos_balance',
-  'demos_dacs_accept_prepare',
-  'demos_dacs_create_offer_prepare',
-  'demos_dacs_discover',
-  'demos_dacs_listing_check',
-  'demos_dacs_listing_prepare',
-  'demos_dacs_listing_verify',
-  'demos_dacs_receipt_verify',
   'demos_identity_attest_prepare',
   'demos_identity_lookup',
   'demos_network_info',
@@ -154,11 +140,12 @@ function acceptedCombinations(stateDir: string): ModeCombo[] {
 }
 
 function assertEntryTools(actual: readonly string[], expected: readonly string[], label: string): void {
-  const presentBuyerTools = actual.filter((name) => (BUYER_TOOLS as readonly string[]).includes(name)).sort();
+  const buyerToolsIn = (names: readonly string[]) => names.filter((name) => (BUYER_TOOLS as readonly string[]).includes(name)).sort();
+  const presentBuyerTools = buyerToolsIn(actual);
   assert.deepEqual(
     presentBuyerTools,
-    [],
-    `${label}: buyer tool(s) registered on the plugin entry (${presentBuyerTools.join(', ')}). ${REPLACE_THIS_TEST}`,
+    buyerToolsIn(expected),
+    `${label}: wrong buyer tools on the plugin entry (${presentBuyerTools.join(', ') || 'none'}). ${WRONG_BUYER_TOOLS}`,
   );
 
   const sortedActual = [...actual].sort();
@@ -260,7 +247,7 @@ async function runPooled<T>(items: readonly T[], concurrency: number, fn: (item:
   await Promise.all(workers);
 }
 
-test('plugin entry over stdio registers the exact expected tools and no buyer tools in every accepted mode combination', { timeout: 180_000 }, async () => {
+test('plugin entry over stdio registers the exact expected tools, and the buyer tools only with both modes on, in every accepted mode combination', { timeout: 180_000 }, async () => {
   const probeDir = mkdtempSync(join(tmpdir(), 'entry-tools-probe-'));
   let combos: ModeCombo[];
   try {
@@ -272,7 +259,8 @@ test('plugin entry over stdio registers the exact expected tools and no buyer to
   await runPooled(combos, 3, async (combo) => {
     const names = await listStdioTools(combo);
     const expected = EXPECTED_STDIO_TOOLS.filter(name => combo.walletMode !== 'purchase-only' || !name.startsWith('demos_dacs_'));
-    assertEntryTools(names, expected, `stdio (${combo.label})`);
+    const hasBuyer = combo.walletMode === 'purchase-only' && combo.buyerWalletMode === 'keystore';
+    assertEntryTools(names, hasBuyer ? [...expected, ...BUYER_TOOLS] : expected, `stdio (${combo.label})`);
   });
   assert.deepEqual(
     combos.map((c) => [c.walletMode, c.buyerWalletMode]),
@@ -344,9 +332,15 @@ test('tool-list check turns red for any buyer tool, missing tool, unexpected too
         (err: unknown) =>
           err instanceof assert.AssertionError &&
           err.message.includes(tool) &&
-          err.message.includes(REPLACE_THIS_TEST),
+          err.message.includes(WRONG_BUYER_TOOLS),
       );
     }
+    const withBuyer = [...EXPECTED_STDIO_TOOLS, ...BUYER_TOOLS];
+    assertEntryTools(withBuyer, withBuyer, 'control');
+    assert.throws(
+      () => assertEntryTools(withBuyer.filter((name) => name !== tool), withBuyer, 'control'),
+      (err: unknown) => err instanceof assert.AssertionError && err.message.includes(WRONG_BUYER_TOOLS),
+    );
   }
 
   for (const [surface, expected] of [

@@ -58,26 +58,24 @@ for (const withheld of [false, true]) {
     const result = await next.saved(id);
     assert.equal(next.durableJournal.journalId, identity);
     assert.equal(result.writeState, state);
-    assert.deepEqual(refusals, withheld && !filed ? ['agreement_handoff_issued'] : []);
-    if (!filed) {
-      if (!withheld) assert.equal(next.count('service.cancel'), 0);
-      assert.equal(next.count('service.retireUnsentAgreementPlan'), withheld ? 1 : 0);
-      await assertBlocksNext(next, id);
-    }
+    // The filed history has signed bytes but no matching wallet key record or proof of non-inclusion.
+    assert.deepEqual(refusals, filed ? ['agreement_signed_record_present'] : withheld ? ['agreement_handoff_issued'] : []);
+    if (!withheld) assert.equal(next.count('service.cancel'), 0);
+    assert.equal(next.count('service.retireUnsentAgreementPlan'), withheld ? 1 : 0);
+    await assertBlocksNext(next, id);
     assert.deepEqual(result.debits, saved.debits);
     assert.deepEqual(sentOf(next.effects()), NOTHING);
     const heldStep = next.reconciliation.heldStep(id), proofs = (await next.journal.read()).withheldOrders ?? [];
     await next.close();
-    return { result, heldStep, proofs, filed };
+    return { result, heldStep, proofs };
   }
-  function checkClosure({ result, heldStep, proofs, filed }, n) {
-    assert.equal(result.approval1.closed, filed, `Order approval after restart ${n}`);
-    assert.equal(result.slots['1:anchor-create'].closed, filed, `Order creation slot after restart ${n}`);
-    assert.equal(heldStep, filed ? null : 'anchor-readback-unavailable');
-    assert.equal(proofs.length, filed ? 1 : 0);
-    if (filed) assert.equal(proofs[0].contested, false);
+  function checkClosure({ result, heldStep, proofs }, n) {
+    assert.equal(result.approval1.closed, false, `Order approval after restart ${n}`);
+    assert.equal(result.slots['1:anchor-create'].closed, false, `Order creation slot after restart ${n}`);
+    assert.equal(heldStep, 'anchor-readback-unavailable');
+    assert.deepEqual(proofs, []);
   }
-  if (withheld) test('the first restart closes the withheld order approval on retirement and the second verifies it', async t => {
+  if (withheld) test('both restarts hold a withheld signed order without a matching wallet key record', async t => {
     const order = await stoppedOrder(t, true);
     checkClosure(await restart(t, order, 1), 1);
     checkClosure(await restart(t, order, 2), 2);

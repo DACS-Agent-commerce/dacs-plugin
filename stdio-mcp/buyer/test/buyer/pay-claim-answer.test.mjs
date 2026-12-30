@@ -4,6 +4,7 @@ import { connectOutputClient } from '../helpers/output-client.mjs';
 import { createAnchoredTemplate, openFromTemplate } from '../helpers/pay-world.mjs';
 
 const { createBuyerServer } = await import('../../src/server.mjs');
+const { canReadIssuance } = await import('../../src/purchase-store.mjs');
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const fail = code => { throw new OperationError(code, code); };
 const retry = 'The payment was not signed. Nothing was paid to the seller. Call dacs_buy again now with this purchaseId alone.';
@@ -35,7 +36,9 @@ for (const field of ['from', 'network', 'chainIdentity']) {
     if (field === 'network') world.on('service.cancel', () => ({ cancelled: false }));
     const answer = await buy();
     assert.equal(answer.outcome.cause, 'wallet_lane_mismatch');
-    assert.equal(answer.outcome.code, field === 'network' ? 'wallet_lane_mismatch' : 'order_recorded_never_paid');
+    const unconfirmed = canReadIssuance ? 'purchase_release_unproven' : 'wallet_lane_mismatch';
+    assert.equal(answer.outcome.code, field === 'network' ? unconfirmed : 'order_recorded_never_paid');
+    if (field === 'network') assert.equal(world.newest().status, 'payment_handoff');
     assert.deepEqual([world.count('guard.claimPreparedWrite'), world.effects().signatures, world.effects().broadcasts], [0, 0, 0]);
   });
 }

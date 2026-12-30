@@ -119,15 +119,16 @@ const LOCAL_HELP = new Map([
     'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.'],
 ]);
 const STATUS_HELP = new Set([
+  'This purchase was cancelled because no payment was sent or because its payment transaction can no longer execute.',
   "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment.",
   'The DACS Agreement was refused, could not be bound to these terms, or its commitment did not verify. Nothing was paid. Prepare a new purchase if you still want it.',
   'The configured Demos RPC node reports an included transfer matching the approved payer, payee, amount and reserved nonce slot. One node’s view only: not finality, not a purchase-specific receipt (a native DEM transfer carries no purchase commitment), and it does not trigger service fulfillment.',
   'The chain reports the transfer failed. Prepare a new purchase if you still want it.',
   'A transaction was found but it does not match the approved terms. Nothing was accepted as settlement.',
   'The approval window expired before approval. Prepare a new purchase.',
-  'The listing changed or failed re-verification after approval; nothing was sent. Prepare a new purchase.',
-  'This wallet nonce slot was consumed by a transaction that settled another of your operations, so this purchase can never be paid. Nothing was charged for it.',
-  'Cancelled while the buyer wallet nonce proved the payment slot was not consumed, or (a payment handed to a wallet, with the nonce-slot gate on) once another transaction took the slot. A later confirmed read of the old transfer can still settle it.',
+  'The listing changed or failed re-verification. Prepare a new purchase to see the current terms.',
+  'This purchase has ended. See supersededBy in the payment observation for the settled operation. Do not send this payment.',
+  'This purchase was cancelled because no payment was sent or because its payment transaction can no longer execute.',
   'Cancelled after a payment handoff. The saved records do not show whether it was paid. The amount stays reserved for that day.',
   'Cancelled after a payment handoff. The saved records cannot be read right now, so it is unknown whether it was paid or whether the amount stays reserved.',
 ]);

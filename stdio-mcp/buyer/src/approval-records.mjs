@@ -847,9 +847,14 @@ export function operationIsOver(operation) {
   return REJECTED.includes(protocol.stage) || (protocol.stage === 'completed' && protocol.bundle?.buyerCopyReadBack === true);
 }
 
-/** The pinned client's key call records the finalized transaction, including its reference block. */
+/** The client's key call records the finalized transaction, including its reference block. Newer clients also save the content that the hash
+ * names, and their own closing record of it. A row that passes only ever says that the key was called. */
 export function calledKey(row) {
-  return row?.stage === 'key-called' && Object.keys(row).length === 6 && hex(row.requestHash) && hex(row.hash)
+  if (row?.stage !== 'key-called') return false;
+  const {contentJson, closing, ...call} = row;
+  if (Object.hasOwn(row, 'contentJson') && (!string(contentJson) || sha256Hex(contentJson) !== row.hash)) return false;
+  if (Object.hasOwn(row, 'closing') && (closing === null || typeof closing !== 'object')) return false;
+  return Object.keys(call).length === 6 && hex(row.requestHash) && hex(row.hash)
     && string(row.requestId) && row.requestId.length > 0 && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(row.requestId)
     && Number.isSafeInteger(row.nonce) && row.nonce > 0 && Number.isSafeInteger(row.referenceBlock) && row.referenceBlock >= 0;
 }

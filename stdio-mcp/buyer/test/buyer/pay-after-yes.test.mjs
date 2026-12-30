@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAnchoredTemplate, openFromTemplate, settle } from '../helpers/pay-world.mjs';
 
+const { canReadIssuance } = await import('../../src/purchase-store.mjs');
 const { OperationError } = await import('@kynesyslabs/dacs-client');
-const { HELD_HANDOFF_TEXT, KEPT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
+const { endingTexts, HELD_HANDOFF_TEXT, KEPT, KEPT_AMOUNT_TEXT, UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
 const { PAYMENT_FEES_ROSE_TEXT } = await import('../../src/page.mjs');
 const coded = code => new OperationError(code, code), MINUTE = 60_000, CUT = 'rpc_unavailable';
 
@@ -53,7 +54,14 @@ for (const [name, { cut, cause = CUT, proofs: signed = 0, isHandedOut = false, i
     assert.deepEqual([code, value?.outcome.code, value?.outcome.cause, world.readers.operation(id).status], [null, expectedCode, cause, 'cancelled']);
     assert.deepEqual([saved.entry.payment, saved.approval1.closed, saved.approval2?.closed ?? true, saved.held], ['failed', true, true, isFreed ? ['anchor'] : ['anchor', 'payment']]);
     assert.deepEqual([kinds(world), proofs(world), world.effects().broadcasts - start.broadcasts, world.history(id).includes('payment_handoff')], [pages, signed, 0, isHandedOut]);
-    if (!isHandedOut) assert.ok(value.message.endsWith(KEPT_AMOUNT_TEXT), value.message);
+    if (!isHandedOut) {
+      if (canReadIssuance) {
+        assert.equal(value.message, endingTexts(id)[1]);
+        const shown = await world.buyer.resume({ purchaseId: id });
+        assert.equal(shown.outcome.code, expectedCode);
+        assert.ok(shown.message.endsWith('The order fee counts toward the daily limit for the day it was reserved. The amount reserved for payment still counts toward the limit for the day it was reserved.'), shown.message);
+      } else assert.ok(value.message.endsWith(KEPT_AMOUNT_TEXT), value.message);
+    }
     if (isUnboundHandoff) {
       assert.equal(value.outcome.class, 'unknown');
       assert.match(value.message, /The saved records don't show whether it was paid\./);
@@ -114,7 +122,8 @@ test('an approval that ran out before the next call pays nothing, and that call 
   undo();
   world.advance(5 * MINUTE);
   const { value } = await resume(world, id);
-  assert.deepEqual([value.outcome.cause, world.readers.operation(id).status, kinds(world), proofs(world), world.effects().broadcasts - start.broadcasts], ['approval_write_spent', 'cancelled', ['pay-approval'], 0, 0]);
+  assert.equal(value.outcome.code, 'order_recorded_never_paid');
+  assert.deepEqual([value.outcome.cause, world.readers.operation(id).status, kinds(world), proofs(world), world.effects().broadcasts - start.broadcasts], [canReadIssuance ? undefined : 'approval_write_spent', 'cancelled', ['pay-approval'], 0, 0]);
 });
 
 test('without the proof of the client the purchase stays held after a refusal, and a later call ends it once the client can', async t => {
@@ -147,7 +156,13 @@ for (const [label, heldStep, expectedMessage] of [
     world.on('wallet.preparePaidWrite', () => { throw coded('purchase_charge_cap'); });
     world.on('reconciliation.heldStep', heldStep);
     const { code, value } = await world.pay(anchored);
-    assert.deepEqual([code, world.readers.operation(id).status, value.outcome.cause, value.message], [null, 'cancelled', 'purchase_charge_cap', expectedMessage]);
+    const held = canReadIssuance && heldStep() === 'payment-readback-unavailable';
+    assert.deepEqual([code, world.readers.operation(id).status, value.outcome.cause, value.message],
+      [null, held ? 'payment_handoff' : 'cancelled', 'purchase_charge_cap', held ? PAYMENT_FEES_ROSE_TEXT : expectedMessage]);
+    if (held) {
+      assert.equal(world.count('service.cancel'), 0);
+      assert.deepEqual((await world.saved(id)).held, ['anchor', 'payment']);
+    }
     assert.equal(world.effects().broadcasts, 0);
   });
 }

@@ -411,6 +411,10 @@ PLUGIN_SCHEMA.push(`CREATE TRIGGER IF NOT EXISTS native_payment_record BEFORE UP
             AND NOT COALESCE(${ADMISSIONS_PROVEN}, 0)))
       BEGIN SELECT RAISE(ABORT, 'native_payment_cancel_unproven'); END`);
 
+// Keep missing and JSON-null deliveries in the retry scan. SQLite updates membership with the order.
+const pendingIndex = `CREATE INDEX IF NOT EXISTS operations_pending_delivery ON operations(id)
+  WHERE kind = 'purchase' AND status = 'settled_verified' AND json_extract(state, '$.protocol.delivery') IS NULL`;
+
 function connect(path, initialize) {
   const db = new DatabaseSync(path);
   try {
@@ -446,11 +450,44 @@ function describeSchema(db) {
   return { objects: described, header };
 }
 
-function referenceSchema() {
+// A key call is held even if the answer never reaches the page. A grant without this row
+// has only the evidence older wallets recorded. Never manufacture a hash for one.
+const KEY_SCHEMA = [
+  `CREATE TABLE signed_relay_keys (
+    capability_hash TEXT PRIMARY KEY NOT NULL REFERENCES signed_relay_grants(capability_hash),
+    lease_hash TEXT NOT NULL, tx_hash TEXT NOT NULL, reference_block INTEGER NOT NULL,
+    nonce INTEGER NOT NULL, key_called_at INTEGER NOT NULL
+  )`,
+  ...['UPDATE', 'DELETE'].map(event => `CREATE TRIGGER key_fixed_${event} BEFORE ${event} ON signed_relay_keys
+    BEGIN SELECT RAISE(ABORT, 'wallet key use is fixed'); END`),
+  `CREATE TRIGGER key_once BEFORE INSERT ON signed_relay_keys
+    WHEN EXISTS (SELECT 1 FROM signed_relay_keys WHERE capability_hash=NEW.capability_hash)
+      OR NOT EXISTS (SELECT 1 FROM signed_relay_grants WHERE capability_hash=NEW.capability_hash
+        AND lease_hash=NEW.lease_hash AND lane_stage='signed' AND given_back_at IS NULL AND confirmed_hash IS NULL)
+    BEGIN SELECT RAISE(ABORT, 'wallet key unavailable'); END`,
+  `CREATE TRIGGER key_grant_fixed BEFORE UPDATE ON signed_relay_grants
+    WHEN EXISTS (SELECT 1 FROM signed_relay_keys k WHERE k.capability_hash=OLD.capability_hash
+      AND (NEW.given_back_at IS NOT NULL OR NEW.lease_hash IS NOT k.lease_hash
+        OR NEW.confirmed_hash IS NOT NULL AND NEW.confirmed_hash IS NOT k.tx_hash
+        OR ${differs(['capability_hash', 'operation_id', 'account_id', 'wallet', 'kind', 'approved_hash', 'lane_stage'])}))
+    BEGIN SELECT RAISE(ABORT, 'wallet key grant is fixed'); END`,
+  ...['INSERT', 'DELETE'].map(event => `CREATE TRIGGER key_grant_kept_${event} BEFORE ${event} ON signed_relay_grants
+    WHEN EXISTS (SELECT 1 FROM signed_relay_keys WHERE capability_hash=${event === 'INSERT' ? 'NEW' : 'OLD'}.capability_hash)
+    BEGIN SELECT RAISE(ABORT, 'wallet key grant is fixed'); END`),
+];
+
+function installKeySchema(db) {
+  for (const statement of KEY_SCHEMA) db.exec(statement);
+  db.exec("INSERT INTO meta VALUES ('signed_relay_keys', '1')");
+}
+
+function referenceSchema(withKeys, indexed) {
   const reference = new DatabaseSync(IN_MEMORY);
   try {
     reference.exec(PURCHASE_STATE_SCHEMA);
     for (const statement of PLUGIN_SCHEMA) reference.exec(statement);
+    if (withKeys) installKeySchema(reference);
+    if (indexed) reference.exec(pendingIndex);
     return describeSchema(reference);
   } finally {
     reference.close();
@@ -466,6 +503,11 @@ function mapDifference(actual, expected) {
     if (!expected.has(name)) return `${name} is not part of the schema`;
   }
   return null;
+}
+
+function inspectRules(db, withKeys) {
+  const actual = describeSchema(db);
+  return schemaDifference(actual, referenceSchema(withKeys, actual.objects.has('operations_pending_delivery')));
 }
 
 function schemaDifference(actual, expected) {
@@ -554,8 +596,10 @@ function readState(path) {
     const hasMeta = db.prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get();
     const versionRow = hasMeta ? db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() : undefined;
     const version = versionRow?.value ?? null;
-    const difference = version !== null && isCurrentVersion(version) ? schemaDifference(describeSchema(db), referenceSchema()) : null;
-    return { objects, version, difference, unfinished: isEarlierVersion(version) ? countUnfinished(db) : null };
+    const legacy = isCurrentVersion(version) && !db.prepare("SELECT 1 FROM meta WHERE key='signed_relay_keys'").get();
+    const difference = isCurrentVersion(version) ? inspectRules(db, !legacy) : null;
+    const needsIndex = isCurrentVersion(version) && !db.prepare("SELECT 1 FROM sqlite_master WHERE name='operations_pending_delivery'").get();
+    return { objects, version, difference, legacy: legacy || needsIndex, unfinished: isEarlierVersion(version) ? countUnfinished(db) : null };
   } catch (error) {
     throw new Error(`cannot read the state database ${path}: ${error.message}. Nothing in the file was changed. It may hold an unfinished purchase. ${keepAll()}`, { cause: error });
   } finally {
@@ -575,6 +619,8 @@ function createDatabase(path) {
     }
     db.exec(PURCHASE_STATE_SCHEMA);
     for (const statement of PLUGIN_SCHEMA) db.exec(statement);
+    installKeySchema(db);
+    db.exec(pendingIndex);
     db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('schema_version', String(SCHEMA_VERSION));
     db.exec('COMMIT');
     return true;
@@ -681,6 +727,20 @@ export function openDatabase(path) {
   if (state.version === null) throw new PurchaseStateSchemaError('the schema has no version row');
   if (!isCurrentVersion(state.version)) throw new UnsupportedStateSchemaVersionError(state.version, state.unfinished);
   if (state.difference) throw new PurchaseStateSchemaError(state.difference);
+  // Extend only an exact previous schema. Recheck under the write lock in case another opener got there first.
+  if (state.legacy) return connect(path, db => {
+    db.exec('BEGIN IMMEDIATE');
+    if (!isCurrentVersion(db.prepare("SELECT value FROM meta WHERE key='schema_version'").get()?.value)) {
+      throw new PurchaseStateSchemaError('the schema version changed during open');
+    }
+    const installed = db.prepare("SELECT 1 FROM meta WHERE key='signed_relay_keys'").get();
+    const difference = inspectRules(db, Boolean(installed));
+    if (difference) throw new PurchaseStateSchemaError(difference);
+    if (!installed) installKeySchema(db);
+    db.exec(pendingIndex);
+    db.exec('COMMIT');
+    return true;
+  });
   return connect(path);
 }
 

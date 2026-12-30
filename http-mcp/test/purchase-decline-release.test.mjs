@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
-const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs'), { toolRaw } = await import('./helpers/flows.mjs');
+const { declinedPaymentWorld, NETWORK_INFO } = await import('./helpers/declined-payment-world.mjs'), { toolRaw } = await import('./helpers/flows.mjs');
 const { verifiedOffer } = await import('./helpers/admitted-session.mjs'), { recordOf } = await import('./helpers/payment-close-world.mjs');
 const { postJson, readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { PURCHASE_LIMITS } = await import('../src/config.mjs');
@@ -261,14 +261,20 @@ test('a payment that was saved as failed and that the chain now shows as include
   assert.deepEqual(w.seen(), seen, 'nothing more was asked, signed or sent');
 });
 
-test('a failed payment stays held once the wallet has used its number for another transaction', async (t) => {
+test('a failed payment whose number another transaction used is freed only by a node on which a listed payment never runs again', async (t) => {
   const w = await declinedPaymentWorld(t), a = await w.handedOut('first'), failed = await payFailing(w, a), other = { hash: 'c'.repeat(64), content: { ...a.content, amount: '1' } };
   w.node.applied.set(other.hash, other);
+  w.node.networkInfo = { ...NETWORK_INFO, forks: { ...NETWORK_INFO.forks, nonceEnforcement: { activated: false, activationHeight: null } } };
   const seen = w.seen();
   for (const time of ['first', 'second']) assert.deepEqual(await w.cancel(a), HELD, `the ${time} cancel`);
   assert.deepEqual([w.status(a), w.laneOf(a), w.events(a, 'cancelled').length, reportedOf(w, a)], ['payment_uncertain', 'signed', 0, [failed, failed, 'failed', null]]);
   await assert.rejects(w.prepare('next'), unresolved(a));
   assert.deepEqual(w.seen(), seen);
+  // With that rule the listed failure alone proves that this payment never moves money, whatever used its number.
+  w.node.networkInfo = NETWORK_INFO;
+  assert.deepEqual(await w.cancel(a), FREED);
+  assert.deepEqual([w.status(a), w.events(a, 'cancelled').length, w.seen()], ['cancelled', 1, seen], 'nothing more was asked, signed or sent');
+  assert.equal((await w.prepare('next')).created, true);
 });
 
 test('a cancel that the store refuses for want of proof is answered as a payment that is held', async (t) => {
@@ -315,8 +321,8 @@ test('the purchase and wallet remain held when the store refuses cancellation', 
     w.h.app.db.exec(`CREATE TEMP TRIGGER test_refusal BEFORE UPDATE ON operations WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(ABORT, '${message}'); END`);
     const answer = await cancelText(w, a);
     if (readsClaimedCreate(w.captured.serviceOptions.at(-1).protocol)) {
-      assert.deepEqual(answer, { isError: false, status: 'payment_handoff', cancelled: false,
-        text: 'This payment is still unresolved. The wallet remains held.' }, message);
+      assert.deepEqual([answer.isError, answer.status, answer.cancelled, JSON.parse(answer.text).error], [true, undefined, undefined, 'purchase_store_failed'], message);
+      assert.match(answer.text, /Saving the purchase state failed; the purchase and its wallet remain held\./, message);
     } else {
       assert.deepEqual([answer.isError, answer.status, answer.cancelled], [true, undefined, undefined], message);
       assert.match(answer.text, /The server failed to complete this request/);

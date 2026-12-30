@@ -42,7 +42,7 @@ import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
 import { createPaymentNotSent } from '../sdk/payment-not-sent.mjs';
 import { createRecoveryRows } from '../sdk/purchase-recovery.mjs';
 import { CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, RECORDED_PAYMENT_UNKNOWN_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, WITHDRAWN_UNKNOWN_TEXT, canReleaseRetired, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
-import { hasEnded, hasRunOut, walletHolder } from '../sdk/unsent-agreement.mjs';
+import { hasEnded, hasRunOut, paymentRefused, sellerReview, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { AGREEMENT_SIGNATURE_UNKNOWN, agreementProgress, isSellerRefusal, sessionError } from './start-disposition.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
@@ -201,6 +201,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const router = express.Router();
   const purchasePoll=createPurchasePoll({ now }),signTimes=new Map();
   router.drainPurchasePolls=(options)=>purchasePoll.drain(options);
+  router.purchaseInProgress=purchasePoll.busy;
   router.use(securityHeaders);
   router.use(createStopStateRouter({ config, stopped, logger, limiter: createRateLimiter({ limit: 600, windowMs: 60_000, now }) }));
   const probeChain = config.walletExtensionProbe && config.authMode === 'builtin' && config.chain
@@ -570,15 +571,23 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     canCancelRecorded = shown.canCancelRecorded === true && !outcomeUnknown && !earlierVersion && !nodeChanged && !linkChanged && !suspended && !paymentStopped && !held && ['awaiting_approval', 'approved'].includes(status),
     pendingAction = endPurchase && !outcomeUnknown && status === 'agreement_pending',
     canDecline = answer.delivery?.state !== 'claimed' || answer.delivery.retirement === 'retired',
-    told = earlierVersion ? earlierVersionText({ held, canDecline: Boolean(pendingAction && canDecline) })
+    notice = status === 'settled_verified' && paymentRefused(operation.state?.protocol) ? 'Paid. The seller refused the payment report.'
+      : deliveryOpen && sellerReview(operation.state.protocol) ? 'The seller has to check this payment.'
+      // The payment is reported again only under the purchase's own saved link, so a purchase without that row is not named here.
+      : deliveryOpen && restartCheck && !isLinkChanged(operation, true) && !held && !stopped && !paused && !['delivery-ready', 'delivered'].includes(operation.state.protocol?.nativeEvidence?.delivery) ? 'Paid. We are still telling the seller.' : null,
+    told = notice ? `${notice} Do not pay again. Keep your order number: ${operation.id}.`
+      : earlierVersion ? earlierVersionText({ held, canDecline: Boolean(pendingAction && canDecline) })
       : cancelledPause && holdsWallet ? `This purchase was cancelled.${releaseNotice} Its wallet may still be locked. Do not send its request again.${held || stopped ? '' : ' Preparing another purchase in ChatGPT tries the release again.'}`
       : deliveryOpen || (deliveryReadback && paused) ? deliveryOpenText(operation.id, { held, stopped, paused, readOnly: shown.linkReadbackOnly })
       : suspended ? suspendedPurchaseText({ ...suspendedProof, held: held || Boolean(shown.held), stopped })
       : canCancelRecorded ? recordedOrderHeldText({ onPage: true })
       : shown.recordedOrderEnded ? recordedOrderEndedText(operation.id) : null,
+    unknown = outcomeUnknown ? `${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, shown.timeOver, { request: shown.request, provable: shown.provable })}${!paymentUnknown && shown.request === 'anchored' ? ` ${RECORDED_PAYMENT_UNKNOWN_TEXT}` : ''}` : null,
     // The sentence about a changed node stands after the text of the state and never in its place. A paid purchase also names a network
     // that is not proven; an open payment names it with its payment status.
-    evidence = purchases.portalEvidence(operation),
+    // The client's text of an ended purchase does not stand beside an outcome that is not known.
+    portalEvidence = purchases.portalEvidence(operation),
+    evidence = outcomeUnknown && status === 'agreement_pending' && hasEnded(operation) ? withNext(portalEvidence, null) : portalEvidence,
     progress = agreementProgress(operation.state?.protocol, { status, outcomeUnknown, stage: evidence.protocol?.stage, revision: evidence.protocol?.revision, jobId: operation.terms.protocol?.jobId ?? null, history: historyOf(operation), delivery: answer.delivery }),
     // For an issued CREATE the client gives the specific readback instructions for that one request.
     advice = progress.advice && progress.agreementSignatureSaved && answer.delivery && evidence.protocol?.stage === 'agreement-signing'
@@ -602,13 +611,14 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(status === 'agreement_pending' && !outcomeUnknown && answer.delivery?.state !== 'claimed' && startIntents?.restarted(operation) ? { startPossible: false } : {}),
     ...(nodeChanged ? { nodeChanged: true } : {}),
     // Only the report view shows the delivered report, so only then is it sent whole.
-    evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(progress.agreementSignatureUnknown ? withNext(evidence, said(AGREEMENT_SIGNATURE_UNKNOWN)) : told || advice || nodeChanged ? withNext(evidence, said(told ?? advice ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
+    evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(progress.agreementSignatureUnknown ? withNext(evidence, said(AGREEMENT_SIGNATURE_UNKNOWN)) : told || advice || nodeChanged || (unknown && !paymentUnknown) ? withNext(evidence, said(told ?? (paymentUnknown ? null : unknown) ?? advice ?? evidence.protocol?.next)) : evidence, EVIDENCE_MEMBERS),
+      ...(notice ? { next: said(told) } : {}),
       ...(progress.agreementSignatureUnknown ? { outcomeUnknown: true, next: said(AGREEMENT_SIGNATURE_UNKNOWN) } : {}),
       ...(nodeChanged && !outcomeUnknown && !evidence.protocol ? { next: said(told ?? evidence.next) } : {}),
       ...(!outcomeUnknown && (canCancelRecorded || shown.recordedOrderEnded) ? { next: said(told) } : {}),
       ...((earlierVersion && status === 'expired') || (cancelledPause && holdsWallet) ? { next: said(told) } : {}),
       ...(expiredPause ? { next: said('The approval time has passed.' + (releaseNotice || (holdsWallet ? ' This purchase still holds your wallet.' : ''))) } : {}),
-      ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, shown.timeOver, { request: shown.request, provable: shown.provable })}${!paymentUnknown && shown.request === 'anchored' ? ` ${RECORDED_PAYMENT_UNKNOWN_TEXT}` : ''}`) } : {}) },
+      ...(outcomeUnknown ? { outcomeUnknown, next: said(`${earlierVersion ? `${told} ` : ''}${unknown}`) } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(canCancelRecorded ? { canDecline: true } : pendingAction ? { canDecline } : expiredPause ? {
@@ -676,8 +686,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     if (stopped) stopGuard.commitObservation({ operationId: operation.id, route: 'auto/recheck', cause: 'stopped' });
     else if (readback && stopGuard?.isSuspended(operation.id)) return pausedRead(operation, req.body?.token, 'auto/recheck');
     else stopGuard?.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
-    const readOnly = stopped || (readback && purchasePathHeld());
-    const recheckWork = () => callClient(operation.id, req.body?.token, () => purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, ...(readOnly ? {} : { txHash: standaloneHash(req.body), attachOnly: true }) }));
+    const readOnly = stopped || (readback && purchasePathHeld()) || sellerReview(operation.state?.protocol);
+    const delivery = !readOnly && restartCheck?.delivering?.(operation.id);
+    const recheckWork = () => callClient(operation.id, req.body?.token, () => delivery
+      ? delivery.then(() => ({ operation: purchases.portalOperation(operation.id, req.body?.token) }))
+      : purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, ...(readOnly ? {} : { txHash: standaloneHash(req.body), attachOnly: true }) }));
     const polled=await purchasePoll.poll(pollKey(operation.id, readOnly),()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',recheckWork),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}),checkContext(operation));
     // Both routes can join the same poll. Check this caller before showing even a retained result.
     const final = finalView(operation, req.body?.token, polled.result);
@@ -1238,7 +1251,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         return callClient(operation.id, token(req), () => purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true }));
       }
       // While the saved request is with the wallet there is nothing to submit: this reads the purchase and leaves a pause in place.
-      return askClient(operation.id, () => callClient(operation.id, token(req), () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume ? { resume: true, ...(givenId ? { resumeSuspensionId: givenId } : {}) } : {}) })), () => savedOnly(req),
+      const review = readback && operation.status === 'settled_verified' && !sdkSuspension && sellerReview(operation.state.protocol);
+      return askClient(operation.id, () => callClient(operation.id, token(req), () => review
+        ? purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, attachOnly: true })
+        : purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume ? { resume: true, ...(givenId ? { resumeSuspensionId: givenId } : {}) } : {}) })), () => savedOnly(req),
         () => { meetStop(operation.id, 'protocol/recheck', resume); resuming = isResume; });
     };
     // Whether the client may take this click: the purchase is not held, or only its node was changed and its payment is verified.

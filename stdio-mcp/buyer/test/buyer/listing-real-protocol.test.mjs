@@ -16,6 +16,10 @@ const hookWords = /registerHooks|module\.register|\{[^}]*\bregister\b[^}]*\}\s*f
 // `replaces` says which. `names` is every string its hook works with, and
 // `preloads` is every module it hands to a child process.
 const allowed = {
+  'test/buyer/paid-restart.test.mjs': {replaces: 'nothing itself: it starts children with the stop-at-step preload',
+    names: [], preloads: ['../helpers/stop-at-step.mjs']},
+  'test/helpers/scripted-purchase-child.mjs': {replaces: 'delivery and native evidence reads for the purchase protocol inside the restart test child',
+    names: ['../fixtures/delivery-reads.mjs', './dem-delivery-consumer.mjs', './native-payment-evidence-consumer.mjs', '/protocol-purchases.mjs'], preloads: []},
   'test/buyer/delivery-repeats.test.mjs': {replaces: 'delivery and native evidence reads for the purchase protocol',
     names: ['../fixtures/delivery-reads.mjs', './dem-delivery-consumer.mjs', './native-payment-evidence-consumer.mjs', '/protocol-purchases.mjs'], preloads: []},
   'test/buyer/passive-budget.test.mjs': {replaces: 'factory dependencies for the passive budget tests',

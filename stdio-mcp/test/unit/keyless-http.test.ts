@@ -22,14 +22,9 @@ const READ_VERIFY_PREPARE = [
   'demos_balance',
   'demos_tx_get',
   'demos_identity_lookup',
-  'demos_dacs_receipt_verify',
   'demos_storage_read',
   'demos_tx_prepare',
   'demos_identity_attest_prepare',
-  'demos_dacs_create_offer_prepare',
-  'demos_dacs_accept_prepare',
-  'demos_dacs_listing_prepare',
-  'demos_dacs_listing_verify',
 ];
 
 test('keyless http serves read, verify, and unsigned prepare, and does not submit', async () => {

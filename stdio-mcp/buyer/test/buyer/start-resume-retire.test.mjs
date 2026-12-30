@@ -36,12 +36,12 @@ test('after the first anchor page is declined or expires the same wallet can app
   });
 
   await t.test('negative control without retirement keeps the prepared plan fencing the wallet lane', async t => {
-    const run = await runStart(t, { onAnchor: () => 'deny', before(world) { world.on('service.retireUnsentAgreementPlan', async () => ({ retired: false })); } });
-    assert.equal(run.operation.status, 'cancelled');
+    const run = await runStart(t, { onAnchor: (world, page) => page.number === 1 ? (world.advance(Date.parse(world.newest().expiresAt) - world.clock.now() + 1), 'leave') : 'deny', before(world) { world.on('service.retireUnsentAgreementPlan', async () => ({ retired: false })); } });
+    assert.equal(run.operation.status, 'expired');
     const prepared = (await run.world.durableJournal.entries()).map(([, row]) => row).filter(row => row?.stage === 'prepared');
     assert.equal(prepared.length, 1);
-    // The client releases an unused plan itself when another purchase asks, unless a refusal is saved for that plan. With that saved, a second
-    // purchase of this wallet asks for its own CREATE and is stopped by the plan, before any preview, page, permit or send of its own.
+    // In sdk-new, agreement-create-claim.mjs lets a cancelled purchase retry release checks, while an expired one still skips a plan with a
+    // saved refusal. With that saved, a second purchase of this wallet asks for its own CREATE and is stopped by the plan before any preview, page, permit or send.
     run.world.ops.record(run.id, 'protocol_wallet_anchor_release_refused', { planId: prepared[0].planId, code: 'agreement_plan_busy' });
     const { world } = run, next = await finished(world, await world.buy(OTHER, NEW));
     assert.notEqual(next.id, run.id);

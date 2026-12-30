@@ -390,20 +390,43 @@ function manageEnrollments(source) {
 }
 
 function makeMatchingOpenJobs(db, accountId, jobLookup, operationIsOver) {
-  const select = db.prepare(`SELECT job_id, status, state FROM operations WHERE account_id = ? AND kind = 'purchase' AND job_id IS NOT NULL
+  const select = db.prepare(`SELECT job_id, status, state, verified_at, reported_tx_hash, observation FROM operations
+    LEFT JOIN write_coordinates ON operation_id = operations.id WHERE account_id = ? AND operations.kind = 'purchase' AND job_id IS NOT NULL
     AND json_extract(terms, '$.seller.claim') = ? AND json_extract(terms, '$.listing.listingId') = ? AND json_extract(terms, '$.listing.version') = ? AND json_extract(terms, '$.listing.contentHash') = ?`);
-  return (peer, pin) => {
+  return (peer, pin, sessionId) => {
     try {
-      const seen = new Set();
+      // The session just checked by readScopedParticipants always counts, even when it already has its delivery.
       for (const row of select.iterate(accountId, peer, pin.listingId, pin.version, pin.contentHash)) {
+        if (row.job_id === sessionId) continue;
         const state = JSON.parse(row.state);
         if (!isPlain(state)) return 2;
+        const protocol = state.protocol;
+        // Without terms, a missing protocol would look like a finished non-protocol purchase.
+        if (row.status === 'settled_verified' && !protocol) return 2;
         if (operationIsOver({ status: row.status, state })) continue;
         const checked = jobLookup.findByJobId(row.job_id);
-        if (!checked) return 2;
-        if (checked.terms?.seller?.claim === peer && isDeepStrictEqual(exactListingPin({ ...checked.terms.listing, seller: peer }), pin) && (seen.add(row.job_id), seen.size >= 2)) return 2;
+        if (checked?.terms?.seller?.claim !== peer || !isDeepStrictEqual(exactListingPin({ ...checked.terms.listing, seller: peer }), pin)) return 2;
+        if (row.status !== 'settled_verified' || !row.verified_at || !['delivery-ready', 'delivered'].includes(protocol?.stage) || protocol.chainReadbackHeld) return 2;
+        const { transfer, paymentEvidence, nativeEvidence, delivery } = protocol;
+        const observed = JSON.parse(row.observation), hash = row.reported_tx_hash;
+        if (!isText(hash) || observed?.txHash !== hash || observed.observation?.status !== 'included' || !isDeepStrictEqual(observed.mismatches, [])
+          || transfer?.txHash !== hash || paymentEvidence?.txHash !== hash || !Number.isSafeInteger(transfer.blockNumber)
+          || transfer.blockNumber !== observed.observation.blockNumber || transfer.blockNumber !== paymentEvidence.blockNumber) return 2;
+        if (nativeEvidence?.status !== 'native-evidence-read-back' || nativeEvidence.nativeReadback !== 'present'
+          || !['payment-evidenced', 'settled'].includes(nativeEvidence.sellerStatus) || nativeEvidence.deliveryReadback?.disposition !== 'present'
+          || !['delivery-ready', 'delivered'].includes(nativeEvidence.delivery)
+          || delivery?.status !== protocol.stage || delivery.evidenceHold || !isPlain(delivery.report)
+          || !isText(delivery.fulfilmentId) || !isText(delivery.payloadHash) || !isText(delivery.deliverableRef?.anchor?.locator)) return 2;
+        if (delivery.substrate || delivery.evidenceHash !== undefined || delivery.evidencePublication !== undefined || delivery.evidenceRef || delivery.evidenceReceipt) {
+          if (!isText(delivery.evidenceHash)) return 2;
+          if (protocol.stage === 'delivery-ready') {
+            // The default seller supplies a hash but defers publication of the evidence.
+            if (delivery.evidencePublication !== 'deferred-to-explicit-sdk-finaliser' || delivery.evidenceRef || delivery.evidenceReceipt) return 2;
+          } else if (delivery.evidencePublication !== 'native-read-back'
+            || delivery.evidenceRef?.contentHash !== delivery.evidenceHash || delivery.evidenceReceipt?.writer !== peer) return 2;
+        }
       }
-      return seen.size;
+      return 1;
     } catch { return 2; }
   };
 }
@@ -436,7 +459,7 @@ function createListingPort(config, seams, display) {
     for (const entry of entries) {
       if (!isObject(entry) || entry.claim !== peer) continue;
       if (Object.hasOwn(entry, 'jobId')) { if (entry.jobId === sessionId) candidates.push(entry); }
-      else if (!(ambiguous ??= att.matchingOpenJobs(peer, pin) > 1)) candidates.push(entry);
+      else if (!(ambiguous ??= att.matchingOpenJobs(peer, pin, sessionId) > 1)) candidates.push(entry);
     }
     return candidates.length === 1 && candidates[0].revoked === false ? candidates : [];
   }
@@ -741,6 +764,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const paymentReads = createPaymentReads(closeSignal);
       const delegated = makeDelegatedCommands({ db, accountId, address, ownClaim, binding: sdkAdmission.binding, closer, stopped, createDelegatedPurchaseApprovalReader: dacsClient.createDelegatedPurchaseApprovalReader });
       const dacsProtocol = Object.freeze({
+        signedLane: query => journal.paymentLane(durableJournal.journalId, query),
         sellerTransport: createSourceDemoSellerTransport({ authority, binding, effectBoundary: router, sessionPolicyFor,
           endpointProofFor: () => { throw new dacsClient.OperationError('endpoint_proof_unavailable', 'no seller endpoint proof is available'); },
           delegatedCommandsFor(operation) {

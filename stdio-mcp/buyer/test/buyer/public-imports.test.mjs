@@ -87,7 +87,8 @@ test('the replaced purchase engine cannot be loaded or packed', async () => {
   }
   for (const manifest of ['../package.json', '../../package.json']) assert.doesNotMatch(JSON.stringify(JSON.parse(read(source(manifest))).files), /(?:engine|adapters)\.mjs/, manifest);
   const {files: packed} = JSON.parse(read(source('../package.json')));
-  assert.deepEqual(packed.filter(name => name.startsWith('src/')).sort(), shipped.map(name => 'src/' + name).sort());
+  assert.deepEqual(packed.filter(name => name.startsWith('src/') && name.endsWith('.mjs')).sort(), shipped.map(name => 'src/' + name).sort());
+  assert.deepEqual(packed.filter(name => name.startsWith('src/') && !name.endsWith('.mjs')).sort(), readdirSync(source('')).filter(name => !name.endsWith('.mjs')).map(name => 'src/' + name).sort());
 });
 
 test('no module that the server loads has a fee limit of its own', () => {
@@ -124,16 +125,12 @@ test('the copied job ID pattern accepts exactly what the SDK accepts', async () 
   assert.deepEqual([accepted(0), accepted(25)], [8, 32]);
 });
 
-test('the buyer failure lists name only current test files, and the known list holds exactly these cases', () => {
+test('the buyer failure lists name only current test files, and the known list is empty', () => {
   const files = readdirSync(new URL('.', import.meta.url)).filter(name => !name.startsWith('.') && name.endsWith('.test.mjs'));
   const manifest = name => JSON.parse(read(new URL('../../' + name + '-failures.json', import.meta.url)));
   const known = manifest('known');
-  assert.deepEqual(known.map(({file, test}) => [file, test]), [
-    ['midnight-order.test.mjs', 'the order record: a change of day after the signature sends nothing'],
-    ['signer.test.mjs', 'with the testnet-tp1 activation > a node login for another request, a closed pass, no pass or any text is refused with no signature, and none is ever saved'],
-    ['signer.test.mjs', 'with the testnet-tp1 activation'],
-  ].map(([file, name]) => ['buyer/test/buyer/' + file, name]));
+  assert.deepEqual(known, []);
   const expected = manifest('expected');
   assert.ok(Array.isArray(expected));
-  for (const {file} of [...known, ...expected]) assert.ok(files.some(name => file === 'buyer/test/buyer/' + name), file);
+  for (const {file} of expected) assert.ok(files.some(name => file === 'buyer/test/buyer/' + name), file);
 });

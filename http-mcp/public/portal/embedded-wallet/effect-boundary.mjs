@@ -59,18 +59,24 @@ function describeCause(error) {
 // Only read time consumes the aggregate budget; late answers cannot authorize an effect.
 function createReadBudget(clock, limitMs) {
   let spentMs = 0;
-  return (start, timeoutCode) => new Promise((resolve, reject) => {
+  const read = (start, timeoutCode) => new Promise((resolve, reject) => {
     const startedAt = clock.now();
     const timedOut = () => reject(refuse(timeoutCode));
     if (limitMs - spentMs <= 0) return timedOut();
     const cancelTimer = clock.setTimer(() => { spentMs = limitMs; timedOut(); }, limitMs - spentMs);
     const finish = (settleRead) => (value) => {
       cancelTimer();
-      spentMs += clock.now() - startedAt;
+      const finishedAt = clock.now();
+      spentMs += finishedAt - startedAt;
+      read.current = () => {
+        const elapsed = clock.now() - finishedAt;
+        return elapsed >= 0 && elapsed <= limitMs - spentMs;
+      };
       if (spentMs > limitMs) timedOut(); else settleRead(value);
     };
     Promise.resolve().then(start).then(finish(resolve), finish(reject));
   });
+  return read;
 }
 
 // A single transition policy for both newly signed and resumed workflows.
@@ -168,6 +174,11 @@ function createPass({ fence, checks, clock, stoppedCode }, { operationId, approv
     },
     async verify(names) { for (const name of names) await pass[name](); },
     verifyNow(names) { for (const name of names) pass[name](); },
+    signingNow() {
+      pass.verifyNow(STEP_CHECKS.signerTail);
+      enforce(runCheck(checks, 'signingNow'));
+      if (!readWithinBudget.current()) throw refuse('stop_check_timeout');
+    },
     openStep(kind) {
       // An empty token: the fence capability stays in the pass, so a callback cannot release or reuse the hold.
       const handle = Object.freeze({});
@@ -192,6 +203,11 @@ function claimStep(handle, kind, repeatedCode) {
   const step = liveStep(handle, kind);
   if (step.state !== 'open') throw refuse(repeatedCode);
   return step;
+}
+
+/** After the lease write, check the same pass and the remaining read budget without yielding. */
+export function checkKeyNow(handle) {
+  liveStep(handle, 'sign').pass.signingNow();
 }
 
 /** Wraps the inner signer with final authority/stop reads and same-tick checks; requires a live one-use sign handle. */

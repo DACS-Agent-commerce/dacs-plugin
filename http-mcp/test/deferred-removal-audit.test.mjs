@@ -35,6 +35,12 @@ function buildResults(fixtureRows, liveRegistry) {
   return lines;
 }
 
+const RETIRED_DH_TITLES = new Set([
+  'the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld',
+  'after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery',
+  'a second buyer on one protocol object is refused by the client',
+]);
+
 function makeWorkspace(t, { includeT27w = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'deferred-removal-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -42,6 +48,11 @@ function makeWorkspace(t, { includeT27w = true } = {}) {
   const fixture = readJson(join(fixturesDir, fixtureFile));
   const log = readJson(join(fixturesDir, revisionsFile));
   const registry = readJson(registryPath);
+  for (const row of fixture.rows) {
+    if (!has(registry, row) && (row.card === 'P41d4r' || (row.card === 'P41d' && RETIRED_DH_TITLES.has(row.test)))) {
+      registry.push({ ...row });
+    }
+  }
   const t27w = log.revisions.find((entry) => entry.kind === 'added-merged-row' && entry.stage === 't27w')?.new ?? null;
   if (!includeT27w && t27w) {
     fixture.rows = fixture.rows.filter((row) => !same(row, t27w));
@@ -88,26 +99,22 @@ test('registered replay rows leave the registry only on an exact pass of their o
   assert.ok(eCohort.every(Boolean), 'every registered replay identity appears in the current fixture');
   for (const row of eCohort) {
     const live = committed.find((entry) => same(entry, row));
-    assert.ok(live, `replay row is live in committed registry: ${row.test}`);
-    assert.deepEqual(identity(live), identity(row));
+    assert.equal(live, undefined, `replay row is retired from committed registry: ${row.test}`);
   }
 
-  // Unchanged committed registry audits cleanly with fails for every live row and passes for already-removed rows.
+  // Unchanged committed registry audits cleanly at state E with fails for the live browser rows and passes for retired rows.
   const baseResults = buildResults(fixture, committed);
   const preDir = mkdtempSync(join(tmpdir(), 'deferred-base-'));
   t.after(() => rmSync(preDir, { recursive: true, force: true }));
   const preResultsPath = join(preDir, 'events.jsonl');
   writeFileSync(preResultsPath, encode([...baseResults.values()]));
-  const dhTotal = frozen.filter((row) => row.card === deliveryCard).length;
-  const dhAbsent = frozen.filter((row) => row.card === deliveryCard && !has(committed, row)).length;
-  const expectedBaseState = dhAbsent === 0 ? 'A' : dhAbsent < dhTotal ? 'B' : 'C';
   const expectedBaseAbsent = fixture.filter((row) => !has(committed, row)).map(identity);
   assert.deepEqual(auditDeferredPasses({
     resultsPath: preResultsPath,
     fixturePath: join(fixturesDir, fixtureFile),
     revisionsPath: join(fixturesDir, revisionsFile),
     registryPath,
-  }), { state: expectedBaseState, absent: expectedBaseAbsent, problems: [] });
+  }), { state: 'E', absent: expectedBaseAbsent, problems: [] });
 
   // Revised-expect leg: every revised live row carries its final expectation and a pre-revision expectation is refused.
   const revisedRows = eCohort.filter((row) => revisions.some((entry) => entry.kind === 'expect-revision' && same(entry, row)));

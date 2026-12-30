@@ -41,12 +41,12 @@ export function paymentNode(options) {
   return node;
 }
 
-/** The native payment of `amountOs` from `wallet` to `payee` at `nonce`, signed by that wallet. */
+/** The native payment of `amountOs` from `wallet` to `payee` at `nonce`, signed by that wallet in the wallet SDK's order: the reference block comes last. */
 export function signedPayment({ wallet, payee, amountOs, nonce = 1 }) {
   const edit = (type, operation, account, amount) => ({ type, operation, isRollback: false, account, txhash: '', amount });
   const content = { type: 'native', from: wallet.address, to: payee, amount: amountOs, data: ['native', { nativeOperation: 'send', args: [payee, amountOs] }], nonce, timestamp: Date.now(),
-    transaction_fee: { network_fee: '1000000000', rpc_fee: '0', additional_fee: '0', rpc_address: null }, reference_block: PAID_BLOCK - 2, from_ed25519_address: wallet.address,
-    gcr_edits: [edit('balance', 'remove', wallet.address, amountOs), edit('balance', 'add', payee, amountOs), edit('nonce', 'add', wallet.address, 1)] };
+    transaction_fee: { network_fee: '1000000000', rpc_fee: '0', additional_fee: '0', rpc_address: null }, from_ed25519_address: wallet.address,
+    gcr_edits: [edit('balance', 'remove', wallet.address, amountOs), edit('balance', 'add', payee, amountOs), edit('nonce', 'add', wallet.address, 1)], reference_block: PAID_BLOCK - 2 };
   const text = JSON.stringify(content);
   return { hash: sha256Hex(text), content, signature: { type: 'ed25519', data: wallet.signHex(sha256Hex(text)).slice(2) } };
 }

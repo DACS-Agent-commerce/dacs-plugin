@@ -141,7 +141,8 @@ export const recordedOrderEndedText = (id) =>
   `Cancelled ${id}. The order was recorded, and the price was not paid. A new purchase can be prepared.`;
 
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
-export function purchaseEndedText({ state, page, retired = false, missingClaim = false, provable = false, paymentSigned = false, recordedOrder = false }) {
+export function purchaseEndedText({ state, page, retired = false, unused = false, missingClaim = false, provable = false, paymentSigned = false, recordedOrder = false }) {
+  if (state === 'ended' && unused) return 'This purchase has ended. The wallet never signed the Agreement request and nothing was paid.';
   if (state === 'ended' && recordedOrder) return 'The order was recorded, and the price was not paid. This purchase has ended. A new purchase can be prepared.';
   // A wallet had the request, so this says what the chain shows and nothing about a signature.
   if (state === 'ended' && retired && missingClaim) return 'This purchase has ended and nothing was paid. Its saved claim can no longer be recorded: another transaction from that wallet used its account number.';

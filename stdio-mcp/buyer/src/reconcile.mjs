@@ -15,8 +15,8 @@ import {isArchivedEntry, withheldOrder} from './journal.mjs';
 import {recheckReason} from './outcomes.mjs';
 import {registerClosureCheck, retiredOrder} from './purchase-gates.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
-import {canReadIssuance, recordedEnd, HOST_STOPS, PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
-import {needsWalletProof, unsignedOrder, walletEndShown} from './wallet-ending.mjs';
+import {canReadIssuance, recordedEnd, recordedWithdrawal, HOST_STOPS, PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
+import {checkedUnissued, needsWalletProof, unsignedOrder, walletEndShown} from './wallet-ending.mjs';
 import {noneGivenOut, UNSENT} from './reservation-lane.mjs';
 
 /** How often one run decides about a stage while newer client events or journal writes keep overtaking it. */
@@ -168,7 +168,7 @@ function paymentTraced(operation, history, readers, journal, owner, records) {
     || handoff < 0 || guards[0].seq <= handoff + 1 || !Number.isSafeInteger(last.data?.nonceFence)
     || last.data.nonceFence + 1 !== history[handoff].data?.expectedNonce
     || last.type !== 'cancelled' || !history.every(({seq}, i) => seq === i + 1)
-    || history.slice(guards[0].seq, -1).some(({type, data}) => type !== 'seller_suspended' || !HOST_STOPS.includes(data?.cause))
+    || history.slice(guards[0].seq, checkedUnissued(history) ? -2 : -1).some(({type, data}) => type !== 'seller_suspended' || !HOST_STOPS.includes(data?.cause))
     || ofStage(records, 'payment').length) return true;
   const {approvals, useIntents} = journal.approvalView(owner), slot = useIntents[operation.id]?.['2:payment'];
   return approvals[operation.id]?.[2]?.closed !== true || slot?.closed !== true || slot.writeState !== 'approved'
@@ -316,7 +316,8 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
           && (!needsWalletProof(operation, history) || effect.read.current?.())
           && (operation.state?.protocol?.nativePaymentLaneIssued !== true || effect.read.clearWrite === binding.reservedWriteId)))
         && (!canReadIssuance || !operation.state?.protocol?.agreement?.anchorReceipt
-          || (stage === 'payment' && recordedEnd(operation, history)))
+          // An issued guard also needs paymentTraced's closed, withdrawn slot and the independent clearWrite check above.
+          || (stage === 'payment' && (recordedEnd(operation, history) || recordedWithdrawal(operation, history))))
         // A dropped intent and a proven unissued anchor with a held lane may follow cancellation.
         && history.every(({seq}, index) => seq === index + 1)
         && history.findLast(event => event.type !== INTENT_DROPPED && !keptAnchorPlan(event, stage, records, operation, history))?.type === 'cancelled'
@@ -450,9 +451,9 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   /** Whether the ledger holds a debit of a purchase the client does not know, or a settlement that no binding of the purchase explains. */
   function isOrphan(purchaseId, debits) {
     const view = journal.liveView(), records = debits.filter(own(purchaseId)), operation = readers.operation(purchaseId);
-    // An older purchase store cannot reopen a delivery whose accounting has already been filed.
+    // An older purchase store cannot reopen a purchase whose accounting has already been filed.
     if (isArchivedEntry(view, purchaseId) && (operation?.status !== 'settled_verified'
-      || !operationIsOver(operation) || operation.state?.protocol?.stage !== 'completed')) return true;
+      || !operation.state?.protocol || !operationIsOver(operation))) return true;
     if (isReleasedStart(records, view.settlementIntents.filter(own(purchaseId)), operation, view, purchaseId)) return false;
     return records.some(({stage, settlements}) => !operation || (settlements.length > 0 && bindingOf(view, purchaseId, stage)?.operationId !== operation.id));
   }
@@ -505,8 +506,8 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     const scope = ending.getStore();
     try {
       if (!scope?.active || question?.accountId !== accountId || question?.operationId !== scope.purchaseId) return {complete: false};
-      const {owner, purchaseId: operationId, revision, state} = scope;
-      const requestHash = state === 'own-wallet' ? issuedRequest(owner, operationId, revision)
+      const {owner, purchaseId: operationId, revision, state, ownWallet} = scope;
+      const requestHash = ownWallet ? issuedRequest(owner, operationId, revision)
         : agreementRequestHash(JSON.parse(anchorSlot(journal, owner, operationId).originalRequest).params[0]);
       if (requestHash) return {complete: true, operationId, delivery: {requestHash, state}};
     } catch { /* No readable request. */ }
@@ -750,7 +751,11 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (isDecided) refusedHere.add(purchaseId);
     // When the time is over, the client saves the expiry and then refuses the cancel. Its own refusal below decides.
     if (!operationIsOver(readers.operation(purchaseId))) await service.cancel(request).catch(error => { if (error?.code !== 'invalid_state') throw error; });
-    const scope = {owner, purchaseId, revision, state: ownWallet ? 'own-wallet' : 'issued', active: true};
+    // Only this wallet gets the request. Once it took it, the client proves the end from the wallet's own records and asks for that answer.
+    // A request that the client has saved as never fetched keeps the answer it was saved with.
+    const isTaken = ownWallet || (await keyCalls?.taken(create.transaction.content.to) === true
+      && readers.history(purchaseId).findLast(({type}) => type === 'protocol_wallet_anchor_not_issued')?.data?.reason !== 'request-not-fetched');
+    const scope = {owner, purchaseId, revision, ownWallet, state: isTaken ? 'own-wallet' : 'issued', active: true};
     let result;
     try {
       result = await ending.run(scope, () => service.retireUnsentAgreementPlan(request));

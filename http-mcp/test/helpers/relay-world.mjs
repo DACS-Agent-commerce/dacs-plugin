@@ -67,7 +67,12 @@ export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet
 
 // Tells `hear` each row once the journal has saved it, also each record it adds to a payment's dispatch history.
 function hearPuts(journal, hear) {
-  const { put, appendUnderLock } = journal;
+  const { put, putPaymentPair, appendUnderLock } = journal;
+  // A payment's lane and intent rows are saved together.
+  journal.putPaymentPair = async (lane, intent, row, ...expected) => {
+    await putPaymentPair(lane, intent, row, ...expected);
+    for (const key of [intent, lane]) hear(key, row);
+  };
   journal.put = async (key, row) => {
     await put(key, row);
     hear(key, row);
@@ -91,6 +96,7 @@ export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock, s
     nodeRequests.push({ url: String(input), body: init?.body ?? null });
     const body = JSON.parse(init?.body ?? 'null');
     const answer = readNode?.(new URL(input), body?.params?.[0] ?? {});
+    if (answer instanceof Response) return answer;
     if (answer !== undefined) return Response.json(answer);
     assert.deepEqual(body, nodeRead, 'only a read-only network query may reach the node');
     return Response.json({ result: 200, response: { chainId: 1 }, require_reply: false, extra: null });

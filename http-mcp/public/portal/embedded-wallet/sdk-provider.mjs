@@ -1532,7 +1532,26 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const { leaseId, error } = answer.result;
     if ([403, 409].includes(answer.status) && typeof error === 'string' && leaseId === undefined) await unused('refused');
     if (answer.httpOk && !error) {
-      try { await records.granted(context.passId, leaseId); }
+      try {
+        await records.granted(context.passId, leaseId);
+        if (context.linked) context.saveKey = async (hash, text) => {
+          const content = JSON.parse(text), referenceBlock = content.reference_block;
+          if (!HASH.test(hash) || await sha256HexOfText(text) !== hash) throw refuse('payload_mismatch');
+          stillCurrent(started);
+          const sentAt = performance.now();
+          const { httpOk, result } = await postToNetworkBinding(transport.rpcUrl, {
+            headers: { 'content-type': 'application/json', identity: 'ed25519:' + address, [RELAY_ACCESS_HEADER]: capability },
+            credentials: 'same-origin', redirect: 'error',
+            body: JSON.stringify({ method: 'saveKey', lane: context.lane, leaseId, hash, referenceBlock, content }),
+          }, pin, clock);
+          stillCurrent(started);
+          if (!httpOk || result.error !== undefined || result.saved !== true || JSON.stringify(result.content) !== text || result.hash !== hash || result.referenceBlock !== referenceBlock
+            || !Number.isSafeInteger(result.validForMs) || result.validForMs <= 0
+            || result.lane !== context.lane || result.leaseHash !== await sha256HexOfText(leaseId)) throw refuse('eb_lease_unknown');
+          // Start the server's remaining lifetime at request departure, charging the full round trip.
+          context.keyDeadline = sentAt + result.validForMs;
+        };
+      }
       catch (failure) {
         if (context.linked) {
           const fenceFailed = failure.code === 'tp1_fence_timeout' || failure.code === 'eb_fence_failed';
@@ -1630,12 +1649,18 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     stillCurrent(started);
     const approval = () => generation === started || 'locked';
     const { boundary, innerSigner } = live;
-    const beforeKey = async () => {
-      await context.lease.callKey(context.passId);
+    const beforeKey = async (hash, content) => {
+      if (context.linked) await context.saveKey(hash, content);
+      const restore = await context.lease.callKey(context.passId);
       context.keyCalled = true;
+      return async () => {
+        await restore();
+        context.keyCalled = false;
+      };
     };
     const sign = (handle, journalLock) => steps.sign(spec => innerSigner.armStep({ ...spec, handle, kind: 'transaction',
-      beforeKey: context.lease && beforeKey }), { handle, journalLock });
+      beforeKey: context.lease && beforeKey, keyCurrent: () => context.keyDeadline === undefined
+        || performance.now() < context.keyDeadline }), { handle, journalLock });
     // Every record of this pass carries this id, so its records can be told from another tab's.
     const passId = context.passId = crypto.randomUUID();
     const { outcomes } = await boundary.transaction({ ...steps, sign, passId, lane: consent.lane, identity: consent.identity, approvedHash: consent.approvedHash, approval });
@@ -1931,8 +1956,13 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     let signed, answer, validity, issued, originalSignedBytes;
     const matches = content => anchorContentMatches(content, plan, debit, address, postFork);
+    // The client reads the saved signature only in the form this record names. Before signing, size it with the longest form.
+    const signatureDomain = () => {
+      const activated = answer === undefined || answer.forks.signatureDomain?.activated === true;
+      return { activated, chainId: activated ? answer?.chainId ?? Number.MAX_SAFE_INTEGER : null };
+    };
     const issuedRecord = (signedTransaction) => ({
-      lane, stage: 'broadcast-started', nonce: plan.nonce, hash: signedTransaction.hash, signedTransaction,
+      lane, stage: 'broadcast-started', nonce: plan.nonce, hash: signedTransaction.hash, signatureDomain: signatureDomain(), signedTransaction,
       approved: { ...structuredClone(plan), storageFeeOs: plan.storageFeeOs.toString(), debit: approvedDebitRecord },
     });
     // Both sizes belong to the bound journal. With the constructor's journal only the limit on signed bytes applies.

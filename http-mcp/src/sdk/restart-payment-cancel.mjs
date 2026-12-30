@@ -10,7 +10,7 @@ import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-hist
 import { transaction } from '../store/database.mjs';
 import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
 import { savedGrant } from '../wallet/relay-record.mjs';
-import { executedPaymentMatches, resultRecorded } from '../wallet/confirmed-payment-copy.mjs';
+import { answeredPaymentMatches, resultRecorded } from '../wallet/confirmed-payment-copy.mjs';
 import { createConfirmedHashReader, transferDigest } from '../wallet/signed-relay-admission.mjs';
 import { readNode } from './chain-reader.mjs';
 
@@ -138,7 +138,7 @@ async function failedProof({ source, terms, wallet, copy, saved, last, keepUsed,
     || resultRecorded({ ...status, state: 'included' }, block) !== true) return null;
   const body = await readNode(source, 'getTxByHash', { hash });
   if (body?.hash !== hash || body.blockNumber !== block || body.status !== 'failed'
-    || !executedPaymentMatches(body.content, content, hash)
+    || !answeredPaymentMatches(body, content, hash)
     || (Object.hasOwn(body, 'signature') && !isDeepStrictEqual(body.signature, signature))) return null;
   const info = await readNode(source, 'getNetworkInfo', {});
   const signed = message => verifyDemosSignature({ address: wallet, message, signature: signature.data });
@@ -291,7 +291,7 @@ export function createRestartPaymentCancel({ db, ops, closePayment, payerNonce, 
           done(transaction(db, () => {
             recheck(observed);
             ops.record(operationId, 'payment_failure_checked', proof);
-            return end(initial.row.status, FAILED_PAYMENT_REASON, failedPaymentText(operationId));
+            return end(initial.row.status, FAILED_PAYMENT_REASON, failedPaymentText(operationId), { proof: { txHash: hash, nonceFence: fence } });
           }));
         } catch (error) {
           if (['writes_stopped', 'recovery_held', 'not_found'].includes(error?.code)) throw error;
@@ -317,8 +317,10 @@ export function createRestartPaymentCancel({ db, ops, closePayment, payerNonce, 
       done(transaction(db, () => {
         const { row } = read();
         ask('finish', 'checked');
-        ops.record(operationId, 'payment_close_checked', { payloadHash: saved.payload_hash });
-        return end(row.status, PAYMENT_CANCEL_REASON, `Cancelled ${operationId}. Its payment was never released for signing, and it can no longer be signed or sent here.`);
+        // The client reads the fence in both events before it lets this buyer order the Listing again without a review.
+        const nonceFence = saved.nonce_fence;
+        ops.record(operationId, 'payment_close_checked', { payloadHash: saved.payload_hash, nonceFence });
+        return end(row.status, PAYMENT_CANCEL_REASON, `Cancelled ${operationId}. Its payment was never released for signing, and it can no longer be signed or sent here.`, { proof: { nonceFence } });
       }));
     });
   };

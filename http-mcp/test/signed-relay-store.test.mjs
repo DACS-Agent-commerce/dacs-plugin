@@ -79,7 +79,7 @@ test('a fresh database keeps the signed relay tables and enforces one signed gra
   const fresh = file.open();
   const definitions = schema(fresh);
   assert.deepEqual(definitions.map(({ name }) => name), [
-    'signed_relay_auth', 'signed_relay_auth_by_time', 'signed_relay_by_lane', 'signed_relay_grants',
+    'signed_relay_auth', 'signed_relay_auth_by_time', 'signed_relay_by_lane', 'signed_relay_grants', 'signed_relay_keys',
     'signed_relay_one_broadcast_claim', 'signed_relay_one_signature', 'signed_relay_one_signed_per_lane',
   ]);
   fresh.close();
@@ -129,7 +129,7 @@ test('an interrupted schema creation rolls back and the next open creates both r
   const check = new DatabaseSync(file.path, { readOnly: true });
   try { assert.equal(check.prepare('SELECT count(*) AS n FROM sqlite_schema').get().n, 0); }
   finally { check.close(); }
-  assert.equal(schema(file.open()).length, 7);
+  assert.equal(schema(file.open()).length, 8);
 });
 
 test('a restart keeps a committed capability and discards a rolled back mint', (t) => {

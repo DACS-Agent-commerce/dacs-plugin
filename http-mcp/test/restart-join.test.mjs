@@ -22,7 +22,7 @@ async function changedNode(t, p) {
   copy.state.binding = HASH;
   const parts = { chain: { network, pinnedIdentity: chainIdentity },
     openSource: async () => { opened.push(id); return { pins, observeBinding: async () => pins, close() { closed.push(id); } }; } };
-  const check = createRestartCheck({ parts, db, held, paused: () => false, stopped: () => false });
+  const check = createRestartCheck({ parts, db, held, now: Date.now, paused: () => false, stopped: () => false });
   t.after(() => check.close());
   return { copy, check, held, opened, closed, cancel: inputs => p.cancel(copy, { held, ...inputs }) };
 }

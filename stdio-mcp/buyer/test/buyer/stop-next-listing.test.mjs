@@ -38,7 +38,9 @@ for (const { moment, atSeller, missing } of [
       return view;
     }
 
-    await show('before opening');
+    // Inspect the saved journal before opening: calling dacs_purchase_status now opens a PAYMENT_OUT purchase (af0efb91).
+    t.diagnostic(JSON.stringify({ step: 'before opening', id, entry: world.journal().entries[id] }));
+    assert.deepEqual(world.payment(id), issued);
     if (atSeller) seller.answer(PAYMENTS, () => { raise(); throw new Error('answer unavailable'); });
     else node.onRead = name => { if (name === 'getTransactionStatus') { node.onRead = () => {}; raise(); } };
     const first = await buy(requests[0]);
@@ -91,17 +93,20 @@ test('another Listing keeps a payment with unknown status held for its own purch
   world.restore('open');
   const left = world.left(), pages = world.pages.length, { call, close } = await world.server();
   t.after(close);
-  const ask = async () => {
+  const ask = async (isIncluded = false) => {
     const { structuredContent: blocked } = await call('dacs_buy', requests[1]);
+    assert.deepEqual([blocked.code, blocked.blockingPurchaseId], ['purchase_wallet_blocked', id]);
+    assert.deepEqual([world.payment(id), world.left(), world.pages.length, seller.asked], [issued, left, pages, []]);
+    if (isIncluded) assert.ok(!reads.includes('getTransactionStatus'));
     const { structuredContent: view } = await call('dacs_purchase_status', { purchaseId: id });
     t.diagnostic(JSON.stringify({ id, entry: world.journal().entries[id], status: view.status, outcome: view.outcome, reason: blocked.code, blockingPurchaseId: blocked.blockingPurchaseId }));
-    assert.deepEqual([blocked.code, blocked.blockingPurchaseId, view.outcome.class], ['purchase_wallet_blocked', id, 'unknown']);
-    assert.deepEqual([world.payment(id), world.left(), world.pages.length, seller.asked], [issued, left, pages, []]);
+    assert.equal(view.outcome.class, 'unknown');
+    // Since af0efb91, dacs_purchase_status runs scoped reconciliation on a PAYMENT_OUT purchase, releasing the proven included payment in the journal/ledger.
+    assert.deepEqual([world.payment(id), world.left(), world.pages.length, seller.asked], [isIncluded ? paid : issued, left, pages, []]);
   };
-  await ask();
-  node.include();
   const reads = [];
+  await ask(false);
+  node.include();
   node.onRead = name => reads.push(name);
-  await ask();
-  assert.ok(!reads.includes('getTransactionStatus'));
+  await ask(true);
 });

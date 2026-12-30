@@ -36,7 +36,7 @@ test('a brief stop during network proof counts once and the next pass reads the 
   const p = await paidPurchase(t), before = await p.state(), outcomes = [];
   const { check, notes, proofs, deliveries } = restart(t, p.w, p.operationId, ['stop', 'prove']);
   let closed = false, atStop;
-  const end = startRestartReadback({ ...check, now: Date.now, pause: async () => {},
+  const end = startRestartReadback({ ...check, now: Date.now,
     async check(target, signal) {
       const outcome = await check.check(target, signal);
       if (!outcomes.length) atStop = [await p.state(), [...notes], check.isHeld(p.operationId)];

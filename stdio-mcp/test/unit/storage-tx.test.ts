@@ -19,7 +19,7 @@ import {
   type StorageCreateExpected,
   type StorageCreatePayload,
 } from '../../src/storage_tx.js';
-import { canonicalBytes, contentHash, sha256Hex } from '../../src/dacs/jcs.js';
+import { canonicalBytes, sha256Hex } from '../../src/canonical.js';
 
 const DEM = 1_000_000_000n;
 const DEPLOYER = '0x' + 'a1'.repeat(32);
@@ -28,7 +28,11 @@ const NONCE = 3;
 const BINDING = { network: 'testnet', chainIdentity: 'c1'.repeat(32) };
 const AGREEMENT = { kind: 'Agreement', job: 'job-1', priceOs: '5000000000', signature: 'aa'.repeat(64) };
 
-const contentHashOf = (data: object) => contentHash(data as Record<string, unknown>, ['signature', 'signatures']);
+const contentHashOf = (data: object) => {
+  const copy: Record<string, unknown> = Object.create(null);
+  for (const [k, v] of Object.entries(data)) if (k !== 'signature' && k !== 'signatures') copy[k] = v;
+  return sha256Hex(canonicalBytes(copy));
+};
 const envelopeHashOf = (data: object) => sha256Hex(canonicalBytes(data));
 const jsonBytes = (data: object) => Buffer.byteLength(JSON.stringify(data));
 

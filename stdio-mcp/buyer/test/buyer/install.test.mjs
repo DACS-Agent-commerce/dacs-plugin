@@ -9,12 +9,12 @@ import {promisify} from 'node:util';
 import ts from 'typescript';
 
 const candidates = [
-  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.3',
-    integrity: 'sha512-D690zk+jGlSg7yqQnRSznTfsV7Cq0PpBRghDlZowkr7bDFUh3RnE+X249ueL9WSHCBHCHaSg0T90vlcYDJ3K2Q=='},
-  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.3',
-    integrity: 'sha512-8tc2Tc9C9/R8HQJV+QdZzNjEg1Ydw6/9a8QSmdlvt9Ebi+NZD48x+v9qg0S9N+PK7mEXTLr/2BEhpYEEIZPqRg=='},
-  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.3',
-    integrity: 'sha512-bxcRgE1bP0OdrnI82GCtBcXdwpB8VUSS6S9eNhFmub/mp+lOkkF5pTjhXnvJ0qq2+ms0Es1OMPw4C2omcYNKWg=='},
+  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.4',
+    integrity: 'sha512-1s1OEo99/agZrXX39Vnv1Pn+OFTt+D4zEbwGUqyjjCR26xIhKqkmHeSX5xXiH5ymp8AlIjzTdgiXE6M7fpXPQA=='},
+  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.4',
+    integrity: 'sha512-0pcKdqzGYn/6e/R95X9tJxPw10uHxUMz++6aZ9NlhlTZlWGYK4O9C7lmW4x0BuQlFChvxUyYendSc50raIB3Ng=='},
+  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.4',
+    integrity: 'sha512-k9OLwQxaG9tJLD9vImQvF9CPfu0lVmfcEyZbB5GZaSW61qp/BpGCch///gDN8x71tI32vhqMktqB270dmWr+TA=='},
 ];
 const buyer = fileURLToPath(new URL('../..', import.meta.url));
 const readJson = relative => JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8'));
@@ -131,7 +131,9 @@ test('every file of the packed buyer loads in its own process with only the inst
 
   // The symlinks stay unresolved, so no package is found through the repository's own folders.
   const probe = consumer(dir);
-  const failed = [], queue = [...modules];
+  // A type declaration is no module, so nothing can load it. The module that it describes is loaded.
+  const isDeclaration = path => path.endsWith('.d.mts') && modules.includes(path.replace(/\.d\.mts$/, '.mjs'));
+  const failed = [], queue = modules.filter(path => !isDeclaration(path));
   async function load() {
     for (let path; (path = queue.shift());) {
       await promisify(execFile)(process.execPath, ['--preserve-symlinks', probe, 'load', join(dest, path)],

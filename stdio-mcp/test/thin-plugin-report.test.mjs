@@ -90,7 +90,7 @@ test('the shortest-chain report handles cycles and starts at the closest configu
   const f = fixture(t, `import './a.js';`);
   f.put('src/a.ts', `import './b.js';`); f.put('src/b.ts', `import './a.js';\nimport './c.js';`); f.put('src/c.ts', `import './dacs/x.js';`);
   f.put('src/dacs/x.ts', 'export const x = 1;');
-  f.put('src/near.ts', `import '${CLIENT}';\nimport './dacs/x.js';\nserver.registerTool('near', {}, () => {});`);
+  f.put('src/near.ts', `import {sdk} from '${CLIENT}';\nimport './dacs/x.js';\nserver.registerTool('near', {}, () => sdk);`);
   f.config.entries.push({name: 'near', modules: [{file: 'src/near.ts', registration: 'near'}]});
   const r = f.run(), row = r.violations.find(v => v.rule === 'local-dacs-module');
   assert.deepEqual([row.entry, row.chain], ['near', ['src/near.ts', 'src/dacs/x.ts']]);

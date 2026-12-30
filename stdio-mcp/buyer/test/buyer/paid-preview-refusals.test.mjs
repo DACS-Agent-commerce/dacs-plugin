@@ -68,7 +68,7 @@ for (const code of ['node_window_unknown', 'paid_approval_expired', 'paid_approv
     const { value } = await world.pay(order);
     assert.deepEqual([value.status, value.outcome.code, value.outcome.cause],
       ['order_recorded_never_paid', 'order_recorded_never_paid', 'buyer_operation_refused']);
-    assert.match(value.message, /No payment was signed or sent/);
+    assert.equal(value.message, 'The payment was not signed or sent.');
     assert.doesNotMatch(JSON.stringify(value), /private wallet detail/);
     checkPages(world, 'payment', beforePage ? [] : [false]);
     assert.deepEqual([world.count('wallet.preparePaidWrite'), world.count('wallet.authorizePaidWrite')], [1, beforePage ? 0 : 1]);

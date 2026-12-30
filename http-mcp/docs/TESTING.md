@@ -62,14 +62,17 @@ DACS_TEST_CHROME=/path/to/chrome node scripts/check-offline-tester-package.mjs [
 - **Failures are loud:** any removal failure fails the test file; nothing is swallowed.
 - **What may remain:** after a run, TMPDIR can still hold Node's `node-compile-cache` and Chromium's own `.config`/`.pki`. Neither is a test fixture.
 
-## Purchase mouse-click observation (still open)
+## Purchase mouse-click acceptance
 
-On a timeout, the widget suite's mouse-click helper reports only counts, never URLs:
+`test/browser/overnight-acceptance-widget-click.browser.test.mjs` verifies that each click on "Open wallet approval" sends exactly one `ui/open-link` with the returned approval URL across reused and fresh frames, with zero served-frame wallet-provider requests and no extra bridge messages. It uses a recorded-capture stand-in over a simulated chain and directory (with `x-dacs-simulation` stripped only in the test adapter) and supplies no live testnet evidence.
+
+On failure, diagnostics report only counts and a URL-match boolean, never approval URLs or handoff tokens:
 - clicks that reached the button;
 - clicks that landed elsewhere;
 - `#app` re-renders;
 - whether the clicked button is still connected;
-- `ui/open-link` posts seen by the host page;
-- host open-links recorded.
+- `ui/open-link` posts and bridge messages observed by the host page;
+- host open-links recorded;
+- served-frame wallet-provider requests refused.
 
-It never retries and never extends a timeout. Passing runs do not resolve the observation.
+Clicks are never retried and the 5,000 ms monotonic deadline is never extended.

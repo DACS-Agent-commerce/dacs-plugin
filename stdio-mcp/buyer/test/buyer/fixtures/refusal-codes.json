@@ -114,6 +114,9 @@
         "anchor_nonce_unavailable",
         "anchor_write_invalid",
         "anchor_write_unsaved",
+        "busy",
+        "create-handoff-blocked",
+        "create_number_held",
         "deadline_invalid",
         "deadline_not_passed",
         "eb_ack_not_persisted",
@@ -228,6 +231,12 @@
       ]
     },
     {
+      "reason": "The wallet's saved proof that it closed a payment before its key. The plugin only compares it; the buyer reads that the payment was not signed or sent.",
+      "codes": [
+        "payment_refused_before_signature"
+      ]
+    },
+    {
       "reason": "Approval record, archive, binding and page internals",
       "codes": [
         "approval_already_active",
@@ -270,6 +279,7 @@
         "handoff-not-issued",
         "handoff_not_issued",
         "handoff_refused",
+        "paid_approval_used",
         "reopen_capability_invalid",
         "reopen_scope_invalid",
         "session_gone_reapprove",
@@ -347,6 +357,7 @@
         "rpc_stream_required",
         "rpc_timeout",
         "rpc_url_refused",
+        "sdk_error",
         "stale_observation",
         "stale_readback",
         "storage_address_mismatch",
@@ -384,6 +395,7 @@
         "agreement_context_request_mismatch",
         "agreement_context_seller_mismatch",
         "agreement_context_unavailable",
+        "agreement_create_failed",
         "agreement_create_unverified",
         "agreement_delivery_unproven",
         "agreement_handoff_issued",
@@ -392,6 +404,7 @@
         "agreement_payment_held",
         "agreement_projection_unavailable",
         "agreement_required",
+        "agreement_signed_record_present",
         "agreement_terms_mismatch",
         "agreement_time_mismatch",
         "artifact-bound",
@@ -406,6 +419,7 @@
         "context_authorization_refused",
         "context_authorization_required",
         "context_challenge_expired",
+        "context_job_closed",
         "deliverable_unverified",
         "hash-profile-held",
         "hash_conflict",
@@ -517,6 +531,7 @@
     "stdio_saved_purchases",
     "transaction_fee",
     "unrecognized_keys",
+    "wallet_error",
     "wallet_hash_unreadable"
   ],
   "results": [

@@ -1,12 +1,12 @@
 ---
 name: demos-safe-flow
-description: How to use the Demos wallet tools safely — the prepare → show the card → human approves off-chat (approval page or out-of-band code) → submit flow for any Demos transfer, identity attestation, DACS offer signature or purchase. Use whenever a Demos write tool (demos_*_prepare, demos_tx_submit) is involved, or the user asks to pay, buy, attest, sign or accept an offer on Demos.
+description: How to use the Demos wallet tools safely — the prepare → show the card → human approves off-chat (approval page or out-of-band code) → submit flow for any Demos transfer or identity attestation. Use whenever a Demos write tool (demos_*_prepare, demos_tx_submit) is involved, or the user asks to pay, buy or attest on Demos.
 ---
 
 # Demos wallet: the safe write flow
 
 The `demos` MCP server can read the Demos chain freely, but every write
-(transfer, identity attestation, DACS offer signature, accept-and-pay) is a
+(transfer, identity attestation) is a
 two-step flow that a human must complete. You cannot complete it alone, by
 design.
 
@@ -19,8 +19,7 @@ design.
 2. **Prepare.** Call the matching prepare tool:
    - DEM transfer → `demos_tx_prepare`
    - identity link → `demos_identity_proof_payload`, then `demos_identity_attest_prepare`
-   - DACS offer → `demos_dacs_create_offer_prepare`
-   - accept / buy a DACS offer → `demos_dacs_accept_prepare`
+   - DACS listing discovery / buyer status → `dacs_search`, `dacs_get_listing`, `dacs_buy`, `dacs_purchase_status` (only when both `purchase-only` and `keystore` buyer modes are enabled; funded purchases remain held)
    Prepare signs **nothing** and sends nothing to the network. It checks the cap
    and allow-list, quotes the fee, and returns an approval `card` (headline +
    details) and a `prepared_id`.
@@ -51,7 +50,7 @@ design.
   `demos-mcp keystore create`, run in their own terminal.
 - One pending write at a time: preparing a new one voids the previous approval.
 - If the result is `pending`, do **not** resubmit; check with `demos_tx_get`.
-- Receipts: only `accept` from `demos_dacs_receipt_verify` means valid. Pass
-  `expected_signer` (this install's `receipt_issuer`, or the counterparty's
-  pinned key) or the issuer stays unverified. `indeterminate` is not valid.
+- Receipts: each confirmed write returns a receipt signed by this install's
+  `receipt_issuer` and appended to `receipts.jsonl`. The old local receipt
+  verifier tool has been removed; check on-chain state with `demos_tx_get`.
 - Amounts: DEM strings like `"1.5"` (max 9 decimals); 1 DEM = 1,000,000,000 OS.

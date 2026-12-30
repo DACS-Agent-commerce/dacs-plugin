@@ -143,7 +143,7 @@ async function sendLimitRequest(wide, anchorJournal) {
     connectWallet() {}
     getAddress() { return buyer.address; }
     connect(url) { this.rpc_url = url; }
-    getNetworkInfo() { return { forks: { osDenomination: { activated: true, activationHeight: 0 } } }; }
+    getNetworkInfo() { return { chainId: widest, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: true, activationHeight: 0 } } }; }
     nodeCall(method) {
       if (method === 'getAddressNonce') return request.transaction.content.nonce - 1;
       if (method === 'getNetworkParameters') return { networkFee: widest, rpcFee: widest };
@@ -162,7 +162,7 @@ async function sendLimitRequest(wide, anchorJournal) {
         context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
       edit('balance', 'remove', '1000000000'), edit('nonce', 'add', 1)];
       tx.hash = digest(JSON.stringify(c));
-      tx.signature = this.signMessage(tx.hash);
+      tx.signature = this.signMessage(`demos-tx:v1:${widest}:${tx.hash}`);
       return tx;
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
@@ -200,7 +200,7 @@ function finishAtLimit(accepted) {
 
 test("the refreshed wallet's largest supported issued records are kept exactly by the bounded journal and fit both journal limits", async t => {
   assert.equal(wrapper, 245);
-  assert.equal(maximum, 539641);
+  assert.equal(maximum, 539705);
   assert.equal(headroom, 1754);
   const dir = mkdtempSync(join(tmpdir(), 'anchor-journal-'));
   const maxValueBytes = maximum + headroom;
@@ -243,10 +243,10 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
     assert.equal(Object.keys(accepted.approved.debit).length, 6);
     assert.deepEqual(accepted, { ...started, stage: 'broadcast-accepted' });
     const finished = finishAtLimit(accepted);
-    assert.equal(encodedBytes(started), wide ? 227261 : 539395);
+    assert.equal(encodedBytes(started), wide ? 227325 : 539459);
     assert.equal(encodedBytes(accepted), encodedBytes(started) + 1);
-    assert.equal(encodedBytes(accepted) + wrapper, wide ? 227507 : maximum);
-    assert.equal(encodedBytes(finished), wide ? 229015 : 541134);
+    assert.equal(encodedBytes(accepted) + wrapper, wide ? 227571 : maximum);
+    assert.equal(encodedBytes(finished), wide ? 229079 : 541198);
     assert.equal(encodedBytes(finished) - encodedBytes(started), wide ? headroom : 1739);
     assert.ok(encodedBytes(finished) <= maxValueBytes);
   }

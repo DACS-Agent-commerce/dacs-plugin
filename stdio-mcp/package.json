@@ -2,7 +2,7 @@
   "name": "demos-mcp",
   "version": "0.1.0",
   "mcpName": "io.github.DACS-Agent-commerce/demos-mcp",
-  "description": "MCP server + Claude Code plugin for the Demos Network: read chain state, verify DACS receipts, and run human-confirmed wallet writes (pay, identity attest, DACS offer/accept).",
+  "description": "MCP server + Claude Code plugin for the Demos Network: read chain state and run human-confirmed wallet writes (pay, identity attest).",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -72,9 +72,9 @@
     "procurement"
   ],
   "dependencies": {
-    "@kynesyslabs/dacs": "0.1.0-alpha.3",
-    "@kynesyslabs/dacs-client": "0.1.0-alpha.3",
-    "@kynesyslabs/dacs-node": "0.1.0-alpha.3",
+    "@kynesyslabs/dacs": "0.1.0-alpha.4",
+    "@kynesyslabs/dacs-client": "0.1.0-alpha.4",
+    "@kynesyslabs/dacs-node": "0.1.0-alpha.4",
     "@kynesyslabs/demosdk": "4.0.35",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@noble/ed25519": "^2.3.0",

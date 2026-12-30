@@ -43,6 +43,8 @@ function pageWallet({ held, buyer, clock }) {
     async request({ params: [request] }) {
       if (answers.length) return answers.shift();
       const { lane, ...record } = await signedCreateRecord(buyer, request, CREATE_FEE_OS);
+      // This node has the signature-domain fork off. The page retains how it signed.
+      record.signatureDomain = { activated: false, chainId: null };
       clock.at += 1000;
       await anchorJournal.withWalletLock(lane, () => anchorJournal.put(lane, record));
       await issueCreate(held.transport, buyer, record.signedTransaction, clock);
@@ -79,7 +81,7 @@ function signedPayment(buyer, { content: draft }) {
  * `calls` lists, in order, what the service asked of the chain reader and the Listing verifier. `sellerRequests` lists the seller's.
  * A payment that `approve()` hands over also gets the page's payment access, `relay`, as the server's route issues it.
  */
-export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {}, accountId = ACCOUNT, signedVet = false, savedApproval = false, sellerAnswered = null, sharedJournal = false } = {}) {
+export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {}, accountId = ACCOUNT, signedVet = false, savedApproval = false, sellerAnswered = null, sharedJournal = false, web = null } = {}) {
   // The client checks an approval link against the real time too, so the test clock starts there, on a whole second as block times are.
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000), storage = createStorageNode(clock), buyer = createEphemeralWallet();
   const node = { ...storage, fail: null, reads: [], hide: false, hidden: [], show() { node.hide = false; for (const signed of node.hidden.splice(0)) storage.include(signed); } }, stop = { on: false, atSigned: false, atSend: false }, stopped = () => stop.on;
@@ -123,17 +125,28 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
       wallets.push(wallet);
       return wallet;
     };
-    const protocol = client.createProtocolPurchases({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS,
-      listingVerifier, service: kind, ...payable.options, dacsProtocol: { sellerTransport, ...payable.dacsProtocol, nativePaymentEvidence,
-        walletAgreement: { rpcUrl, network, journal, walletFactory: keep, sourceCapability: held.transport, signer: null, ...walletAgreement } } });
-    const verifier = recorded({ verify: () => ({ ...listed, price: opened.price }) });
-    const service = client.createPurchaseService({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, verifier, protocol,
-      accounts: { walletOwner: world.accounts.walletOwner, listWallets: () => [{ address: buyer.address }] }, purposes: PURPOSES, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS,
-      challenges: createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now }), config: { publicOrigin: PUBLIC_ORIGIN, demAmountEncoding: 'os-string' } });
-    const signedLane = createSignedLaneReader({ db, now: sharedJournal ? clock.now : Date.now }), { relayAccess, accounts, delivery } = world;
-    const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: held.transport, journalOf: () => journal,
-      currentBinding: () => ({ current: true, binding: held.admission.binding }), stopped, clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now: clock.now });
-    Object.assign(opened, { world, db, ops, journal, coordinates, protocol, service, signedLane, admission });
+    return web ? web({ world, held, journal, chain, buyer, now: clock.now }).then(install) : install();
+    function purchaseServices(session, { db, ops, coordinates, accounts }) {
+      const protocol = client.createProtocolPurchases({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS,
+        listingVerifier, service: kind, ...payable.options, dacsProtocol: { sellerTransport, ...payable.dacsProtocol, nativePaymentEvidence,
+          walletAgreement: { rpcUrl, network, journal, walletFactory: keep, sourceCapability: held.transport, signer: null, ...walletAgreement }, ...session?.protocol } });
+      const verifier = recorded({ verify: () => ({ ...listed, price: opened.price }) });
+      const service = client.createPurchaseService({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, verifier, protocol,
+        accounts: { walletOwner: accounts.walletOwner, listWallets: () => [{ address: buyer.address }] }, purposes: PURPOSES, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS,
+        challenges: createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now }), config: { publicOrigin: PUBLIC_ORIGIN, demAmountEncoding: 'os-string' } });
+      return { protocol, service };
+    }
+
+    function install(session) {
+      const { protocol, service } = purchaseServices(session, { db, ops, coordinates, accounts: world.accounts });
+      const serviceForCopy = (copy, protocol) => purchaseServices({ protocol }, {
+        ...copy, coordinates: client.createCoordinateStore({ db: copy.db }),
+      }).service;
+      const signedLane = createSignedLaneReader({ db, now: sharedJournal ? clock.now : Date.now }), { relayAccess, accounts, delivery } = world;
+      const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: session?.transport ?? held.transport, journalOf: () => journal,
+        currentBinding: () => ({ current: true, binding: held.admission.binding }), stopped, clientNamespace: client, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, now: clock.now });
+      Object.assign(opened, { world, db, ops, journal, coordinates, protocol, service, signedLane, admission, session, serviceForCopy });
+    }
   }
   // The page's payment access, as the server's handoff route issues it with the payload: a capability and its pay grant.
   function grantPayment(operationId, proof) {
@@ -150,7 +163,7 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
   }
   function reopen() {
     close();
-    open('open');
+    return open('open');
   }
 
   async function save(jobId) {
@@ -195,7 +208,7 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
     await held.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  open('create');
+  await open('create');
   const purchase = await save(JOB), second = await save(SECOND_JOB);
   opened.price = purchase.read().terms.price;
   return { opened, purchase, second, buyer, seller, node, held, page, wallets, fees, calls, stop, clock, reopen, pay, claim, sellerRequests: requests };

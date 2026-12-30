@@ -3,6 +3,7 @@
 //
 // A wallet is freed only on the client's own `{ retired: true }`; every other answer leaves it locked. The delivery record is read
 // first: a fetched request that is not retired, or a record that cannot be read, is never asked about. Nothing here signs or sends.
+import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
 import { transaction } from '../store/database.mjs';
 
 const ANCHOR_INTENT = 'protocol_wallet_anchor_intent', ANCHOR_NOT_ISSUED = 'protocol_wallet_anchor_not_issued', FENCED = 'wallet-fenced';
@@ -28,7 +29,19 @@ export const hasRunOut = (operation, now) => hasEnded(operation) || elapsed(oper
 const isAnchored = operation => Boolean(operation.state.protocol?.agreement);
 // A paid purchase's stages with nothing more to ask the seller for; the client's own text stands for them.
 const DELIVERY_OVER = new Set(['delivery-ready', 'delivered', 'awaiting-countersignature', 'completed']);
-const deliveryOpen = ({ status, terms, state: { protocol } }) => status === 'settled_verified' && Boolean(terms.protocol)
+// A signed answer can still mean the payment command got no result (client refusedWithoutResult).
+export function paymentRefused(protocol) {
+  const [last] = Object.values(protocol?.delegatedCommandHandoffs ?? {}).filter(entry => entry.route === DACS_SELLER_HTTP_PATHS.payments)
+    .sort((a, b) => b.revision - a.revision);
+  if (protocol?.nativeEvidence?.sellerStatus === 'rejected' || last?.answer?.result?.answer?.status === 'rejected') return true;
+  if (!last?.refusal) return false;
+  const { status, error } = last.refusal;
+  if (status === 409 && ['peer_request_replayed', 'context_session_terminal', 'context_job_closed'].includes(error)) return false;
+  return last.answerClass ? last.answerClass === 'definite' : status >= 400 && status < 500 && ![408, 429].includes(status);
+}
+export const sellerReview = (protocol, attempt = protocol?.attempts?.at(-1)) =>
+  attempt?.step === 'native-evidence' && attempt.retryLateReport === 'seller-review';
+export const deliveryOpen = ({ status, terms, state: { protocol } }) => status === 'settled_verified' && Boolean(terms.protocol)
   && !protocol?.sellerSuspension && !DELIVERY_OVER.has(protocol?.stage) && !/-(rejected|failed)$/.test(protocol?.stage ?? '');
 /** Returns the last wallet anchor event of a purchase, or undefined. */
 export const lastAnchorEvent = (ops, id) => ops.history(id).findLast(({ type }) => type === ANCHOR_INTENT || type === ANCHOR_NOT_ISSUED);
@@ -141,12 +154,13 @@ export function endAgreement({ db, ops, delivery, signedLane = null, accountId, 
  * Ends an open purchase whose fetched request is proven spent, inside the caller's own write transaction. Returns whether the purchase
  * is over unpaid; one with an Agreement, a payment lane or any other status stays as it is.
  */
-export function endRetired({ ops, signedLane, accountId, operationId, now, missingClaim = false }) {
+export function endRetired({ ops, signedLane, accountId, operationId, now, missingClaim = false, unused = false }) {
   const operation = ops.get(accountId, operationId);
   if (!operation || isAnchored(operation) || payLaneState(signedLane, operationId) !== 'unsigned') return false;
   if (operation.status === 'agreement_pending') {
     ops.transition(operationId, 'agreement_pending', elapsed(operation, now) ? 'expired' : 'cancelled',
-      { data: { reason: missingClaim ? 'another transaction of this wallet used the account number of the claimed request and its Agreement address is empty'
+      { data: { reason: unused ? 'the Agreement signer closed unused and the Agreement address is empty'
+        : missingClaim ? 'another transaction of this wallet used the account number of the claimed request and its Agreement address is empty'
         : 'a wallet fetched the Agreement request; another transaction of that wallet used its account number, and no Agreement stands at its address' } });
     return true;
   }

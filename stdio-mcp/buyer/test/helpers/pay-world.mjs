@@ -3,7 +3,7 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { doubles, loadWithTransaction } from './purchase-doubles.mjs';
+import { doubles, loadShareIssuanceReader, loadWithTransaction } from './purchase-doubles.mjs';
 import { adapterClient } from './start-client.mjs';
 
 // Hooks must be in place before loading the installed client or buyer modules.
@@ -20,7 +20,7 @@ const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/pu
 const { createKeylessPurchaseSource, demosNetworkBindingId } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { TP1_DELIVERY_SOURCE_OPTIONS } = await import('@kynesyslabs/dacs-client/wallet/devnet-delivery-transport');
 const { nativeWalletLaneKey, withCheckedOperationHistory } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
-const withTransaction = await loadWithTransaction();
+const withTransaction = await loadWithTransaction(), shareIssuanceReader = await loadShareIssuanceReader();
 const { createDevnetAgreementTransport, createDevnetSettlementTransport, DEVNET_SETTLEMENT_POLICY } = await import(new URL('./wallet/devnet-native-transport.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href);
 const { canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
 const { assertTp1Binding, DACS_SELLER_HTTP_PATHS, TP1_APPROVED_IDENTITY_RECORD: record } = await import('@kynesyslabs/dacs/wire');
@@ -35,7 +35,7 @@ const { buildPurchaseService, openPurchaseStore, PURCHASE_HANDOFF_TTL_MS } = awa
 const { createReconciliation, createSettlementEvidence } = await import('../../src/reconcile.mjs');
 const { createReservationLane } = await import('../../src/reservation-lane.mjs');
 const { createWalletFor } = await import('../../src/wallet-for.mjs');
-const { createWalletRecords, createWalletRows } = await import('../../src/wallet-journal.mjs');
+const { createKeyCalls, createWalletRecords, createWalletRows } = await import('../../src/wallet-journal.mjs');
 const { party } = await import('../buyer/purchase-world.mjs');
 const { createListingVerifierDouble } = await import('./listing-verifier.mjs');
 const { createStartSeller, signedListing } = await import('./start-seller.mjs');
@@ -174,7 +174,9 @@ export async function createPayWorld(t, {
         if (res !== undefined) return res;
       }
       const { listingId, version, seller } = request;
-      return createListingVerifierDouble({ listing: listingOf(listingId), payee: SELLER.address }).verify({ listingId, version, seller, fresh: true });
+      const verified = await createListingVerifierDouble({ listing: listingOf(listingId), payee: SELLER.address }).verify({ listingId, version, seller, fresh: true });
+      verified.evidence.chainMode = chain.evidenceMode;
+      return verified;
     },
   };
   const seller = createStartSeller({
@@ -352,7 +354,7 @@ export async function createPayWorld(t, {
     journal: readJournal, ledger, lane, readers: reconcilePorts, settlementEvidence, accountId: built.accountId, tokenOf: readers.token, paymentReads, clock,
     // The read of a sent payment is counted as a call of the service. The other calls of a release are not.
     service: Object.freeze({ ...rawService ?? service, protocolRecheck: request => service.protocolRecheck(request) }),
-    walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped: () => stopReason !== null,
+    walletRecords: createWalletRecords({ durableJournal, walletIdentity }), keyCalls: createKeyCalls({ durableJournal, walletIdentity }), stopped: () => stopReason !== null,
   });
   await journal.withLock(owner => rawReconciliation.run(owner));
   const reconciliation = traced('reconciliation', {
@@ -413,8 +415,10 @@ export async function createPayWorld(t, {
   const { getListing } = traced('host', { getListing: async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', ...rail } }) });
   doubles.change = (name, made) => keyless && name === 'createPurchaseService' ? traced('service', made) : made;
 
+  const tracedProtocol = traced('protocol', protocol);
+  shareIssuanceReader(tracedProtocol, protocol);
   const options = {
-    accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers),
+    accountId: built.accountId, service, protocol: tracedProtocol, readers: traced('readers', readers),
     getListing, walletFor: tracedWalletFor, guard, lane, reconciliation, journal: traced('journal', journal),
     page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, openStarts: built.openStarts, isSellerAdmitted: async () => true,
   };
@@ -513,7 +517,7 @@ export async function createAnchoredTemplate(_t, opts = {}) {
   } finally {
     await world.close();
   }
-  return { dir, id: anchored.id, priceOs: anchored.priceOs, deadlineAt: anchored.deadlineAt, startAt: opts.startAt ?? START };
+  return { dir, id: anchored.id, priceOs: anchored.priceOs, deadlineAt: anchored.deadlineAt, startAt: world.clock.now() };
 }
 
 /** Open an isolated Pay world cloned from a real Start template. */

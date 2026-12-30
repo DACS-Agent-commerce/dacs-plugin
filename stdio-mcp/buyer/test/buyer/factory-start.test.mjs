@@ -42,7 +42,7 @@ const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
 const { parts } = await import('../helpers/factory-parts.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
-const { OPEN_CLAIM_TEXT, unclaimedText } = await import('../helpers/start-answers.mjs');
+const { unclaimedText, unknownDispatchText } = await import('../helpers/start-answers.mjs');
 const { KEPT } = await import('../helpers/start-checks.mjs');
 const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
 const { party } = await import('./purchase-world.mjs');
@@ -964,7 +964,7 @@ test('a lock file that is replaced during the last node read before a signature 
   });
   // For each signature: what the node was sent before it, then the class and the code of the answer, the status and the client's node logins.
   const LOST = 'purchase_lane_owner_required', started = [0, 'unknown', LOST, 'agreement_pending', 0];
-  const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_pending', 2],
+  const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_rejected', 2],
     [1, 'unknown', LOST, 'awaiting_approval', 4], [1, 'unknown', LOST, 'payment_handoff', 6], [2, 'suspended', 'writes_stopped', 'settled_verified', 8]];
   for (const [count, [sent, ...shown]] of stops.entries()) await t.test(count < 7 ? `the lock file is replaced before signature ${count + 1}` : 'the lock file is replaced before the question about the delivery', async t => {
     let lock = null;
@@ -985,11 +985,11 @@ test('a lock file that is replaced during the last node read before a signature 
     const { purchaseId, outcome, status, message } = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([outcome.class, outcome.code, status, w.logins.count], shown, inspect(answer.value));
     // Before the fifth signature the order record is already claimed.
-    assert.equal(message, count === 7 ? null : count === 4 ? OPEN_CLAIM_TEXT : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
+    assert.equal(message, count === 7 ? null : count === 4 ? unknownDispatchText(purchaseId) + ' ' + KEPT : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
     assert.match(purchaseId, /^pur_/);
   });
   // The cheap look at the names of the keystore: before a message, the CREATE and the payment.
-  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, null], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
+  for (const [count, sent] of [[0, 0], [4, 0], [6, 1]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
     let second = null;
     const { w, answer } = await start(t, (world, number) => {
       if (number !== last[count][0]) return;
@@ -1001,10 +1001,15 @@ test('a lock file that is replaced during the last node read before a signature 
     if (count === 4) {
       const { purchaseId, status, outcome, message } = answer.value;
       const slot = JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).useIntents[purchaseId]['1:anchor-create'];
-      assert.deepEqual([status, message, slot.writeState, slot.closed], ['agreement_pending', OPEN_CLAIM_TEXT, 'claimed', false], inspect(answer));
-      assert.deepEqual(outcome, { class: 'unknown', code: 'buyer_operation_refused', retry: 'none', transportInvoked: null });
+      assert.deepEqual([status, message, slot.writeState, slot.closed], ['agreement_rejected', unknownDispatchText(purchaseId) + ' ' + KEPT, 'claimed', false], inspect(answer));
+      assert.deepEqual(outcome, { class: 'readback-only', code: 'agreement_rejected', retry: 'none', transportInvoked: null });
       assert.deepEqual(answer.value.diagnostics, { ended: false, plan: 'none', reservation: 'purchase_release_unproven' });
-    } else assert.equal(answer.value?.message, said, inspect(answer));
+    } else {
+      const { outcome, status, message } = answer.value;
+      assert.deepEqual([outcome.class, outcome.code, status], ['suspended', 'writes_stopped', count === 0 ? 'agreement_pending' : 'payment_handoff']);
+      assert.equal(message, count === 0 ? KEPT
+        : 'Purchases are stopped. The payment status is unknown. All reserved amounts stay held.', inspect(answer));
+    }
   });
 });
 
@@ -1608,13 +1613,13 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
       let seen;
       try {
         if (!isReadable) writeFileSync(journal, 'x');
-        seen = await afterStopLook(t, w, () => put(file, text), () => Promise.all([numbered, ...others].map(args => call('dacs_buy', args))), 2);
+        seen = await afterStopLook(t, w, () => put(file, text), () => Promise.all([numbered, ...others].map(args => call('dacs_buy', args))), 4);
       } finally { put(file, kept); writeFileSync(journal, records); }
       const [alone, whole] = seen.value;
       // The text of this one code says nothing about a purchase.
       expectResult(alone, !isReadable && code === invalid ? refusal(code) : { code }, true);
       expectResult(whole, OUTWARD_REFUSALS[code] ? refusal(code) : { code }, true);
-      assert.deepEqual([seen.looks, effects()], [2, done], `${name} ${isReadable}`);
+      assert.deepEqual([seen.looks, effects()], [4, done], `${name} ${isReadable}`);
     }
   });
 
@@ -1660,10 +1665,10 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     for (const [name, [code, file, text]] of Object.entries(faults)) for (const [args, expected] of asked(foreign)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
       let seen;
-      try { seen = await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', args)); } finally { put(file, kept); }
+      try { seen = await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', args), 2); } finally { put(file, kept); }
       expectResult(seen.value, expected(code), !repeats.includes(args));
       assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
-      assert.deepEqual([seen.looks, locksOf(seen.opened), files(), effects(), w.asked()], [1, [], before, reconciled, requests], name);
+      assert.deepEqual([seen.looks, locksOf(seen.opened), files(), effects(), w.asked()], [2, [], before, reconciled, requests], name);
     }
     // With the limit as it was, the same server builds its factory and answers from it.
     const { value: { structuredContent: later }, looks } = await afterStopLook(t, w, () => {}, () => call('dacs_buy', w.request));
@@ -1673,7 +1678,7 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     for (const [name, [, file, text]] of Object.entries(faults)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
       let own;
-      try { own = (await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }))).value; } finally { put(file, kept); }
+      try { own = (await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }), 2)).value; } finally { put(file, kept); }
       const { isError = false, structuredContent: { purchaseId: id, status, verified } } = own;
       assert.deepEqual([isError, id, status, verified, output.stderr.slice(written), effects()], [false, purchaseId, 'awaiting_approval', undefined, '', reconciled], name);
     }

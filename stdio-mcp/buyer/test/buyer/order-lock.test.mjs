@@ -189,19 +189,33 @@ for (const reason of ['ended', 'elapsed', 'been superseded']) test(`the final wa
   await world.pay(anchored);
   assert.equal(world.count('wallet.request'), 1);
   assert.equal(checked, true);
-  assert.deepEqual(withdrawal, ['approved', 'approved', null, 2, 0]);
+  // The guard takes the claim back only while the purchase is still handed out. A superseded one keeps it.
+  assert.equal(world.count('guard.withdrawPreparedWrite'), 1);
+  assert.deepEqual(withdrawal, superseded ? undefined : ['approved', 'approved', null, 2, 0]);
   const { signatures, confirms, broadcasts } = world.effects();
   assert.deepEqual([signatures, confirms, broadcasts], [0, 0, 0]);
   const saved = await world.saved(id);
-  assert.deepEqual([saved.slots['2:payment'].writeState, saved.active], ['approved', null]);
-  assert.equal(saved.entry.payment, superseded ? 'approved' : 'failed');
+  assert.equal(world.readers.operation(id).state.protocol.nativePaymentLaneIssued, true);
+  assert.deepEqual([saved.slots['2:payment'].writeState, saved.active, saved.entry.payment], superseded ? ['issued', id, 'issued'] : ['approved', null, 'failed']);
   assert.equal(world.readers.operation(id).status, superseded ? 'superseded' : 'cancelled');
-  assert.equal(world.count('service.cancel'), 1);
+  assert.equal(world.count('service.cancel'), superseded ? 0 : 1);
   assert.deepEqual(saved.held, superseded ? ['anchor', 'payment'] : ['anchor']);
   const next = await world.startAnchored('second-report', { newPurchase: true });
-  assert.equal(next.startRes.code, null, next.startRes.error?.stack);
-  assert.notEqual(next.id, id);
-  assert.deepEqual((await world.saved(id)).debits, saved.debits);
+  if (superseded) {
+    assert.deepEqual([next.startRes.code, next.id], ['purchase_wallet_blocked', id]);
+    const after = world.effects();
+    assert.deepEqual([after.signatures, after.confirms, after.broadcasts], [0, 0, 0]);
+    assert.deepEqual((await world.saved(id)).debits, saved.debits);
+  } else {
+    assert.deepEqual(world.history(id).slice(-2), ['payment_close_checked', 'cancelled']);
+    assert.equal(next.startRes.code, null, next.startRes.error?.stack);
+    assert.notEqual(next.id, id);
+    // Only the unsigned payment is freed. The recorded order stays charged in full.
+    const { held, debits } = await world.saved(id), order = debits.find(row => row.stage === 'anchor');
+    assert.equal(held.includes('payment'), false);
+    assert.deepEqual(order.remaining, order.parts);
+    assert.equal(world.count('service.cancel'), 1);
+  }
 });
 
 test('the purchase ending and a payment in a second process share the same lock', { timeout: 90_000 }, async t => {

@@ -58,8 +58,9 @@ export function endCancelled({ db, ops, closePayment, status }, input) {
   const id = input.operationId;
   return transaction(db, () => {
     assert.equal(closePayment({ ...input, step: 'finish' }), 'checked');
-    ops.record(id, 'payment_close_checked', { payloadHash: input.payloadHash });
-    return ops.transition(id, status(id), 'cancelled', { data: { reason: 'the payment stopped before signing' } });
+    const { payloadHash, nonceFence } = input;
+    ops.record(id, 'payment_close_checked', { payloadHash, nonceFence });
+    return ops.transition(id, status(id), 'cancelled', { data: { reason: 'the payment stopped before signing', nonceFence } });
   });
 }
 
@@ -150,8 +151,8 @@ export function admissionOver(db, { accounts, now, stopped = () => false }) {
  * `signature()` and `lease(id)`. `parts()` returns the stores and the closing action over the open database, `input()` the
  * client's question about this payment, and `reopen()` restarts the service over the same files.
  */
-export async function stoppedPayment(t) {
-  const world = await openInstalledPurchases(t), { purchase, second, opened, clock, buyer } = world, now = clock.now, state = { binding: BINDING_DIGEST };
+export async function stoppedPayment(t, options = {}) {
+  const world = await openInstalledPurchases(t, options), { purchase, second, opened, clock, buyer } = world, now = clock.now, state = { binding: BINDING_DIGEST };
   // The helper saves both purchases with a fixture terms hash; the client's own prepare hashes the terms it saves.
   for (const { id } of [purchase, second]) opened.db.prepare('UPDATE operations SET terms_hash=? WHERE id=?').run(contentHash(opened.ops.get('buyer', id).terms), id);
   const parts = () => closeParts(opened.db, { now, state });
@@ -174,7 +175,12 @@ export async function stoppedPayment(t) {
  * purchase has: its domain and profile, the terms' own hash and its recovery row.
  */
 export async function relayPayment(t) {
-  const s = await signedWorld(t), create = await sendCreate(s), p = await payable(s, create), { db } = s.w, id = 'purchase';
+  const s = await signedWorld(t), create = await sendCreate(s), p = await payable(s, create);
+  return { s, p, ...prepareRelayClose(s) };
+}
+
+export function prepareRelayClose(s) {
+  const { db } = s.w, id = 'purchase';
   const { terms: text } = db.prepare('SELECT terms FROM operations WHERE id=?').get(id);
   const terms = JSON.parse(text), full = { ...terms, domain: { network: terms.network, mode: 'public-chain-read', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity },
     protocol: { ...terms.protocol, profile: AGREEMENT_PROFILE } };
@@ -182,5 +188,5 @@ export async function relayPayment(t) {
   db.prepare('UPDATE operations SET terms=? WHERE id=?').run(JSON.stringify(full), id);
   const state = { binding: BINDING_DIGEST }, parts = () => closeParts(s.w.db, { now: s.clock.now, state }), { accounts, rows } = parts();
   rows.create({ operationId: id, accountId: 'acct-relay', wallet: s.wallet.address, accounts, currentBindingDigest: () => state.binding });
-  return { s, p, id, parts, input: () => closeInput(s.w.db, id) };
+  return { id, parts, input: () => closeInput(s.w.db, id) };
 }

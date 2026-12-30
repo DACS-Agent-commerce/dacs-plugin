@@ -74,7 +74,9 @@ test('a client claim saved before the request holds the plan through release and
   await assert.rejects(w.retire(buyer, p), { code: 'agreement_delivery_unproven' });
   assert.equal((await p.plan()).stage, 'handoff-issued');
   db.prepare("UPDATE operations SET state=json_remove(state,'$.protocol.walletAnchorClaimed') WHERE id=?").run(p.operationId);
-  assert.deepEqual(await w.retire(buyer, p), { retired: true });
+  // Without a row of the host the client has no proof that no request left, so the plan stays.
+  await assert.rejects(w.retire(buyer, p), { code: 'agreement_delivery_unproven' });
+  assert.equal((await p.plan()).stage, 'handoff-issued');
 });
 
 test('cancellation under a new link requires the complete request history', async t => {

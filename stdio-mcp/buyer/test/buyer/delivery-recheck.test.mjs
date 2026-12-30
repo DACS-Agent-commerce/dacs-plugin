@@ -326,3 +326,26 @@ test('a saved stop can be read across empty handoffs while a payment refusal has
   delegatedCommandHandoffs.payment = refusal(503, 'seller_not_ready');
   assert.equal(stoppedDelivery(operation, assert.fail), null);
 });
+
+test('delivery-ready with evidenceHold stays pending in the same process with the usual pause until complete', async () => {
+  const held = view({stage: 'delivery-ready', delivery: {status: 'delivery-ready', evidenceHold: {status: 'pending'}}}, [], protocol => {
+    if (held.calls.length === 2) delete protocol.delivery.evidenceHold;
+  });
+  await held.start();
+  assert.deepEqual(held.calls, [request]);
+  held.advance(14_999);
+  await held.repeat();
+  assert.deepEqual(held.calls, [request]);
+  held.advance(1);
+  await held.repeat();
+  assert.deepEqual(held.calls, [request, request]);
+  held.advance(20_000);
+  await held.repeat();
+  assert.deepEqual(held.calls, [request, request]);
+
+  const finished = view({stage: 'delivery-ready', delivery: {status: 'delivery-ready'}});
+  await finished.start();
+  finished.advance(20_000);
+  await finished.repeat();
+  assert.deepEqual(finished.calls, []);
+});

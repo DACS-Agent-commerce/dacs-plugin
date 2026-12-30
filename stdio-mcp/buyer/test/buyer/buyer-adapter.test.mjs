@@ -7,6 +7,7 @@ import test from 'node:test';
 import { OperationError, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { createBuyerAdapter, createPurchaseTools, createStepFrame, unboundPurchasePorts } from '../../src/buyer-adapter.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
+import { canReadIssuance } from '../../src/purchase-store.mjs';
 import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
 import { markRefusalProof } from '../../src/seller-output.mjs';
 import { LISTING } from '../helpers/admitted-inputs.mjs';
@@ -427,7 +428,8 @@ test("status reports the client's readback state and never reports paid from loc
     // The history holds a reported payment here, and the journal a claimed one. Neither is a result.
     assert.deepEqual([row.purchaseId, row.status], [purchaseId, status]);
     assert.ok(['unknown', 'readback-only'].includes(row.class), `${status}: ${row.class}`);
-    const warned = ['agreement_rejected', 'cancelled', 'expired', 'payment_failed', 'payment_mismatch', 'terms_changed', 'superseded'].includes(status);
+    const warned = (canReadIssuance && ['awaiting_approval', 'approved'].includes(status))
+      || ['agreement_rejected', 'cancelled', 'expired', 'payment_failed', 'payment_mismatch', 'terms_changed', 'superseded'].includes(status);
     const warning = 'The payment outcome is unknown. This wallet stays blocked. The reserved amount still counts toward the daily limit. Keep the saved records and check again with dacs_buy and this purchase ID. Do not pay again. You can buy other items with another wallet.';
     assert.deepEqual([row.retry, row.transportInvoked, row.message], ['none', null, warned ? warning : null], status);
     if (warned) assert.equal(row.class, 'unknown', status);
@@ -632,10 +634,13 @@ test('the status of a held purchase says that it is held and changes nothing', a
   assert.equal(got.secondRunCode, null);
 
   // Neither pre-run nor post-run status took locks, ran reconciliation, read the node or changed any file.
-  // Unfinished purchases also check whether the payment needs a readback warning.
+  // The issuance reader checks the saved journal for a cancellation. A held answer is already final.
+  const preCalls = canReadIssuance ? [idA, idB, idC, idC, idD, idE] : [idA, idA, idB, idB, idC, idC, idD, idE, idE];
+  const postCalls = canReadIssuance ? [idA, idA, idA, idB, idB, idC, idC, idD, idD, idE, idE]
+    : [idA, idA, idA, idA, idA, idA, idB, idB, idB, idB, idC, idC, idD, idD, idE, idE, idE, idE];
   // C reads its cancellation evidence only before the run. The unmatched hold takes precedence afterwards.
-  assert.deepEqual(got.preMeta, { heldCalls: [idA, idA, idB, idB, idC, idC, idD, idE, idE], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
-  assert.deepEqual(got.postMeta, { heldCalls: [idA, idA, idA, idA, idA, idA, idB, idB, idB, idB, idC, idC, idD, idD, idE, idE, idE, idE], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
+  assert.deepEqual(got.preMeta, { heldCalls: preCalls, lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
+  assert.deepEqual(got.postMeta, { heldCalls: postCalls, lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
 
   // Activated, unstopped default buy of A, C, D and E replays saved state with the held answer and zero new work.
   for (const [repeat, pid, unheld] of [[got.repeatA, idA, preA], [got.repeatC, idC, preC], [got.repeatD, idD, preD], [got.repeatE, idE, savedE]]) {

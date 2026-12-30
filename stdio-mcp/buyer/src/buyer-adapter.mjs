@@ -1077,7 +1077,8 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
   /** One local decision for exactly the list shown. Only the client stores the answer. */
   async function askOrders(operationId, card, expiresAt, orders, check) {
     for (let round = 0; round < 3; round++) {
-      const question = openPaidOrderCard(card, orders);
+      const reviewed = structuredClone(orders);
+      const question = openPaidOrderCard(card, reviewed);
       const answer = await pages.showDecisionPage({ card: question.card, expiresAt });
       if (answer !== 'approved') return answer;
       if (question.card.ordersOmitted) return 'declined';
@@ -1086,7 +1087,8 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
       resuming.requireRunning();
       if (clock.now() >= expiresAt) return 'expired';
       try {
-        const result = orderResult(await service.acknowledgePaidOrders({ operationId, token: readers.token(operationId), operationIds: question.operationIds }));
+        // The client saves the yes only for the whole list that the page showed.
+        const result = orderResult(await service.acknowledgePaidOrders({ operationId, token: readers.token(operationId), operationIds: question.operationIds }, reviewed));
         demand(result !== false && !result?.refused, 'buyer_operation_refused');
         return answer;
       } catch (error) { orders = changedOrders(error); }
@@ -1181,6 +1183,9 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
       const isPayStarted = !UNPAID.includes(operation.status) || approvals[id]?.[2] || useIntents[id]?.['2:payment'];
       if (canReadIssuance && isRecorded && !isPayStarted) {
         if (end === 'order_recorded_never_paid' && approvalDeadlineMs(operation) <= clock.now()) {
+          // A different process may have saved the CREATE but not its journal entry.
+          // Restore that proof before asking the keyless reader about an unsigned payment.
+          if (!journal.liveView().entries[id] && !await reconciliation.completeOrder(owner, id)) return;
           const result = await payDriver.endUnclaimed(owner, id);
           if (result.confirmedCancellation && !resuming.isStopped()) await reconciliation.run(owner, { purchaseId: id });
         }
@@ -1219,6 +1224,16 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
       if (!isStopped()) await reconciliation.run(owner, { purchaseId });
     }).catch(() => {});
   }
+
+  /** Read this purchase alone back from the chain under the wallet's lock, unless the opening of this part has just done that for every purchase.
+   * The view says `verified: true` only when the client's saved status and the journal then name the same proven end of the payment and no step
+   * holds the purchase. It asks no seller, opens no page and signs nothing. */
+  const freshStatus = (purchaseId, isJustOpened) => journal.withLock(async owner => {
+    const isRead = !isStopped() && (isJustOpened || await reconciliation.run(owner, { purchaseId }) !== 'pending');
+    const operation = readers.operation(purchaseId), payment = journal.liveView().entries[purchaseId]?.payment;
+    const isDecided = (operation.status === 'settled_verified' && payment === 'done') || (operation.status === 'superseded' && payment === 'failed');
+    return Object.freeze({ ...await mapWithBinding(operation), verified: isRead && isDecided && !reconciliation.heldStep(purchaseId) });
+  });
 
   const isUnmatched = purchaseId => reconciliation.heldStep(purchaseId) === 'unmatched-reservation';
   /** A held approval uses the same saved view even before its deadline. Only the locked check can end it. */
@@ -1351,8 +1366,12 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     },
     /** Continue one saved purchase by its ID, as far as its saved state allows. An amount that stays reserved is named, and `isJustOpened` used, as in `buy`. */
     async resume(input, { isJustOpened = false } = {}) {
+      demand(isObject(input) && Reflect.ownKeys(input).length === 1 && Object.hasOwn(input, 'purchaseId'), 'purchase_id_invalid');
+      const { purchaseId: askedId } = input;
+      demand(isPurchaseId(askedId), 'purchase_id_invalid');
+      if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') refuse('funded_purchase_unavailable');
       if (journal.claimMark) await journal.claimMark.check();
-      let view = await payDriver.resume(input, { isJustOpened });
+      let view = await payDriver.resume({ purchaseId: askedId }, { isJustOpened });
       const { purchaseId } = view;
       if (!paidViews.has(view) && ENDED.includes(view.status)) {
         const rejected = view.status === 'agreement_rejected' && view.outcome.code === 'purchase_reconciliation_incomplete';
@@ -1361,11 +1380,14 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
       }
       return paidViews.has(view) ? paidView(purchaseId, view) : nameKept(view, isKept(purchaseId, await mayBeReserved(readers.operation(purchaseId))));
     },
-    /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */
-    async status(purchaseId) {
+    /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. With `isFresh` it reads the chain first
+     * and says in `verified` whether that proved the end of the payment. `isJustOpened` is used as in `buy`. */
+    async status(purchaseId, { isFresh = false, isJustOpened = false } = {}) {
       if (!isPurchaseId(purchaseId)) refuse('purchase_id_invalid');
       if (journal.claimMark) await journal.claimMark.check();
-      const view = await mapWithBinding(readers.operation(purchaseId) ?? refuse('purchase_not_found'));
+      const saved = readers.operation(purchaseId) ?? refuse('purchase_not_found');
+      if (isFresh) return freshStatus(purchaseId, isJustOpened);
+      const view = await mapWithBinding(saved);
       return !canReadIssuance && (view.status === 'payment_handoff' || PURCHASE_FINISHED_STATUSES.includes(view.status)
         || reconciliation.heldStep(purchaseId) === 'payment-readback-unavailable')
         ? sayStart(view, () => savedOf(purchaseId)) : view;

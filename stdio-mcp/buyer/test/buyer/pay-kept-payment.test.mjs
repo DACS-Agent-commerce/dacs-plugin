@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createAnchoredTemplate, openFromTemplate, settle } from '../helpers/pay-world.mjs';
 
+const { canReadIssuance } = await import('../../src/purchase-store.mjs');
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const MINUTE = 60_000, SLOT = '2:payment';
 
@@ -56,7 +57,7 @@ test('a payment that was not claimed inside the time of its approval is never cl
   await stopBeforeClaim(at);
   world.advance(6 * MINUTE);
   const { value } = await resume(world, id);
-  assert.deepEqual([value.outcome.code, value.outcome.cause, world.readers.operation(id).status, done(world, start)], ['order_recorded_never_paid', 'approval_write_spent', 'cancelled', [PAGES, 0, 1, 0, 0]]);
+  assert.deepEqual([value.outcome.code, value.outcome.cause, world.readers.operation(id).status, done(world, start)], ['order_recorded_never_paid', canReadIssuance ? undefined : 'approval_write_spent', 'cancelled', [PAGES, 0, 1, 0, 0]]);
   assert.deepEqual([(await resume(world, id)).value.outcome.code, done(world, start)], ['order_recorded_never_paid', [PAGES, 0, 1, 0, 0]]);
 });
 

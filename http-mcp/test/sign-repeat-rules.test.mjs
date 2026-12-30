@@ -4,7 +4,7 @@ import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-const { nextPurchase } = await import('./helpers/sign-repeat-matrix.mjs');
+const { nextPurchase, purchaseBlocker } = await import('./helpers/sign-repeat-matrix.mjs');
 const { readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { createAgreementCreateDelivery, CLOSED_PURCHASE_STATUSES } = await import('../src/portal/agreement-create-delivery.mjs');
@@ -109,7 +109,7 @@ async function startFreshPurchase(w, jobId) {
     operationId: seeded.id, token: seeded.token, agreementSignature: w.buyer.signHex(seeded.agreementMessage),
   }).then(() => w.ops.get(w.purchase.read().accountId, seeded.id).state.protocol.attempts.at(-1).reason, ({ code }) => code);
   if (w.requests > askedBefore) return 'nothing';
-  return { 'agreement-anchor: wallet anchor: wallet-fenced: another unresolved wallet handoff owns the nonce lane': 'create', unresolved_payment: 'payment' }[refused] ?? refused;
+  return purchaseBlocker(w, refused);
 }
 
 for (const [name, step] of [['sign step', sign], ['re-check', w => w.recheck()]]) test(`a ${name} keeps a mismatched request on hold`, async t => {

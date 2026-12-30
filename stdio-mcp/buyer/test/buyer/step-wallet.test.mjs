@@ -141,7 +141,7 @@ test('an installed fee limit that is not a plain amount refuses every step befor
   const hook = new URL('../helpers/fee-ceiling-hook.mjs', import.meta.url), program = `
     import {TP1_APPROVED_IDENTITY_RECORD as identityRecord} from '@kynesyslabs/dacs/wire';
     const {createStepSessionOpener} = await import(process.env.STEP_WALLET), f = () => false, all = names => Object.fromEntries(names.split(' ').map(name => [name, f]));
-    const open = createStepSessionOpener({owner: all('acquireConnectionFence currentLocal getContext'), durableJournal: all('get put entries withWalletLock appendUnderLock withOwnedOrAcquiredLane'),
+    const open = createStepSessionOpener({owner: all('acquireConnectionFence currentLocal getContext'), durableJournal: all('get put entries withWalletLock appendUnderLock withOwnedOrAcquiredLane putPaymentPair'),
       keystore: {path: '/there/is/no/keystore', passphrase: () => 'TEST', address: '0x' + '1'.repeat(64)}, chain: {identityRecord, listings: all('isRegistered'), purchases: all('findByJobId'), participantImplementations: all('entriesFor')},
       stopped: f, clock: all('now'), closer: all('trackStep enterPass closing trackRenewal'), router: all('signerFor withSession'), readOperation: f, stepFeeCeilings: () => ({sessionCeilingOs: '1', passCeilingOs: '1'})});
     const step = {purchaseId: 'p', operationId: 'p', stages: ['anchor'], deadlineAt: 1, approval: 1, approve: f, startSending: f, synchronousChecks: [f, f]};

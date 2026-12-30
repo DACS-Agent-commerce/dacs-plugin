@@ -10,6 +10,7 @@ import { decodeSellerDataEnvelope } from '../src/mcp/seller-content.mjs';
 import { OperationError } from '../src/operations.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
+import { assertShippedForm } from './helpers/enabled-rpc.mjs';
 import { linkedUser, toolRaw } from './helpers/flows.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
 import { signedPageAgreement } from './helpers/purchase-page-agreement.mjs';
@@ -19,6 +20,7 @@ import { saveSessionEnd } from './helpers/session-end.mjs';
 import { postJson, purchaseArgs, recordingClient, saveRow, switchOnHarness } from './helpers/switch-on-world.mjs';
 
 separateConnections();
+assertShippedForm();
 
 const HOUR_MS = 3_600_000;
 const hoursFromNow = (hours) => new Date(Date.now() + hours * HOUR_MS).toISOString();

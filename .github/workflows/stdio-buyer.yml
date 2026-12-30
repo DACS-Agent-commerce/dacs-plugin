@@ -55,14 +55,14 @@ jobs:
       # Packs what is missing, then checks every archive's sha512 against the locks. Nothing is saved unless they match.
       - run: node scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
 
-  # The buyer tests in three shards side by side. run-test-files.mjs divides the sorted list of test files, so every file runs in exactly one shard.
+  # The buyer tests in six shards side by side. run-test-files.mjs divides the sorted list of test files, so every file runs in exactly one shard.
   buyer-tests:
     name: buyer tests, shard ${{ matrix.shard }}
     needs: sdk
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -94,7 +94,7 @@ jobs:
         working-directory: stdio-mcp/buyer
       - run: npm run build
       # Every test must pass, except the ones that buyer/expected-failures.json names with their cause; one of those that passes is an error too.
-      - run: npm run test:buyer:expected -- --shard ${{ matrix.shard }}/3
+      - run: npm run test:buyer:expected -- --shard ${{ matrix.shard }}/6
         env:
           TMPDIR: ${{ runner.temp }}
           DACS_BUYER_CANDIDATE_DIR: ${{ runner.temp }}/stdio-sdk-candidate
@@ -138,6 +138,7 @@ jobs:
         env:
           DACS_BUYER_CANDIDATE_DIR: ${{ runner.temp }}/stdio-sdk-candidate
         run: npm run test:buyer:installed
+      - run: npm run test:thin-plugin
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "20.19.0"

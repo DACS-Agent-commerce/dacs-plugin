@@ -32,8 +32,8 @@
     "check:package": "node ./scripts/check-package.mjs"
   },
   "dependencies": {
-    "@kynesyslabs/dacs": "0.1.0-alpha.3",
-    "@kynesyslabs/dacs-client": "0.1.0-alpha.3",
+    "@kynesyslabs/dacs": "0.1.0-alpha.4",
+    "@kynesyslabs/dacs-client": "0.1.0-alpha.4",
     "@kynesyslabs/demosdk": "4.0.35",
     "@modelcontextprotocol/client": "2.2.0",
     "@modelcontextprotocol/core": "2.2.0",

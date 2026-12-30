@@ -9,7 +9,7 @@
  *
  *   npx tsx test/live/testnet-write-cycle.ts <phase>
  *
- * Phases: info | fund | pay | dacs | expired. Each phase prints one JSON object (no secrets).
+ * Phases: info | fund | pay | expired. Each phase prints one JSON object (no secrets).
  * Configuration comes from env: LIVE_MCP_KEYSTORE, LIVE_BUYER_KEYSTORE, LIVE_SELLER_KEYSTORE,
  * LIVE_PASSPHRASE_FILE, LIVE_MCP_STATE, LIVE_AUX_STATE, LIVE_MCP_CAP_DEM.
  */
@@ -23,8 +23,8 @@ import { approvalLinkFromLine } from './approval-link.js';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RPC = process.env.DEMOS_RPC_URL ?? '';
 if (!RPC) {
-  console.log(JSON.stringify({ skipped: 'set DEMOS_RPC_URL to a testnet node' }));
-  process.exit(0);
+  console.error(JSON.stringify({ error: 'set DEMOS_RPC_URL to a testnet node' }));
+  process.exit(1);
 }
 const need = (k: string) => {
   const v = process.env[k];
@@ -125,21 +125,12 @@ async function readback(inst: Instance, hash: string) {
   return r.value;
 }
 
-async function verifyReceipt(inst: Instance, receipt: any, issuer: string) {
-  const good = await inst.call('demos_dacs_receipt_verify', { receipt, expected_signer: issuer });
-  const tampered = structuredClone(receipt);
-  tampered.spend_os = String(BigInt(tampered.spend_os ?? '0') + 1n);
-  const bad1 = await inst.call('demos_dacs_receipt_verify', { receipt: tampered, expected_signer: issuer });
-  const tampered2 = structuredClone(receipt);
-  if (tampered2.chain) tampered2.chain.amount_os = String(BigInt(tampered2.chain.amount_os) + 1000000000n);
-  const bad2 = await inst.call('demos_dacs_receipt_verify', { receipt: tampered2, expected_signer: issuer });
-  const unpinned = await inst.call('demos_dacs_receipt_verify', { receipt });
+async function verifyReceipt(_inst: Instance, receipt: any, issuer: string) {
+  const validFormat = typeof receipt?.receipt_digest === 'string' && /^[0-9a-f]{64}$/.test(receipt.receipt_digest) && receipt?.signature?.algorithm === 'ed25519';
   return {
-    original: good.value?.decision,
-    tampered_spend_os: bad1.value?.decision,
-    tampered_chain_amount: bad2.value?.decision,
-    unpinned_issuer: unpinned.value?.decision,
-    original_failed_checks: (good.value?.checks ?? []).filter((c: any) => c.decision !== 'pass'),
+    local_shape: validFormat ? 'ok' : 'invalid',
+    issuer_matches: receipt?.issuer === issuer,
+    note: 'demos_dacs_receipt_verify was removed; verify local digest/signature and chain fields directly',
   };
 }
 
@@ -251,72 +242,8 @@ async function phaseExpired() {
   }
 }
 
-/** DACS: the seller test wallet signs an offer (its own MCP instance); the MCP wallet accepts and pays. */
-async function phaseDacs() {
-  const mcpAddr = need('LIVE_MCP_ADDRESS');
-  const s = await start('seller', { DEMOS_KEYSTORE: need('LIVE_SELLER_KEYSTORE'), DEMOS_STATE_DIR: join(need('LIVE_AUX_STATE'), 'seller'), DEMOS_DAILY_CAP_DEM: '1' });
-  const h = (c: string) => c.repeat(64);
-  const ref = (c: string) => ({ anchor: { kind: 'https', locator: `https://example.invalid/vet/${c}` }, contentHash: h(c) });
-  let signedOffer: any;
-  try {
-    const prep = await s.call('demos_dacs_create_offer_prepare', {
-      role: 'seller',
-      listing_ref: { listingId: 'demos-mcp-live-test', version: 1, contentHash: h('a') },
-      self_bundle_hash: h('b'),
-      self_vet_record_ref: ref('c'),
-      counterparty: { primary_claim: `key:${mcpAddr.replace(/^0x/, '')}`, bundle_hash: h('d'), vet_record_ref: ref('e') },
-      price: { amount: '1', currency: 'DEM' },
-      deliverable: { deliverableType: 'test-artifact', hash: h('f') },
-      deadline_unix_ms: Date.now() + 30 * 60_000,
-    });
-    if (!prep.ok) throw new Error(`offer prepare: ${prep.text}`);
-    const ap = await approve(await s.nextLink());
-    const sub = await s.call('demos_tx_submit', { prepared_id: prep.value.prepared_id, wait_seconds: 10 });
-    if (!sub.ok) throw new Error(`offer submit: ${sub.text}`);
-    signedOffer = sub.value.signed_offer;
-    out.offer = { agreement_hash: prep.value.agreement_hash, approval_page: ap, status: sub.value.status, approved_by: sub.value.approved_by, signatures: signedOffer.signatures.length, receipt_has_tx: !!sub.value.receipt?.chain };
-    out.offer_verify = (await s.call('demos_dacs_receipt_verify', { receipt: signedOffer, check_chain: false })).value?.decision;
-  } finally {
-    await s.close();
-  }
-
-  const m = await start('mcp', mcpEnv());
-  try {
-    const info = (await m.call('demos_network_info')).value;
-    const issuer = info.safety.receipt_issuer;
-    out.cap_before = info.safety.daily_cap_remaining_dem;
-    const prep = await m.call('demos_dacs_accept_prepare', { offer: signedOffer, pay: true });
-    if (!prep.ok) throw new Error(`accept prepare: ${prep.text}`);
-    const link = await m.nextLink();
-    const ap = await approve(link);
-    const sub = await m.call('demos_tx_submit', { prepared_id: prep.value.prepared_id, wait_seconds: 10 });
-    out.accept = {
-      prepare: { headline: prep.value.card?.headline, fee_quote_dem: prep.value.fee_quote_dem, spend_total_dem: prep.value.spend_total_dem },
-      approval_page: ap,
-      submit_ok: sub.ok,
-      status: sub.value?.status,
-      approved_by: sub.value?.approved_by,
-      receipt_chain: sub.value?.receipt?.chain,
-      settlement_tx_ref: sub.value?.settlement_tx_ref,
-      agreement_signatures: sub.value?.agreement?.signatures?.length,
-      error: sub.ok ? undefined : sub.text,
-    };
-    out.accept_link_reuse = await reuse(link);
-    if (sub.ok) {
-      out.accept_readback = await readback(m, sub.value.receipt.chain.tx_hash);
-      out.agreement_verify = (await m.call('demos_dacs_receipt_verify', { receipt: sub.value.agreement })).value;
-      out.accept_receipt_verify = await verifyReceipt(m, sub.value.receipt, issuer);
-      out.accept_receipt = sub.value.receipt;
-      out.agreement = sub.value.agreement;
-    }
-    out.cap_after = (await m.call('demos_network_info')).value.safety.daily_cap_remaining_dem;
-  } finally {
-    await m.close();
-  }
-}
-
 const phase = process.argv[2];
-const phases: Record<string, () => Promise<void>> = { info: phaseInfo, fund: phaseFund, pay: phasePay, dacs: phaseDacs, expired: phaseExpired };
+const phases: Record<string, () => Promise<void>> = { info: phaseInfo, fund: phaseFund, pay: phasePay, expired: phaseExpired };
 if (!phases[phase ?? '']) throw new Error(`phase must be one of ${Object.keys(phases).join(', ')}`);
 if (existsSync(join(need('LIVE_MCP_STATE'), 'KILL')) && phase !== 'info') throw new Error('KILL file present; remove it first');
 try {
@@ -325,3 +252,4 @@ try {
   out.error = (e as Error).message.slice(0, 500);
 }
 process.stdout.write(JSON.stringify({ phase, at: new Date().toISOString(), ...out }, (_k, v) => (typeof v === 'bigint' ? v.toString() : v), 1) + '\n');
+if (out.error) process.exit(1);

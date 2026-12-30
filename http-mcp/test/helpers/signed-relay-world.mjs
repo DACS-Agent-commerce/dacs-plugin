@@ -183,12 +183,13 @@ export function secondGrant({ db, relayAccess }, operationId = 'purchase') {
   });
 }
 
-/** The content of a native payment of AMOUNT_OS to PAYEE: the `unsigned` payload with zero fees, else the signed content with `fees` and its edits. */
+/** The content of a native payment of AMOUNT_OS to PAYEE: the `unsigned` payload with zero fees, else the signed content with `fees` and its edits,
+ * its members in the order the wallet SDK signs them: the reference block comes last. */
 export function paymentContent(address, { nonce = 2, fees = fee(), unsigned = false } = {}) {
   const content = { type: 'native', from: address, to: PAYEE, amount: AMOUNT_OS, data: ['native', { nativeOperation: 'send', args: [PAYEE, AMOUNT_OS] }],
     nonce, timestamp: START, transaction_fee: unsigned ? zeroFee : fees };
-  return unsigned ? content : { ...content, reference_block: 41, from_ed25519_address: address, gcr_edits: [edit('balance', 'remove', address, AMOUNT_OS), edit('balance', 'add', PAYEE, AMOUNT_OS),
-    edit('balance', 'remove', address, 1), edit('nonce', 'add', address, 1)] };
+  return unsigned ? content : { ...content, from_ed25519_address: address, gcr_edits: [edit('balance', 'remove', address, AMOUNT_OS), edit('balance', 'add', PAYEE, AMOUNT_OS),
+    edit('balance', 'remove', address, '1000000000'), edit('nonce', 'add', address, 1)], reference_block: 41 };
 }
 
 /** The retained Agreement CREATE request of a job at `nonce` and its signed content. */

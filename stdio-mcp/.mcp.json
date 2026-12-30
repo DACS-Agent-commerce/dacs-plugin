@@ -11,7 +11,6 @@
         "DACS_DIRECTORY_ORIGIN": "${user_config.directory_origin}",
         "DACS_CHAIN_RPC_URL": "${user_config.chain_rpc_url}",
         "DACS_TRUSTED_NODE_PUBLIC_KEY": "${user_config.trusted_node_public_key}",
-        "DACS_DIRECTORY_URL": "${user_config.directory_url}",
         "DEMOS_ALLOW_MAINNET": "${user_config.allow_mainnet}",
         "DEMOS_MCP_ENABLE_WRITES": "${user_config.enable_writes}",
         "DEMOS_KEYSTORE": "${user_config.keystore_path}",

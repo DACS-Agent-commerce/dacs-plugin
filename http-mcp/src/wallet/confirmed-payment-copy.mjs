@@ -115,6 +115,12 @@ export function executedPaymentMatches(actual, expected, hash, path = []) {
     && members.every(([member, value]) => wanted.has(member) && executedPaymentMatches(value, wanted.get(member), hash, [...path, member]));
 }
 
+/** Compares a transaction as the node answers it with its signed content. The node answers the signed reference block in `attrs`, beside the content. */
+export function answeredPaymentMatches({ content, attrs }, signed, hash) {
+  const beside = isObject(content) && !Object.hasOwn(content, 'reference_block') && Object.hasOwn(signed, 'reference_block');
+  return executedPaymentMatches(beside ? { ...content, reference_block: attrs?.reference_block } : content, signed, hash);
+}
+
 /** Verifies an included observation's operational facts and finality against a confirmed payment copy. */
 export function samePaymentFacts(seen, copy, hash) {
   if (!isObject(seen) || seen.status !== 'included' || seen.execution !== 'executed' || seen.txHash !== hash) return false;
@@ -151,5 +157,5 @@ export function confirmedCopyMatchesChain({ seen, body, copy, hash }) {
   if (!samePaymentFacts(seen, copy, hash)) return false;
   if (!isObject(body) || Object.hasOwn(body, 'response')) return false;
   if (body.hash !== hash || body.status !== 'confirmed' || body.blockNumber !== seen.blockNumber) return false;
-  return executedPaymentMatches(body.content, copy.content, hash);
+  return answeredPaymentMatches(body, copy.content, hash);
 }

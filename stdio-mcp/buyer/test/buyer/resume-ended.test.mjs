@@ -23,7 +23,7 @@ async function endedOn(t, kind) {
 
 test('an ended purchase closes every open approval at its next continuation, and its unsent payment is freed by the read alone', async t => {
   const { world, id, counts } = await endedOn(t, 'payment'), from = counts(), effects = world.effects();
-  assert.deepEqual([openOf(await recordsOf(world, id)), (await world.saved(id)).held], [['1', 'R'], ['anchor', 'payment']]);
+  assert.deepEqual([openOf(await recordsOf(world, id)), (await world.saved(id)).held], [['1', '2', 'R'], ['anchor', 'payment']]);
   const runs = world.count('reconciliation.run'), { code, value } = await resume(world, id), after = await standing(world, id);
   assert.deepEqual([code, value.status, value.outcome.class], [null, 'order_recorded_never_paid', 'readback-only']);
   assert.deepEqual([openOf(await recordsOf(world, id)), after.saved.held, world.count('reconciliation.run') - runs, counts(), world.effects()], [[], ['anchor'], 1, from, effects]);
@@ -71,7 +71,7 @@ test('an end that the saved purchase does not prove closes nothing', async t => 
     world.on('reconciliation.run', async () => undefined);
     await resume(world, id);
     for (const label of ['journal.withLock', 'readers.operation', 'reconciliation.run']) world.on(label);
-    assert.deepEqual([openOf(await recordsOf(world, id)), (await world.saved(id)).held], [['1', 'R'], ['anchor', 'payment']], name);
+    assert.deepEqual([openOf(await recordsOf(world, id)), (await world.saved(id)).held], [['1', '2', 'R'], ['anchor', 'payment']], name);
   }
 });
 

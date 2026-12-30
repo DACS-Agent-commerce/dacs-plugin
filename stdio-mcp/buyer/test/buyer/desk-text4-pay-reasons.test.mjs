@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle } from '../helpers/pay-world.mjs';
 
 const { OperationError, SellerRefusedError } = await import('@kynesyslabs/dacs-client');
+const { needsWalletProof } = await import('../../src/wallet-ending.mjs');
 
 let template;
 const getTemplate = async t => (template ??= await createAnchoredTemplate(t));
@@ -17,7 +18,14 @@ test('a seller error with rpc_unavailable after a saved preview does not stay op
   });
   const settled = await world.pay(anchored);
   assert.equal(settled.code, null);
-  assert.equal(world.readers.operation(anchored.id).status, 'cancelled');
+  assert.equal(calls, 2);
+  const operation = world.readers.operation(anchored.id), history = world.readers.history(anchored.id);
+  assert.equal(operation.status, 'cancelled');
+  assert.deepEqual(history.slice(-2).map(row => row.type), ['payment_close_checked', 'cancelled']);
+  assert.equal(needsWalletProof(operation, history), false);
+  const changed = structuredClone(history);
+  changed.at(-2).data.nonceFence++;
+  assert.equal(needsWalletProof(operation, changed), true);
   assert.equal(settled.value.outcome.code, 'order_recorded_never_paid');
   assert.equal(settled.value.outcome.cause, 'buyer_operation_refused');
   assert.equal(world.count('guard.claimPreparedWrite'), 0);

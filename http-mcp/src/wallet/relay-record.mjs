@@ -45,6 +45,17 @@ export function markedHandout(events) {
     && !events.some(event => event.type === 'payment_handout_ungranted');
 }
 
+/**
+ * Whether the history's one close check is the client's own end of this saved payment: written with the cancellation that follows
+ * it, both for this payment's fence. The client saves it also for a payment that no wallet request signed.
+ */
+function checkedEnd(operation, row, events) {
+  const checks = events.filter(event => event.type === 'payment_close_checked'), [check] = checks;
+  const end = events.find(event => event.seq === check?.seq + 1);
+  return operation.status === 'cancelled' && checks.length === 1 && check.data.payloadHash === row.payload_hash
+    && check.data.nonceFence === row.nonce_fence && end?.type === 'cancelled' && end.data.nonceFence === row.nonce_fence;
+}
+
 /** A missing purchase or a broken history cannot establish a state before handoff. */
 export function beforeHandoff(operation, events) {
   return BEFORE_HANDOFF.includes(operation?.status) && Boolean(events) && !events.some(event => event.type === 'payment_handoff');
@@ -162,8 +173,9 @@ function checkPayment(db, operation, terms, wallet, events, grant, close, return
     && handoff.data.payloadHash === row.payload_hash, 'history_broken');
   if (close || returning || grant?.lane_stage !== 'signed') {
     need(!db.prepare('SELECT 1 FROM returned_payment_reviews WHERE operation_id=?').get(id), 'payment_evidence');
+    const ended = !close && !returning && checkedEnd(operation, row, events);
     need([row.reported_tx_hash, row.reported_at, row.observation, row.verified_at].every(value => value === null)
-      && report?.tx_hash == null && !used && !events.some(({ type, seq, data }) => type === 'payment_close_checked'
+      && report?.tx_hash == null && !used && !events.some(({ type, seq, data }) => (type === 'payment_close_checked' && !ended)
         || (seq > handoff.seq && (data.txHash != null || data.hashNamed === true || data.nonce > row.nonce_fence))), 'payment_evidence');
   }
   if (copy && !close) need(grant?.lane_stage === 'signed' && hash(grant.confirmed_hash), 'payment_evidence');
@@ -179,7 +191,7 @@ export function spentProofMatches(proofs, { nonce, to }) {
     && absence.blockNumber >= transaction.blockNumber;
 }
 
-function missingClaim(operation, terms, protocol, events, saved, claim, stages) {
+function claimBinding(operation, terms, protocol, events, saved, claim) {
   const wallet = terms.buyer.wallet, writer = 'did:demos:agent:' + wallet.slice(2);
   const { planId, requestHash, logicalAddress, agreementHash, nonce, nativeAddress } = claim.data;
   const anchor = events.findLast(event => ['protocol_wallet_anchor_intent', 'protocol_wallet_anchor_not_issued'].includes(event.type));
@@ -197,6 +209,39 @@ function missingClaim(operation, terms, protocol, events, saved, claim, stages) 
     && intent.jobId === operation.job_id && contentHash(intent.artifact) === agreementHash));
   const binding = { operationId: operation.id, termsHash: operation.terms_hash, planId, requestHash, nonce, nativeAddress,
     logicalAddress, agreementHash, wallet, network: terms.network, chainIdentity, jobId: operation.job_id, deliveryId: saved.delivery_id };
+  return { binding, released };
+}
+
+// Only the one claim of this retained request can name an unused signer.
+export function claimedMark(db, operation, row, readback = false) {
+  const { protocol } = parse(operation.state), events = paymentHistory(db, operation.id);
+  const claims = events.filter(event => event.type === 'protocol_wallet_anchor_claimed');
+  const saved = db.prepare('SELECT delivery_id,account_id,wallet FROM purchase_session_recovery WHERE operation_id=?').get(operation.id);
+  need(row.state === 'claimed' && saved?.delivery_id === row.delivery_id && protocol.walletAnchorClaimed === true
+    && protocol.walletAnchorDelivery === true && protocol.walletAnchor && !protocol.walletAnchorReceipt && !protocol.agreement && claims.length === 1);
+  // After verifying this mark the client keeps the original intent for late readback and appends its delivery id.
+  const ended = events.filter(event => event.seq > claims[0].seq && event.type === 'protocol_wallet_anchor_not_issued');
+  if (ended.length) {
+    const [{ data }] = ended, { logicalAddress, agreementHash } = claims[0].data;
+    need(readback && ended.length === 1 && canonicalize(data) === canonicalize({
+      stage: protocol.stage, logicalAddress, agreementHash, reason: 'handoff-never-signed', hostDeliveryId: row.delivery_id }));
+  }
+  const history = ended.length ? events.filter(event => event !== ended[0]) : events;
+  const { binding } = claimBinding(operation, parse(operation.terms), protocol, history, saved, claims[0]);
+  const request = parse(Buffer.from(row.request_bytes).toString()), { content } = request.transaction;
+  const { planId, nonce, nativeAddress, logicalAddress, agreementHash, requestHash } = binding;
+  const claim = { planId, nonce, nativeAddress, logicalAddress, agreementHash, requestHash };
+  if (Object.hasOwn(claims[0].data, 'feeCeilingOs')) claim.feeCeilingOs = row.fee_ceiling_os;
+  need(canonicalize(claim) === canonicalize(claims[0].data) && requestHash === row.request_hash
+    && request.logicalAddress === logicalAddress && request.contentHash === agreementHash && request.artifactKind === 'Agreement'
+    && content.nonce === nonce && content.to === nativeAddress && content.from === binding.wallet && content.from_ed25519_address === binding.wallet
+    && content.network === binding.network && content.chainIdentity === binding.chainIdentity && /^[1-9][0-9]{0,18}$/.test(row.fee_ceiling_os));
+  return { ...binding, ...claim, accountId: operation.account_id, state: 'claimed' };
+}
+
+function missingClaim(operation, terms, protocol, events, saved, claim, stages) {
+  const { binding, released } = claimBinding(operation, terms, protocol, events, saved, claim);
+  const { requestHash, nonce, nativeAddress } = binding;
   if (!stages.length) {
     need(!released);
     return { lane: 'unknown', cause: 'record_unreadable', missingClaim: binding };

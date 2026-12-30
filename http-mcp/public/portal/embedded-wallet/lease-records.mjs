@@ -77,6 +77,7 @@ export function createLeaseRecords({ address, lane, network, chainIdentity, bind
           }, true);
           asked = value.passId;
           row = value;
+          return value;
         };
         return await work(row, save);
       } finally { db.close(); }
@@ -107,11 +108,18 @@ export function createLeaseRecords({ address, lane, network, chainIdentity, bind
     granted: (passId, leaseId) => locked(async (row, save) => {
       requireRecord(row?.passId === passId && row.state === 'asked' && row.leaseHash === null
         && pending?.passId === passId && typeof leaseId === 'string' && leaseId && (pending.capability === null || /^[0-9a-f]{32}$/.test(leaseId)));
-      await save({ ...row, leaseHash: await sha256Hex(leaseId), capability: pending.capability });
+      pending.grant = await save({ ...row, leaseHash: await sha256Hex(leaseId), capability: pending.capability });
     }),
-    callKey: passId => locked((row, save) => {
+    callKey: passId => locked(async (row, save) => {
       requireRecord(row?.passId === passId && row.state === 'asked' && row.leaseHash);
-      return save({ ...row, state: 'key-called', capability: null });
+      requireRecord(JSON.stringify(row) === JSON.stringify(pending?.grant));
+      const marked = await save({ ...row, state: 'key-called', capability: null });
+      pending = null;
+      // Only the writer gets this receipt. Reopen under the lock and compare again in the write transaction.
+      return () => locked(async (current, restore) => {
+        requireRecord(JSON.stringify(current) === JSON.stringify(marked));
+        await restore(row);
+      });
     }),
     async giveBack(history, post, laneHeld, { unsaved, cancelledPurchase, onLost } = {}) {
       try {

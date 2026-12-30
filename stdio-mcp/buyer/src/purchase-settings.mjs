@@ -13,7 +13,7 @@ const ACTIVE_KEYS = ['walletMode', 'stateDir', 'keystorePath', 'keystorePassphra
 const PUBLIC_ENV_KEYS = ['DACS_BUYER_WALLET_MODE', 'DACS_BUYER_NETWORK', 'DEMOS_NETWORK', 'DEMOS_ALLOW_MAINNET', 'DEMOS_RPC_URL', 'DEMOS_DAILY_CAP_DEM',
   'DEMOS_RECIPIENT_ALLOWLIST', 'DEMOS_CONFIRM_CHANNELS', 'DEMOS_CONFIRM_WEBHOOK_URL', 'DEMOS_CONFIRM_TTL_SEC', 'DEMOS_STATE_DIR',
   'DEMOS_FAUCET_AMOUNT_DEM', 'DEMOS_FAUCET_API_URL', 'DEMOS_FAUCET_PAGE_URL', 'DEMOS_APPROVAL_BIND', 'DEMOS_APPROVAL_PORT',
-  'DEMOS_APPROVAL_PUBLIC_URL', 'DEMOS_APPROVAL_PAGE', 'DEMOS_CODE_FALLBACK', 'DEMOS_WALLET_MODE', 'DACS_DIRECTORY_URL',
+  'DEMOS_APPROVAL_PUBLIC_URL', 'DEMOS_APPROVAL_PAGE', 'DEMOS_CODE_FALLBACK', 'DEMOS_WALLET_MODE',
   'DEMOS_MCP_ENABLE_WRITES', 'DEMOS_KEYSTORE', 'DEMOS_MNEMONIC_FILE', 'DACS_DIRECTORY_ORIGIN', 'DACS_CHAIN_RPC_URL',
   'DACS_TRUSTED_NODE_PUBLIC_KEY'];
 const ALL_ENV_KEYS = [...PUBLIC_ENV_KEYS, 'DEMOS_KEYSTORE_PASSPHRASE', 'DEMOS_KEYSTORE_PASSPHRASE_FILE'];
@@ -144,7 +144,6 @@ function parseStandaloneSettings(snap, {requirePassphrase}) {
   // The path of the password file is only text here. The step that opens the wallet reads the file.
   if (requirePassphrase && !config.keystorePassphrase && !config.keystorePassphraseFile) throw refusal('keystore_passphrase_required');
   const directoryOrigin = parseDirectoryOrigin(rawOrigin(snap.DACS_DIRECTORY_ORIGIN));
-  if (cleanTrimmed(snap.DACS_DIRECTORY_URL) !== undefined && config.directoryUrl !== directoryOrigin) throw refusal('purchase_configuration_refused');
   const expectedChainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
   const chainRpcUrl = rawSetting(snap.DACS_CHAIN_RPC_URL), key = rawSetting(snap.DACS_TRUSTED_NODE_PUBLIC_KEY);
   return purchaseToolsConfig({

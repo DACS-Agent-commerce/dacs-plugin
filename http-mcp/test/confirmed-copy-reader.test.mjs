@@ -47,7 +47,7 @@ test('a session that ends before, between or during the two reads throws its own
       ...(when === 'during a read that answers' && { body: async () => { current = false; return s.node.applied.get(hash); } }) });
     const { reader } = await buildChainReader(s, { reads, assertCurrent: () => { if (!current) throw ended; } });
     const read = reader.observePurchaseTransfer(hash);
-    if (when === 'never') assert.equal((await read).sourceDisposition, 'included');
+    if (when === 'never') assert.equal((await read).status, 'included');
     else await assert.rejects(read, (error) => error === ended, when);
     assert.deepEqual([calls.transfer, calls.body], expected, when);
   }
@@ -81,7 +81,7 @@ test('a payment settles from its copy only once the result of its block is recor
   const ask = async (answer, reads) => (await buildChainReader(s, { transactionStatus: async () => answer, ...(reads && { reads }) })).reader.observePurchaseTransfer(hash);
   const { calls, reads } = watched();
   assert.deepEqual([await ask(included(open), reads), calls.body], [PENDING, 0]);
-  for (const extra of [{}, { checkedThroughBlock: 1 }, done, { ...done, checkedThroughBlock: 9 }]) assert.equal((await ask(included(extra))).sourceDisposition, 'included', JSON.stringify(extra));
+  for (const extra of [{}, { checkedThroughBlock: 1 }, done, { ...done, checkedThroughBlock: 9 }]) assert.equal((await ask(included(extra))).status, 'included', JSON.stringify(extra));
   for (const answer of [null, 'included', [], {}, { state: 'unknown' }, { ...included(done), state: 'pending' }, { ...included(done), blockNumber: 2 }, { ...included(), blockNumber: '1' }, included({ checkedThroughBlock: 0 }),
     included({ resultCommittedInBlock: 2 }), included({ ...open, checkedThroughBlock: 2 }), included({ ...done, checkedThroughBlock: 1 }), included({ ...done, resultCommittedInBlock: 1 }),
     included({ ...done, resultCommittedInBlock: 3, checkedThroughBlock: 3 }), included({ ...done, resultCommittedInBlock: undefined }), included({ ...done, note: 'TEST' })]) {
@@ -240,7 +240,14 @@ test('each fact of the observation and of the transaction is compared on its own
   let seen, body;
   const { reader } = await buildChainReader(s, { reads: ({ observePurchaseTransfer, getTransaction }) => ({
     observePurchaseTransfer: async (...args) => (seen = await observePurchaseTransfer(...args)), getTransaction: async (...args) => (body = await getTransaction(...args)) }) });
-  assert.equal((await reader.observePurchaseTransfer(hash)).sourceDisposition, 'included');
+  const answered = await reader.observePurchaseTransfer(hash);
+  assert.equal(answered.status, 'included');
+  assert.equal(answered, seen, 'the client finds the transaction it verified only through its own observation, never through a copy');
+  // Keep the included observation and node body identical. Only the saved copy differs.
+  const changedCopy = { ...p.tx, content: { ...p.tx.content, timestamp: p.tx.content.timestamp + 1 } };
+  const mismatch = await buildChainReader(s, { confirmedCopy: () => changedCopy,
+    reads: () => ({ observePurchaseTransfer: async () => seen, getTransaction: async () => body }) });
+  assert.deepEqual(await mismatch.reader.observePurchaseTransfer(hash), { status: 'unavailable', reason: 'confirmed payment readback unverified' });
   const matches = (seenChange = {}, bodyChange = {}, contentChange = {}) => confirmedCopyMatchesChain({ hash, seen: { ...seen, ...seenChange },
     body: { ...body, content: { ...body.content, ...contentChange }, ...bodyChange }, copy: { ...p.tx, content: { ...p.tx.content, ...contentChange } } });
   assert.equal(matches(), true);
@@ -282,7 +289,7 @@ test('a transaction in the node\'s projected form matches the copy, and every ot
   // The node double answers both reads in the projected form.
   s.node.applied.set(hash, { ...p.tx, content: { ...content, ...projected } });
   const { reader } = await buildChainReader(s);
-  assert.equal((await reader.observePurchaseTransfer(hash)).sourceDisposition, 'included');
+  assert.equal((await reader.observePurchaseTransfer(hash)).status, 'included');
 });
 
 test('a negative zero is neither an amount nor a projected zero', () => {

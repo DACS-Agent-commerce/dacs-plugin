@@ -17,7 +17,7 @@
 //   `reservation` is that same ID. `store` names the wallet's SQLite purchase store (purchase-store.mjs), and
 //   `walletJournalId` the wallet's record of what it sent (wallet-journal.mjs).
 // Approval maps have their own strict record validator. The journal schema checks all other keys.
-// Finished approvals and delivered purchases' accounting move to the same sealed .purchase-approvals.json file (0600).
+// Finished approvals and the accounting of paid purchases that are over move to the same sealed .purchase-approvals.json file (0600).
 // Nothing is deleted: the archive is written first, and the journal drops only what it reads back there.
 // An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
@@ -453,10 +453,10 @@ function withAccounting(lane, sealed) {
   return deepFreeze(view);
 }
 
+// A paid purchase is over once it is delivered and read back, or rejected. The rows must show the same two executed writes for both.
 function finishedAccounting(document, id, operation) {
-  const protocol = operation?.state?.protocol;
-  if (operation?.id !== id || operation.status !== 'settled_verified' || !operationIsOver(operation)
-    || protocol?.stage !== 'completed' || document.withheldOrders?.some(row => row.purchaseId === id)) return false;
+  if (operation?.id !== id || operation.status !== 'settled_verified' || !operation.state?.protocol || !operationIsOver(operation)
+    || document.withheldOrders?.some(row => row.purchaseId === id)) return false;
   const {entry, reservations, settlementIntents, resolutionAudit} = purchaseAccounting(document, id);
   if (entry?.reservation !== id || entry.agreementAnchor !== 'done' || entry.payment !== 'done') return false;
   const {slots} = purchaseRecords(document, id);
@@ -618,7 +618,7 @@ async function withWalletLock(fs, {lock: lockPath, keystore}, fn) {
  * - archiveApprovals(owner, isOver, purchaseId, paidId, operation) moves every closed purchase for which the synchronous isOver(purchaseId, claimedStages)
  *   returns true, once the journal is above half its bound, or with `purchaseId` once that purchase lacks room for its
  *   largest rest. With paidId, moves just that closed purchase after both settlements, regardless of space. Resolves how many moved. Refuses approval_archive_write_failed.
- *   A completed paid operation can also move its entry and accounting, including after an earlier approval-only move.
+ *   A paid operation that is over can also move its entry and accounting, including after an earlier approval-only move.
  * - archivedApproval(owner, purchaseId) returns the frozen {approvals, useIntents, accounting?} of a moved purchase, or null.
  *   Both, and any new purchase in the approval maps, refuse approval_archive_missing, approval_archive_invalid or
  *   approval_archive_conflict while the archive is not the sealed one. Reading the journal alone needs no archive.
@@ -815,6 +815,16 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     return active.accounting;
   };
   const approvalView = owner => requireOwner(owner).section;
+  // The desktop marks a payment issued before the wallet can sign. Only the
+  // current lock holder can attest to the opposite, for this wallet and order.
+  function paymentLane(walletJournalId, {operationId, kind}) {
+    const {document, section} = requireOwner(active?.owner, {inCallback: true});
+    const entry = document.entries[operationId], slot = section.useIntents[operationId]?.['2:payment'];
+    if (kind === 'native' && walletJournalId && document.walletJournalId === walletJournalId
+      && document.active === null && entry?.reservation === operationId && entry.agreementAnchor === 'done'
+      && entry.payment === 'approved' && (slot === undefined || slot.writeState === 'approved')) return 'unsigned';
+    return 'unknown';
+  }
   function viewOf(document) {
     return deepFreeze({lane: laneView(document), section: approvalSection(document), document});
   }
@@ -961,7 +971,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     });
   }
   return Object.freeze({open, read, archivedBlock, update, withLock, updateUnderOwner, isLive, isLockLost, isInOwnerCallback, liveView, approvalView, updateApprovals,
-    archiveApprovals, archivedApproval, releaseIssuedAnchor, releaseIssuedPayment, withdrawPaymentClaim});
+    archiveApprovals, archivedApproval, releaseIssuedAnchor, releaseIssuedPayment, withdrawPaymentClaim, paymentLane});
 }
 
 const compositionInvalid = field => journalError('purchase_composition_invalid', undefined, {details: {field}});

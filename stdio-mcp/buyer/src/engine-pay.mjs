@@ -11,8 +11,8 @@ import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, has
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { deliveryDue, deliveryPending } from './delivery-readback.mjs';
-import { canReadIssuance, mayCancelRecorded, recordedEnd, readPaymentNetworkFeeOs } from './purchase-store.mjs';
-import { needsWalletProof, walletEndShown } from './wallet-ending.mjs';
+import { canReadIssuance, mayCancelRecorded, recordedEnd, recordedGuard, recordedTermsChange, readPaymentNetworkFeeOs } from './purchase-store.mjs';
+import { checkedUnissued, needsWalletProof, walletEndShown } from './wallet-ending.mjs';
 import { isSellerAnswer, markPaymentHold } from './seller-output.mjs';
 
 /** How many pages may show a changed payment, and how many tries one yes has: the first and the four fresh previews the journal has room for. */
@@ -27,7 +27,7 @@ const unknownWindow = { code: 'buyer_operation_refused' };
 const isUnconfirmed = error => !isSellerAnswer(error) && UNCONFIRMED.includes(error?.code);
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 const MAY_BE_OUT = [...STILL_CAN_LAND, 'payment_uncertain', 'broadcast_reported'], FIVE_MINUTES = 300_000, SIGN_MARGIN_MS = 60_000;
-/** PAYMENT_START_MIN_LEFT_MS in @kynesyslabs/dacs-client 0.1.0-alpha.3, protocol-purchases.mjs:190, is internal. */
+/** PAYMENT_START_MIN_LEFT_MS in @kynesyslabs/dacs-client 0.1.0-alpha.4, protocol-purchases.mjs:206, is internal. */
 const PAYMENT_START_MIN_LEFT_MS = 7 * 60_000;
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
@@ -258,20 +258,82 @@ export function createPayDriver({
     return mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr ?? new OperationError(reason, reason) });
   }
 
-  async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory, { threeHeights = false, threeFees = true } = {}) {
+  // The guard is issued after the plugin saves its claim. Only a proven withdrawal can
+  // put that slot back in approved. A guard never permits another handoff.
+  function withdrawnGuard({ operation, entry, slots, records, history }) {
+    const slot = slots?.[PAY_SLOT];
+    return operation.status === 'payment_handoff' && entry?.payment === 'approved' && slot?.writeState === 'approved'
+      && typeof records?.[2]?.closed === 'boolean' && records[2].closed === slot.closed
+      && history.at(-1)?.type === 'protocol_native_wallet_guard_issued' && recordedGuard(operation, history)
+      && hasPaymentBinding(journal.liveView(), operation.id);
+  }
+
+  // The passive guard reader checks this handoff and the retained CREATE. Only the
+  // client's cancellation under the payer lock can prove that the payment cannot run.
+  async function endWithdrawn(owner, saved, reason, markHistory, justWithdrawn, message) {
+    const { operation, history } = saved, { id, terms, state } = operation;
+    const held = () => {
+      const view = mapPurchaseView(readers.operation(id), { isHeldBack: isStopped() });
+      return { view: justWithdrawn ? withCause(view, reason, UNSIGNED_PAYMENT_TEXT) : view };
+    };
+    const step = reconciliation.heldStep(id), paymentHeld = step === 'payment-readback-unavailable';
+    const current = () => !isStopped() && (paymentHeld || [null, 'anchor-readback-unavailable'].includes(step))
+      && reconciliation.heldStep(id) === step && isDeepStrictEqual(saved, savedState(owner, id));
+    if (!current()) return held();
+    const key = JSON.stringify([terms.network, terms.domain.chainIdentity, terms.buyer.wallet]);
+    let record;
+    try { ({ record } = await service.nativePaymentLaneRead({ operationId: id, token: readers.token(id), key })); }
+    catch { return held(); }
+    // An opening read may have held this issued guard. Only the client's locked
+    // proof that this exact request was closed before signing can resolve that hold.
+    const refusal = record?.refusal;
+    if (paymentHeld && (refusal?.code !== 'payment_refused_before_signature' || refusal.operationId !== id
+      || refusal.requestHash !== state.protocol.nativePaymentRequestHash)) return held();
+    const receipt = state.protocol.agreement.anchorReceipt;
+    if (record?.readback !== true || record.retained?.stage !== 'broadcast-accepted' || record.retained.hash !== receipt.transactionRef.value
+      || record.retained.nonce !== Number(receipt.nonce) || !current()) return held();
+    // Save the withdrawn slot closed first. A restart can then distinguish this
+    // cancellation from an older copy of the journal that still had an open approval.
+    if (!saved.records[2].closed) await guard.closeBinding(owner, { purchaseId: id, approval: 2, reason });
+    const closed = savedState(owner, id);
+    if (isStopped() || !withdrawnGuard(closed) || !closed.records[2].closed || !isDeepStrictEqual(operation, closed.operation)
+      || !isDeepStrictEqual(history, closed.history) || reconciliation.heldStep(id) !== step) return held();
+    const { after, mark, cancelErr } = await cancelAndReread(id, id, markHistory);
+    // The local binding is closed. Only describe a failed cancellation as still open if the same withdrawn guard remains.
+    if (cancelErr && ['paid_approval_stale', 'paid_approval_height'].includes(reason) && !isStopped()
+      && step === reconciliation.heldStep(id) && isDeepStrictEqual(closed, savedState(owner, id))) {
+      return { view: withCause(mapPurchaseView(after, { historyMark: mark, clientResult: cancelErr }), reason, message(false)) };
+    }
+    const events = readers.history(id), end = events.at(-1), handoff = history.findLast(row => row.type === 'payment_handoff');
+    if (isStopped() || after.status !== 'cancelled' || after.termsHash !== operation.termsHash || after.accountId !== operation.accountId
+      || after.state.protocol.nativePaymentRequestHash !== state.protocol.nativePaymentRequestHash
+      || events.length !== history.length + (checkedUnissued(events) ? 2 : 1) || !isDeepStrictEqual(events.slice(0, history.length), history)
+      || end.type !== 'cancelled' || end.data.txHash || end.data.hashNamed || end.data.nonceFence !== handoff?.data.nonceFence
+      || !Number.isSafeInteger(end.data.nonceFence) || reconciliation.heldStep(id) === 'unmatched-reservation') return held();
+    await markPaymentFailed(owner, id);
+    await closeOpenApprovals({ guard, journal }, owner, { purchaseId: id, reason });
+    renewed.delete(id);
+    return { confirmedCancellation: true, view: withCause(mapPurchaseView(after, { historyMark: mark }), reason, message(true)) };
+  }
+
+  async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory, { threeHeights = false, threeFees = true, justWithdrawn = false } = {}) {
     requireOwner(owner);
     if (canReadIssuance) {
       // A replacement preview ends the previous decision even while the client is checking cancellation.
       const before = savedState(owner, purchaseId), previous = asked.get(purchaseId);
+      const message = confirmed => reason === 'paid_approval_stale' && threeFees ? (confirmed ? FEE_CHANGED_TEXT : FEE_CHANGED_OPEN_TEXT)
+        : reason === 'paid_approval_height' && threeHeights ? (confirmed ? HEIGHT_REFUSED_TEXT : HEIGHT_REFUSED_OPEN_TEXT)
+        : reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : UNSIGNED_PAYMENT_TEXT;
+      if (withdrawnGuard(before)) return endWithdrawn(owner, before, reason, markHistory, justWithdrawn, message);
       if (!before.isOut && asked.has(purchaseId)) asked.set(purchaseId, reason);
       const result = await endRecorded(owner, purchaseId, reason);
       const saved = savedState(owner, purchaseId);
       if (saved.isOut && !before.isOut && asked.has(purchaseId)) asked.set(purchaseId, previous);
       if (saved.isOut || result.view.message === HELD_HANDOFF_TEXT || ['writes_stopped', 'purchase_held_unmatched'].includes(result.view.outcome.code)) return result;
-      const message = reason === 'paid_approval_stale' && threeFees ? (result.confirmedCancellation ? FEE_CHANGED_TEXT : FEE_CHANGED_OPEN_TEXT)
-        : reason === 'paid_approval_height' && threeHeights ? (result.confirmedCancellation ? HEIGHT_REFUSED_TEXT : HEIGHT_REFUSED_OPEN_TEXT)
-        : reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : UNSIGNED_PAYMENT_TEXT;
-      return { ...result, view: withCause(result.view, reason, message) };
+      const text = reason === 'approval_expired'
+        ? PAYMENT_EXPIRED_TEXT + ' ' + (result.confirmedCancellation ? result.view.message : UNSIGNED_PAYMENT_TEXT)
+        : message(result.confirmedCancellation);
+      return { ...result, view: withCause(result.view, reason, text) };
     }
     if (paySlot(owner, purchaseId)?.writeState === 'issued') return { view: mapPurchaseView(readers.operation(purchaseId)) };
     const [staleMsg, openMsg] = reason === 'paid_approval_stale' ? (threeFees ? [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT] : [UNSIGNED_PAYMENT_TEXT, UNSIGNED_PAYMENT_TEXT])
@@ -558,8 +620,12 @@ export function createPayDriver({
               if (shortWindow(error)) throw error;
               if (isStopped?.() || (!isSellerAnswer(error) && error?.code === 'writes_stopped')) refuse('writes_stopped');
               // Let the next step recheck a saved preview after a temporary refusal before the first claim.
-              if (!claimDone && !saved?.claimTried && !isSellerAnswer(error) && ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code) && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
-              return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory);
+              // An interrupted replacement page or save has already voided the previous yes.
+              // Only a matching saved replacement can survive the next step's preview check.
+              const interrupted = renewed.get(purchaseId)?.voided && (!error?.code || error.code === 'buyer_operation_refused');
+              if (!claimDone && !saved?.claimTried && !isSellerAnswer(error) && (interrupted || ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code))
+                && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
+              return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory, { justWithdrawn: withdrawn });
             }
           } };
 
@@ -609,12 +675,13 @@ export function createPayDriver({
               }
             }
           });
+          let priorRefusal;
           for (let isOpen = true; isOpen;) {
             const ended = await takePermit();
             if (ended) return ended;
             sendAnswer = sendError = preSendView = failure = null;
             claimDone = false;
-            const priorRefusal = guard.lastRefusal(purchaseId);
+            priorRefusal = guard.lastRefusal(purchaseId);
             try { await claimAndSend(); } catch (error) {
               // No wallet request was made. Only the guard can prove that the saved claim can be withdrawn.
               if (isClaimRefusal(error) && error.code === 'purchase_claim_mark_failed') {
@@ -636,7 +703,7 @@ export function createPayDriver({
               const current = guard.lastRefusal(purchaseId);
               const fromGuard = (!failure || claimFailed) && current !== priorRefusal && current?.code === 'unavailable';
               const reason = refusal === 'unavailable' && !fromGuard ? 'buyer_operation_refused' : refusal;
-              return boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory);
+              return boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory, { justWithdrawn: true });
             }
             if (isOpen) {
               withdrawn = true;
@@ -646,7 +713,9 @@ export function createPayDriver({
           if (preSendView) return { paymentClaimed: claimDone, view: claimFailed ? heldClaim(preSendView, true) : preSendView };
           const view = await reportAndRecheck({ owner, purchaseId, operationId, token, sendAnswer, sendError, deadlineAt: capped, isStopped, markHistory });
           if (readers.operation(purchaseId)?.status === 'settled_verified') renewed.delete(purchaseId);
-          return { paymentClaimed: true, view };
+          const current = guard.lastRefusal(purchaseId);
+          const clockRefused = sendAnswer?.error?.code === 'unavailable' && current !== priorRefusal && current?.code === 'unavailable';
+          return { paymentClaimed: true, view: clockRefused && view.outcome.class === 'unknown' ? withCause(view, current.code) : view };
         },
       });
     } catch (error) {
@@ -678,6 +747,7 @@ export function createPayDriver({
         const bound = { paymentBound: paymentBound ?? null };
         // Cleanup can report an error after the client has saved the end. Reconciliation owns any remaining release.
         if (['cancelled', 'expired'].includes(saved.operation.status)) return show(bound);
+        if (!unclaimed && !isStopped() && canReadIssuance && withdrawnGuard(saved)) return endAsked(owner, saved.operation, codeOf(error));
         if (isHeld) {
           const view = show(bound), { outcome } = view;
           if (saved.isOut && (saved.entry?.payment === 'issued' || (unclaimed && saved.operation.state.protocol.nativePaymentLaneIssued === true))) return heldClaim(view, true);
@@ -803,7 +873,9 @@ export function createPayDriver({
         const { status, expiresAt } = operation;
         if (unavailable || !(clock.now() >= Date.parse(expiresAt))) throw orderOnHold(id);
         await journal.withLock(owner => endHeldOrder(owner, id, { status, expiresAt, reason }));
-      } catch {
+      } catch (error) {
+        // A failed claim mark is a local storage refusal, even during a check of an older order.
+        if (isClaimRefusal(error)) throw error;
         requireRunning();
         throw orderOnHold(id);
       }
@@ -858,10 +930,22 @@ export function createPayDriver({
     const eligible = current => !isStopped() && !current.isOut && current.isAnchored && !unconfirmedOrder(current) && current.operation.id === purchaseId
       && isDeepStrictEqual(current.operation, operation) && isDeepStrictEqual(current.history, saved.history)
       && [null, 'anchor-readback-unavailable'].includes(reconciliation.heldStep(purchaseId));
+    if (operation.status === 'terms_changed' && eligible(saved) && recordedTermsChange(operation, saved.history)) {
+      await markPaymentFailed(owner, purchaseId);
+      await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
+      renewed.delete(purchaseId);
+      return { view: mapPurchaseView(operation) };
+    }
     if (!['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(operation.status)
       || !eligible(saved) || !await mayCancelRecorded(protocol, operation, saved.history) || !eligible(savedState(owner, purchaseId))) return held();
-    try { await service.cancel({ accountId: operation.accountId, operationId: purchaseId }); } catch { /* Expiry can be saved before a refusal. */ }
-    if (!await closeRecorded(owner, purchaseId, operation)) return held();
+    const { cancelErr } = await cancelAndReread(purchaseId, purchaseId, () => saved.history.length);
+    if (!await closeRecorded(owner, purchaseId, operation)) {
+      // A lost answer may follow a saved cancellation. Only report the refusal on the unchanged open handoff.
+      if (cancelErr && operation.status === 'payment_handoff' && eligible(savedState(owner, purchaseId))) {
+        return { view: mapPurchaseView(operation, { historyMark: saved.history.length, clientResult: cancelErr }) };
+      }
+      return held();
+    }
     const view = mapPurchaseView(readers.operation(purchaseId));
     return { confirmedCancellation: true, view: reason ? withCause(view, reason) : view };
   }
@@ -873,8 +957,7 @@ export function createPayDriver({
     if (before && (operation.accountId !== before.accountId || operation.termsHash !== before.termsHash
       || operation.state.protocol.agreement.signedProjection.hash !== before.state.protocol.agreement.signedProjection.hash)) return false;
     if (entry?.payment === 'approved') await markPaymentFailed(owner, purchaseId);
-    await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
-    return true;
+    return closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
   }
 
   /** A Start that did not finish is not continued. Its one cleanup ends it on the saved proof that nothing was sent, or changes nothing. */

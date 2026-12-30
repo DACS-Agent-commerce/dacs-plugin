@@ -10,7 +10,7 @@ import { answerOf, entryOf, journalOf, nothingMore, openKilled, purchasesOf, row
 const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs'), { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
 const STOP = 'STOP in the state folder', stateOf = (w, id) => journalOf(w).useIntents[id]['1:anchor-create'].writeState;
 
-for (const moment of ['receipt', 'entry', 'row']) test(`after an end at the save of the ${moment} a start has the entry of the order, and a later purchase pays once`, async t => {
+for (const moment of ['receipt', 'entry', 'row']) test(`after an end at the save of the ${moment} a start has the entry of the order, and ${moment === 'receipt' ? 'the wallet stays held' : 'a later purchase pays once'}`, async t => {
   const { w, id, pass } = await openKilled(t, moment);
   assert.deepEqual([Object.keys(journalOf(w).entries), stateOf(w, id)], [moment === 'row' ? [id] : [], 'issued']);
 
@@ -29,12 +29,23 @@ for (const moment of ['receipt', 'entry', 'row']) test(`after an end at the save
   pass(45);
   call = await w.serverTools();
   const next = answerOf(await call('dacs_buy', { ...w.request, new_purchase: true }));
+  if (moment === 'receipt') {
+    // DECIDED (on the later list): a stop right after the receipt was saved stays held for now.
+    assert.deepEqual([next.status, next.outcome?.class, next.outcome?.code], ['agreement_pending', 'unknown', 'buyer_operation_refused'], JSON.stringify(next));
+    assert.notEqual(next.purchaseId, id);
+    const ended = answerOf(await call('dacs_buy', { purchaseId: id }));
+    assert.deepEqual([ended.status, ended.outcome.code], ['agreement_pending', 'purchase_release_unproven']);
+    await w.closeServer();
+    assert.deepEqual(journalOf(w).entries[id], entry);
+    assert.deepEqual([w.sigs.transactions, sentOf(w)], [0, ['order']], 'no later order or payment was signed or sent while held');
+    return;
+  }
   assert.equal(next.status, 'settled_verified', JSON.stringify(next));
   assert.notEqual(next.purchaseId, id);
   const ended = answerOf(await call('dacs_buy', { purchaseId: id }));
   assert.deepEqual([ended.status, ended.outcome.code], ['order_recorded_never_paid', 'order_recorded_never_paid']);
   await w.closeServer();
-  assert.deepEqual(journalOf(w).entries[id], entry);
+  assert.deepEqual(journalOf(w).entries[id], { ...entry, payment: 'failed' });
   assert.deepEqual([w.sigs.transactions, sentOf(w)], [2, ['order', 'order', 'native']], 'the later purchase signed one order and one payment');
 });
 

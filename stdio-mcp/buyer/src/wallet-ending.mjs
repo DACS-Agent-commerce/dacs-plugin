@@ -8,7 +8,7 @@ import {savedApprovalSection} from './journal.mjs';
 
 // The wallet recheck and the client's checked close identify this cancellation across restarts.
 export function needsWalletProof(operation, history) {
-  return operation?.status === 'cancelled' && history.some(({type, data}) => type === 'payment_close_checked'
+  return operation?.status === 'cancelled' && history.some(({type, data}) => (type === 'payment_close_checked' && !checkedUnissued(history))
     || (type === 'commitment_recheck_refused' && data?.stage === 'wallet-native-lane-read')
     || (type === 'cancelled' && data?.reason === reason));
 }
@@ -49,10 +49,21 @@ export function unsignedOrder({id, terms, state, status}, history, slot, wallet)
   return slot.closed && !same(slot.unsigned, proof) ? null : {proof, claim, address, clientRequestHash};
 }
 
-function pairMatches(history, payloadHash, nonceFence) {
+function pairMatches(history, payloadHash, nonceFence, expectedReason = reason) {
   const [checked, cancelled] = history.slice(-2);
   return checked?.type === 'payment_close_checked' && same(checked.data, {payloadHash, nonceFence})
-    && cancelled.type === 'cancelled' && same(cancelled.data, {reason, nonceFence});
+    && cancelled.type === 'cancelled' && same(cancelled.data, {reason: expectedReason, nonceFence});
+}
+
+// The client records a check for an unissued transfer too. Only its exact handoff and ending distinguish it from a wallet close.
+const unissuedReason = 'native payment cancelled before issue; chain nonce and source journal show nothing sent, and the source refuses this transfer';
+export function checkedUnissued(history) {
+  const [handoff, extra] = history.filter(row => row.type === 'payment_handoff');
+  const {payloadHash, nonceFence, expectedNonce} = handoff?.data ?? {};
+  return !extra && typeof payloadHash === 'string' && /^[a-f0-9]{64}$/.test(payloadHash) && Number.isSafeInteger(nonceFence) && nonceFence >= 0
+    && Number.isSafeInteger(expectedNonce) && expectedNonce === nonceFence + 1 && history.every(({seq}, i) => seq === i + 1)
+    && history.slice(0, -2).every(row => !['payment_close_checked', 'cancelled'].includes(row.type))
+    && pairMatches(history, payloadHash, nonceFence, unissuedReason);
 }
 
 const cleanHistory = history => history.every(({seq, type, data}, i) => seq === i + 1 && data && typeof data === 'object' && !Array.isArray(data)

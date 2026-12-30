@@ -10,10 +10,10 @@ import { connectTools } from './tool-client.mjs';
 export const GATES = {
   runtime: { code: 'runtime_unsupported', version: 'v22.13.0' },
   activation: { code: 'funded_purchase_unavailable' },
+  stop: { code: 'writes_stopped', isStopped: true },
   address: { code: 'purchase_https_required', purchaseConfig: { chainRpcUrl: 'http://127.0.0.1:53550/' } },
   limit: { code: 'purchase_limit_invalid', env: { DEMOS_DAILY_CAP_DEM: '' } },
   receivers: { code: 'purchase_allowlist_invalid', purchaseConfig: { recipientAllowlist: ['not-an-address'] } },
-  stop: { code: 'writes_stopped', isStopped: true },
 };
 
 /** Every file below `dir` with its bytes. SQLite's shared index and an empty log of it are left out. */

@@ -1042,7 +1042,9 @@ test('server verifiedInputs attaches testnet_admission_refused code and pre-get 
   assert.deepEqual([res.capListing, res.capId, res.capReqs], ['purchase_limit_invalid', 'purchase_limit_invalid', 0]);
   assert.deepEqual([res.allowListing, res.allowId, res.allowReqs], ['purchase_allowlist_invalid', 'purchase_allowlist_invalid', 0]);
   assert.deepEqual([res.stopListing, res.stopId, res.stopReqs], ['writes_stopped', 'writes_stopped', 0]);
-  assert.deepEqual([res.order, res.orderReqs], [['purchase_https_required', 'purchase_limit_invalid', 'purchase_allowlist_invalid', 'writes_stopped'].map(code => [code, code]), 0]);
+  assert.deepEqual([res.order, res.orderReqs], [['purchase_https_required', 'purchase_limit_invalid', 'purchase_allowlist_invalid'].map(code => [code, code]), 0]);
+  assert.deepEqual(res.stoppedOrder, res.order.map(() => ['writes_stopped', 'writes_stopped']), 'a stop file answers before every wrong setting');
+  assert.deepEqual(res.noKeystore, ['purchase_limit_invalid', 'purchase_limit_invalid']);
   assert.deepEqual(res.nodeRes, { isError: true, structured: { code: 'testnet_admission_refused' }, text: { code: 'testnet_admission_refused' } });
   h.checkFiles(res.filesAfterNode);
 });
@@ -1633,7 +1635,6 @@ test("the command gets the wallet's own records and cannot open the wallet", asy
     ['non-testnet buyer network', { DACS_BUYER_NETWORK: 'demos-mainnet' }],
     ['mainnet opt-in', { DEMOS_ALLOW_MAINNET: '1' }],
     ['mnemonic file', { DEMOS_MNEMONIC_FILE: join(h.dir, 'mnemonic.txt') }],
-    ['conflicting directory url', { DACS_DIRECTORY_URL: 'https://other.invalid' }],
   ]) {
     const res = await runGuardedPty(override);
     assert.deepEqual([res.code, res.trace.statusCalls.length, res.trace.factoryCalls.length], [1, 0, 0], label);

@@ -17,7 +17,7 @@ const namesIn = (constant, text = source) => [...new RegExp(`const ${constant} =
 const LINK_REFUSED = {name: 'OperationError', message: 'unknown or invalid approval link'};
 const SIGNATURE = `0x${'1'.repeat(128)}`, HASH = '2'.repeat(64), MINUTE = 60_000;
 /** Every call of the service that checks the handoff value, each with a request of the right form. */
-const TOKEN_REQUESTS = ({wallet: {address}, lane}) => ({issueApprovalChallenge: {address}, approve: {challengeId: 'challenge', signature: SIGNATURE}, prepareHandoff: {},
+const TOKEN_REQUESTS = ({wallet: {address}, lane}) => ({acknowledgePaidOrders: {operationIds: []}, issueApprovalChallenge: {address}, approve: {challengeId: 'challenge', signature: SIGNATURE}, prepareHandoff: {},
   nativePaymentLane: {key: lane}, reportWalletResult: {txHash: HASH}, agreementBeginRequest: {address}, agreementBeginAccept: {buyerProofSignature: SIGNATURE},
   agreementIdentity: {address}, agreementDelegation: {delegationSignature: SIGNATURE}, agreementIdentityAccept: {presentationSignature: SIGNATURE},
   agreementContextAccept: {}, agreementPlan: {signature: SIGNATURE, intentGeneratedAt: new Date().toISOString()},
@@ -87,7 +87,11 @@ const FINISH = {
     await commitAgreement(world, operation);
     await approve(world, operation.id);
     await releaseGuard(world, operation.id);
-    await report(world, operation.id, transfer(world, operation.id, {observation: {payee: `0x${'c'.repeat(64)}`}}));
+    const mismatch = await report(world, operation.id, transfer(world, operation.id, {observation: {payee: `0x${'c'.repeat(64)}`}}));
+    // A competing transfer alone cannot end the payment. Also check a stored terminal record below.
+    assert.equal(mismatch.operation.status, 'payment_uncertain');
+    opens(world, operation.id);
+    setupStatus(world, operation.id, 'payment_mismatch');
   },
   async superseded(world, operation) {
     const first = await awaitingApproval(world, 'first');
@@ -98,8 +102,13 @@ const FINISH = {
     assert.equal((await report(world, first.id, hash)).operation.status, 'settled_verified');
     await commitAgreement(world, operation);
     await approve(world, operation.id);
-    await releaseGuard(world, operation.id);
-    await report(world, operation.id, hash);
+    // The first guard already holds this payment key. The second order cannot take it.
+    await assert.rejects(releaseGuard(world, operation.id), refuses('paid_approval_used'));
+    assert.equal(world.readers.operation(operation.id).state.protocol.nativePaymentLaneIssued, undefined);
+    assert.equal((await report(world, operation.id, hash)).operation.status, 'payment_uncertain');
+    opens(world, operation.id);
+    // Setup: a stored terminal purchase from a wallet which did prove its own payment ended.
+    setupStatus(world, operation.id, 'superseded');
   },
   async payment_failed(world, operation) {
     await commitAgreement(world, operation);
@@ -221,9 +230,16 @@ test('the store has one finish rule, and the client gets one narrowed adapter on
   // The recorded-order proof checks the event hash and the matching final event separately.
   const hashCheck = "!(['payment_failed', 'cancelled'].includes(type) && data?.txHash)";
   const endCheck = "['cancelled', 'expired'].includes(operation.status) && history.at(-1)?.type === operation.status";
-  assert.equal(text.split(hashCheck).length, 2);
-  assert.equal(text.split(endCheck).length, 2);
-  const rest = text.replace(/PURCHASE_FINISHED_STATUSES = [^;]*;/, '').replace(hashCheck, '').replace(endCheck, '');
+  // Reconciliation and withdrawal helpers also inspect saved proof events; narrowHandoff still uses operationIsOver alone.
+  const guardCheck = "'payment_uncertain', 'payment_failed', 'wallet_error'].includes(type) || data?.hashNamed || (type === 'cancelled' && data?.txHash)";
+  const termsCheck = "return operation.status === 'terms_changed' && history.at(-1)?.type === 'terms_changed'";
+  const withdrawalCheck = "if (operation.status !== 'cancelled' || !recordedGuard(operation, history)) return false;";
+  const withdrawalLastCheck = "return last?.type === 'cancelled' && /^[a-f0-9]{64}$/.test(handoff.data.payloadHash)";
+  for (const snippet of [hashCheck, endCheck, guardCheck, termsCheck, withdrawalCheck, withdrawalLastCheck]) {
+    assert.equal(text.split(snippet).length, 2, snippet);
+  }
+  const rest = [hashCheck, endCheck, guardCheck, termsCheck, withdrawalCheck, withdrawalLastCheck]
+    .reduce((acc, snippet) => acc.replace(snippet, ''), text.replace(/PURCHASE_FINISHED_STATUSES = [^;]*;/, ''));
   assert.deepEqual([...PURCHASE_TERMINAL_STATUSES].filter(status => rest.includes(`'${status}'`)), ['settled_verified']);
 
   const world = await createWorld(t);
@@ -299,7 +315,7 @@ test('a paid purchase keeps its handoff value past 24 hours and a restart, and n
     assert.equal((await call(world, world.id, 'prepareHandoff').catch(() => ({payload: null}))).payload, null);
     // A wrong hash reported for the silent payment would be saved, so that call is left out there.
     const found = await answers(world, world.id, world === silent ? 'reportWalletResult' : undefined);
-    const expected = {issueApprovalChallenge: invalid, approve: invalid, ...own, ...Object.fromEntries(starts.map(name => [name, invalid])),
+    const expected = {acknowledgePaidOrders: invalid, issueApprovalChallenge: invalid, approve: invalid, ...own, ...Object.fromEntries(starts.map(name => [name, invalid])),
       ...Object.fromEntries(readers.map(name => [name, 'open']))};
     assert.deepEqual(Object.fromEntries(Object.keys(expected).map(name => [name, found[name]])), expected);
     assert.ok(!Object.values(found).includes('not_found'));
@@ -312,7 +328,9 @@ test('a paid purchase keeps its handoff value past 24 hours and a restart, and n
   for (const world of [reported, silent]) {
     world.clock.offset += 29 * DAY;
     const refused = await answers(world, world.id);
-    assert.deepEqual([...new Set(Object.values(refused))], ['not_found']);
+    const readOnly = [...readers, 'held verifyDeal', 'protocolRecheck'];
+    assert.deepEqual(refused, Object.fromEntries(Object.keys(refused).map(name => [name, readOnly.includes(name) ? 'open' : 'not_found'])));
+    assert.equal(world.service.portalEvidence(world.id, world.readers.token(world.id)).actionable, false);
     const {verification} = await world.service.verifyDeal({accountId: world.accountId, operationId: world.id});
     assert.equal(verification.outcome, 'verified');
   }
@@ -363,7 +381,7 @@ const passive = namesIn('PASSIVE_PROTOCOL_METHODS', readFileSync(new URL(import.
 const PROTOCOL_MEMBERS = ['holdChainReadback', 'chainReadback', 'readIssuedPayment', 'readIssuedPaymentForHandoff', 'observeReportedPayment',
   'assertSellerReceiptReservation', 'readIssued', 'assertBuyerAccess', 'supportsMode', 'prepareTerms', 'sessionBeginRequest', 'sessionBeginAccept', 'identityRequest',
   'agreementDelegation', 'sessionIdentityAccept', 'sessionContextAccept', 'planRequest', 'runningPlan', 'planRunning', 'planFlightsRunning', 'signRequest', 'submitAgreement',
-  'retireUnsentAgreementPlan', 'recheckCommitment', 'nativePaymentClaimed', 'nativePaymentTermsCancelled', 'nativePaymentRefused', 'cancelNativePayment', 'nativePaymentFailed',
+  'retireUnsentAgreementPlan', 'retryRejectedAgreement', 'recheckCommitment', 'nativePaymentClaimed', 'nativePaymentTermsCancelled', 'nativePaymentRefused', 'cancelNativePayment', 'nativePaymentFailed',
   'nativePaymentSuperseded', 'nativeIntentsSupersededBy', 'withNativePaymentLane', 'readNativePaymentLane', 'readRetainedNativePaymentLane', 'checkDelivery', 'recheck',
   'countersignRequest', 'countersign', 'readClaimedCreate'];
 
@@ -373,8 +391,9 @@ test('the list of what a handoff value opens names every member of the service',
   assert.deepEqual(passive.filter(name => !PROTOCOL_MEMBERS.includes(name)), []);
   assert.equal(PURCHASE_SERVICE_MEMBERS.length, 29);
   assert.equal(namesIn('TOKEN_ACTIONS').includes('settleRetainedPayment'), false);
-  assert.deepEqual(Object.keys(world.service).sort(), [...PURCHASE_SERVICE_MEMBERS].sort());
-  assert.deepEqual(namesIn('TOKEN_ACTIONS').filter(name => !PURCHASE_SERVICE_MEMBERS.includes(name)), []);
+  const reviewed = [...PURCHASE_SERVICE_MEMBERS, 'acknowledgePaidOrders'];
+  assert.deepEqual(Object.keys(world.service).sort(), reviewed.sort());
+  assert.deepEqual(namesIn('TOKEN_ACTIONS').filter(name => !reviewed.includes(name)), []);
   // No member of the protocol factory takes the value, and only the two passive readers are called outside the client.
   // `chainReadback` is an object of readers and no function.
   assert.equal(typeof world.protocol.chainReadback, 'object');

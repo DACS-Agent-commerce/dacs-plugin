@@ -6,6 +6,7 @@
 // the authenticated account id; only two lookups cross accounts: the portal's
 // handoff-token resolution, which requires a high-entropy token, and the
 // read-only job-id lookup the client's authority reader makes.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError, sellerSessionTransitionState } from '@kynesyslabs/dacs-client';
@@ -17,6 +18,7 @@ import { CONFIRMED_PAYMENT_COPY_EVENT } from './wallet/confirmed-payment-copy.mj
 
 // The client's class, so the client's recovery branches recognise this store's errors.
 export { OperationError };
+export const paymentReports = new AsyncLocalStorage();
 
 const PURCHASE_HANDOFF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -92,6 +94,9 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
   }
 
   function appendEvent(operationId, type, data = {}) {
+    // Transitions and their events commit together. Reject a late result under that same write lock.
+    const report = paymentReports.getStore();
+    if (report?.db === db && report.id === operationId) report.check();
     const { seq } = nextSeq.get(operationId);
     insertEvent.run(operationId, seq, iso(), type, JSON.stringify(data));
   }

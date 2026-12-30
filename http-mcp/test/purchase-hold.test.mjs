@@ -17,7 +17,7 @@ import { START_ROUTES, startBody } from './helpers/start-routes.mjs';
 
 const HELD = { code: 'purchase_path_held', message: 'the paid purchase path is held, so this purchase action is refused' };
 // Members of the client's service that this server hands to no route and no tool.
-const NOT_HANDED_ON = ['actionsAdmitted', 'agreementBeginAccept', 'agreementBeginRequest', 'settleRetainedAgreement', 'verifyDealPassive'];
+const NOT_HANDED_ON = ['acknowledgePaidOrders', 'actionsAdmitted', 'agreementBeginAccept', 'agreementBeginRequest', 'settleRetainedAgreement', 'verifyDealPassive'];
 // This server's own two actions, which the client does not have.
 const CLIENT_ACTIVE = PURCHASE_SERVICE_ACTIVE.filter((name) => !SESSION_RENEWALS.includes(name));
 const ON_SAVED = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare');

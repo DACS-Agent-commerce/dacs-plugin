@@ -30,7 +30,7 @@ async function moved(t, p, copy = p.open(), { coordinates } = {}) {
     observations.push({ signal, locks: [...locks] });
     return node.read(signal);
   }, close() { node.closed++; } };
-  const check = createRestartCheck({ parts: { chain, openSource: () => node.open() }, db, coordinates, held, paused: () => false, stopped: () => false });
+  const check = createRestartCheck({ parts: { chain, openSource: () => node.open() }, db, coordinates, held, now: Date.now, paused: () => false, stopped: () => false });
   t.after(() => check.close());
   const journal = { async entries() { return []; }, async withWalletLock(key, work) {
     locks.push(key);
@@ -343,7 +343,7 @@ test('restart cancellation reads a held payment at the current node', async t =>
     const { held, node, pins } = await moved(t, p, copy);
     const check = createRestartCheck({
       parts: { chain: { network: pins.network, pinnedIdentity: pins.chainIdentity }, openSource: () => node.open() },
-      db: copy.db, held, journal: checkJournal,
+      db: copy.db, held, now: Date.now, journal: checkJournal,
       coordinates: { get: () => ({ reportedTxHash: HASH, verifiedAt: null }), unresolvedForSender: () => [] },
       paused: () => false, stopped: () => false,
     });

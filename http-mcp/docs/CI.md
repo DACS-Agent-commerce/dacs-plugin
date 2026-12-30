@@ -347,7 +347,7 @@ wrote to stderr or any line it wrote to stdout all stay failures. When the file
 loads again its entry fails the run as a known failure that now passes, and is
 removed.
 
-`test/known-failures.json` holds 203 entries. Of these, 173 are carry-over entries.
+`test/known-failures.json` holds 202 entries. Of these, 172 are carry-over entries.
 The 30 `main-defect` entries include the seller-disposition payment-path case.
 
 - The seller-disposition case was recorded in the source repository as
@@ -414,11 +414,11 @@ that the transport never issued.
 
 These tests guard approval, custody, seller-evidence or no-resend behaviour. Four
 plan cards, P303a to P303d, own them; each card ports its tests at the public SDK
-boundary. Each of the thirteen files below is kept as it is: not skipped, not
+boundary. Each of the twelve files below is kept as it is: not skipped, not
 changed and not excused as dead. Each has a carry-over entry in
 `test/known-failures.json` (see "Carry-over entries"), because each stops at load
 on one module that is not carried; the entry names its card, and that card's PR
-removes the entry. None of the thirteen fails without an entry.
+removes the entry. None of the twelve fails without an entry.
 
 - P303a, `test/seller-policy-delivery-evidence.test.mjs`: seller policy holds concurrent full debits across approval instances that share a ledger. Entry for `src/dacs/seller-agent.mjs`.
 - P303a, `test/devnet-operator-approval-tty-stop.test.mjs`, two cases (terminal approval prompt and stop, and a late approval after stop): the file was deleted earlier with the demo operator it drove, so it has no entry and nothing fails today; card P303a re-creates the two cases.
@@ -430,7 +430,6 @@ removes the entry. None of the thirteen fails without an entry.
 - P303b, `test/seller-session-key-secrecy.test.mjs`: an unreadable key record is reported with fixed text only, and the sweep never copies key bytes to stderr. Entry for `src/devnet-demo/operator-sessions.mjs`.
 - P303b, `test/seller-session-late-recheck.test.mjs`: a late successful recheck with a seller-signed CREATE of another artifact keeps the retained answer. Entry for `src/devnet-demo/operator-sessions.mjs`.
 - P303b, `test/seller-session-legacy-operator.test.mjs`: a legacy delegated row whose key was already deleted keeps its readback pointer through a transient outage and recovers. Entry for `src/devnet-demo/operator-sessions.mjs`.
-- P303c, `test/browser/overnight-acceptance-widget-click.browser.test.mjs`: repeated clicks on "Open wallet approval" each send exactly one open-link with the returned URL. Entry for `deploy/test/mcp-apps-host.mjs`.
 - P303d, `test/commit-on-signature.test.mjs`: early commitment is off by default, accepts only an explicit on or off, and when on starts both writes before either completes. Entry for `src/dacs/seller-agent.mjs`.
 - P303d, `test/devnet-operator-seller-disposition-prefixed.test.mjs`: the seller disposition wrapper preserves receiver, arguments, result and rejection identity once, with no resend. Entry for `src/devnet-demo/composition.mjs`; the file also holds the one non-carry-over baseline entry above.
 - P303d, `test/seller-native-delivery-lock-fence.test.mjs`: a holder that lost its job lock before the native Deliverable submission submits and retains nothing, and the next request delivers exactly once. Entry for `src/devnet-demo/operator-sessions.mjs` (its helper imports it).
@@ -446,9 +445,8 @@ P42aa's PR, the last of those cards. The file is kept unchanged.
 
 ### Failing tests not covered by the baseline
 
-`test/expected-until-card.json` lists 23 cases. Nine cover Agreement creation
-and evidence, and 14 run in the browser. The file is the source of truth. The
-runner removes the absolute run-directory prefix from failure messages before
+`test/expected-until-card.json` lists 14 cases. All 14 run in the browser. The
+file is the source of truth. The runner removes the absolute run-directory prefix from failure messages before
 matching each entry's cause. A matching failure is expected until its card
 lands. A passing case, a different failure, or a missing case fails the gate.
 
@@ -459,15 +457,6 @@ directory segment and a file extension, such as `src/util/example.mjs`, or a
 package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 `expect`, as is an absolute path.
 
-- `test/agreement-create-delivery.test.mjs` — a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — a second buyer on one protocol object is refused by the client — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — through the installed client's public bridge and the real store, both browser stages, the client's recheck and its receipt transition reach payment eligibility, and readback and a restart then show the exact lane mapping, the current-record projection and a history holding both browser records, and a second delivery in the same lane starts over that released record, projects its own stages and completes the same way — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — the same flow with the browser's answer lost, and with effect authority ended after broadcast-started, keeps journal access and completes the client's transition with no further effect — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too — P41d4r — DACS-Agent-commerce/dacs-plugin#434
 - `test/browser/closure-dashboard-recovery.browser.test.mjs` — F1 [accepting control first]: a purchase settles with a receipt; Prepare then starts a new one and the settled purchase with its receipt stays listed, after reload and in the evidence file — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/embedded-wallet-flow.browser.test.mjs` — B1 [browser-real + sdk-real] portal purchase with the embedded wallet: exact-terms approval, one broadcast, simulated receipt — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/overnight-ui-recovery.browser.test.mjs` — same wallet, same run: purchases are not blocked — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
@@ -497,12 +486,9 @@ helpers that were deleted stay deleted: no carried card reads them, and P303a
 writes its own controls on the SDK side.
 
 #### Purchase tests that still fail with the pinned client
-Deferred: `test/agreement-create-delivery.test.mjs` — the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the purchase delivery work
-Deferred: `test/agreement-create-delivery.test.mjs` — after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the purchase delivery work
-Deferred: `test/agreement-create-delivery.test.mjs` — a second buyer on one protocol object is refused by the client — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the purchase delivery work
-
-The three remaining delivery tests use purchases without a buyer signature.
-The revisions file records their current expectations.
+None remain in `test/expected-until-card.json`; the nine Agreement creation
+and evidence entries were retired after passing with the updated client
+packages. The revisions file retains the historical record.
 
 ## Rebuild the baseline after each main merge
 

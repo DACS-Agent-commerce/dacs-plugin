@@ -68,7 +68,8 @@ test("a delivery that stops with the server, or meets a seller who is offline, i
   const told = async () => {
     const page = await post('view');
     assert.deepEqual([page.status, page.body.status], [200, 'settled_verified']);
-    open(page.body.evidence.protocol.next, 'on this page');
+    assert.equal(page.body.evidence.protocol.next, `Paid. We are still telling the seller. Do not pay again. Keep your order number: ${p.operationId}.`);
+    assert.doesNotMatch(page.body.evidence.protocol.next, /approve/i);
     for (const name of ['get_purchase_status', 'verify_deal']) open((await toolRaw(p.w.h, p.buyer.user, name, { operationId: p.operationId })).structuredContent.next, 'on the purchase page');
   };
 

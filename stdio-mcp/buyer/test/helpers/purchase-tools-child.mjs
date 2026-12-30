@@ -314,7 +314,9 @@ async function purchase(t, scenario) {
         const portal = () => inputs.service.portalOperation(id, secret.token);
         assert.equal(portal().id, id);
         now = expiry;
-        assert.throws(portal, error => {
+        // portalOperation runs with scope='readback', which stays open for open payments past handoff_expires_at; live actions still refuse.
+        assert.equal(portal().id, id);
+        await assert.rejects(() => inputs.service.prepareHandoff({ operationId: id, token: secret.token }), error => {
           surfaces.errors.push(error);
           return error.code === 'not_found';
         });

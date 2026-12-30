@@ -634,7 +634,8 @@ test('a purchase without an Agreement is refused and no caller can ask for one',
   await world.open();
   const gates = gatesOver(world.journal, { service: world.service }), asked = key => ({ accountId: world.accountId, listingId: `report-${key}`, version: 1, seller: world.seller.party.claim, idempotencyKey: key });
   const result = await gates.prepare(asked('new'));
-  assert.deepEqual(Object.keys(result).sort(), ['approvalUrl', 'created', 'operation', 'verification']);
+  assert.deepEqual(Object.keys(result).sort(), ['approvalUrl', 'created', 'openPaidOrders', 'operation', 'verification']);
+  assert.deepEqual(result.openPaidOrders, []);
   assert.equal(result.created, true);
   assert.equal(client.isOfflineWalletAgreement(result.operation), true);
   assert.deepEqual(world.readers.operation(result.operation.id).terms, result.operation.terms);

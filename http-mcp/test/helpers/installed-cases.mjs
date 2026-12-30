@@ -256,7 +256,7 @@ export async function keepsUnrecorded(t) {
   assert.equal(sends(world), before);
 }
 
-/** The host's own record proves that a CREATE request was never fetched, and only that record frees the wallet. */
+/** The host's own record proves that a CREATE request was never fetched, and only that record frees the wallet: no record at all keeps it. */
 export async function releasesUnfetched(t) {
   assert.equal(typeof client.agreementRequestHash, 'function', 'the client exports agreementRequestHash');
   for (const neverCreated of [false, true]) {
@@ -277,6 +277,11 @@ export async function releasesUnfetched(t) {
       await assertSecondWaits(world);
     }
     record = unfetched;
+    if (neverCreated) {
+      await assert.rejects(purchase.retire(), refusal('agreement_delivery_unproven'));
+      await assertSecondWaits(world);
+      continue;
+    }
     assert.deepEqual(await purchase.retire(), { retired: true });
     await assertSecondPlans(world);
   }

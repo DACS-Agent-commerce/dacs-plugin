@@ -11,14 +11,16 @@ The checker starts from five tools: `dacs_search`, `dacs_get_listing`,
 configured for each tool and follows their imports:
 
 - `buyer/src/tools-discovery.mjs` has to register `dacs_search` and
-  `dacs_get_listing`;
-- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`;
+  `dacs_get_listing` (`terminal`: `directory-search` and `listing-verifier`);
+- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`
+  (`terminal`: `purchase-buy` and `purchase-status`), each paired with
+  `buyer/src/runtime.mjs` as a required `composition: true` root;
 - `dacs_buy_prepare` uses `sameAs` pointing to `dacs_buy`, because purchase
   begins in `dacs_buy` rather than a separate tool.
 
-`src/server.ts` is listed under `scanOnlyRoots` so its full import graph is
-still scanned even though it does not register the purchase tools yet. The
-checker reports:
+`buyer/src/purchase-tools.mjs` is listed under `scanOnlyRoots` so the plugin
+entry wrapper and its full import graph are still scanned even though it
+delegates tool registration to `buyer/src/server.mjs`. The checker reports:
 
 - a module that does not register its tool, or does not reach the
   `@kynesyslabs/dacs-client` package (a type-only import does not count);
@@ -65,7 +67,7 @@ Without a build and an installed `buyer/`, the report has extra
 | `status` | `pass`, `violation` or `unverifiable`. |
 | `exitCode` | The exit code for that status. |
 | `summary` | Counts per family; see the next table. |
-| `entries` | Each tool, the modules found for it, and whether all of them reach the client (`reachesClient`). |
+| `entries` | Each tool, the modules found for it, whether all of them reach the client (`reachesClient`), whether the registered callback reaches its terminal (`callbackReachesClient`), and the rule name (`terminal`). |
 | `modules` | Every module read. |
 | `edges` | Every import it could resolve: `from`, `to`, `kind` and `typeOnly`. |
 | `violations` | The broken rules. |
@@ -110,7 +112,7 @@ A bad argument or an unreadable configuration ends before that. The one finding,
 | `forbiddenDirs` | no | Folders whose modules are refused. `src/dacs/` is always refused. |
 | `pinnedPackages` | no | SDK packages accepted only with the given SHA-512 integrity. |
 | `conditions` | no | More `exports` conditions to use when resolving a package. |
-| `registrationCalls` | no | More calls that register a tool, besides `registerTool` and `register`. A plain name reads the tool's name from the first argument. A row such as `{"callee": "registerAppTool", "nameArg": 1}` names the argument (0 or 1), and a name there that is not a string literal is `unverifiable`. |
+| `registrationCalls` | no | More calls that register a tool, besides `registerTool` and `register`. A plain name reads the tool's name from the first argument. A row such as `{"callee": "registerAppTool", "nameArg": 1}` names the argument (0 or 1), with optional `handlerArg` (> `nameArg`), and a name there that is not a string literal is `unverifiable`. |
 | `scanOnlyRoots` | no | Modules that are scanned like the others but need not register a tool or reach the client. |
 
 An optional folder or module counts only once it is present. The configured
@@ -212,7 +214,8 @@ this boundary: they still open a wallet, sign and broadcast themselves.
 
 The `stdio-mcp` workflow runs the checker's own tests with
 `npm run test:thin-plugin`. One of those tests expects the checker to exit `1`
-because of local copies in `src/dacs/` with no missing tool registrations. A
+because of the known `canonical-json:createReconciliation` false positive in
+`buyer/src/reconcile.mjs`, with no `local-dacs-module` copies remaining. A
 green step means the checker works as tested, not that this package passes it.
 CI does not run `npm run check:thin-plugin`.
 
@@ -234,13 +237,18 @@ checks nothing.
 
 ## Current result
 
-Over this package the checker exits `1` (`violation`). Run it for the full list.
-A pass needs at least these to be resolved:
+Over this package the checker exits `1` (`violation`). All five configured
+entries pass their runtime reach and callback proofs (`reachesClient: true` and
+`callbackReachesClient: true`), `src/dacs/` is gone, and there are zero
+inventory violations. Run it for the full list. A pass needs at least these to
+be resolved:
 
-- `local-dacs-module` and `local-protocol-primitive`: local copies remain under
-  `src/dacs/`.
-- `entry-does-not-reach-client`: every module of a tool must reach
-  `@kynesyslabs/dacs-client` through imports that run. The core,
-  `@kynesyslabs/dacs`, is a different package and does not count. If something
-  was already unverifiable when a tool is checked, that tool gets
-  `entry-client-unverifiable` instead. One report can hold both.
+- `local-protocol-primitive`: one known false positive remains in
+  `buyer/src/reconcile.mjs` (`canonical-json:createReconciliation`), along with
+  the tracked `unverifiable` findings listed in
+  `scripts/ci/import-check-known-findings.json`.
+- For non-discovery entries, every module of a tool must reach
+  `@kynesyslabs/dacs-client` through imports that run (for `dacs_search` and
+  `dacs_get_listing`, the callback proof replaces the module rule on
+  `buyer/src/tools-discovery.mjs`). The core, `@kynesyslabs/dacs`, is a
+  different package and does not count.

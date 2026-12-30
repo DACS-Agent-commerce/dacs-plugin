@@ -362,7 +362,7 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
 
 const REQUIRED_SETTINGS = ['DACS_BUYER_WALLET_MODE', 'DEMOS_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_STATE_DIR', 'DEMOS_KEYSTORE',
   'DEMOS_MCP_ENABLE_WRITES', 'DEMOS_DAILY_CAP_DEM', 'DACS_DIRECTORY_ORIGIN', 'DEMOS_RPC_URL'];
-const PUBLIC_REFUSAL_SETTINGS = ['DEMOS_ALLOW_MAINNET', 'DEMOS_MNEMONIC_FILE', 'DEMOS_RECIPIENT_ALLOWLIST', 'DACS_DIRECTORY_URL'];
+const PUBLIC_REFUSAL_SETTINGS = ['DEMOS_ALLOW_MAINNET', 'DEMOS_MNEMONIC_FILE', 'DEMOS_RECIPIENT_ALLOWLIST'];
 const isUnset = value => typeof value !== 'string' || value.trim() === '' || value.trim().startsWith('${');
 const refused = code => Object.assign(new Error(code), {code});
 
@@ -378,7 +378,6 @@ async function loadProductionSettings(source) {
   }
   for (const name of PUBLIC_REFUSAL_SETTINGS) if (Object.hasOwn(source, name)) snapshot[name] = source[name];
   const runtime = await createPurchaseRuntime(snapshot);
-  if (!isUnset(snapshot.DACS_DIRECTORY_URL) && runtime.config.directoryUrl !== runtime.directoryOrigin) throw refused('directory_origin_refused');
   if (runtime.purchaseConfig.writesEnabled !== true) throw refused('purchase_configuration_refused');
   if (runtime.purchaseConfig.keystorePassphrase !== undefined || runtime.config.keystorePassphraseFile !== undefined) throw refused('purchase_configuration_refused');
   return runtime.purchaseConfig;

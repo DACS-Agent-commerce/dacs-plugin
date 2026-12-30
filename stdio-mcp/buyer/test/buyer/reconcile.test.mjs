@@ -373,14 +373,14 @@ test("an issued payment is released only by the chain's answer for that exact tr
 
 test('nothing but the payment itself settles an issued payment', async t => {
   const taken = {
-    /** Another executed transfer at the payment's nonce, and a client that calls the payment unused for it. */
+    /** Another executed transfer at the payment's nonce, without evidence about this payment. */
     async 'another executed transaction at the nonce'(w, id) {
       const coords = w.store.coordinates.get(id), slot = 'e'.repeat(64), from = w.wallet.address, payee = `0x${'9'.repeat(64)}`;
       w.native.state.transfers.set(slot, {observation: {status: 'included', txHash: slot, payer: from, payee, amountOs: '1', blockNumber: 9},
         body: {hash: slot, status: 'confirmed', blockNumber: 9, content: {type: 'native', from, from_ed25519_address: from, to: payee, amount: '1', nonce: coords.expectedNonce}}});
       w.native.state.nonce = coords.expectedNonce;
       w.native.chain.findTransferAtNonce = async () => ({status: 'found', hash: slot});
-      assert.equal((await w.ports.passiveVerification(id, 'payment')).status, 'unused');
+      assert.equal((await w.ports.passiveVerification(id, 'payment')).status, 'unavailable');
     },
     async 'another transaction at the nonce, listed as failed'(w, id) {
       const coords = w.store.coordinates.get(id);

@@ -9,8 +9,6 @@
  *    page, or a mandate, with its hash).
  *  - `evidence` labels what each part proves: "replay-verifiable" fields can be re-checked
  *    on chain by anyone; "asserted" fields are only this issuer's word.
- * A receipt without an on-chain tx hash carries no replay-verifiable evidence and is
- * rejected by the verifier.
  * Daily anchor: `merkleRoot()` over a day's receipt digests (anchor it to SR-2 to make
  * the log tamper-evident; see README).
  */
@@ -18,8 +16,8 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync, existsSync } fr
 import { join } from 'node:path';
 import * as ed from '@noble/ed25519';
 import { randomBytes } from 'node:crypto';
-import { canonicalBytes, sha256Hex } from './dacs/jcs.js';
-import { encodeSig6 } from './dacs/sig.js';
+import { canonicalBytes, sha256Hex } from './canonical.js';
+import { encodeSig6 } from './receipt-signature.js';
 import { toJsonSafe } from './json.js';
 import type { SecretGuard } from './secrets.js';
 

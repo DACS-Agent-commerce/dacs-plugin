@@ -274,21 +274,59 @@ for (const [when, records] of [[CLAIMED, []], [SIGNED, ['signed']]]) test(`a sto
   });
 });
 
-for (const states of [[], ['signed', 'signed-held'], ['signed', 'confirm-started', 'confirm-withheld']]) test(`the next purchase after ${states.at(-1) ?? HOST} is decided at the daily limit`, async t => {
-  async function ended(t) {
-    const stopped = await stoppedWorld(t, states.length ? HANDOFF : HOST), { w, id } = stopped;
-    const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
-    const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
-    const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
-    const slots = savedJournal(w).useIntents[id], address = JSON.parse(slots['1:anchor-create'].originalRequest).params[0].transaction.content.from;
-    const durableJournal = openDurableWalletJournal({ path: `${w.keystorePath}.wallet-journal.sqlite`, mode: 'open' });
-    try {
-      await fileRecords({ durableJournal, walletLane: nativeWalletLaneKey(TP1_APPROVED_IDENTITY_RECORD, address), saved: () => ({ slots }) }, id, states.map(state => `p1:${state}`));
-    } finally { durableJournal.close(); }
-    assert.deepEqual(await createsOf(w), states);
+/** A purchase that stopped with `states` in the wallet's records of its order record, and that the next start has cancelled. */
+async function cancelledWorld(t, states) {
+  const stopped = await stoppedWorld(t, states.length ? HANDOFF : HOST), { w, id } = stopped;
+  const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
+  const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');
+  const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
+  const slots = savedJournal(w).useIntents[id], address = JSON.parse(slots['1:anchor-create'].originalRequest).params[0].transaction.content.from;
+  const durableJournal = openDurableWalletJournal({ path: `${w.keystorePath}.wallet-journal.sqlite`, mode: 'open' });
+  try {
+    await fileRecords({ durableJournal, walletLane: nativeWalletLaneKey(TP1_APPROVED_IDENTITY_RECORD, address), saved: () => ({ slots }) }, id, states.map(state => `p1:${state}`));
+  } finally { durableJournal.close(); }
+  assert.deepEqual(await createsOf(w), states);
+  assertKept(stopped, await stopped.restart(), 'cancelled');
+  assert.equal(countedToday(stopped.w), stopped.need);
+  return stopped;
+}
+
+// The client retires no plan while its journal has a signed copy of the order record, also when the records say that it was held back. The purchase is
+// cancelled, but its slot stays open, both amounts count and the wallet starts nothing new.
+for (const states of [['signed', 'signed-held'], ['signed', 'confirm-started', 'confirm-withheld']]) test(`an order record with ${states.at(-1)} counts at the daily limit and blocks the next purchase`, async t => {
+  for (const short of [0n, 1n]) await t.test(short ? 'a limit that is one unit lower' : 'a limit that just fits', async t => {
+    const stopped = await cancelledWorld(t, states), { w, id, reserved, need, day } = stopped;
+    async function blocked() {
+      const { writeState, closed, unsigned } = savedJournal(w).useIntents[id]['1:anchor-create'];
+      assert.deepEqual([writeState, closed, unsigned], ['unsent', false, undefined]);
+      const rows = w.reserved(), attempt = await buyOther(stopped);
+      assert.deepEqual([attempt.isError, attempt.view.code, attempt.view.blockingPurchaseId], [true, 'purchase_wallet_blocked', id], describeAnswer(stopped, attempt.view));
+      checkNoEffects(stopped, { ...attempt, rows });
+      assert.deepEqual(await createsOf(w), states);
+    }
+    setLimit(w, totalOf(reserved, 'remaining') + need - short);
+    if (short) assert.throws(() => walletLedger(w).checkPurchase(need, 'purchase'), { code: 'purchase_budget_cap_exceeded' });
+    else assert.doesNotThrow(() => walletLedger(w).checkPurchase(need, 'purchase'));
+    await blocked();
+    stopped.passEnd();
     assertKept(stopped, await stopped.restart(), 'cancelled');
-    if (!states.length) assert.equal(savedJournal(w).useIntents[id]['1:anchor-create'].unsigned.neverClaimed, true);
-    assert.equal(countedToday(stopped.w), stopped.need);
+    assert.deepEqual([today(w), countedToday(w)], [day, need]);
+
+    stopped.passDay();
+    assertKept(stopped, await stopped.restart(), 'cancelled');
+    assert.notEqual(today(w), day);
+    assert.equal(countedToday(w), 0n, 'nothing counts for the next day');
+    setLimit(w, need);
+    assert.doesNotThrow(() => walletLedger(w).checkPurchase(need, 'purchase'));
+    assert.throws(() => walletLedger(w).checkPurchase(need + 1n, 'purchase'), { code: 'purchase_budget_cap_exceeded' });
+    await blocked();
+  });
+});
+
+test(`the next purchase after ${HOST} is decided at the daily limit`, async t => {
+  async function ended(t) {
+    const stopped = await cancelledWorld(t, []);
+    assert.equal(savedJournal(stopped.w).useIntents[stopped.id]['1:anchor-create'].unsigned.neverClaimed, true);
     return stopped;
   }
   await t.test('a limit that just fits', async t => {

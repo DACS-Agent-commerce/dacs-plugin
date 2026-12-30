@@ -32,7 +32,8 @@ function readJson(req) {
 test('a process killed after restart_delivery_started and before the seller answers lets the page check go on with the same request once', async (t) => {
   const sellerRequests = [];
   let sellerMode = 'hang';
-  const firstHit = Promise.withResolvers();
+  let hit;
+  const firstHit = new Promise(resolve => { hit = resolve; });
   const openSockets = new Set();
 
   // The in-process delivery callback for the restarted app after SIGKILL.
@@ -56,6 +57,7 @@ test('a process killed after restart_delivery_started and before the seller answ
     .run(JSON.stringify({ ...state, protocol: { ...state.protocol, stage: 'seller-committed' } }), p.operationId);
   const token = ops.handoffTokenFor(p.operationId);
   const config = p.w.h.config;
+  const signatures = t.mock.method(p.buyer.user.wallet, 'signHex').mock;
 
   // Close the initial app cleanly so the child process owns the database and journal files alone.
   await p.w.h.app.close();
@@ -73,7 +75,7 @@ test('a process killed after restart_delivery_started and before the seller answ
       if (req.url === '/seller/deliver') {
         sellerRequests.push(body);
         if (sellerMode === 'hang') {
-          firstHit.resolve();
+          hit();
           return; // Intentionally unanswered: the child is killed with SIGKILL before any reply is sent.
         }
         res.writeHead(200, { 'content-type': 'application/json' });
@@ -103,7 +105,7 @@ test('a process killed after restart_delivery_started and before the seller answ
   let timer;
   const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve('timeout'), 15_000); timer.unref(); });
   const outcome = await Promise.race([
-    firstHit.promise.then(() => 'hit'),
+    firstHit.then(() => 'hit'),
     exited.then(({ code, signal }) => `exited:${code}:${signal}`),
     timeout,
   ]).finally(() => clearTimeout(timer));
@@ -133,11 +135,19 @@ test('a process killed after restart_delivery_started and before the seller answ
 
   const viewBefore = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/view`, { token });
   assert.equal(viewBefore.status, 200);
-  assert.match(viewBefore.body.evidence.protocol.next, /^Paid: one node shows your payment on the chain\. The delivery is still open\. Do not pay again\./);
+  assert.equal(viewBefore.body.evidence.protocol.next, `Paid. We are still telling the seller. Do not pay again. Keep your order number: ${p.operationId}.`);
   assert.match((await toolRaw(p.w.h, p.buyer.user, 'get_purchase_status', { operationId: p.operationId })).structuredContent.next, /^Paid: one node shows your payment on the chain\. The delivery is still open\./);
   assert.equal(sellerRequests.length, 1, 'reading page view and chat status starts no delivery');
 
-  // The page's check goes on with the exact same delivery request, once, and saves the seller's answer.
+  const payment = p.services().coordinates.get(p.operationId);
+  const early = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token });
+  assert.deepEqual([early.status, early.body.status, early.body.evidence.protocol.stage], [200, 'settled_verified', 'seller-committed']);
+  assert.equal(sellerRequests.length, 1);
+  assert.deepEqual(p.deliveries, []);
+
+  // After one report claim the page goes on with the same request, once, and saves the seller's answer.
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 30_000);
   const recheck = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/protocol/recheck`, { token });
   assert.deepEqual([recheck.status, recheck.body.status, recheck.body.evidence.protocol.stage], [200, 'settled_verified', 'delivered']);
   assert.equal(sellerRequests.length, 2, 'the page check sends the delivery request once');
@@ -145,6 +155,10 @@ test('a process killed after restart_delivery_started and before the seller answ
 
   const viewAfter = await postJson(p.w.h, `/portal/api/purchase/${p.operationId}/view`, { token });
   assert.equal(viewAfter.status, 200);
+  assert.equal(viewAfter.body.evidence.protocol.stage, 'delivered');
+  assert.deepEqual(p.deliveries, [p.operationId]);
+  assert.equal(signatures.callCount(), 0);
+  assert.deepEqual(p.services().coordinates.get(p.operationId), payment);
   assert.doesNotMatch(viewAfter.body.evidence.protocol.next ?? '', /delivery is still open/i);
 
   const startedCount = p.services().ops.history(p.operationId).filter(({ type }) => type === DELIVERY_STARTED).length;

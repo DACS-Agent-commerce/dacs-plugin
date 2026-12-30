@@ -13,8 +13,8 @@ import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES, neededSdkArchiv
 /**
  * The SHA-256 of each approved owner line an approval record must hold, in their order, each with the exact list of
  * packages (`name`, `version`, `integrity`) that its question covers. The first entry covers no version or digest; the
- * second covers exactly the three alpha.2 archives below and the third exactly the three alpha.3 archives, and nothing
- * wider.
+ * second covers exactly the three alpha.2 archives below, the third exactly the three alpha.3 archives and the fourth exactly
+ * the three alpha.4 archives, and nothing wider.
  */
 const OWNER_APPROVALS = [
   { hash: '5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', packages: [] },
@@ -32,6 +32,14 @@ const OWNER_APPROVALS = [
       { name: '@kynesyslabs/dacs', version: '0.1.0-alpha.3', integrity: 'sha512-D690zk+jGlSg7yqQnRSznTfsV7Cq0PpBRghDlZowkr7bDFUh3RnE+X249ueL9WSHCBHCHaSg0T90vlcYDJ3K2Q==' },
       { name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.3', integrity: 'sha512-8tc2Tc9C9/R8HQJV+QdZzNjEg1Ydw6/9a8QSmdlvt9Ebi+NZD48x+v9qg0S9N+PK7mEXTLr/2BEhpYEEIZPqRg==' },
       { name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.3', integrity: 'sha512-bxcRgE1bP0OdrnI82GCtBcXdwpB8VUSS6S9eNhFmub/mp+lOkkF5pTjhXnvJ0qq2+ms0Es1OMPw4C2omcYNKWg==' },
+    ],
+  },
+  {
+    hash: 'f99242bd2147ae119e2899e5a88779c03fb7d79d0adfe361f2fc4ff5ab32f5cf',
+    packages: [
+      { name: '@kynesyslabs/dacs', version: '0.1.0-alpha.4', integrity: 'sha512-1s1OEo99/agZrXX39Vnv1Pn+OFTt+D4zEbwGUqyjjCR26xIhKqkmHeSX5xXiH5ymp8AlIjzTdgiXE6M7fpXPQA==' },
+      { name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.4', integrity: 'sha512-0pcKdqzGYn/6e/R95X9tJxPw10uHxUMz++6aZ9NlhlTZlWGYK4O9C7lmW4x0BuQlFChvxUyYendSc50raIB3Ng==' },
+      { name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.4', integrity: 'sha512-k9OLwQxaG9tJLD9vImQvF9CPfu0lVmfcEyZbB5GZaSW61qp/BpGCch///gDN8x71tI32vhqMktqB270dmWr+TA==' },
     ],
   },
 ];

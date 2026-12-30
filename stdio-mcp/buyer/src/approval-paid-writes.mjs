@@ -3,9 +3,10 @@
 // then on only read back.
 import {canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex} from '@kynesyslabs/dacs';
 import {PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs} from '@kynesyslabs/dacs-client';
+import {nativeWalletLaneKey} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {keylessAgreementProfile} from '@kynesyslabs/dacs-client/node-wallet';
 import {assertStorageCreatePayload, DACS_STORAGE_MAX_BYTES, storageFeeOs} from '../dist/storage_tx.js';
-import {endClaim, keptRequest, markIssued, MAX_CREATE_DATA_BYTES, previewBehind, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
+import {beforeKey, endClaim, keptRequest, markIssued, MAX_CREATE_DATA_BYTES, previewBehind, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
 import {requireRoom} from './journal.mjs';
 import {readForWrite} from './purchase-gates.mjs';
 
@@ -80,8 +81,9 @@ function plainTransaction({content}, names, address) {
  * - withdraw(owner, {...input, refusal}) resolves {revision} once this step's claim of a payment reads back as `approved` again. It needs two
  *   proofs that nothing was signed. The wallet's gate asks finalCheck right before the key, and no such check passed since the claim, or only
  *   one or two sign checks did and the wallet then refused before the key (`refusal` is paid_approval_mismatch or paid_approval_height).
- *   And the wallet's whole journal, read with its lane held, is the one from before the claim, with no transfer claimed. Otherwise it refuses
- *   approval_write_unclaimed or approval_write_unproven and the claim stays. The next claim needs a refresh first.
+ *   Under the wallet lane lock there must be no transfer claim and the journal must match its snapshot plus, at most, the client's
+ *   uncalled record for this payment key. Otherwise it refuses approval_write_unclaimed or approval_write_unproven and the claim stays.
+ *   The next claim needs a refresh first.
  * - checkClaimed(step, open, phase) throws unless the step claimed its write, its state fits the phase and nothing was saved since.
  * - read(owner, selector) returns the frozen {operationId, content, originalRequest, writeState} of an open write, with claimTried when a saved payment cannot be taken over.
  * Every refusal throws a coded error and grants nothing.
@@ -303,6 +305,7 @@ export function createPaidWrites({
     const paid = unclaimed(scope);
     demand(!paid.isWithdrawn, SPENT);
     paid.recorded = recorded;
+    paid.approved = scope.approved;
     // The step tries this claim once.
     paid.claimTried = true;
     const {revision: before} = journal.liveView();
@@ -342,6 +345,32 @@ export function createPaidWrites({
     Object.assign(step.paid, {claimRevision: revision, isSending: true});
   }
 
+  // The client's one-time guard can add one payment key after the claim. Check the
+  // saved approval and the complete transaction before accepting any uncalled state.
+  function addedUncalledKey(owner, {purchaseId, operationId, paid}, rows, refusal) {
+    if (rows.length !== paid.recorded.length + 1) return false;
+    const {approved} = stored(owner, purchaseId, 2);
+    if (!same(approved, paid.approved)) return false;
+    const {status, state: {protocol}} = approvedOperation(purchaseId, approved);
+    const [payload] = JSON.parse(paid.kept.originalRequest).params, {from, to, amount, nonce} = payload.content;
+    const requestHash = sha256Hex(canonicalize(payload)), createHash = protocol.agreement.anchorReceipt.transactionRef.value;
+    if (status !== 'payment_handoff' || protocol.nativePaymentLaneIssued !== true || protocol.nativePaymentRequestHash !== requestHash
+      || from !== paid.approved.address || to !== paid.approved.payee || String(amount) !== paid.approved.priceOs) return false;
+    const lane = nativeWalletLaneKey({network, chainIdentity}, from);
+    const key = 'devnet/payment-key/' + sha256Hex(canonicalize([lane, nonce, to, String(amount)]));
+    const row = rows.find(([name]) => name === key)?.[1];
+    if (!row || paid.recorded.some(([name]) => name === key) || !same(rows.filter(([name]) => name !== key), paid.recorded)) return false;
+    const own = {operationId, createHash, requestHash, nonce};
+    if (same(row, {...own, stage: 'prepared'})) return true;
+    if (typeof row.causeCode === 'string' && row.causeCode.length > 0
+      && same(row, {...own, stage: 'key-closed', code: 'payment_refused_before_signature', causeCode: row.causeCode})) return true;
+    // A local clock refusal can leave a taken request with no passed check. It can only proceed to cancellation.
+    const call = row.call;
+    return paid.passed.length === 0 && ['approval_expired', 'unavailable'].includes(refusal)
+      && call?.stage === 'request-taken' && beforeKey(call) && call.requestHash === requestHash && call.nonce === nonce
+      && same(row, {...own, call});
+  }
+
   async function withdraw(owner, {purchaseId, approval, kind, operationId, refusal}) {
     const step = currentStep(), paid = step?.paid, expectedRevision = paid?.savedRevision ?? null;
     demand(kind === 'payment' && owner === step?.owner && purchaseId === step.purchaseId && operationId === step.operationId && approval === step.approval &&
@@ -352,7 +381,7 @@ export function createPaidWrites({
       (paid.passed.length <= 2 && paid.passed.every(phase => phase === 'sign') && refusedBeforeKey(refusal));
     if (!walletRows || !paid.recorded || !isUnsigned()) refuse('approval_write_unproven');
     return walletRows(async rows => {
-      demand(rows && same(rows, paid.recorded), 'approval_write_unproven');
+      requireMatch('approval_write_unproven', () => rows && (same(rows, paid.recorded) || addedUncalledKey(owner, step, rows, refusal)));
       const {revision} = await journal.withdrawPaymentClaim(owner, {purchaseId, expectedRevision, isProven: isUnsigned});
       readBack(owner, {step, selector: {purchaseId, approval, kind}}, paid.kept, 'approved', revision);
       Object.assign(paid, {claimTried: false, isWithdrawn: true, withdrawnReason: refusal});

@@ -178,6 +178,8 @@ const roles = {
       delegated: { status: 'expired', protocol: { sessionDelegation: {} } }, planned: { status: 'cancelled', protocol: { planned: {} } }, anchored: { status: 'cancelled', protocol: { walletAnchor: {} } },
       dispatched: { status: 'cancelled', events: ['buyer_test_dispatch'] },
     })) {
+      // A status without its ending event leaves an earlier payment open for review.
+      if (change.events?.at(-1) !== change.status) change.events = [...(change.events ?? []), change.status];
       const { id, request } = savePurchase(world, operation, name.replaceAll(' ', '-'), change), { value, touched } = await touchedBy(b, () => b.buyer.buy(request));
       assert.equal(value.purchaseId, id);
       assert.deepEqual(touched, { byKey: 1 }, name);

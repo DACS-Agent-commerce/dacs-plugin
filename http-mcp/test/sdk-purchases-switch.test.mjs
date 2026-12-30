@@ -293,7 +293,7 @@ test('with DACS_SDK_PURCHASES=on, a purchase reaches the SDK client purchase pat
   assert.equal(h.app.services.switchOn.startupResult.ok, true);
   assert.equal((await (await fetch(`${h.origin}/health`)).json()).sdkPurchases.switch, 'on');
   const user = await linkedUser(h);
-  const check = observe(14);
+  const check = observe(15);
   const readsAtStartup = node.reads.length;
   // The session binds, builds its source and is admitted, admits its token and connects its evidence source; then the
   // client rechecks authority for each purchase and for its Listing check, which refuses this unlisted purchase.
@@ -326,7 +326,7 @@ test('the enabled app gives both factories one session reader with the pins of i
   t.after(() => h.close());
   assert.equal(h.config.sdkPurchases, 'on', 'the real loadConfig result');
   const user = await linkedUser(h);
-  const check = observePurchases(h, node, origins, 14);
+  const check = observePurchases(h, node, origins, 15);
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'fee-reader-1')), (error) => error.code === 'listing_not_transactable' && error.cause === undefined);
   check(7);
   assert.deepEqual(node.reads, Array(9).fill('getBlockByNumber'));

@@ -187,15 +187,25 @@ test('the standalone entry starts, lists its tools and refuses a held purchase b
   nothingLeft(folder);
 });
 
-test('the plugin entry starts and lists its tools, and the purchase tools are not among them yet', async t => {
+test('the plugin entry starts with the four purchase tools, refuses a held purchase before any page and ends in order', async t => {
   const folder = workFolder(t);
   const cases = [['held', true], ['testnet-tp1', false], ['none', false]];
   await inPairs(cases, ([activation, legacyRpcOnly]) => withEntry({entry: 'plugin', activation, legacyRpcOnly}, async ({client, countsPath, page, close}) => {
     const names = (await client.listTools()).tools.map(({name}) => name);
     assert.equal(client.initializeResult.serverInfo.name, 'demos-mcp');
     assert.ok(names.includes('demos_network_info'));
-    assert.deepEqual(TOOL_NAMES.filter(name => names.includes(name)), []);
-    assert.deepEqual([page.seen, readBuyerTestCounts(countsPath), readBuyerTestEvents(countsPath)], [0, ZERO, {armed: {network: true, staging: true, seller: false}, events: []}]);
+    assert.deepEqual(names.filter(name => TOOL_NAMES.includes(name)), TOOL_NAMES);
+    assert.deepEqual(names.filter(name => name.startsWith('demos_dacs_')), []);
+    if (activation === 'held') {
+      const {listingPin: {listingId, version}, seller} = JSON.parse(readFileSync(join(dirname(countsPath), 'scenario.json'), 'utf8'));
+      const answer = await client.callTool({name: 'dacs_buy', arguments: {listingId, version, seller}});
+      assert.deepEqual([answer.isError, answer.structuredContent], [true, {code: 'funded_purchase_unavailable'}]);
+      const status = await client.callTool({name: 'dacs_purchase_status', arguments: {purchaseId: 'pur_' + 'a'.repeat(16)}});
+      assert.deepEqual([status.isError, status.structuredContent], [true, {code: 'purchase_not_found'}]);
+      await assert.rejects(soon(page.approve(1)), unavailable, 'the purchase is over');
+    }
+    // No event: the wrapper of the plugin staged neither call for its own approval page.
+    assert.deepEqual([page.seen, readBuyerTestCounts(countsPath), readBuyerTestEvents(countsPath)], [0, ZERO, {armed: {network: true, staging: true, seller: true}, events: []}]);
     const closing = close();
     assert.equal(close(), closing);
     await closing;

@@ -46,14 +46,15 @@ test('a live session reader asks the node itself for getIdentities, reads observ
   assert.deepEqual([identityCalls[0].headers.identity, identityCalls[0].headers.signature, identityCalls[0].headers.timestamp], ['ed25519:', '', '']);
 
   // observeTransfer in a live session reads through the session's source, which compares an included payment with the signed copy
-  // in the wallet journal. The process reader has no such copy, so a changed body tells the two apart.
+  // in the wallet journal. The process reader has no such copy and names that; it checks the payer's signature over the body itself.
   const observed = await chain.observeTransfer(p.signed.hash);
   assert.equal(observed.status, 'included');
   assert.equal(observed.txHash, p.signed.hash);
-  node.tx.content.timestamp += 1;
   const processObserved = await p.w.h.app.services.chain.observeTransfer(p.signed.hash);
-  assert.equal(processObserved.status, 'included', 'the process reader answers the changed body');
+  assert.equal(processObserved.status, 'included');
   assert.equal(processObserved.reason, 'No signed copy was compared.');
+  node.tx.content.timestamp += 1;
+  assert.equal((await p.w.h.app.services.chain.observeTransfer(p.signed.hash)).status, 'unavailable', 'the process reader refuses a body its signature does not cover');
   await assert.rejects(chain.observeTransfer(p.signed.hash), { code: 'readback_unverified' });
   assert.deepEqual(node.sent, [], 'no confirm or broadcast sent');
 

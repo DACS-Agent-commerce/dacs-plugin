@@ -47,7 +47,8 @@ function feeReader(networkFeeOs) {
 /** Adds `wallet`'s linked account and its purchase 'purchase', whose Agreement is ready to sign. */
 export function seedAgreement(db, wallet, { at, handoffExpiresAt, network = 'testnet', jobId = 'job-purchase' }) {
   const approvalExpiresAt = seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt, linkId: 'link-challenge' });
-  const terms = { approvalExpiresAt, buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId } };
+  const terms = { approvalExpiresAt, buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId },
+    seller: { claim: 'did:demos:agent:' + '2'.repeat(64), payee: '0x' + '2'.repeat(64) }, listing: { listingId: 'fixture-report', version: 1 } };
   db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'purchase'")
     .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify({ protocol: { stage: 'agreement-signing', planned: { draft: {}, plan: { agreementHash: 'agreement-hash' } } } }));
   db.prepare('UPDATE wallets SET linked_at = ? WHERE address = ?').run(new Date(at).toISOString(), wallet.address);
@@ -124,17 +125,11 @@ export function limitKeepingFactory(walletFactory, signer = createEphemeralWalle
   return options => limitKeepingWallet(walletFactory(options), { signer, feesOs: () => WORLD_NETWORK_FEE_OS });
 }
 
-/** Constructs the installed protocol without reading fees. The seeded wallet and its fixed-text service belong together.
- * A caller supplying another purchase's wallet provides no Listing context for it. */
-export function installedProtocol(world, held, walletFactory = undefined, journal = held.journal) {
+/** Constructs the installed protocol with Listing eligibility for either wallet factory, without reading fees. */
+export function installedProtocol(world, held, walletFactory = limitKeepingFactory(world.delivery.walletFactoryFor('purchase'), world.wallet), journal = held.journal) {
   const { feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, chain = feeReader(WORLD_NETWORK_FEE_OS) } = world;
-  const listing = {};
-  if (walletFactory === undefined) {
-    walletFactory = limitKeepingFactory(world.delivery.walletFactoryFor('purchase'), world.wallet);
-    listing.listingVerifier = createListingVerifier({ admission: held.admission, chain });
-    listing.service = { kind: 'fixed-text' };
-  }
-  return createProtocolPurchases({ admission: held.admission, db: world.db, feeCeilingOs, chain, ...listing,
+  return createProtocolPurchases({ admission: held.admission, db: world.db, feeCeilingOs, chain,
+    listingVerifier: createListingVerifier({ admission: held.admission, chain }), service: { kind: 'fixed-text' },
     ops: { get: world.load, getByHandoff: () => world.load(), history: () => [], transition: () => world.load() },
     coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(),
     dacsProtocol: { walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,
@@ -193,7 +188,7 @@ export function installedBridge(world, held, id = 'purchase', journal = held.jou
 export function rethrowProtocolUnavailable(error) {
   if (error instanceof OperationError && error.code === 'dacs_protocol_unavailable' && error.cause === undefined && error.details === undefined &&
       error.message === 'source-bound DACS protocol purchases are not configured on this server; nothing was prepared') {
-    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.3', { cause: error });
+    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.4', { cause: error });
   }
 }
 

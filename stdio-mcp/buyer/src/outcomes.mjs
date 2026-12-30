@@ -220,7 +220,7 @@ const NOT_FINISHED = 'has not finished its start', RECORD_SLOT = '1:anchor-creat
 const slotsOf = (useIntents, id) => useIntents[id] ?? {};
 const freeFrom = endsAt => `From ${endsAt} (UTC) on, it does not block a new purchase.`;
 /** The answers that carry a text about one Start, each with exactly that text, and the refusals of the client that name an open Start. */
-const startTexts = new WeakMap(), openStarts = new WeakMap();
+const startTexts = new WeakMap(), openStarts = new WeakMap(), openDecisions = new WeakSet();
 /** A refusal about the local purchase which must be resolved first. */
 export function orderOnHold(id) {
   const refusal = new OperationError('unresolved_payment', 'unresolved_payment', { operationId: id });
@@ -237,7 +237,9 @@ export function sayOpenDecision(view, { id, expiresAt }, declined, now) {
   const decision = declined ? `You declined purchase ${id}.` : `Purchase ${id} did not start.`;
   const window = now < end ? `It stays open until ${expiresAt} (UTC).` : `Its saved end of ${expiresAt} (UTC) has passed.`;
   const message = `${decision} ${window} You will not be asked again for this purchase.`;
-  return telling(Object.freeze({ ...view, message }), message);
+  const answer = telling(Object.freeze({ ...view, message }), message);
+  openDecisions.add(answer);
+  return answer;
 }
 const wholeTime = value => { const end = Date.parse(value); return !Number.isNaN(end) && new Date(end).toISOString() === value ? end : null; };
 /** Recorded-order views after restart whose own message was assigned here, while their payment remains held. */
@@ -285,6 +287,7 @@ const isFreedUnsent = ({ id, state }, { settlementIntents = [] }) => state.proto
   settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true && row.settlementId.startsWith(`${UNSENT}${stage}:`)));
 const listLimit = message => message === OUTWARD_REFUSALS.open_paid_order || message === `${OUTWARD_REFUSALS.open_paid_order} ${KEPT}`;
 function paymentReason({ outcome: { cause }, message }, forOrderEnd = false) {
+  if (forOrderEnd && cause === 'approval_expired' && message?.startsWith(PAYMENT_EXPIRED_TEXT)) return PAYMENT_EXPIRED_TEXT + ' ';
   if (cause === 'paid_approval_stale') return (forOrderEnd ? FEE_CHANGED_REASON : FEE_CHANGED_TEXT) + ' ';
   if (cause === 'purchase_charge_cap') return 'Network fees have risen. This payment would exceed the purchase limit for fees, gas and storage. ';
   if (listLimit(message)) return OUTWARD_REFUSALS.open_paid_order + ' ';
@@ -317,7 +320,8 @@ export async function sayStart(view, read) {
   const unknown = endingTexts(purchaseId)[2], isEndedKept = message === `${unknown} ${KEPT}`;
   const isEndedUnknown = outcome.code === 'ended_record_unknown' && (message === unknown || isEndedKept);
   const isRecorded = canReadIssuance && status === 'order_recorded_never_paid';
-  const isPending = canReadIssuance && (outcome.code === STOPPED || (outcome.class === 'unknown' && outcome.code === 'purchase_release_unproven'));
+  // A stop while requesting delivery does not undo a payment already verified by the client.
+  const isPending = canReadIssuance && ((outcome.code === STOPPED && status !== 'settled_verified') || (outcome.class === 'unknown' && outcome.code === 'purchase_release_unproven'));
   const isUnfinished = status === 'agreement_pending' && outcome.code !== STOPPED && (message === KEPT || isPageEnded);
   const checkOrder = isRecheckStage(status) && outcome.class === 'unknown' && view.labels?.status !== ORDER_HOLD_LABEL;
   const isRejected = status === 'agreement_rejected' && outcome.code !== STOPPED && (message === null || message === KEPT);
@@ -370,7 +374,17 @@ export async function sayStart(view, read) {
         || protocol.nativePaymentLaneIssued || protocol.payment?.txHash || protocol.settlement?.txHash
         || !Array.isArray(history) || history.some(({ type, data }) => PAYMENT_TRACES.includes(type) || type === 'reported_hash_replaced' || data?.txHash && ['payment_failed', 'cancelled'].includes(type));
       const ended = recordedEnd(operation, history);
-      if (isPending || possible || !ended) return pendingPayment(view, operation, Boolean(possible), Boolean(ended));
+      // Keep the live payment answer and its day-specific reservation notice only while the saved state agrees.
+      const refusal = (slot && ['paid_approval_stale', 'paid_approval_height'].includes(outcome.cause))
+        || (outcome.cause === 'approval_expired' && message?.startsWith(PAYMENT_EXPIRED_TEXT));
+      if (refusal && !possible && operation.id === purchaseId && outcome.code !== STOPPED
+        && ((isRecorded && ended) || (isPending && status === 'payment_handoff' && operation.status === status))) return view;
+      // A stop does not undo what an answer says about an open recorded order and its reserved amount.
+      if (outcome.code === STOPPED && !possible && !ended && operation.id === purchaseId && operation.status === status && message !== KEPT && message?.endsWith(KEPT)) return view;
+      if (isPending || possible || !ended) {
+        const pending = pendingPayment(view, operation, Boolean(possible), Boolean(ended));
+        return nameKept(pending, outcome.code === STOPPED && !possible && !ended && message === KEPT);
+      }
       const free = snapshot.settlementIntents?.some(row => row.purchaseId === purchaseId && row.stage === 'payment'
         && row.state === 'done' && row.release === true && row.settlementId.endsWith(':revoked')
         && Object.values(row.retained).every(amount => amount === '0'));
@@ -420,8 +434,11 @@ export async function sayStart(view, read) {
       return isFreedUnsent(operation, snapshot) || write === 'unsent'
         ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.${kept}`) : view;
     }
+    if (outcome.code === STOPPED) return view;
     const start = unfinishedStart(operation, history, snapshot);
     if (!start || (isPageEnded && !start.endsAt)) return view;
+    // A stop can leave the first decision open before any amount was reserved.
+    if (start.endsAt && openDecisions.has(view) && !isReserved(snapshot, purchaseId)) return view;
     if (isPageEnded) return say(`${PAGE_ENDED} ${freeFrom(start.endsAt)} ${KEPT}`);
     // An order record that may have been sent may have cost its fee, so only the seller is named as not paid.
     const slot = snapshot.useIntents?.[purchaseId]?.[RECORD_SLOT], protocol = operation.state?.protocol;

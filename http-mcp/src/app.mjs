@@ -450,7 +450,7 @@ async function assembleApp(options, cleanup) {
       // reads and saves a payment under a new link too.
       const { linkCurrent } = createRecoveryRows({ db, now });
       const check = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
-        linkCurrent: (id) => linkCurrent(id, accounts),
+        linkCurrent: (id) => linkCurrent(id, accounts), logger, busy: id => portalRouter?.purchaseInProgress?.(id),
         paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }),
         stopped: (id) => {
           if (!stopGuard.stoppedNow()) return false;

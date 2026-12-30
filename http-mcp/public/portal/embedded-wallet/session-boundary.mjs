@@ -71,12 +71,16 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     if (operationId !== identity.operationId || (transaction ? !transactionLane : kind !== 'msg' || purpose !== retainedPurpose)) {
       throw refuse('eb_resume_not_allowed');
     }
-    let signedText;
+    let signedText, authority;
     if (typeof approval !== 'function' || ((purpose === 'approval' || approvalRefresh !== undefined) && typeof approvalRefresh !== 'function')) {
       throw new TypeError('missing approval callbacks');
     }
     const checks = {
       stopped: readStopped,
+      signingNow() {
+        if (!readStopped.current()) return 'writes_stopped';
+        return pin.current(authority) || 'tp1_authority_stale';
+      },
       admission() { const live = liveness(); return live === true && active && active !== 'sign' ? approval() : live; },
       approval: (revision) => revision === identity.approvalRevision && approval(),
       connectionDigest: () => connectionDigest(pin, transportRpcUrl, rpcUrl),
@@ -87,7 +91,7 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
           if (new TextDecoder().decode(signed.bytes) !== signedText) throw refuse('payload_mismatch');
           signedText = undefined;
         }
-        await pin.refresh();
+        authority = await pin.refresh();
         if (approvalRefresh) {
           try { if (await approvalRefresh() === true) return; } catch { /* A failed refresh consumes this approval. */ }
           throw refuse('approval_consumed');

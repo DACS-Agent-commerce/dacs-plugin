@@ -26,7 +26,7 @@ test('a late first decision waits for the wallet and the client keeps the signed
   // The first caller has its preparation. Its prompt arrives while the wallet is busy.
   let prepared;
   const atPrompt = new Promise(resolve => { prepared = resolve; });
-  world.on('service.prepare', () => ({ operation, created: true }));
+  world.on('service.prepare', () => ({ operation, created: true, openPaidOrders: [] }));
   world.on('service.agreementBeginRequest', async () => {
     prepared(true);
     await inWallet;

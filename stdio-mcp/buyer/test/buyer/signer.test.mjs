@@ -1605,7 +1605,8 @@ async function checkPaidLogin(step, checkPasses = true) {
   const run = await w.runPaid(owner, input);
   await checkLoginRefusals(step, async ({refused, noPass, closedPass}) => {
     await refused('paid_approval_mismatch', permit => w.send(other.originalRequest, permit, input.material.feeCeilingOs));
-    if (checkPasses) {
+    // For anchor-create the SDK closes the durable CREATE key row when a pass refusal runs after admitEntry.
+    if (checkPasses && kind !== 'anchor-create') {
       await refused('effect_pass_required', noPass);
       await refused('effect_pass_invalid', closedPass);
     }
@@ -1628,6 +1629,13 @@ async function checkLoginText(t) {
 
 row('a node login for another request, a closed pass, no pass or any text is refused with no signature, and none is ever saved', async t => {
   await everyPaid(t, checkPaidLogin);
+  // Each pass refusal for anchor-create runs in its own world because the SDK closes its CREATE key row on refusal.
+  for (const [code, pick] of [['effect_pass_required', x => x.noPass], ['effect_pass_invalid', x => x.closedPass]]) {
+    await paidStep(await createWorld(t), 'anchor-create', async step => {
+      await step.w.runPaid(step.owner, step.input);
+      await checkLoginRefusals(step, checks => checks.refused(code, pick(checks)));
+    });
+  }
   await checkLoginText(t);
 });
 

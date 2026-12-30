@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { copyHome } from '../helpers/pay-release.mjs';
 import { createPayWorld } from '../helpers/pay-world.mjs';
 
+const { canReadIssuance } = await import('../../src/purchase-store.mjs');
+
 function checkOrder(saved) {
   const order = saved.debits.find(row => row.stage === 'anchor');
   assert.equal(order.released, true);
@@ -47,7 +49,12 @@ test('a restart after cancellation releases the unsigned payment once and keeps 
 
   const world = await createPayWorld(t, { home, allowAnchorHold: true, confirmOrderRead: true }), { id } = world.newest();
   assert.equal(world.readers.operation(id).status, 'cancelled');
-  assert.deepEqual(world.history(id).slice(-3), ['protocol_native_wallet_guard_issued', 'seller_suspended', 'cancelled']);
+  // With the issuance reader the stopped process never starts cancellation. The next one cancels once.
+  // The client saves its check of the unissued transfer directly before the end.
+  assert.deepEqual(world.history(id).slice(canReadIssuance ? -4 : -3), canReadIssuance
+    ? ['payment_handoff', 'protocol_native_wallet_guard_issued', 'payment_close_checked', 'cancelled']
+    : ['protocol_native_wallet_guard_issued', 'seller_suspended', 'cancelled']);
+  assert.equal(world.history(id).filter(type => type === 'cancelled').length, 1);
   const saved = await world.saved(id), payment = saved.debits.find(row => row.stage === 'payment');
   assert.deepEqual([saved.approval2.closed, saved.active, saved.held], [true, null, []]);
   checkOrder(saved);

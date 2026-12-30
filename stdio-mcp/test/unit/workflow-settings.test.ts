@@ -11,7 +11,7 @@
  *     setup-node installs the leg's own version. The versions are exact, and the 20.19 leg
  *     is the floor in package.json "engines", not whichever 20.19 patch is newest.
  *  5. The steps are checkout, setup, the shared SDK archives, runtime restore, validation, cache seeding, npm ci
- *     --ignore-scripts, typecheck, test, the thin-plugin tests and build in stdio-mcp/, in that
+ *     --ignore-scripts, typecheck, build, test and the thin-plugin tests in stdio-mcp/, in that
  *     order and nothing else.
  *  6. No top-level, job or step key outside the ones it uses, since others could skip a step,
  *     mask a failure or widen access.
@@ -173,9 +173,9 @@ const CHECKS = {
       ['run: node ../scripts/ci/seed-sdk-cache.mjs stdio "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-npm-cache"'],
       ['run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"'],
       ['run: npm run typecheck'],
+      ['run: npm run build'],
       ['run: npm test'],
       ['run: npm run test:thin-plugin'],
-      ['run: npm run build'],
     ]);
   },
 
@@ -239,7 +239,7 @@ test('workflow: the Node legs are exact versions, and the first is the floor in 
   assert.equal(`>=${NODE_VERSIONS[0]}`, pkg.engines.node);
 });
 
-test('workflow: checkout, pack the pinned SDK on Node 22, restore the matrix runtime, validate the candidate, seed the cache, install, typecheck, test and build in order, and nothing else', { skip }, () => {
+test('workflow: checkout, pack the pinned SDK on Node 22, restore the matrix runtime, validate the candidate, seed the cache, install, typecheck, build, test and thin-plugin tests in order, and nothing else', { skip }, () => {
   CHECKS.steps(real());
 });
 
@@ -426,7 +426,7 @@ const REFUSED: [keyof typeof CHECKS, string, string, string][] = [
   ['keys', 'a no-break space hiding || true', '      - run: npm test\n', '      - run: npm test\u00a0#|| true\n'],
   ['keys', 'a tab-indented if: false', '      - run: npm test\n', '      - run: npm test\n\t  if: false\n'],
   ['keys', 'a BOM-indented top-level env', 'name: stdio-mcp\n', '\ufeffenv:\n  X: 1\nname: stdio-mcp\n'],
-  ['keys', 'a double quote left open over the next step', '      - run: npm run typecheck\n      - run: npm test\n', '      - run: "npm run typecheck\n      - run: npm test"\n'],
+  ['keys', 'a double quote left open over the next step', '      - run: npm run build\n      - run: npm test\n', '      - run: "npm run build\n      - run: npm test"\n'],
   ['keys', 'a single quote left open over persist-credentials', '          persist-credentials: false\n', "          cache: 'x\n          persist-credentials: false\n          cache-dependency-path: y'\n"],
   ['keys', 'a flow sequence whose quotes offset the count', '          persist-credentials: false\n', "          cache: [\"'\", 'x\n          persist-credentials: false\n          cache-dependency-path: y', \"'\"]\n"],
   ['keys', 'a second YAML document', '      - run: npm run build\n', '      - run: npm run build\n---\nfoo: bar\n'],

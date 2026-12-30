@@ -326,7 +326,7 @@ const STDIO_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare stdio --can
  * The SHA-256 of .github/workflows/stdio-mcp.yml. Provenance: written fresh in this PR from stdio's workflow tests; no carried source.
  * A change to the file must update this value in the same PR.
  */
-const STDIO_WORKFLOW_SHA256 = '59646449e6ace4b53eb89353c496ecee5c68ff81a64def1e7783838495c291bd';
+const STDIO_WORKFLOW_SHA256 = '3f6408ea5e39c531535de6a18b5fd153a72cfa4ac247797b68123db956d3d88d';
 
 test('stdio-mcp.yml matches its own recorded SHA-256 (written fresh in this PR from stdio\'s workflow tests, no carried source), runs the validation step after the last setup-node and before npm ci, and has the three shared-input additions in both the push and pull-request filters', async (t) => {
   const text = readWorkflow(STDIO_WORKFLOW);
@@ -539,8 +539,9 @@ function assertBuyerSetup(text) {
   assert.equal(shard.length, 1, 'a shard ends with the buyer tests');
   assert.equal(setting(shard[0], 'TMPDIR'), '${{ runner.temp }}', 'the results file has a folder');
   assert.match(installed[0], /^ {8}run: npm run test:buyer:installed$/m);
-  assert.equal(setting(installed[1], 'node-version'), '"20.19.0"');
-  assert.deepEqual(installed.slice(2).map(commandOf), ['node --test buyer/test/installed/purchase-floor.test.mjs buyer/test/installed/store-floor.test.mjs', 'npm run test:buyer:floor'], 'the floor tests run last, on Node 20.19.0');
+  assert.equal(commandOf(installed[1]), 'npm run test:thin-plugin', 'thin-plugin tests run on Node 22.23.3 after buyer:installed');
+  assert.equal(setting(installed[2], 'node-version'), '"20.19.0"');
+  assert.deepEqual(installed.slice(3).map(commandOf), ['node --test buyer/test/installed/purchase-floor.test.mjs buyer/test/installed/store-floor.test.mjs', 'npm run test:buyer:floor'], 'the floor tests run last, on Node 20.19.0');
   assertBuyerResult(text);
   // The condition of the last job is the one exception; assertBuyerResult fixes its place.
   const conditional = text.replace(jobs.buyer, () => jobs.buyer.replace(LAST_JOB_CONDITION, ''));
@@ -567,11 +568,12 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
     refused(id, '    runs-on: ubuntu-24.04\n', `    runs-on: ubuntu-24.04\n${LAST_JOB_CONDITION}`, 'a condition');
   }
   assert.throws(() => assertBuyerSetup(text.replaceAll("'scripts/ci/sdk-archives.mjs', ", '')), 'no key with the pin');
-  refused('buyer-tests', '      - run: npm run test:buyer:expected -- --shard ${{ matrix.shard }}/3\n', '', 'no buyer suite');
+  refused('buyer-tests', '      - run: npm run test:buyer:expected -- --shard ${{ matrix.shard }}/6\n', '', 'no buyer suite');
   refused('buyer-tests', 'npm run test:buyer:expected', 'npm run test:buyer', 'a suite without the list of expected failures');
-  refused('buyer-tests', '/3\n', '/3 || true\n', 'a tolerated failure');
+  refused('buyer-tests', '/6\n', '/6 || true\n', 'a tolerated failure');
   refused('buyer-installed', '        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true', 'a tolerated failure');
   refused('buyer-installed', '        run: npm run test:buyer:installed', '        if: always()\n        run: npm run test:buyer:installed', 'a conditional step');
+  refused('buyer-installed', '      - run: npm run test:thin-plugin\n', '', 'no thin-plugin tests');
   refused('buyer-installed', '      - run: npm run test:buyer:floor\n', '', 'no floor tests');
   refused('buyer-installed', 'node-version: "20.19.0"', 'node-version: "22.23.3"', 'floor tests on another Node');
   const expectedPaths = [
@@ -599,11 +601,11 @@ test('the matrix of stdio-buyer.yml holds the shards 1 to n of its command, and 
   const holderOf = (name) => shares.findIndex((share) => share.includes(`${path.dirname(pattern)}/${name}.test.mjs`));
   assert.notEqual(holderOf('signer'), holderOf('factory-start'), 'the two longest files run side by side');
 
-  const matrix = '        shard: [1, 2, 3]\n';
+  const matrix = '        shard: [1, 2, 3, 4, 5, 6]\n';
   for (const [what, from, to] of [
-    ['a dropped shard', matrix, '        shard: [1, 2]\n'], ['a shard twice', matrix, '        shard: [1, 2, 2]\n'], ['a shard twice beside the others', matrix, '        shard: [1, 2, 3, 3]\n'],
-    ['a shard too many', matrix, '        shard: [1, 2, 3, 4]\n'], ['an excluded shard', matrix, `${matrix}        exclude: [{ shard: 2 }]\n`], ['another count in the command', '/3\n', '/4\n'],
-    ['a fixed shard', '${{ matrix.shard }}/3', '1/3'], ['no shard', ' -- --shard ${{ matrix.shard }}/3', ''], ['a shard that stops the other', 'fail-fast: false', 'fail-fast: true'],
+    ['a dropped shard', matrix, '        shard: [1, 2, 3, 4, 5]\n'], ['a shard twice', matrix, '        shard: [1, 2, 3, 4, 5, 5]\n'], ['a shard twice beside the others', matrix, '        shard: [1, 2, 3, 4, 5, 6, 6]\n'],
+    ['a shard too many', matrix, '        shard: [1, 2, 3, 4, 5, 6, 7]\n'], ['an excluded shard', matrix, `${matrix}        exclude: [{ shard: 2 }]\n`], ['another count in the command', '/6\n', '/7\n'],
+    ['a fixed shard', '${{ matrix.shard }}/6', '1/6'], ['no shard', ' -- --shard ${{ matrix.shard }}/6', ''], ['a shard that stops the other', 'fail-fast: false', 'fail-fast: true'],
   ]) assert.throws(() => assertBuyerShards(editJob(text, 'buyer-tests', from, to)), assert.AssertionError, what);
 });
 
@@ -934,7 +936,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     const automatic = jobsOf(readWorkflow(BUYER_WORKFLOW))['buyer-tests'];
     const whole = { run: 'npm run test:buyer:expected', env: { TMPDIR: '${{ runner.temp }}', DACS_BUYER_NPM_CACHE: '${{ runner.temp }}/buyer-npm-cache' } };
     assert.deepEqual(suiteOf(automatic), [{
-      run: `${whole.run} -- --shard \${{ matrix.shard }}/3`,
+      run: `${whole.run} -- --shard \${{ matrix.shard }}/6`,
       env: { ...whole.env, DACS_BUYER_CANDIDATE_DIR: '${{ runner.temp }}/stdio-sdk-candidate', DACS_BUYER_NPM_CACHE: '${{ runner.temp }}/stdio-buyer-npm-cache' },
     }]);
     assert.deepEqual(suiteOf(jobs.buyer), [whole]);
@@ -1020,7 +1022,7 @@ test('the buyer jobs check the record structure and compare approved packages wi
     cpSync(path.join(REPO_ROOT, VERIFIER), path.join(checkout, VERIFIER));
     assertStopped(await runBuyerJob('buyer', checkout, approvalRecord(checkout)), 2, ['approval record: the owner lines are not the approved ones']);
     const source = readFileSync(path.join(REPO_ROOT, VERIFIER), 'utf8');
-    assert.equal(source.match(/'[0-9a-f]{64}'/g)?.length, 3);
+    assert.equal(source.match(/'[0-9a-f]{64}'/g)?.length, 4);
     assert.doesNotMatch(source, /\| ?(?:Question|Answer):/);
   });
 
@@ -1628,7 +1630,7 @@ function registerBuyerArchiveTests() {
     }
   });
   test('the committed approved owner entry covers only the three pinned archives, refuses any changed version, digest or fourth package before fetch, and leaves demosdk on its own lock rule', async () => {
-    const COMMITTED_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19', '88e134e90a7ac64bb2c68e68156c01e01fbb590ea812b20c67f2193b34a18fdb'];
+    const COMMITTED_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19', '88e134e90a7ac64bb2c68e68156c01e01fbb590ea812b20c67f2193b34a18fdb', 'f99242bd2147ae119e2899e5a88779c03fb7d79d0adfe361f2fc4ff5ab32f5cf'];
     const makeCommittedCheckout = (plant) => {
       const dir = makeBuyerCheckout(plant);
       cpSync(path.join(REPO_ROOT, VERIFIER), path.join(dir, VERIFIER));
@@ -1703,26 +1705,28 @@ function pinTexts() {
   return { ...Object.fromEntries(Object.entries(texts).filter(([, text]) => text.includes(CORE))), [HTTP_LOCK]: readFileSync(path.join(REPO_ROOT, HTTP_LOCK), 'utf8') };
 }
 
+const EARLIER_VERSIONS = ['0.1.0-alpha.2', '0.1.0-alpha.3'];
+
 /** Match one verifier row per earlier archive against the complete entry in the SDK digest history. */
 function currentApprovals(texts, problems) {
   const file = 'test/ci/sdk-pin-digests.test.mjs';
   const [history = ''] = EARLIER_ARCHIVES[file].exec(texts[file]) ?? [];
-  const rows = [...history.matchAll(/\{ package: '([^']+)', version: '(0\.1\.0-alpha\.2)', sha512: '(sha512-[A-Za-z0-9+/]{86}==)' \}/g)];
+  const rows = [...history.matchAll(/\{ package: '([^']+)', version: '([^']+)', sha512: '(sha512-[A-Za-z0-9+/]{86}==)' \}/g)];
   const source = texts[VERIFIER] ?? '';
   const [approvals = ''] = source.match(/const OWNER_APPROVALS = \[[\s\S]*?\n\];/) ?? [];
   const current = approvals.split('\n');
-  for (const name of [CORE, CLIENT, NODE]) {
-    const matches = rows.filter(([, pkg]) => pkg === name);
+  for (const [version, name] of EARLIER_VERSIONS.flatMap((earlier) => [CORE, CLIENT, NODE].map((pkg) => [earlier, pkg]))) {
+    const matches = rows.filter(([, pkg, earlier]) => pkg === name && earlier === version);
     if (matches.length !== 1) {
-      problems.push(`${file}: ${quoted(name)}: expected one earlier archive`);
+      problems.push(`${file}: ${quoted(name)} ${version}: expected one earlier archive`);
       continue;
     }
-    const [, , version, digest] = matches[0];
+    const [, , , digest] = matches[0];
     const index = current.indexOf(`      { name: '${name}', version: '${version}', integrity: '${digest}' },`);
     if (index < 0) problems.push(`${VERIFIER}: ${quoted(name)}: missing earlier approval`);
     else current.splice(index, 1);
   }
-  if (current.some((line) => line.includes("version: '0.1.0-alpha.2'"))) problems.push(`${VERIFIER}: unexpected earlier approval`);
+  if (current.some((line) => EARLIER_VERSIONS.some((version) => line.includes(`version: '${version}'`)))) problems.push(`${VERIFIER}: unexpected earlier approval`);
   return source.replace(approvals, current.join('\n'));
 }
 
@@ -1781,8 +1785,8 @@ test('every repeated buyer SDK version and digest equals its lock', async (t) =>
   await t.test('the verifier names each earlier approval exactly once and keeps current digests separate', () => {
     const source = texts[VERIFIER];
     const changed = (text) => pinProblems({ ...texts, [VERIFIER]: text });
-    for (const name of [CORE, CLIENT, NODE]) {
-      const row = source.split('\n').find((line) => line.includes(`{ name: '${name}', version: '0.1.0-alpha.2', integrity: '`));
+    for (const [version, name] of EARLIER_VERSIONS.flatMap((earlier) => [CORE, CLIENT, NODE].map((pkg) => [earlier, pkg]))) {
+      const row = source.split('\n').find((line) => line.includes(`{ name: '${name}', version: '${version}', integrity: '`));
       const [digest] = row.match(FULL_DIGEST);
       const missing = `${VERIFIER}: ${quoted(name)}: missing earlier approval`;
       const extra = `${VERIFIER}: unexpected earlier approval`;
@@ -1794,7 +1798,7 @@ test('every repeated buyer SDK version and digest equals its lock', async (t) =>
       const edited = digest.slice(0, digit) + (digest[digit] === '0' ? '1' : '0') + digest.slice(digit + 1);
       assert.deepEqual(changed(source.replace(digest, edited)), [missing, extra, different]);
       assert.deepEqual(changed(source.replace(committed(name).integrity, digest)), [different]);
-      assert.deepEqual(changed(source.replace(row, row.replace('0.1.0-alpha.2', OTHER_VERSION))), [missing, different]);
+      assert.deepEqual(changed(source.replace(row, row.replace(version, OTHER_VERSION))), [missing, different]);
     }
   });
 

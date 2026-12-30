@@ -91,6 +91,7 @@ export function createPurchasePoll({ waitMs = PURCHASE_POLL_WAIT_MS, keepMs = PU
   return {
     poll,
     report,
+    busy: id => [...entries.values()].some(entry => entry.group === id && !entry.outcome),
     // Collection never starts work or extends the lifetime of the answer.
     collect(id, accept) {
       sweep();

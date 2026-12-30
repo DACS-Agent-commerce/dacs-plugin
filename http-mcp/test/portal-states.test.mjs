@@ -24,6 +24,17 @@ import { portalHarness } from './helpers/portal-auto-harness.mjs';
 import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 import { makeStagedFixture } from './helpers/start-staged-tp1-world.mjs';
 import { readFileSync } from 'node:fs';
+import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { startChainFixture } from './fixtures/chain-server.mjs';
+import { startDirectoryFixture } from './fixtures/directory-server.mjs';
+import { databaseRows } from './helpers/database-rows.mjs';
+import { assertShippedForm, enabledConfig, recorderNamespace, startEnabledRpcFixture } from './helpers/enabled-rpc.mjs';
+import { cleanupStack } from './helpers/overnight-acceptance-browser.mjs';
+import { accountOf, capturedClient, postJson } from './helpers/switch-on-world.mjs';
+import { fixtureVerifier } from './helpers/admitted-session.mjs';
+import { linkAccount } from './helpers/oauth.mjs';
+
+assertShippedForm();
 
 let h;
 let seller;
@@ -499,4 +510,154 @@ test('a pending report waits while the saved payment hash differs from the repor
   assert.equal(reportDone, true, 'the report waits until the reported hash is saved instead of answering pending on another saved hash');
   assert.equal(answer.body.poll, undefined);
   assert.deepEqual(answer.body.verification, { outcome: 'verified' });
+});
+
+async function preparedWorld(t, env = {}) {
+  const cleanups = cleanupStack();
+  t.after(() => cleanups.run());
+  const chain = await startChainFixture();
+  cleanups.add('chain close', 5_000, () => chain.close());
+  const directory = await startDirectoryFixture();
+  cleanups.add('directory close', 5_000, () => directory.close());
+  const sellerWallet = createEphemeralWallet();
+  const listingId = 'prepared-read-listing';
+  const { listing, locator } = seedSellerListing({ chain, directory }, sellerWallet, { listingId, price: '1.75', title: 'Prepared read fixture', publicEndpoint: 'https://seller.example' });
+  const fixture = startEnabledRpcFixture({ chain, directory, record: TP1_APPROVED_IDENTITY_RECORD, locator });
+  const { purchaseClientNamespace, services } = capturedClient();
+  const world = await startHarness({
+    chain,
+    directory,
+    fetchImpl: fixture.fetchImpl,
+    configure: enabledConfig(env),
+    appOptions: {
+      purchaseClientNamespace,
+      recorderNamespace,
+      listingVerifierFactory: () => fixtureVerifier([], { getOffer: () => ({ listing, seller: sellerWallet.claim, payee: sellerWallet.address }) }),
+    },
+  });
+  cleanups.add('harness close', 15_000, () => world.close({ keepFixtures: true }));
+  const buyer = await linkedUser(world, 'dacs.account.read dacs.purchases.write');
+  const foreign = await linkedUser(world, 'dacs.account.read dacs.purchases.write');
+  return {
+    h: world,
+    buyer,
+    foreign,
+    sellerWallet,
+    listingId,
+    fixture,
+    services,
+    accountId: accountOf(world, buyer),
+    prepareArgs: (idempotencyKey) => ({
+      listingId,
+      version: 1,
+      seller: sellerWallet.claim,
+      idempotencyKey,
+      protocol: 'dacs-sr2-wallet-agreement',
+    }),
+  };
+}
+
+test('A prepared purchase can be read by its buyer', async (t) => {
+  const w = await preparedWorld(t, { DACS_INTENT_APPROVAL: 'on' });
+  const prepKey = `prepared-read-${Date.now()}`;
+  const sessionsBeforePrepare = w.services.length;
+  const prepared = await toolRaw(w.h, w.buyer, 'prepare_purchase', w.prepareArgs(prepKey));
+  assert.notEqual(prepared.isError, true, 'Agreement prepare_purchase succeeds');
+  const opId = prepared.structuredContent.operationId;
+  const approvalUrl = prepared.structuredContent.approvalUrl;
+  assert.equal(typeof approvalUrl, 'string', 'approvalUrl is returned');
+  assert.equal(prepared.structuredContent.status, 'agreement_pending');
+  assert.ok(prepared.structuredContent.protocol, 'Agreement protocol view is returned');
+
+  const stored = w.h.app.services.ops.findByKey(w.accountId, 'purchase', prepKey);
+  assert.ok(stored, 'prepared row is saved');
+  assert.equal(stored.id, opId);
+  assert.equal(stored.status, 'agreement_pending');
+  const sessionsAfterPrepare = w.services.length;
+  assert.ok(sessionsAfterPrepare > sessionsBeforePrepare, 'prepare opened a buyer session');
+
+  // Same buyer with write scope reads live purchase and link expiry.
+  const statusSame = await toolRaw(w.h, w.buyer, 'get_purchase_status', { operationId: opId });
+  assert.notEqual(statusSame.isError, true);
+  assert.equal(statusSame.structuredContent.operationId, opId);
+  assert.equal(statusSame.structuredContent.status, 'agreement_pending');
+  assert.equal(statusSame.structuredContent.approvalUrl, approvalUrl);
+  assert.equal(statusSame.structuredContent.linkExpiresAt, stored.handoffExpiresAt);
+
+  // Account-read-only buyer gets null approvalUrl; no extra session opened.
+  const readOnlyGrant = await linkAccount({ harness: w.h, wallet: w.buyer.wallet, scope: 'dacs.account.read' });
+  const readOnlySame = await toolRaw(w.h, { wallet: w.buyer.wallet, provider: readOnlyGrant.provider }, 'get_purchase_status', { operationId: opId });
+  assert.notEqual(readOnlySame.isError, true, 'account-read-only buyer can read purchase status');
+  assert.equal(readOnlySame.structuredContent.approvalUrl, null, 'account-read-only token receives null approvalUrl');
+  const verify = await toolRaw(w.h, w.buyer, 'verify_deal', { operationId: opId });
+  assert.notEqual(verify.isError, true);
+  assert.equal(verify.structuredContent.linkExpiresAt, stored.handoffExpiresAt);
+  assert.equal(w.services.length, sessionsAfterPrepare, 'status and verify_deal open no extra buyer session');
+
+  // Foreign account and missing scope disclose nothing.
+  const foreignRead = await toolRaw(w.h, w.foreign, 'get_purchase_status', { operationId: opId });
+  assert.equal(foreignRead.isError, true, 'foreign account cannot read purchase');
+  const foreignVerify = await toolRaw(w.h, w.foreign, 'verify_deal', { operationId: opId });
+  assert.equal(foreignVerify.isError, true, 'foreign account cannot verify purchase');
+  assert.equal(w.services.length, sessionsAfterPrepare, 'foreign reads open no session');
+
+  // attachOnly is rejected before dispatch.
+  const withAttach = await toolRaw(w.h, w.buyer, 'verify_deal', { operationId: opId, attachOnly: true });
+  assert.equal(withAttach.isError, true, 'attachOnly is rejected by tool schema');
+
+  // Moving handoff expiry into the past makes reads and repeated prepare answer not_found.
+  const expiredAt = new Date(Date.now() - 60_000).toISOString();
+  w.h.app.db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(expiredAt, opId);
+  const expiredStatus = await toolRaw(w.h, w.buyer, 'get_purchase_status', { operationId: opId });
+  assert.equal(expiredStatus.isError, true);
+  assert.match(expiredStatus.content[0].text, /not_found|not found/i);
+  const expiredVerify = await toolRaw(w.h, w.buyer, 'verify_deal', { operationId: opId });
+  assert.equal(expiredVerify.isError, true);
+  assert.match(expiredVerify.content[0].text, /not_found|not found/i);
+  const repeatedPrep = await toolRaw(w.h, w.buyer, 'prepare_purchase', w.prepareArgs(prepKey));
+  assert.equal(repeatedPrep.isError, true);
+  assert.match(repeatedPrep.content[0].text, /not_found|not found/i);
+  const rowCount = w.h.app.db.prepare('SELECT COUNT(*) AS count FROM operations WHERE account_id = ?').get(w.accountId).count;
+  assert.equal(rowCount, 1, 'only one purchase row exists');
+  const accountStatus = await toolRaw(w.h, w.buyer, 'get_account_status', {});
+  assert.notEqual(accountStatus.isError, true);
+  assert.ok(JSON.stringify(accountStatus.structuredContent).includes(opId), 'get_account_status still lists the order');
+});
+
+test('An approval link shows only its own purchase evidence', async (t) => {
+  const w = await preparedWorld(t, { DACS_INTENT_APPROVAL: 'on' });
+  const prepKey = `approval-link-${Date.now()}`;
+  const prepared = await toolRaw(w.h, w.buyer, 'prepare_purchase', w.prepareArgs(prepKey));
+  assert.notEqual(prepared.isError, true, 'Agreement prepare_purchase succeeds');
+  const opId = prepared.structuredContent.operationId;
+  const approvalUrl = prepared.structuredContent.approvalUrl;
+  const token = tokenFrom(approvalUrl);
+  const stored = w.h.app.services.ops.findByKey(w.accountId, 'purchase', prepKey);
+  assert.ok(stored, 'stored purchase row exists');
+
+  const shellRes = await fetch(`${w.h.origin}/portal/purchase/${opId}`);
+  assert.equal(shellRes.status, 200, 'portal shell loads without fragment');
+
+  const sessionsBefore = w.services.length;
+  const rowsBefore = databaseRows(w.h.app.db);
+  const viewRes = await postJson(w.h, `/portal/api/purchase/${opId}/view`, { token });
+  assert.equal(viewRes.status, 200, 'authenticated view returns 200');
+  const view = viewRes.body;
+  assert.equal(view.id, opId);
+  assert.equal(view.status, 'agreement_pending');
+  assert.equal(view.terms.buyer.wallet, w.buyer.wallet.address);
+  assert.equal(view.termsHash, stored.termsHash);
+  assert.equal(view.linkExpiresAt, stored.handoffExpiresAt);
+  assert.equal(view.evidence?.paymentMode ?? null, null);
+  assert.equal(view.evidence?.receipt ?? null, null);
+  assert.equal(view.planRunning ?? false, false);
+  assert.equal(w.services.length, sessionsBefore, 'view opens no extra buyer session');
+  assert.equal(databaseRows(w.h.app.db), rowsBefore, 'view mutates no database row');
+
+  // Copied operation passed directly to portalEvidence fails as not_found (identity check).
+  assert.throws(
+    () => w.h.app.services.purchases.portalEvidence({ ...stored }),
+    (err) => err instanceof OperationError && err.code === 'not_found',
+    'copied operation is rejected by portalEvidence',
+  );
 });

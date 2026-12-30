@@ -168,7 +168,7 @@ export function seedPlannedAgreement({ db, ops, clock }, held, { wallet, jobId, 
   const { listingRef: listingPin } = draft, listing = { seller: { publicEndpoint: UNREACHABLE_SELLER } };
   const approvalExpiresAt = new Date(expiresAt).toISOString();
   const terms = { approvalExpiresAt, buyer: { accountId, wallet: wallet.address }, seller: { claim: seller.primaryClaim, payee: seller.address }, network: held.transport.pins.network,
-    protocol: { jobId, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgent: new URL(UNREACHABLE_SELLER).origin,
+    listing: listingPin, protocol: { jobId, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgent: new URL(UNREACHABLE_SELLER).origin,
       sellerTransport: sellerTransport.declaration, transportBinding: held.transport.transportBinding } };
   const protocol = { stage: 'agreement-signing', listing, buyerBundle: fixtureIdentityBundle(wallet, now),
     planned: { draft, plan, agreementMessage, anchorAddress: 'dacs3:agreement:' + jobId, anchorMessage: null },
@@ -238,13 +238,14 @@ function requestFor(buyer, alternate) {
 // `orderContent` is an optional test-only sorter (defaults to identity; callers like wideSignedEnvelope sort tx.content before signing).
 // The two fees are safe whole-DEM integers. Their OS values are 25
 // digits, their sum uses 26, gas and three storage chunks each use 10, and additional fee uses 1.
-// `feeOs` replaces both fees in the signed content.
-export function signingNode(buyer, nonce, referenceBlock = max, orderContent = value => value, feeOs = os(max)) {
+// `feeOs` replaces both fees in the signed content. With a `chainId` its signatureDomain fork is active, and it signs in that form.
+export function signingNode(buyer, nonce, referenceBlock = max, orderContent = value => value, feeOs = os(max), chainId = undefined) {
+  const active = chainId !== undefined;
   return class {
     connectWallet() {}
     getAddress() { return buyer.address; }
     connect(url) { this.rpc_url = url; }
-    getNetworkInfo() { return { forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } }; }
+    getNetworkInfo() { return { forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: active } }, ...(active && { chainId }) }; }
     nodeCall(method) {
       if (method === 'getAddressNonce') return nonce - 1;
       if (method === 'getNetworkParameters') return { networkFee: max, rpcFee: max };
@@ -261,12 +262,15 @@ export function signingNode(buyer, nonce, referenceBlock = max, orderContent = v
         context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
       edit('balance', 'remove', os(1)), edit('nonce', 'add', 1)];
       tx.content = orderContent(c);
-      tx.hash = sha256Hex(JSON.stringify(tx.content)); tx.signature = this.signMessage(tx.hash);
+      tx.hash = sha256Hex(JSON.stringify(tx.content)); tx.signature = this.signMessage(active ? `demos-tx:v1:${chainId}:${tx.hash}` : tx.hash);
       return tx;
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
   };
 }
+
+/** The signature form that the page saves with a record when the node reports its signatureDomain fork as inactive, as `signingNode` does. */
+export const BARE_HASH_FORM = Object.freeze({ activated: false, chainId: null });
 
 /** Test helper: signs a claimed CREATE request with `feeOs` for each fee, sorting `signed.content` canonically before hashing and signing. */
 export async function signedCreateRecord(buyer, request, feeOs) {
@@ -277,7 +281,7 @@ export async function signedCreateRecord(buyer, request, feeOs) {
   signed.hash = sha256Hex(JSON.stringify(signed.content));
   signed.signature = node.signMessage(signed.hash);
   const lane = walletLane({ network, chainIdentity: signed.content.chainIdentity, address: buyer.address });
-  return { lane, stage: 'broadcast-started', hash: signed.hash, nonce, signedTransaction: signed, approved: { ...request, nonce } };
+  return { lane, stage: 'broadcast-started', hash: signed.hash, nonce, signatureDomain: BARE_HASH_FORM, signedTransaction: signed, approved: { ...request, nonce } };
 }
 
 /** The buyer's signed headers for one request to the held transport at the time `at`. The transport takes each set once. */
@@ -303,14 +307,16 @@ export async function issueCreate(transport, buyer, signed, clock, leaseId) {
   } finally { await transport.walletBinding({ phase: 'release', address, leaseId }); }
 }
 
-/** Captures a real wallet plan before egress, including the six approval amounts. */
+/** Captures a real wallet plan before egress, including the six approval amounts and the longest form that a record names for its signature. */
 export async function largeAgreement(alternate) {
   const buyer = party('buyer'), request = requestFor(buyer, alternate);
-  const record = await walletRecord(buyer, request, signingNode(buyer, request.transaction.content.nonce));
+  const record = await walletRecord(buyer, request, signingNode(buyer, request.transaction.content.nonce, max, undefined, undefined, max));
   record.approved.debit = { storageFeeOs: record.approved.storageFeeOs, gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),
     additionalFeeOs: '0', totalOs: os(2n * BigInt(max) + 4n) };
   assert.deepEqual(Object.values(record.approved.debit).map(v => v.length), [10, 10, 25, 25, 1, 26]);
-  return { request, record, address: buyer.address };
+  const wallet = { address: buyer.address, claim: buyer.primaryClaim, signBytes: buyer.signBytes,
+    signHex: message => '0x' + buyer.signBytes(message).toString('hex') };
+  return { request, record, address: buyer.address, wallet };
 }
 
 // Keep the original maximal request's authority field and sign a document

@@ -6,22 +6,29 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
-import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
+import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS,
+  createCoordinateStore, createProtocolPurchases, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
+import { createFetchedRequestCheck } from '../src/sdk/fetched-request.mjs';
+import { createRecoveryRows } from '../src/sdk/purchase-recovery.mjs';
 import { relayRecord } from '../src/wallet/relay-record.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { recordCreateSigning } from './fixtures/purchase-record.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { rethrowUnsignedSubmission } from './helpers/unsigned-submission.mjs';
-import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, serviceParts, recordWalletCalls, hashOf, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, HOUR } from './helpers/create-delivery-world.mjs';
-import { bridgeReads, openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
+import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, composedProtocol, installedBridge, serviceParts, recordWalletCalls, hashOf, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, HOUR } from './helpers/create-delivery-world.mjs';
+import { bridgeReads, openHeldTransport, seedPurchase, testClock } from './helpers/relay-world.mjs';
 import { mountEvidence, seedNeverSigned, seedPlannedAgreement } from './helpers/create-evidence-world.mjs';
 import { READABLE_FEE_LIMITS, TEST_FEE_LIMIT, UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
 import { spentProof } from './helpers/spent-proof.mjs';
 import { testCreateAdmission } from './helpers/create-grant.mjs';
+import { assertSellerRedirected, SELLER_ENDPOINT, serveSeller } from './helpers/seller-connection.mjs';
+import { createAnsweringSeller, seedDelegatedPurchase } from './helpers/answering-seller.mjs';
+import { createStorageNode } from './helpers/storage-node.mjs';
+import { deliveryFlow, JOB, SECOND_JOB } from './helpers/service-flows.mjs';
 
 let held, journalDir;
 before(async () => {
@@ -261,17 +268,26 @@ test("the issued delivery can be claimed once and a bridge recheck without walle
   assert.equal(count(w), 1);
 });
 
+async function signedDelivery(t) {
+  const flow = await deliveryFlow(t);
+  await serveSeller(t, flow.seller.answer);
+  return flow;
+}
+
 test("the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld", async t => {
-  const w = worldFor(t); const protocol = installedProtocol(w, held);
-  const operation = await clientAction(() => protocol.submitAgreement(w.load()).catch(rethrowUnsignedSubmission));
-  assert.equal(operation.state.protocol.stage, 'agreement-pending'); assert.ok(w.delivery.forOperation(operation.id));
+  const { w, purchase } = await signedDelivery(t), bought = await purchase(JOB);
+  const operation = await clientAction(() => bought.submit().catch(rethrowUnsignedSubmission));
+  t.diagnostic(`CREATE delivery ${w.delivery.forOperation(operation.id)?.state} at ${operation.state.protocol.stage}`);
+  assert.deepEqual([operation.status, operation.state.protocol.stage], ['agreement_pending', 'agreement-signing']);
+  assert.equal(w.delivery.forOperation(operation.id).state, 'issued');
+  assert.equal(count(w), 1);
 });
 
 test("after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery", async t => {
-  const w = worldFor(t), protocol = installedProtocol(w, held);
-  await clientAction(() => protocol.submitAgreement(w.load()).catch(rethrowUnsignedSubmission));
-  const post = await serveDelivery(t, w); const claimed = await post('claim', await signedClaim(post, w)); assert.ok(claimed.body.request);
-  await protocol.recheck(w.load()); assert.equal(count(w), 1);
+  const { w, purchase } = await signedDelivery(t), bought = await purchase(JOB);
+  await clientAction(() => bought.submit().catch(rethrowUnsignedSubmission));
+  const claimed = await bought.claim(); assert.ok(claimed.body.request);
+  await bought.recheck(); assert.equal(count(w), 1);
 });
 
 test("after a lost Agreement-submit response, with no process killed, /view readback with only the account session and the handoff token returns the same retained delivery id, and a resubmission records no second delivery", async t => {
@@ -546,9 +562,13 @@ test('a signed Agreement whose seller cannot be reached is saved once and makes 
 });
 
 test('a second buyer on one protocol object is refused by the client', async t => {
-  const w = worldFor(t), protocol = installedProtocol(w, held), other = createEphemeralWallet();
-  const operation = w.load(); operation.terms.buyer.wallet = other.address;
-  const result = await clientAction(() => protocol.submitAgreement(operation).catch(rethrowUnsignedSubmission)); assert.equal(result.error?.code, 'wrong-writer'); assert.equal(count(w), 0);
+  const { w, purchase } = await signedDelivery(t), { protocol } = await purchase(JOB);
+  const second = await purchase(SECOND_JOB, createEphemeralWallet());
+  const result = await clientAction(() => protocol.submitAgreement(second.read(), second.signature).catch(rethrowUnsignedSubmission));
+  t.diagnostic(`${second.read().status}, ${count(w)} deliveries, ${second.lastAttempt()?.reason}`);
+  assert.deepEqual([result.status, result.state.protocol.stage], ['agreement_rejected', 'agreement-rejected']);
+  assert.match(second.lastAttempt().reason, /wrong-writer/);
+  assert.equal(count(w), 0);
 });
 
 test('a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only', async t => {
@@ -875,36 +895,174 @@ async function checkRetiredWriter(t, w, { token, capability, wallet }) {
   } finally { assert.deepEqual(await journal.entries(), before); }
 }
 
+async function checkFencedOrder(t, { w, journal, calls, broadcasts }, first, second, before) {
+  const hex = t.mock.method(w.wallet, 'signHex'), bytes = t.mock.method(w.wallet, 'signBytes');
+  const signatures = () => [hex.mock.callCount(), bytes.mock.callCount()];
+  assert.deepEqual(before.map(([, plan]) => [plan.logicalAddress, plan.stage]), [[`dacs3:agreement:${JOB}`, 'handoff-issued']]);
+  try {
+    const result = await clientAction(() => second.submit());
+    assert.deepEqual([result.status, result.state.protocol.stage, result.state.protocol.walletAnchor], ['agreement_pending', 'agreement-signing', null]);
+    assert.match(second.lastAttempt().reason, /wallet-fenced/);
+    assert.deepEqual(second.history('protocol_wallet_anchor_not_issued').map(event => event.reason), ['wallet-fenced']);
+    assert.deepEqual(signatures(), [0, 0]);
+    assert.deepEqual(calls.map(call => call.id), [first.id]);
+    assert.equal(w.delivery.forOperation(second.id), null);
+    assert.equal(count(w), 1);
+    assert.equal(broadcasts(), 0);
+  } finally {
+    assert.deepEqual(await journal.entries(), before);
+    t.diagnostic(`Second CREATE left the journal unchanged, ${second.lastAttempt()?.reason}`);
+  }
+  return signatures;
+}
+
 test('a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged', async t => {
-  const w = worldFor(t, { jobId: '2'.repeat(26) }), { journal } = held;
-  const { pins, transportBinding } = held.transport;
-  const { token, capability, planned, wallet } = await seedNeverSigned(w, { chainIdentity: pins.chainIdentity });
-  // The handoff double queues the app request. Retain the client's unresolved writer alongside it.
-  const scope = canonicalize([new URL(pins.endpoint).origin, pins.chainIdentity, transportBinding.bindingId]);
-  const writer = w.request.owner, logicalAddress = w.request.logicalAddress;
-  const planId = hashOf(canonicalize([scope, writer, logicalAddress]));
-  await journal.put('sr2/adapter/' + planId, { scope, planId, writer, logicalAddress, nonce: planned, stage: 'prepared' });
+  const flow = await signedDelivery(t), { w, journal, purchase } = flow;
+  // Both Agreements are signed before the first CREATE takes the wallet.
+  const first = await purchase(JOB), second = await purchase(SECOND_JOB);
+  await first.submit();
+  const { token } = first, { body: { journalCapability: capability } } = await first.claim();
   const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
-  const origin = await mountEvidence(t, { ...w, journal, recorder,
+  const origin = await mountEvidence(t, { ...w, journal, recorder, now: w.clock.now,
     readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
-    readRequestProof: async () => spentProof(w.db) });
+    readRequestProof: async id => spentProof(w.db, id) });
   const before = await journal.entries();
-  const response = await fetch(origin + '/portal/api/purchase/purchase/agreement-create/retire', { method: 'POST',
+  const response = await fetch(origin + `/portal/api/purchase/${first.id}/agreement-create/retire`, { method: 'POST',
     headers: { 'x-dacs-create-journal': capability }, body: canonicalize({ token, hash: null, history: [] }) });
   assert.deepEqual(await response.json(), { retirement: { state: 'retired' } });
   assert.deepEqual(await journal.entries(), before);
-  seedPurchase(w.db, { operationId: 'second', wallet });
-  const terms = { ...w.load().terms, protocol: { jobId: 'second-job' } };
-  w.db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'second'")
-    .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify(w.load().state));
-  const protocol = installedProtocol(w, held, limitKeepingFactory(w.delivery.walletFactoryFor('second'), w.wallet));
-  try {
-    await assert.rejects(clientAction(() => protocol.submitAgreement(w.load('second'))), error => {
-      rethrowProtocolUnavailable(error);
-      if (error.cause?.code === 'profile_not_admitted') throw error;
-      return error.code === 'wallet-fenced';
-    });
-  } finally { assert.deepEqual(await journal.entries(), before); }
+  await checkFencedOrder(t, flow, first, second, before);
+});
+
+// Keep the seller, buyer and node across boots. Reopen the host, including the operation store, wallet journal and client.
+async function orderHost(t) {
+  const clock = testClock(Math.ceil(Date.now() / 1000) * 1000), node = createStorageNode(clock);
+  const dir = mkdtempSync(join(tmpdir(), 'two-orders-')), wallet = createEphemeralWallet();
+  const path = join(dir, 'app.db'), journalPath = join(dir, 'journal.db'), addressReads = [];
+  let host;
+  t.after(async () => { await host?.close(); rmSync(dir, { recursive: true, force: true }); });
+  const source = await openHeldTransport({ clock, feeCeilingOs: '1'.padEnd(30, '0'), readNode(url, call) {
+    if (url.pathname.startsWith('/storage-program/')) {
+      addressReads.push(url.pathname);
+      return Response.json({ success: false }, { status: 404 });
+    }
+    if (call.message === 'getStorageProgramsByOwner') return { result: 200, response: [] };
+    return node.readNode(url, call) ?? bridgeReads(url, call);
+  } });
+  t.after(() => source.close());
+  const seller = createAnsweringSeller({ held: source, clock, node });
+  const { refused } = await serveSeller(t, seller.answer);
+  const { network, endpoint: rpcUrl } = source.transport.pins, requests = [];
+  const broadcasts = () => source.nodeRequests.filter(({ body }) => body?.includes('"broadcastTx"')).length;
+
+  async function boot(expectedJournalId) {
+    const journal = openDurableWalletJournal({ path: journalPath, mode: expectedJournalId ? 'open' : 'create', expectedJournalId });
+    const w = deliveryWorld({ path, seed: false, wallet, clock, network }), { db, ops, delivery } = w;
+    const rows = createRecoveryRows({ db, now: clock.now });
+    w.gates.deliveryIdFor = id => rows.get(id).delivery_id;
+    w.gates.followStart = rows.followStart;
+    w.purchases.portalOperation = ops.getByHandoff;
+    const calls = recordWalletCalls(delivery), parts = serviceParts(w, source, SELLER_ENDPOINT);
+    requests.push(calls);
+    const closing = [];
+    async function close() {
+      for (const stop of closing.splice(0)) await stop();
+      w.close();
+      journal.close();
+    }
+    const { admission } = testCreateAdmission({ ...w, now: clock.now });
+    const post = await serveDelivery({ after: stop => closing.push(stop) }, { ...w, signedAdmission: admission });
+    const recorder = createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal });
+    const check = createFetchedRequestCheck({ delivery, journalOf: () => journal, recorderOf: () => recorder, stopped: () => false, now: clock.now,
+      openSource: async () => ({ pins: source.transport.pins, close() {}, async readRpc(route, { params: [call] }) {
+        assert.equal(route, '/');
+        assert.equal(call.message, 'getStorageProof');
+        return { result: 200, response: { asOfBlock: 12, proofs: call.data.storageAddresses.map(storageAddress => ({ storageAddress, record: null })) } };
+      } }) });
+    function order(id, signature) {
+      const read = () => ops.get('acct-relay', id);
+      const protocol = createProtocolPurchases({ db, ops, admission: source.admission, now: clock.now, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS,
+        coordinates: createCoordinateStore({ db }), store: createSqlitePurchaseStore(), ...parts, onAgreementCreateClaimed: delivery.onAgreementCreateClaimed,
+        dacsProtocol: { sellerTransport: parts.sellerTransport, walletAgreement: { rpcUrl, network, journal, sourceCapability: source.transport,
+          walletFactory: delivery.walletFactoryFor(id), readAgreementDelivery: delivery.releaseRecord, signer: null } } });
+      assert.equal(protocol.available, true);
+      const ask = work => {
+        assertSellerRedirected();
+        return delivery.askClient({ operationId: id, journal, ask: work, readBack: read });
+      };
+      return { id, read, lastAttempt: () => read().state.protocol.attempts.at(-1),
+        history: type => ops.history(id).filter(event => event.type === type).map(event => event.data),
+        submit: () => ask(() => protocol.submitAgreement(read(), signature)),
+        recheck: () => ask(() => protocol.recheck(read())),
+        release: () => protocol.retireUnsentAgreementPlan(read()) };
+    }
+    async function purchase(jobId) {
+      const seeded = await seedDelegatedPurchase(w, source, seller, { wallet, jobId, endpoint: SELLER_ENDPOINT, ...parts });
+      rows.create({ operationId: seeded.id, accountId: seeded.read().accountId, wallet: wallet.address, accounts: w.accounts,
+        currentBindingDigest: () => hashOf(canonicalize(source.admission.binding)) });
+      return { ...order(seeded.id, { agreementSignature: wallet.signHex(seeded.agreementMessage) }), token: seeded.token };
+    }
+    async function claimFirst(first) {
+      const start = w.starts.issue(first.read(), wallet.address);
+      const claim = await post('claim', await signedClaim(post, w, start, first), first);
+      assert.equal(claim.status, 200);
+      assert.equal(claim.body.delivery.state, 'claimed');
+    }
+    async function retire(first) {
+      assert.equal(await check.retireFetched(first.id, true), true);
+      assert.equal(first.read().status, 'cancelled');
+      const record = delivery.releaseRecord({ operationId: first.id, accountId: first.read().accountId });
+      assert.equal(record.delivery.signer, 'closed-unused');
+      return record.delivery.mark;
+    }
+    return { w, journal, calls, broadcasts, close, purchase, order, claimFirst, retire };
+  }
+  host = await boot();
+  return { host, refused, addressReads, requests: () => requests.flat(),
+    async restart() {
+      const { journalId } = host.journal;
+      await host.close();
+      host = await boot(journalId);
+      return host;
+    } };
+}
+
+for (const restart of [false, true]) test('the fenced second order gets one CREATE on recheck after the first closes unused' + (restart ? ' across host restart' : ''), async t => {
+  const flow = await orderHost(t), { host } = flow;
+  const first = await host.purchase(JOB), second = await host.purchase(SECOND_JOB);
+  await first.submit();
+  await host.claimFirst(first);
+  const before = await host.journal.entries();
+  // While the first request is live, the client cannot retire it automatically on the second submission.
+  const signatures = await checkFencedOrder(t, host, first, second, before);
+  const mark = await host.retire(first);
+  assert.deepEqual(await host.journal.entries(), before);
+  const current = restart ? await flow.restart() : host;
+  const owner = restart ? current.order(first.id) : first, waiting = restart ? current.order(second.id) : second;
+  assert.deepEqual(await current.journal.entries(), before);
+  assert.match(waiting.lastAttempt().reason, /wallet-fenced/);
+  assert.equal(current.w.delivery.forOperation(waiting.id), null);
+  assert.deepEqual(signatures(), [0, 0]);
+  flow.addressReads.length = 0;
+  assert.equal((await owner.release()).retired, true);
+  assert.ok(flow.addressReads.includes('/storage-program/' + mark.nativeAddress));
+  assert.equal((await current.journal.get('sr2/adapter/' + mark.planId)).stage, 'denied-unsigned');
+  assert.deepEqual(owner.history('protocol_wallet_anchor_not_issued').map(event => event.hostDeliveryId), [mark.deliveryId]);
+  assert.deepEqual(flow.requests().map(call => call.id), [first.id]);
+  assert.equal(current.w.delivery.forOperation(waiting.id), null);
+  await waiting.recheck();
+  const issued = current.w.delivery.forOperation(waiting.id);
+  assert.equal(issued?.state, 'issued', waiting.lastAttempt().reason);
+  assert.notEqual(issued.requestHash, mark.requestHash);
+  assert.deepEqual([waiting.read().status, waiting.read().state.protocol.stage], ['agreement_pending', 'agreement-signing']);
+  const claims = waiting.history('protocol_wallet_anchor_claimed');
+  assert.deepEqual(claims.map(claim => [claim.requestHash, claim.nonce]), [[issued.requestHash, mark.nonce]]);
+  assert.equal(waiting.history('protocol_agreement_signed').length, 1);
+  assert.deepEqual(signatures(), [0, 0]);
+  assert.deepEqual(flow.requests().map(({ id, request }) => [id, request.method]), [[first.id, 'sendTransaction'], [second.id, 'sendTransaction']]);
+  assert.equal(count(current.w), 2);
+  assert.equal(current.broadcasts(), 0);
+  assert.deepEqual(flow.refused, []);
 });
 
 test("effect authority for a held purchase is refused recovery_held", async t => {

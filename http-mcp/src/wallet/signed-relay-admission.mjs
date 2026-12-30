@@ -4,6 +4,7 @@ import * as createLimits from '../../public/portal/agreement-create-limits.mjs';
 import { transaction } from '../store/database.mjs';
 import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { assertSameContext } from '../sdk/purchase-recovery.mjs';
+import { createKeySave } from './key-save.mjs';
 import { createLeaseReturn, leaseNeverUsed } from './lease-return.mjs';
 import { createHandoutMarks, paymentHandedOut } from './payment-handout-mark.mjs';
 import { AUTH_LIMIT, AUTH_RETENTION_MS, paymentAgrees, relayRecord } from './relay-record.mjs';
@@ -240,6 +241,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   const grantByHash = db.prepare('SELECT * FROM signed_relay_grants WHERE capability_hash=?');
+  const keyUse = db.prepare('SELECT * FROM signed_relay_keys WHERE capability_hash=?');
   const capability = db.prepare('SELECT * FROM relay_capabilities WHERE capability_hash=?');
   const purchase = db.prepare("SELECT * FROM operations WHERE id=? AND kind='purchase'");
   const paused = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id=?');
@@ -458,6 +460,9 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       return;
     }
     // The hash covers the content only. The canonical digest covers the signature and every other field too.
+    const saved = keyUse.get(grant.capability_hash);
+    if (saved) requireRelay(saved.lease_hash === grant.lease_hash && saved.tx_hash === hash
+      && saved.reference_block === transaction.content.reference_block, 'signed_relay_request_mismatch');
     const claimed = hasPhase(grant, 'broadcast'), canonical = digest(transaction);
     const confirmed = grant.confirmed_hash === hash && grant.confirmed_canonical_hash === canonical;
     if (phase === 'broadcastTx') {
@@ -577,6 +582,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     return { wallet, kind, phase: read.phase, requestHash };
   }
 
+  const saveKey = createKeySave({ db, now, keyUse, hasPhase, live, checkPurchase, compare, requireRelay, checked, validAccess, object, isHash, createBodyLimit: CREATE_RPC_MAX_BYTES });
+
   function recordLease({ access, leaseId }) {
     requireRelay(typeof leaseId === 'string' && /^[a-f0-9]{32}$/.test(leaseId));
     transaction(db, () => {
@@ -591,7 +598,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   const returns = typeof registeredNativeTransport.giveBackLease === 'function' && createLeaseReturn({
     db, now, giveBackLease: input => registeredNativeTransport.giveBackLease(input),
     checkGrant(row, { key, address, leaseHash, fromPage }) {
-      requireRelay(row.capability_hash === key && isHash(leaseHash) && row.lease_hash === leaseHash
+      requireRelay(row.capability_hash === key && !keyUse.get(key) && isHash(leaseHash) && row.lease_hash === leaseHash
         && row.wallet === address && accounts.walletOwner(address) === row.account_id
         && row.confirmed_hash === null && row.confirmed_canonical_hash === null);
       if (fromPage) {
@@ -664,6 +671,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
     grantCreate: guarded(({ operationId, relay, issuer }) => grant(operationId, relay, 'create', issuer)),
     admitBinding: guarded(input => admit(input, false)),
     admitExecute: guarded(input => admit(input, true)),
+    saveKey: guarded(saveKey),
     recordLease: guarded(recordLease),
     giveBackLease: async input => endLease(beginReturn(input)),
     resumeLeaseReturns,

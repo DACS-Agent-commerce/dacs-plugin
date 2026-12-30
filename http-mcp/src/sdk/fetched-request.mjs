@@ -2,7 +2,7 @@
 // and `createFetchedRequestCheck` ends the purchase on that proof when the server's own records show no signature either. Nothing
 // here signs or sends. One node answers every read, and anything unread, partial or behind proves nothing.
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
-import { retireRequest } from '../portal/agreement-create-evidence.mjs';
+import { hasSignedCopy, retireRequest } from '../portal/agreement-create-evidence.mjs';
 import { resultRecorded } from '../wallet/confirmed-payment-copy.mjs';
 import { verifyDemosTransactionSignature } from '../wallet/demos-transaction-signature.mjs';
 import { readNode } from './chain-reader.mjs';
@@ -66,11 +66,17 @@ export async function proveRequestSpent({ source, request, wallet, signal }) {
   return readProof({ source, request, wallet, signal });
 }
 
-async function readProof({ source, request, wallet, signal }, readMissing) {
+async function readProof({ source, request, wallet, signal }, readMissing, mark) {
   try {
     const { content: planned } = request.transaction, { nonce, to: storageAddress } = planned, { pins } = source;
     if (typeof pins.network !== 'string' || !pins.network || typeof pins.chainIdentity !== 'string' || !pins.chainIdentity
       || pins.network !== request.network || pins.chainIdentity !== planned.chainIdentity) return null;
+    if (mark) {
+      const { asOfBlock, proofs } = await readNode(source, 'getStorageProof', { storageAddresses: [storageAddress] }, signal);
+      if (!Number.isSafeInteger(asOfBlock) || asOfBlock < 0 || !Array.isArray(proofs) || proofs.length !== 1
+        || proofs[0].storageAddress !== storageAddress || proofs[0].record !== null) return null;
+      return { mark, absence: { storageAddress, blockNumber: asOfBlock } };
+    }
     // The history of the wallet, whatever kind its transactions have. It only names the one to read.
     const { status, hash } = await source.chainReader().findTransferAtNonce(wallet, nonce, { signal });
     if (status === 'not-found' && hash === undefined && readMissing) return await readMissing();
@@ -91,10 +97,6 @@ async function readProof({ source, request, wallet, signal }, readMissing) {
     return { nonce: { planned: nonce, transaction: { hash, blockNumber } }, absence: { storageAddress, blockNumber: asOfBlock } };
   } catch { return null; }
 }
-
-// Whether the wallet journal holds signed bytes of the request, in the wallet's lane or in the client's plan.
-const hasSignedCopy = (entries, { logicalAddress, transaction: { content: { to } } }) => entries.some(([, value]) => value?.approved?.logicalAddress === logicalAddress
-  || [value?.signedTransaction, value?.authorizedTransaction].some(signed => signed?.content?.to === to));
 
 // Whether `proof` shows that a signed order ran out on the request's own chain: it names the order's reference block, a checked closing
 // block past the whole window and its margin, and a read of every block between them that does not hold the order.
@@ -119,8 +121,8 @@ function ranOut(proof, order) {
  */
 export function createFetchedRequestCheck({ delivery, journalOf, recorderOf, openSource, stopped, now, proveWindowOver = null }) {
   const running = new Map(), limits = new Map(), { limit, basePauseMs, maxPauseMs } = RECHECK_BOUNDS;
-  const openRequest = operationId => {
-    const unsigned = delivery.unsignedRequest(operationId);
+  const openRequest = (operationId, decline) => {
+    const unsigned = delivery.unsignedRequest(operationId, decline);
     return { fetched: unsigned ?? delivery.leasedRequest?.(operationId), leased: !unsigned };
   };
   async function readWindow(input, operationId, { row, signedTransaction }) {
@@ -144,27 +146,30 @@ export function createFetchedRequestCheck({ delivery, journalOf, recorderOf, ope
     try {
       source = await openSource();
       const { request, wallet } = fetched, input = { source, request, wallet };
-      const proof = await readProof(input, leased ? null : () => readWindow(input, operationId, fetched));
+      const proof = await readProof(input, leased ? null : () => readWindow(input, operationId, fetched), fetched.mark);
       return proof && !hasSignedCopy(await journalOf().entries(), request) && !stopped() ? proof : null;
     } catch { return null; } finally { await source?.close(); }
   }
-  async function readRequestProof(operationId) {
-    if (running.has(operationId)) return running.get(operationId);
-    const { fetched, leased } = openRequest(operationId), { tries, nextAt } = limits.get(operationId) ?? { tries: 0, nextAt: 0 };
+  async function readRequestProof(operationId, decline = false, spentOnly = false) {
+    const { fetched, leased } = openRequest(operationId, decline);
+    if (spentOnly && leased) return null;
+    const key = JSON.stringify([operationId, !spentOnly && Boolean(fetched?.mark)]);
+    if (running.has(key)) return running.get(key);
+    const { tries, nextAt } = limits.get(key) ?? { tries: 0, nextAt: 0 };
     if (!fetched || !openSource || !journalOf() || stopped() || now() < nextAt) return null;
-    const work = read(operationId, fetched, leased).finally(() => {
-      running.delete(operationId);
-      limits.set(operationId, { tries: Math.min(tries + 1, limit), nextAt: now() + Math.min(maxPauseMs, basePauseMs * 2 ** tries) });
+    const work = read(operationId, spentOnly ? { ...fetched, mark: null } : fetched, leased).finally(() => {
+      running.delete(key);
+      limits.set(key, { tries: Math.min(tries + 1, limit), nextAt: now() + Math.min(maxPauseMs, basePauseMs * 2 ** tries) });
     });
-    running.set(operationId, work);
+    running.set(key, work);
     return work;
   }
-  async function retireFetched(operationId) {
+  async function retireFetched(operationId, decline = false) {
     if (delivery.forOperation(operationId)?.retirement === 'retired') return true;
-    const { fetched } = openRequest(operationId);
+    const { fetched } = openRequest(operationId, decline);
     if (!fetched || stopped()) return false;
     try {
-      return (await retireRequest({ delivery, journal: journalOf(), recorder: recorderOf(), ...fetched, readRequestProof, mayRetire: proof => proof !== null && !stopped() })).state === 'retired';
+      return (await retireRequest({ delivery, journal: journalOf(), recorder: recorderOf(), ...fetched, decline, readRequestProof, mayRetire: proof => proof !== null && !stopped() })).state === 'retired';
     } catch { return false; }
   }
   return { readRequestProof, retireFetched };

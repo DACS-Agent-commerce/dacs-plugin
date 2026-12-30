@@ -11,26 +11,33 @@
   "pinnedPackages": [
     {
       "name": "@kynesyslabs/dacs",
-      "integrity": "sha512-D690zk+jGlSg7yqQnRSznTfsV7Cq0PpBRghDlZowkr7bDFUh3RnE+X249ueL9WSHCBHCHaSg0T90vlcYDJ3K2Q=="
+      "integrity": "sha512-1s1OEo99/agZrXX39Vnv1Pn+OFTt+D4zEbwGUqyjjCR26xIhKqkmHeSX5xXiH5ymp8AlIjzTdgiXE6M7fpXPQA=="
     },
     {
       "name": "@kynesyslabs/dacs-client",
-      "integrity": "sha512-8tc2Tc9C9/R8HQJV+QdZzNjEg1Ydw6/9a8QSmdlvt9Ebi+NZD48x+v9qg0S9N+PK7mEXTLr/2BEhpYEEIZPqRg=="
+      "integrity": "sha512-0pcKdqzGYn/6e/R95X9tJxPw10uHxUMz++6aZ9NlhlTZlWGYK4O9C7lmW4x0BuQlFChvxUyYendSc50raIB3Ng=="
     },
     {
       "name": "@kynesyslabs/dacs-node",
-      "integrity": "sha512-bxcRgE1bP0OdrnI82GCtBcXdwpB8VUSS6S9eNhFmub/mp+lOkkF5pTjhXnvJ0qq2+ms0Es1OMPw4C2omcYNKWg=="
+      "integrity": "sha512-k9OLwQxaG9tJLD9vImQvF9CPfu0lVmfcEyZbB5GZaSW61qp/BpGCch///gDN8x71tI32vhqMktqB270dmWr+TA=="
     }
   ],
   "forbiddenDirs": [
-    "src/dacs/"
+    "src/dacs/",
+    "src/chain.ts",
+    "buyer/src/protocol.mjs",
+    "dist/chain.js",
+    "dist/dacs/",
+    "buyer/dist/chain.js",
+    "buyer/dist/dacs/"
   ],
   "scanOnlyRoots": [
-    "src/server.ts"
+    "buyer/src/purchase-tools.mjs"
   ],
   "entries": [
     {
       "name": "dacs_search",
+      "terminal": "directory-search",
       "modules": [
         {
           "file": "buyer/src/tools-discovery.mjs",
@@ -40,6 +47,7 @@
     },
     {
       "name": "dacs_get_listing",
+      "terminal": "listing-verifier",
       "modules": [
         {
           "file": "buyer/src/tools-discovery.mjs",
@@ -53,19 +61,29 @@
     },
     {
       "name": "dacs_buy",
+      "terminal": "purchase-buy",
       "modules": [
         {
           "file": "buyer/src/server.mjs",
           "registration": "dacs_buy"
+        },
+        {
+          "file": "buyer/src/runtime.mjs",
+          "composition": true
         }
       ]
     },
     {
       "name": "dacs_purchase_status",
+      "terminal": "purchase-status",
       "modules": [
         {
           "file": "buyer/src/server.mjs",
           "registration": "dacs_purchase_status"
+        },
+        {
+          "file": "buyer/src/runtime.mjs",
+          "composition": true
         }
       ]
     }

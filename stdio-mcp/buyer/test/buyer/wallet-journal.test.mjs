@@ -611,7 +611,7 @@ test('the history port and the passive verification port call the installed SDK 
   assert.deepEqual([readers.operation('mine'), readers.operation('yours')], [world.readers.operation(id), null]);
   assert.deepEqual(readers.history('mine'), world.readers.history(id));
 
-  const work = history => { assert.deepEqual([Object.keys(history), history.records], [['records', 'laneOwner', 'readChecked'], rows]); return history; };
+  const work = history => { assert.deepEqual([Object.keys(history), history.records], [['records', 'laneOwner', 'readChecked', 'readTakenAgreement'], rows]); return history; };
   const history = await readers.withEffectHistory('mine', 'payment', work);
   assert.ok(Object.isFrozen(history), "the client's own object");
   assert.deepEqual(calls.splice(0), [['withCheckedOperationHistory', {journal: walletJournal, lane, operationId: id}, work]]);
