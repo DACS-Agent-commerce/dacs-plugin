@@ -125,9 +125,9 @@ const STATUS_HELP = new Set([
   'The chain reports the transfer failed. Prepare a new purchase if you still want it.',
   'A transaction was found but it does not match the approved terms. Nothing was accepted as settlement.',
   'The approval window expired before approval. Prepare a new purchase.',
-  'The listing changed or failed re-verification after approval; nothing was sent. Prepare a new purchase.',
-  'This wallet nonce slot was consumed by a transaction that settled another of your operations, so this purchase can never be paid. Nothing was charged for it.',
-  'Cancelled while the buyer wallet nonce proved the payment slot was not consumed, or (a payment handed to a wallet, with the nonce-slot gate on) once another transaction took the slot. A later confirmed read of the old transfer can still settle it.',
+  'The listing changed or failed re-verification. Prepare a new purchase to see the current terms.',
+  'This purchase has ended. See supersededBy in the payment observation for the settled operation. Do not send this payment.',
+  'This purchase was cancelled because no payment was sent or because its payment transaction can no longer execute.',
   'Cancelled after a payment handoff. The saved records do not show whether it was paid. The amount stays reserved for that day.',
   'Cancelled after a payment handoff. The saved records cannot be read right now, so it is unknown whether it was paid or whether the amount stays reserved.',
 ]);
