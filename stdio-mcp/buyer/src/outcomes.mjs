@@ -370,6 +370,11 @@ export async function sayStart(view, read) {
         || protocol.nativePaymentLaneIssued || protocol.payment?.txHash || protocol.settlement?.txHash
         || !Array.isArray(history) || history.some(({ type, data }) => PAYMENT_TRACES.includes(type) || type === 'reported_hash_replaced' || data?.txHash && ['payment_failed', 'cancelled'].includes(type));
       const ended = recordedEnd(operation, history);
+      // Keep the live payment answer and its day-specific reservation notice only while the saved state agrees.
+      const refusal = (slot && ['paid_approval_stale', 'paid_approval_height'].includes(outcome.cause))
+        || (outcome.cause === 'approval_expired' && message?.startsWith(PAYMENT_EXPIRED_TEXT));
+      if (refusal && !possible && operation.id === purchaseId && outcome.code !== STOPPED
+        && ((isRecorded && ended) || (isPending && status === 'payment_handoff' && operation.status === status))) return view;
       if (isPending || possible || !ended) return pendingPayment(view, operation, Boolean(possible), Boolean(ended));
       const free = snapshot.settlementIntents?.some(row => row.purchaseId === purchaseId && row.stage === 'payment'
         && row.state === 'done' && row.release === true && row.settlementId.endsWith(':revoked')

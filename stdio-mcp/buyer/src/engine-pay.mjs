@@ -270,7 +270,7 @@ export function createPayDriver({
 
   // The passive guard reader checks this handoff and the retained CREATE. Only the
   // client's cancellation under the payer lock can prove that the payment cannot run.
-  async function endWithdrawn(owner, saved, reason, markHistory, justWithdrawn) {
+  async function endWithdrawn(owner, saved, reason, markHistory, justWithdrawn, message) {
     const { operation, history } = saved, { id, terms, state } = operation;
     const held = () => {
       const view = mapPurchaseView(readers.operation(id), { isHeldBack: isStopped() });
@@ -298,7 +298,12 @@ export function createPayDriver({
     const closed = savedState(owner, id);
     if (isStopped() || !withdrawnGuard(closed) || !closed.records[2].closed || !isDeepStrictEqual(operation, closed.operation)
       || !isDeepStrictEqual(history, closed.history) || reconciliation.heldStep(id) !== step) return held();
-    const { after, mark } = await cancelAndReread(id, id, markHistory);
+    const { after, mark, cancelErr } = await cancelAndReread(id, id, markHistory);
+    // The local binding is closed. Only describe a failed cancellation as still open if the same withdrawn guard remains.
+    if (cancelErr && ['paid_approval_stale', 'paid_approval_height'].includes(reason) && !isStopped()
+      && step === reconciliation.heldStep(id) && isDeepStrictEqual(closed, savedState(owner, id))) {
+      return { view: withCause(mapPurchaseView(after, { historyMark: mark }), reason, message(false)) };
+    }
     const events = readers.history(id), end = events.at(-1), handoff = history.findLast(row => row.type === 'payment_handoff');
     if (isStopped() || after.status !== 'cancelled' || after.termsHash !== operation.termsHash || after.accountId !== operation.accountId
       || after.state.protocol.nativePaymentRequestHash !== state.protocol.nativePaymentRequestHash
@@ -308,7 +313,7 @@ export function createPayDriver({
     await markPaymentFailed(owner, id);
     await closeOpenApprovals({ guard, journal }, owner, { purchaseId: id, reason });
     renewed.delete(id);
-    return { confirmedCancellation: true, view: withCause(mapPurchaseView(after, { historyMark: mark }), reason, UNSIGNED_PAYMENT_TEXT) };
+    return { confirmedCancellation: true, view: withCause(mapPurchaseView(after, { historyMark: mark }), reason, message(true)) };
   }
 
   async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory, { threeHeights = false, threeFees = true, justWithdrawn = false } = {}) {
@@ -316,16 +321,19 @@ export function createPayDriver({
     if (canReadIssuance) {
       // A replacement preview ends the previous decision even while the client is checking cancellation.
       const before = savedState(owner, purchaseId), previous = asked.get(purchaseId);
-      if (withdrawnGuard(before)) return endWithdrawn(owner, before, reason, markHistory, justWithdrawn);
+      const message = confirmed => reason === 'paid_approval_stale' && threeFees ? (confirmed ? FEE_CHANGED_TEXT : FEE_CHANGED_OPEN_TEXT)
+        : reason === 'paid_approval_height' && threeHeights ? (confirmed ? HEIGHT_REFUSED_TEXT : HEIGHT_REFUSED_OPEN_TEXT)
+        : reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : UNSIGNED_PAYMENT_TEXT;
+      if (withdrawnGuard(before)) return endWithdrawn(owner, before, reason, markHistory, justWithdrawn, message);
       if (!before.isOut && asked.has(purchaseId)) asked.set(purchaseId, reason);
       const result = await endRecorded(owner, purchaseId, reason);
       const saved = savedState(owner, purchaseId);
       if (saved.isOut && !before.isOut && asked.has(purchaseId)) asked.set(purchaseId, previous);
       if (saved.isOut || result.view.message === HELD_HANDOFF_TEXT || ['writes_stopped', 'purchase_held_unmatched'].includes(result.view.outcome.code)) return result;
-      const message = reason === 'paid_approval_stale' && threeFees ? (result.confirmedCancellation ? FEE_CHANGED_TEXT : FEE_CHANGED_OPEN_TEXT)
-        : reason === 'paid_approval_height' && threeHeights ? (result.confirmedCancellation ? HEIGHT_REFUSED_TEXT : HEIGHT_REFUSED_OPEN_TEXT)
-        : reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : UNSIGNED_PAYMENT_TEXT;
-      return { ...result, view: withCause(result.view, reason, message) };
+      const text = reason === 'approval_expired'
+        ? PAYMENT_EXPIRED_TEXT + ' ' + (result.confirmedCancellation ? result.view.message : UNSIGNED_PAYMENT_TEXT)
+        : message(result.confirmedCancellation);
+      return { ...result, view: withCause(result.view, reason, text) };
     }
     if (paySlot(owner, purchaseId)?.writeState === 'issued') return { view: mapPurchaseView(readers.operation(purchaseId)) };
     const [staleMsg, openMsg] = reason === 'paid_approval_stale' ? (threeFees ? [FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT] : [UNSIGNED_PAYMENT_TEXT, UNSIGNED_PAYMENT_TEXT])
