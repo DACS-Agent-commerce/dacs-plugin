@@ -33,7 +33,7 @@ const answered = (response) => Response.json({ result: 200, response, require_re
 function signedContent(content) {
   const { from, to, amount } = content, edit = (type, operation, account, value) => ({ type, operation, isRollback: false, account, txhash: '', amount: value });
   return { ...content, transaction_fee: fee(), from_ed25519_address: from,
-    gcr_edits: [edit('balance', 'remove', from, amount), edit('balance', 'add', to, amount), edit('balance', 'remove', from, 1), edit('nonce', 'add', from, 1)], reference_block: 41 };
+    gcr_edits: [edit('balance', 'remove', from, amount), edit('balance', 'add', to, amount), edit('balance', 'remove', from, '1000000000'), edit('nonce', 'add', from, 1)], reference_block: 41 };
 }
 
 /**

@@ -189,7 +189,7 @@ export function paymentContent(address, { nonce = 2, fees = fee(), unsigned = fa
   const content = { type: 'native', from: address, to: PAYEE, amount: AMOUNT_OS, data: ['native', { nativeOperation: 'send', args: [PAYEE, AMOUNT_OS] }],
     nonce, timestamp: START, transaction_fee: unsigned ? zeroFee : fees };
   return unsigned ? content : { ...content, from_ed25519_address: address, gcr_edits: [edit('balance', 'remove', address, AMOUNT_OS), edit('balance', 'add', PAYEE, AMOUNT_OS),
-    edit('balance', 'remove', address, 1), edit('nonce', 'add', address, 1)], reference_block: 41 };
+    edit('balance', 'remove', address, '1000000000'), edit('nonce', 'add', address, 1)], reference_block: 41 };
 }
 
 /** The retained Agreement CREATE request of a job at `nonce` and its signed content. */
