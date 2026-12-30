@@ -30,15 +30,6 @@ const PAY = { to: ADDR_B, amount_dem: '1' };
 const GIST = `https://gist.github.com/alice/${'a'.repeat(32)}`;
 /** What the SDK asks GitHub for before it builds the attestation of `GIST`. */
 const GITHUB_USER = '/users/alice';
-const REF = { anchor: { kind: 'storage-program', locator: 'stor-' + HASH.slice(0, 40) }, contentHash: HASH };
-const OFFER = {
-  role: 'seller', listing_ref: { listingId: 'weather-api', version: 1, contentHash: HASH }, self_bundle_hash: HASH, self_vet_record_ref: REF,
-  price: { amount: '1', currency: 'DEM' }, deliverable: { deliverableType: 'storage-program', hash: HASH }, deadline_unix_ms: Date.parse('2027-01-01T00:00:00Z'),
-};
-const LISTING = {
-  listing_id: 'weather-api', listing_version: 1, display_name: 'Weather Co', pricing: { kind: 'fixed', price: { amount: '1', currency: 'DEM' } },
-  offering: { title: 'Hourly weather', description: 'forecast', category: 'data.weather', tags: ['weather'], deliverable: { kind: 'attested-payload', payloadFormat: 'application/json' } },
-};
 /** What a person who finds the lock taken must read. */
 const IN_USE = /in use, or a server stopped while using it.*Try again when that server has finished.*stop both servers, check on the chain whether the last payment went out, then remove/;
 
@@ -85,23 +76,12 @@ function replaceFs(t: TestContext, method: 'openSync' | 'closeSync' | 'unlinkSyn
   return restore;
 }
 
-async function counterpartyOffer(buyer: string) {
-  const seller = await harness({}, { wallet: new MockWallet(keypair(31)) });
-  const signed = await submit(seller, 'demos_dacs_create_offer_prepare', { ...OFFER, counterparty: { primary_claim: 'key:' + buyer.slice(2), bundle_hash: HASH, vet_record_ref: REF } });
-  rmSync(seller.config.stateDir, { recursive: true, force: true });
-  return signed.json.signed_offer;
-}
-
 const PATHS: Array<[string, (h: Locked, round: number) => Promise<{ isError: boolean; text: string }>, string[]]> = [
   ['a payment', (h) => submit(h), ['preparePay', 'broadcast']],
   ['the payment to itself', (h) => submit(h, 'demos_onboard_test_payment', {}), ['preparePay', 'broadcast']],
   ['an identity attestation', (h) => submit(h, 'demos_identity_attest_prepare', { kind: 'github', proof: GIST }), ['prepareAttest', 'broadcast']],
   ['an identity proof text', (h) => submit(h, 'demos_identity_proof_payload', { context: 'github', subject: 'alice' }), ['proofPayload']],
   ['the check of a published proof', (h) => h.call('demos_onboard_check_proof', { kind: 'github', username: 'alice', proof_url: GIST }), ['proofPayload']],
-  ['an offer', (h) => submit(h, 'demos_dacs_create_offer_prepare', { ...OFFER, counterparty: { primary_claim: 'key:' + ADDR_B.slice(2), bundle_hash: HASH, vet_record_ref: REF } }), ['signUtf8']],
-  ['a Listing', (h, round) => submit(h, 'demos_dacs_listing_prepare', { ...LISTING, listing_version: round }), ['signUtf8', 'signUtf8']],
-  ['an accepted offer with its payment', async (h) => submit(h, 'demos_dacs_accept_prepare', { offer: await counterpartyOffer(h.wallet.address) }), ['preparePay', 'signUtf8', 'broadcast']],
-  ['an accepted offer without a payment', async (h) => submit(h, 'demos_dacs_accept_prepare', { offer: await counterpartyOffer(h.wallet.address), pay: false }), ['signUtf8']],
 ];
 
 for (const [what, run, expected] of PATHS) {
@@ -287,9 +267,6 @@ test('the list of calls that use the wallet key is closed, and each one runs und
     'chain.ts: connectWallet in openWallet',
     'chain.ts: signMessage in signUtf8',
     'chain.ts: broadcast in broadcast',
-    // The signer the Listing tool hands over, see below.
-    'dacs/listing.ts: signUtf8 in sealListing',
-    'dacs/listing.ts: signUtf8 in sealListing',
     // A new wallet's own phrase, before it is a keystore.
     'index.ts: connectWallet in keystoreCreate',
     'index.ts: connectWallet in serve',
@@ -308,14 +285,10 @@ test('the list of calls that use the wallet key is closed, and each one runs und
     'server.ts: proofPayload in demos_identity_proof_payload',
     'server.ts: prepareAttest in demos_identity_attest_prepare [stage]',
     'server.ts: broadcast in demos_identity_attest_prepare [stage]',
-    'server.ts: signUtf8 in demos_dacs_create_offer_prepare [stage]',
-    'server.ts: signUtf8 in demos_dacs_listing_prepare [stage]',
-    'server.ts: signUtf8 in demos_dacs_accept_prepare [stage]',
-    'server.ts: broadcast in demos_dacs_accept_prepare [stage]',
     'wallet-policy.ts: openWallet in createLegacyWalletOpener',
     'wallet-policy.ts: loadMnemonic in createLegacyWalletOpener',
   ]);
-  assert.deepEqual(executes, ['preparePayment [stage]', 'demos_dacs_accept_prepare [stage]', 'demos_tx_submit [withKeystoreLock]'], 'a staged write runs only from the submit tool, under the lock');
+  assert.deepEqual(executes, ['preparePayment [stage]', 'demos_tx_submit [withKeystoreLock]'], 'a staged write runs only from the submit tool, under the lock');
 });
 
 const OUTCOMES: Array<[string, (h: Locked) => void, string | RegExp, string[], bigint]> = [

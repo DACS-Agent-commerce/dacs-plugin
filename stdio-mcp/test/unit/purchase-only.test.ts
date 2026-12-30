@@ -13,7 +13,8 @@ import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
 import { harness, ADDR_B, MNEMONIC } from '../helpers.js';
 import { loadConfig, writeBlocker } from '../../src/config.js';
-import { createLegacyWalletOpener } from '../../src/wallet-policy.js';
+import { createLegacyEffectGuard, createLegacyWalletOpener } from '../../src/wallet-policy.js';
+import { WriteAttemptRefusedError } from '@kynesyslabs/dacs/write-attempt-guard';
 import { SecretGuard } from '../../src/secrets.js';
 
 const FENCED = /purchase-only wallet: legacy signing is disabled/;
@@ -730,14 +731,70 @@ function post(url: string, form: Record<string, string>): Promise<string> {
   });
 }
 
-test('purchase-only filters new legacy DACS names on both surfaces', async () => {
+test('each legacy effect guard uses its own opener configuration', async (t) => {
+  const mk = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'effect-guard-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const keystorePath = join(dir, 'wallet.keystore.json');
+    writeFileSync(keystorePath, 'synthetic placeholder');
+    const cfg = loadConfig({ DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: keystorePath, DEMOS_CONFIRM_CHANNELS: 'stderr' });
+    cfg.rpcIsKnownTestnet = true;
+    return { dir, keystorePath, cfg };
+  };
+  const a = mk();
+  const b = mk();
+  const guardA = createLegacyEffectGuard(a.cfg);
+  const guardB = createLegacyEffectGuard(b.cfg);
+  assert.equal(guardA(), undefined);
+  assert.equal(guardB(), undefined);
+
+  for (const [markerPath, label] of [
+    [join(a.dir, 'STOP'), 'STOP'],
+    [join(a.dir, 'KILL'), 'KILL'],
+    [`${a.keystorePath}.purchase-only`, 'purchase-only'],
+  ] as const) {
+    writeFileSync(markerPath, '');
+    assert.throws(() => guardA(), (e: unknown) => e instanceof WriteAttemptRefusedError && e.code === 'write_attempt_refused', label);
+    assert.equal(guardB(), undefined, `${label} must not affect config B`);
+    rmSync(markerPath);
+    assert.equal(guardA(), undefined);
+  }
+
+  a.cfg.writesEnabled = false;
+  assert.throws(() => guardA(), (e: unknown) => e instanceof WriteAttemptRefusedError && e.code === 'write_attempt_refused');
+  assert.equal(guardB(), undefined);
+  a.cfg.writesEnabled = true;
+
+  // Verify opener forwards beforeEffect as third argument while keeping beforeKeyLoad as second.
+  const mnFile = join(a.dir, 'mnemonic');
+  writeFileSync(mnFile, MNEMONIC, { mode: 0o600 });
+  a.cfg.mnemonicFile = mnFile;
+  let seenSecond: (() => void) | undefined;
+  let seenThird: (() => undefined) | undefined;
+  const open = createLegacyWalletOpener(a.cfg, new SecretGuard(), {
+    openWallet: async (_m, beforeKeyLoad, beforeEffect) => {
+      seenSecond = beforeKeyLoad;
+      seenThird = beforeEffect;
+      throw new Error('stop after capture');
+    },
+  });
+  await assert.rejects(open(), /stop after capture/);
+  assert.equal(typeof seenSecond, 'function');
+  assert.equal(typeof seenThird, 'function');
+  assert.equal(seenThird!(), undefined);
+  writeFileSync(`${a.keystorePath}.purchase-only`, '');
+  assert.throws(() => seenSecond!(), FENCED);
+  assert.throws(() => seenThird!(), (e: unknown) => e instanceof WriteAttemptRefusedError && e.code === 'write_attempt_refused');
+});
+
+test('the legacy prefix skip is removed on both surfaces', async () => {
   const { createServer } = await import('../../src/server.js');
   const h = await harness();
   for (const surface of ['full', 'keyless'] as const) {
     for (const purchaseOnly of [false, true]) {
       const server = createServer({ ...h, surface, config: { ...h.config, purchaseOnly }, openWallet: async () => h.wallet });
       const probe = (name: string) => server.registerTool(name, { description: 'probe' }, async () => ({ content: [] }));
-      assert.equal(Boolean(probe('demos_dacs_probe')), !purchaseOnly);
+      assert.ok(probe('demos_dacs_probe'));
       assert.ok(probe('demos_probe'));
       await server.close();
     }
