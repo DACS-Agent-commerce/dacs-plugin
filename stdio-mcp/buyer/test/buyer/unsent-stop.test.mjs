@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createFactoryWorld, observed } from '../helpers/factory-world.mjs';
 
-const { unclaimedText } = await import('../helpers/start-answers.mjs');
+const { KEPT } = await import('../../src/outcomes.mjs');
 const journalOf = w => JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8'));
 /** All that is saved of every purchase: both amounts, the approvals and the client's rows with their history. */
 function savedOf(w) {
@@ -48,7 +48,7 @@ for (const [name, ask] of Object.entries(FORMS)) test(`${name}: a stop that appe
     leave();
     await held;
     const { isError = false, structuredContent: { purchaseId, status, outcome, next, message } } = await answer;
-    assert.deepEqual([isError, purchaseId, status, outcome, next, message], [false, id, 'agreement_pending', { class: 'held', code: 'writes_stopped', reason: 'kill', retry: 'none', transportInvoked: null }, 'none', unclaimedText(row.expires_at)], marker);
+    assert.deepEqual([isError, purchaseId, status, outcome, next, message], [false, id, 'agreement_pending', { class: 'held', code: 'writes_stopped', reason: 'kill', retry: 'none', transportInvoked: null }, 'none', KEPT], marker);
     assert.deepEqual(savedOf(w), saved, marker);
     // A call that begins during the stop is refused at once.
     assert.deepEqual((await ask(w, call, id)).structuredContent, { code: 'writes_stopped' });

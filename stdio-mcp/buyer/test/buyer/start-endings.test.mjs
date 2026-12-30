@@ -298,7 +298,7 @@ test('a Start that fails after its reservation and before its wallet opens names
     ['a guard that does not begin the step', fails('guard.beginStep'), 'step_failed'],
   ].map(([name, before, code]) => [name, async t => {
     const run = await runStart(t, { before });
-    assert.deepEqual([run.answer.code, run.view?.outcome.code, run.view?.outcome.retry, run.view?.next, run.view?.message, run.saved.held], [null, code, 'none', 'none', unclaimedText(run.operation.expiresAt), BOTH], run.answer.message);
+    assert.deepEqual([run.answer.code, run.view?.outcome.code, run.view?.outcome.retry, run.view?.next, run.view?.message, run.saved.held], [null, code, 'none', 'none', code === 'writes_stopped' ? KEPT : unclaimedText(run.operation.expiresAt), BOTH], run.answer.message);
     assertOnlyApproved(run);
     assert.deepEqual(['adapter.walletFor', 'service.cancel', 'lane.releaseUnsentStart'].map(run.world.count), [0, 0, 0]);
     if (code === 'writes_stopped') return;
