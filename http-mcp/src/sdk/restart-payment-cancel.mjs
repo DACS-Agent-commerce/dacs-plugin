@@ -10,7 +10,7 @@ import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-hist
 import { transaction } from '../store/database.mjs';
 import { verifyDemosSignature } from '../wallet/demos-signature.mjs';
 import { savedGrant } from '../wallet/relay-record.mjs';
-import { executedPaymentMatches, resultRecorded } from '../wallet/confirmed-payment-copy.mjs';
+import { answeredPaymentMatches, resultRecorded } from '../wallet/confirmed-payment-copy.mjs';
 import { createConfirmedHashReader, transferDigest } from '../wallet/signed-relay-admission.mjs';
 import { readNode } from './chain-reader.mjs';
 
@@ -138,7 +138,7 @@ async function failedProof({ source, terms, wallet, copy, saved, last, keepUsed,
     || resultRecorded({ ...status, state: 'included' }, block) !== true) return null;
   const body = await readNode(source, 'getTxByHash', { hash });
   if (body?.hash !== hash || body.blockNumber !== block || body.status !== 'failed'
-    || !executedPaymentMatches(body.content, content, hash)
+    || !answeredPaymentMatches(body, content, hash)
     || (Object.hasOwn(body, 'signature') && !isDeepStrictEqual(body.signature, signature))) return null;
   const info = await readNode(source, 'getNetworkInfo', {});
   const signed = message => verifyDemosSignature({ address: wallet, message, signature: signature.data });

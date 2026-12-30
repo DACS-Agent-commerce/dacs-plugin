@@ -3,6 +3,7 @@
 // saved copy themselves: the readers of the running server and of a restart don't use the copy yet.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import './helpers/lift-purchase-hold.mjs';
 import { failureProof, saveFailureCheck } from './helpers/payment-failure-proof.mjs';
 
@@ -310,4 +311,18 @@ test('a confirmed payment with another reported hash refuses a cancel, and the p
   assert.equal(s.w.ops.get(s.state.account, 'purchase').status, 'settled_verified');
   assert.equal(coordinates.get('purchase').reportedTxHash, p.tx.hash);
   assert.equal(s.node.broadcasts.filter((tx) => tx.content.type === 'native').length, 0);
+});
+
+test('a saved copy matches the node form that names the reference block beside the content, and no other block', async () => {
+  const { confirmedCopyMatchesChain } = await import('../src/wallet/confirmed-payment-copy.mjs');
+  const recorded = JSON.parse(readFileSync(new URL('./fixtures/recorded-native-payment.json', import.meta.url), 'utf8'));
+  const body = recorded.reads.getTxByHash, content = JSON.parse(recorded.listRowContent), { hash, blockNumber } = body;
+  for (const edit of content.gcr_edits) edit.txhash = '';
+  assert.ok(!Object.hasOwn(body.content, 'reference_block'));
+  const seen = { status: 'included', execution: 'executed', txHash: hash, blockNumber, includedAt: 1797525044000, nonce: 1, amountOs: content.amount,
+    payer: content.from, payee: content.to };
+  const matches = (answer) => confirmedCopyMatchesChain({ seen, body: answer, copy: { content }, hash });
+  assert.equal(matches(body), true);
+  assert.equal(matches({ ...body, attrs: { ...body.attrs, reference_block: content.reference_block + 1 } }), false);
+  assert.equal(matches({ ...body, attrs: undefined }), false);
 });
