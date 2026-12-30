@@ -118,8 +118,8 @@ function createAdmission({ binding, currentLocal, clock, guards }) {
  * `approvalReader(real)` another reader of the buyer's approval for the seller requests.
  * - events is `{name, args}` of every call of the readers, service, guard, lane, saved purchases, wallet, bridge wallet and page, in order.
  * - on(name, handler) runs `handler(run, ...args)` in place of the named call, where `run()` makes it. `on(name, null)` ends that. `hooks` are
- *   such handlers by name from the very start. `saves.updateApprovals` is each save of the approval records by the reconciliation, and
- *   `plans.put` each save of the client in its wallet journal, as `(key, record)`.
+ *   such handlers by name from the very start. `saves.updateApprovals` is each save of the approval records by the reconciliation.
+ *   `history.signed` wraps the signed CREATE append when set at open. `plans.put` wraps each save in the wallet journal as `(key, record)`.
  * - rail is what the reader of the Listing answers about its rail.
  * - saved(purchaseId) reads back what is stored, and close() ends everything that a process would hold.
  */
@@ -146,6 +146,13 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const rig = createStepSessionRig(t, { clock, guards, home: dir, seller: SELLER.claim, isRegistered: claim => claim === SELLER.claim, findPurchase: byJob }), { node } = (await rig.prepare()).opening;
   const { expectedAddress: address, binding, currentLocal, keystorePath, opening: { owner: transport, durableJournal } } = await rig.prepare();
   const advance = ms => { offset += ms; }, { put } = durableJournal;
+  if (hooks['history.signed']) {
+    const { appendUnderLock } = durableJournal;
+    durableJournal.appendUnderLock = (lane, key, record) => {
+      const append = () => appendUnderLock(lane, key, record);
+      return record.kind === 'create' && record.state === 'signed' ? hooks['history.signed'](append, record) : append();
+    };
+  }
   durableJournal.put = (...args) => handlers.has('plans.put') ? handlers.get('plans.put')(() => put(...args), ...args) : put(...args);
   includeBroadcasts(node, clock, advance, join(dir, 'node.json'));
   t.mock.method(globalThis, 'fetch', (input, init) => new URL(input?.url ?? input).origin === new URL(ENDPOINT).origin ? node.fetch(input, init) : nativeFetch(input, init));
@@ -293,7 +300,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   const buyer = Object.freeze({ ...shipped, buy(args) { openBuys++; return shipped.buy(args).finally(() => { openBuys--; }); } });
   const world = {
     home: dir, journalFile: `${keystorePath}.purchases.json`, clock, guards, node, rig, seller, listings, journal, ledger, lane, guard, service, protocol, reconciliation: gate, settlementEvidence, readers, savedPurchases, ops, db: opened.db, address, binding, allowed, rail, pages, links, events, bridges, bridgeWallets,
-    anchorPermit, options, requestOf, names, close, durableJournal, walletLane: laneKey, accountId: built.accountId,
+    anchorPermit, options, requestOf, names, close, durableJournal, observeBinding: sourceCapability.observeBinding, walletLane: laneKey, accountId: built.accountId,
     buyer,
     advance, stop: reason => { stopReason = reason; }, closePages: () => real.close(),
     /** Change what is saved for the newest purchase, as another writer of the store would. */
