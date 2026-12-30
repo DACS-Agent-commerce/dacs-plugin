@@ -8,6 +8,28 @@ const { OperationError } = await import('@kynesyslabs/dacs-client');
 const { endingTexts } = await import('../../src/outcomes.mjs');
 const { createBuyerServer } = await import('../../src/server.mjs');
 
+for (const how of ['declined', 'expired']) {
+  test(`after a payment that was ${how} the same buyer orders the same Listing again and pays once`, async t => {
+    let asked = 0;
+    const world = await createPayWorld(t, {
+      confirmOrderRead: true,
+      answer(page, w) {
+        if (page.kind !== 'pay-approval' || ++asked > 1) return 'approve';
+        if (how === 'declined') return 'deny';
+        w.advance(301_000);
+        return 'leave';
+      },
+    });
+    const first = await world.buy(), { id } = world.newest();
+    assert.deepEqual([first.code, first.value?.outcome.code], [null, 'order_recorded_never_paid'], first.message);
+    assert.deepEqual([world.rig.counts().signatures, world.node.broadcasts], [1, 1]);
+    const next = await world.buy(undefined, { newPurchase: true });
+    assert.deepEqual([next.code, next.value?.status], [null, 'settled_verified'], next.message);
+    assert.notEqual(next.value.purchaseId, id);
+    assert.deepEqual([world.rig.counts().signatures, world.node.broadcasts], [3, 3], 'one order record and one payment more');
+  });
+}
+
 for (const decision of ['Start unavailable', 'Pay unavailable', 'Pay declined', 'Pay expired']) {
   test(`${decision} preserves the spending total and a repeat adds no signature or send`, async t => {
     const start = decision === 'Start unavailable';
