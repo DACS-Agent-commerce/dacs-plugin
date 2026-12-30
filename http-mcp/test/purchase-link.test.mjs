@@ -167,18 +167,37 @@ test('each clock ends approval, and malformed link times admit no read or report
 });
 
 test('the installed client decides access to an elapsed payment link', async t => {
-  const { seed, clock, accountId, purchases, h } = await world(t, null);
-  const { id, token, post, args } = seed('installed', 'payment_handoff');
-  const snapshot = purchases.portalOperation(id, token);
+  const { seed, clock, accountId, purchases, h, node, requests } = await world(t, null);
+  const { id, token, post, args } = seed('installed', 'payment_handoff'), unpaid = seed('unpaid', 'approved');
+  const snapshot = purchases.portalOperation(id, token), unpaidSnapshot = purchases.portalOperation(unpaid.id, unpaid.token);
   clock.value += WEEK;
-  assert.throws(() => purchases.portalOperation(id, token), missing);
-  assert.throws(() => purchases.status(accountId, id), missing);
-  assert.throws(() => purchases.planRunning(snapshot), missing);
-  await assert.rejects(purchases.reportWalletResult({ ...args, txHash: hash }), missing);
-  await assert.rejects(purchases.protocolRecheck(args), missing);
-  await assert.rejects(purchases.verifyDeal({ accountId, operationId: id }), missing);
-  for (const route of ['view', 'protocol/recheck', 'auto/recheck', 'report']) assert.deepEqual(await post(route, { txHash: hash }), absent);
+  // Without a payment that may be out nothing is read any more.
+  assert.throws(() => purchases.portalOperation(unpaid.id, unpaid.token), missing);
+  assert.throws(() => purchases.status(accountId, unpaid.id), missing);
+  assert.throws(() => purchases.planRunning(unpaidSnapshot), missing);
+  await assert.rejects(purchases.reportWalletResult({ ...unpaid.args, txHash: hash }), missing);
+  await assert.rejects(purchases.protocolRecheck(unpaid.args), missing);
+  await assert.rejects(purchases.verifyDeal({ accountId, operationId: unpaid.id }), missing);
+  for (const route of ['view', 'protocol/recheck', 'auto/recheck', 'report']) assert.deepEqual(await unpaid.post(route, { txHash: hash }), absent);
   assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM purchase_wallet_reports').get().n, 0);
+  // A payment that may be out is still read, and only read.
+  assert.equal(purchases.portalOperation(id, token).status, 'payment_handoff');
+  assert.equal(purchases.status(accountId, id).operation.status, 'payment_handoff');
+  assert.equal(purchases.planRunning(snapshot), false);
+  assert.equal((await purchases.verifyDeal({ accountId, operationId: id })).verification.outcome, 'readback_only');
+  for (const route of ['view', 'protocol/recheck', 'auto/recheck']) {
+    const { status, body } = await post(route);
+    assert.deepEqual([status, body.status, body.linkReadbackOnly], [200, 'payment_handoff', true], route);
+  }
+  for (const action of ['approve', 'prepareHandoff', 'cancel', 'completionRequest', 'completionCountersign', 'nativePaymentLane']) {
+    await assert.rejects(purchases[action](args), missing, action);
+  }
+  await assert.rejects(purchases.protocolRecheck({ ...args, resume: true }), missing);
+  for (const route of ['challenge', 'approve', 'decline', 'withdraw-approval', 'handoff', 'native-payment/lane', 'completion/request', 'completion/countersign']) {
+    assert.deepEqual(await post(route), absent, route);
+  }
+  assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM relay_capabilities').get().n, 0);
+  assert.equal(node.reads.length, requests, 'the node is asked for nothing');
 });
 
 // A client with a fixture observation and the app's actual coordinate and operation stores.
@@ -333,7 +352,8 @@ for (const installedOnly of [false, true]) {
           // Startup uses an account read on an offline Agreement. The page uses the purchase link.
         assert.equal(result.outcome, 'agreement_payment_held');
           check(false);
-          assert.deepEqual(await post('view'), absent);
+          const { status, body } = await post('view');
+          assert.deepEqual([status, body.status, body.linkReadbackOnly], [200, 'broadcast_reported', true]);
           return;
         }
         assert.equal(result.outcome, 'verified');
