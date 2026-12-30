@@ -174,7 +174,9 @@ export async function createPayWorld(t, {
         if (res !== undefined) return res;
       }
       const { listingId, version, seller } = request;
-      return createListingVerifierDouble({ listing: listingOf(listingId), payee: SELLER.address }).verify({ listingId, version, seller, fresh: true });
+      const verified = await createListingVerifierDouble({ listing: listingOf(listingId), payee: SELLER.address }).verify({ listingId, version, seller, fresh: true });
+      verified.evidence.chainMode = chain.evidenceMode;
+      return verified;
     },
   };
   const seller = createStartSeller({
