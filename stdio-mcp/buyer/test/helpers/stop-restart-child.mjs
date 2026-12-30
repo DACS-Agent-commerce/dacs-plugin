@@ -106,10 +106,10 @@ try {
       assert.equal(view.outcome.class, 'unknown');
       if (cut === 'approval') {
         assert.equal(view.outcome.code, 'unavailable');
-        assert.equal(view.message, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. This version cannot end the purchase yet. The reserved amount still counts toward the daily limit of the day it is counted for.");
+        assert.equal(view.message, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. This call could not end the purchase. Try again with its purchase ID after the saved approval or purchase expires. The reserved amount still counts toward the daily limit of the day it is counted for.");
       } else {
         assert.equal(view.outcome.code, 'purchase_release_unproven');
-        assert.equal(view.message, 'The order was recorded. The seller was not paid. After the deadline, a request for the same Listing can end this purchase. The reserved amount still counts toward the daily limit of the day it is counted for.');
+        assert.equal(view.message, 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.');
       }
       retained();
     }
