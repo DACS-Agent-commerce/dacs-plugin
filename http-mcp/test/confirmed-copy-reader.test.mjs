@@ -243,6 +243,11 @@ test('each fact of the observation and of the transaction is compared on its own
   const answered = await reader.observePurchaseTransfer(hash);
   assert.equal(answered.status, 'included');
   assert.equal(answered, seen, 'the client finds the transaction it verified only through its own observation, never through a copy');
+  // Keep the included observation and node body identical. Only the saved copy differs.
+  const changedCopy = { ...p.tx, content: { ...p.tx.content, timestamp: p.tx.content.timestamp + 1 } };
+  const mismatch = await buildChainReader(s, { confirmedCopy: () => changedCopy,
+    reads: () => ({ observePurchaseTransfer: async () => seen, getTransaction: async () => body }) });
+  assert.deepEqual(await mismatch.reader.observePurchaseTransfer(hash), { status: 'unavailable', reason: 'confirmed payment readback unverified' });
   const matches = (seenChange = {}, bodyChange = {}, contentChange = {}) => confirmedCopyMatchesChain({ hash, seen: { ...seen, ...seenChange },
     body: { ...body, content: { ...body.content, ...contentChange }, ...bodyChange }, copy: { ...p.tx, content: { ...p.tx.content, ...contentChange } } });
   assert.equal(matches(), true);

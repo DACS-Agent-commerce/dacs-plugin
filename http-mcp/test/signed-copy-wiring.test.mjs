@@ -548,7 +548,8 @@ test('restart readback keeps allowUnretained false on observeTransfer while obse
   const p = await paidPurchase(t, { reported: false, retained: false });
   const { tx } = seedConfirmedCopy(p);
   const { db, services } = p.w.h.app;
-  const seenCalls = [];
+  const seenCalls = [], proofReads = [];
+  let original;
   const baseParts = services.switchOn.restartParts;
   let observeTransferResult = null;
   let observePurchaseResult = null;
@@ -561,12 +562,18 @@ test('restart readback keeps allowUnretained false on observeTransfer while obse
         const realReader = real.chainReader();
         return {
           ...real,
+          readRpc: async (path, body, opts) => {
+            const request = body?.params?.[0];
+            if (['getTransactionStatus', 'getTxByHash'].includes(request?.message)) proofReads.push([request.message, request.data.hash]);
+            return real.readRpc(path, body, opts);
+          },
           chainReader: () => ({
             ...realReader,
             observePassiveTransfer: async (hash, opts) => {
               seenCalls.push({ hash, allowUnretained: opts?.allowUnretained });
               if (!opts?.allowUnretained) return { status: 'unavailable', reason: 'no retained copy' };
-              return { status: 'included', execution: 'executed', txHash: hash, blockNumber: p.node.block.number, includedAt: Date.now(), nonce: tx.content.nonce, amountOs: tx.content.amount, payer: tx.content.from, payee: tx.content.to };
+              original = { status: 'included', execution: 'executed', txHash: hash, blockNumber: p.node.block.number, includedAt: Date.now(), nonce: tx.content.nonce, amountOs: tx.content.amount, payer: tx.content.from, payee: tx.content.to };
+              return original;
             },
           }),
         };
@@ -588,6 +595,8 @@ test('restart readback keeps allowUnretained false on observeTransfer while obse
     { hash: tx.hash, allowUnretained: false },
     { hash: tx.hash, allowUnretained: true },
   ]);
+  assert.deepEqual(proofReads, [['getTransactionStatus', tx.hash], ['getTxByHash', tx.hash]]);
+  assert.equal(observePurchaseResult, original);
   assert.notEqual(observeTransferResult?.status, 'included');
   assert.deepEqual([observePurchaseResult?.status, observePurchaseResult?.txHash], ['included', tx.hash]);
 });
