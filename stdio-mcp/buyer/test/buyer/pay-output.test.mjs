@@ -11,7 +11,7 @@ import { connectTools, expectResult } from '../helpers/tool-client.mjs';
 const { OperationError, PURCHASE_STATUS_HELP, SellerRefusedError } = await import('@kynesyslabs/dacs-client');
 const { projectBuyerListing } = await import('../../src/listing.mjs');
 const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
-const { endingTexts, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, KEPT_AMOUNT_TEXT } = await import('../../src/outcomes.mjs');
+const { endingTexts, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT } = await import('../../src/outcomes.mjs');
 const { PAYMENT_FEES_ROSE_TEXT } = await import('../../src/page.mjs');
 const { walletBlockedText } = await import('../../src/purchase-gates.mjs');
 const { isPurchaseId } = await import('../../src/purchase-id.mjs');
@@ -92,6 +92,14 @@ async function servePay(t, world, anchored) {
   };
 }
 
+// The Pay driver returns the ending. The buyer adds the daily-limit details on the saved status.
+async function assertUnpaidOrder(tools, id, view) {
+  const ending = endingTexts(id)[1];
+  assert.equal(view.message, ending);
+  const status = assertBothFormsEqual(await tools.status());
+  assert.equal(status.message, `${ending} The order fee counts toward the daily limit for the day it was reserved. The amount reserved for payment still counts toward the limit for the day it was reserved.`);
+}
+
 let sharedTpl = null;
 const getTpl = t => sharedTpl ??= createAnchoredTemplate(t);
 
@@ -150,7 +158,7 @@ test('payment refusals, endings and node failures emit the exact code, text, ret
     assert.equal(view.outcome.code, 'order_recorded_never_paid');
     assert.equal(view.outcome.retry, 'none');
     assert.equal(view.next, 'none');
-    assert.equal(view.message, `${endingTexts(anchored.id)[1]} ${KEPT_AMOUNT_TEXT}`);
+    await assertUnpaidOrder(tools, anchored.id, view);
     assert.equal(world.node.broadcasts, 0);
   });
 
@@ -170,7 +178,7 @@ test('payment refusals, endings and node failures emit the exact code, text, ret
     assert.equal(view.outcome.code, 'order_recorded_never_paid');
     assert.equal(view.outcome.retry, 'none');
     assert.equal(view.next, 'none');
-    assert.equal(view.message, `${endingTexts(anchored.id)[1]} ${KEPT_AMOUNT_TEXT}`);
+    await assertUnpaidOrder(tools, anchored.id, view);
     assert.equal(world.node.broadcasts, 0);
   });
 
@@ -186,7 +194,7 @@ test('payment refusals, endings and node failures emit the exact code, text, ret
     assert.equal(view.outcome.code, 'order_recorded_never_paid');
     assert.equal(view.outcome.retry, 'none');
     assert.equal(view.next, 'none');
-    assert.equal(view.message, `${endingTexts(anchored.id)[1]} ${KEPT_AMOUNT_TEXT}`);
+    await assertUnpaidOrder(tools, anchored.id, view);
     assert.equal(world.node.broadcasts, 0);
   });
 
@@ -360,7 +368,7 @@ test('hostile seller text and seller refusal codes never appear raw in payment t
       assert.ok(!final.content[0].text.includes(HOSTILE));
       assert.equal(final.isError, false);
       assert.deepEqual([shown.outcome.class, shown.outcome.code, shown.outcome.retry, shown.next], ['readback-only', 'order_recorded_never_paid', 'none', 'none']);
-      assert.equal(shown.message, `${endingTexts(anchored.id)[1]} ${KEPT_AMOUNT_TEXT}`);
+      await assertUnpaidOrder(tools, anchored.id, shown);
       const call = await connectTools(t, makeServer(world, { ...world.buyer, buy: async () => pending }));
       const res = await call('dacs_buy', world.requestOf(LISTING_ID));
       assert.equal(res.isError, false);
