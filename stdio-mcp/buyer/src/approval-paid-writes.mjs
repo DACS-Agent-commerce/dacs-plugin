@@ -3,6 +3,7 @@
 // then on only read back.
 import {canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex} from '@kynesyslabs/dacs';
 import {PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs} from '@kynesyslabs/dacs-client';
+import {nativeWalletLaneKey} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {keylessAgreementProfile} from '@kynesyslabs/dacs-client/node-wallet';
 import {assertStorageCreatePayload, DACS_STORAGE_MAX_BYTES, storageFeeOs} from '../dist/storage_tx.js';
 import {endClaim, keptRequest, markIssued, MAX_CREATE_DATA_BYTES, previewBehind, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
@@ -80,8 +81,9 @@ function plainTransaction({content}, names, address) {
  * - withdraw(owner, {...input, refusal}) resolves {revision} once this step's claim of a payment reads back as `approved` again. It needs two
  *   proofs that nothing was signed. The wallet's gate asks finalCheck right before the key, and no such check passed since the claim, or only
  *   one or two sign checks did and the wallet then refused before the key (`refusal` is paid_approval_mismatch or paid_approval_height).
- *   And the wallet's whole journal, read with its lane held, is the one from before the claim, with no transfer claimed. Otherwise it refuses
- *   approval_write_unclaimed or approval_write_unproven and the claim stays. The next claim needs a refresh first.
+ *   Under the wallet lane lock there must be no transfer claim and the journal must match its snapshot plus, at most, the client's
+ *   preparation of this payment key. Otherwise it refuses approval_write_unclaimed or approval_write_unproven and the claim stays.
+ *   The next claim needs a refresh first.
  * - checkClaimed(step, open, phase) throws unless the step claimed its write, its state fits the phase and nothing was saved since.
  * - read(owner, selector) returns the frozen {operationId, content, originalRequest, writeState} of an open write, with claimTried when a saved payment cannot be taken over.
  * Every refusal throws a coded error and grants nothing.
@@ -342,6 +344,22 @@ export function createPaidWrites({
     Object.assign(step.paid, {claimRevision: revision, isSending: true});
   }
 
+  // Issuing the one-time wallet guard can add the payment's prepared key after the snapshot.
+  // Match that whole row and every earlier row. A taken or called key is never a preparation.
+  function onlyPrepared(owner, {purchaseId, operationId, paid}, rows) {
+    if (rows.length !== paid.recorded.length + 1) return false;
+    const {approved} = stored(owner, purchaseId, 2);
+    const {status, state: {protocol}} = approvedOperation(purchaseId, approved);
+    const [payload] = JSON.parse(paid.kept.originalRequest).params, {nonce} = payload.content;
+    const requestHash = sha256Hex(canonicalize(payload)), createHash = protocol.agreement.anchorReceipt.transactionRef.value;
+    if (status !== 'payment_handoff' || protocol.nativePaymentLaneIssued !== true || protocol.nativePaymentRequestHash !== requestHash) return false;
+    const lane = nativeWalletLaneKey({network, chainIdentity}, approved.address);
+    const key = 'devnet/payment-key/' + sha256Hex(canonicalize([lane, nonce, approved.payee, approved.priceOs]));
+    const other = rows.filter(([name]) => name !== key);
+    return same(other, paid.recorded)
+      && same(rows.find(([name]) => name === key)?.[1], {operationId, createHash, requestHash, nonce, stage: 'prepared'});
+  }
+
   async function withdraw(owner, {purchaseId, approval, kind, operationId, refusal}) {
     const step = currentStep(), paid = step?.paid, expectedRevision = paid?.savedRevision ?? null;
     demand(kind === 'payment' && owner === step?.owner && purchaseId === step.purchaseId && operationId === step.operationId && approval === step.approval &&
@@ -352,7 +370,7 @@ export function createPaidWrites({
       (paid.passed.length <= 2 && paid.passed.every(phase => phase === 'sign') && refusedBeforeKey(refusal));
     if (!walletRows || !paid.recorded || !isUnsigned()) refuse('approval_write_unproven');
     return walletRows(async rows => {
-      demand(rows && same(rows, paid.recorded), 'approval_write_unproven');
+      requireMatch('approval_write_unproven', () => rows && (same(rows, paid.recorded) || onlyPrepared(owner, step, rows)));
       const {revision} = await journal.withdrawPaymentClaim(owner, {purchaseId, expectedRevision, isProven: isUnsigned});
       readBack(owner, {step, selector: {purchaseId, approval, kind}}, paid.kept, 'approved', revision);
       Object.assign(paid, {claimTried: false, isWithdrawn: true, withdrawnReason: refusal});

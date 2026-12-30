@@ -260,7 +260,13 @@ export function createPayDriver({
 
   async function boundDecisionRefused(owner, purchaseId, operationId, reason, markHistory, { threeHeights = false, threeFees = true } = {}) {
     requireOwner(owner);
-    if (canReadIssuance) {
+    // An issued guard is outside the unissued-order reader. The claim was saved before that
+    // guard and only a proven withdrawal restores both marks. The client must still cancel
+    // under the payer lock, and reconciliation checks the cancellation before any release.
+    const current = readers.operation(purchaseId);
+    const withdrawnGuard = current.status === 'payment_handoff' && current.state.protocol.nativePaymentLaneIssued === true
+      && paySlot(owner, purchaseId)?.writeState === 'approved' && journal.liveView().entries[purchaseId]?.payment === 'approved';
+    if (canReadIssuance && !withdrawnGuard) {
       // A replacement preview ends the previous decision even while the client is checking cancellation.
       const before = savedState(owner, purchaseId), previous = asked.get(purchaseId);
       if (!before.isOut && asked.has(purchaseId)) asked.set(purchaseId, reason);

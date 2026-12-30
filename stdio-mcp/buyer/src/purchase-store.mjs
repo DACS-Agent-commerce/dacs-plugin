@@ -431,6 +431,20 @@ function unpaid({ state: { protocol } }, history) {
       && !(['payment_failed', 'cancelled'].includes(type) && data?.txHash));
 }
 
+// For reconciliation only, after the closed approval, withdrawn claim and empty wallet history
+// have been checked. Match the client's cancellation of the exact guarded handoff.
+export function recordedWithdrawal(operation, history) {
+  const order = recorded(operation), protocol = operation.state.protocol;
+  const [handoff, ...extra] = history.filter(row => row.type === 'payment_handoff');
+  const guard = history.find(row => row.type === GUARD_ISSUED), last = history.at(-1);
+  const reason = 'native payment cancelled before issue; chain nonce and source journal show nothing sent, and the source refuses this transfer';
+  return !!order && operation.status === 'cancelled' && last?.type === 'cancelled' && protocol.nativePaymentLaneIssued === true
+    && handoff && !extra.length && guard?.seq > handoff.seq && /^[a-f0-9]{64}$/.test(handoff.data.payloadHash)
+    && handoff.data.payloadHash === protocol.nativePaymentRequestHash && handoff.data.nonceFence >= order.content.nonce
+    && isDeepStrictEqual(guard.data, {stage: 'seller-committed', createHash: order.hash, createNonce: order.content.nonce})
+    && isDeepStrictEqual(last.data, {reason, nonceFence: handoff.data.nonceFence});
+}
+
 /** A complete saved end for this order, without a payment hash or a guard issued to the wallet. */
 export function recordedEnd(operation, history) {
   return ['cancelled', 'expired'].includes(operation.status) && history.at(-1)?.type === operation.status
