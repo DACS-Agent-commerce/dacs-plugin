@@ -347,7 +347,7 @@ wrote to stderr or any line it wrote to stdout all stay failures. When the file
 loads again its entry fails the run as a known failure that now passes, and is
 removed.
 
-`test/known-failures.json` holds 203 entries. Of these, 173 are carry-over entries.
+`test/known-failures.json` holds 202 entries. Of these, 172 are carry-over entries.
 The 30 `main-defect` entries include the seller-disposition payment-path case.
 
 - The seller-disposition case was recorded in the source repository as
@@ -414,11 +414,11 @@ that the transport never issued.
 
 These tests guard approval, custody, seller-evidence or no-resend behaviour. Four
 plan cards, P303a to P303d, own them; each card ports its tests at the public SDK
-boundary. Each of the thirteen files below is kept as it is: not skipped, not
+boundary. Each of the twelve files below is kept as it is: not skipped, not
 changed and not excused as dead. Each has a carry-over entry in
 `test/known-failures.json` (see "Carry-over entries"), because each stops at load
 on one module that is not carried; the entry names its card, and that card's PR
-removes the entry. None of the thirteen fails without an entry.
+removes the entry. None of the twelve fails without an entry.
 
 - P303a, `test/seller-policy-delivery-evidence.test.mjs`: seller policy holds concurrent full debits across approval instances that share a ledger. Entry for `src/dacs/seller-agent.mjs`.
 - P303a, `test/devnet-operator-approval-tty-stop.test.mjs`, two cases (terminal approval prompt and stop, and a late approval after stop): the file was deleted earlier with the demo operator it drove, so it has no entry and nothing fails today; card P303a re-creates the two cases.
@@ -430,7 +430,6 @@ removes the entry. None of the thirteen fails without an entry.
 - P303b, `test/seller-session-key-secrecy.test.mjs`: an unreadable key record is reported with fixed text only, and the sweep never copies key bytes to stderr. Entry for `src/devnet-demo/operator-sessions.mjs`.
 - P303b, `test/seller-session-late-recheck.test.mjs`: a late successful recheck with a seller-signed CREATE of another artifact keeps the retained answer. Entry for `src/devnet-demo/operator-sessions.mjs`.
 - P303b, `test/seller-session-legacy-operator.test.mjs`: a legacy delegated row whose key was already deleted keeps its readback pointer through a transient outage and recovers. Entry for `src/devnet-demo/operator-sessions.mjs`.
-- P303c, `test/browser/overnight-acceptance-widget-click.browser.test.mjs`: repeated clicks on "Open wallet approval" each send exactly one open-link with the returned URL. Entry for `deploy/test/mcp-apps-host.mjs`.
 - P303d, `test/commit-on-signature.test.mjs`: early commitment is off by default, accepts only an explicit on or off, and when on starts both writes before either completes. Entry for `src/dacs/seller-agent.mjs`.
 - P303d, `test/devnet-operator-seller-disposition-prefixed.test.mjs`: the seller disposition wrapper preserves receiver, arguments, result and rejection identity once, with no resend. Entry for `src/devnet-demo/composition.mjs`; the file also holds the one non-carry-over baseline entry above.
 - P303d, `test/seller-native-delivery-lock-fence.test.mjs`: a holder that lost its job lock before the native Deliverable submission submits and retains nothing, and the next request delivers exactly once. Entry for `src/devnet-demo/operator-sessions.mjs` (its helper imports it).
