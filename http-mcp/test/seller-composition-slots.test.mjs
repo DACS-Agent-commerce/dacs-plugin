@@ -626,8 +626,9 @@ test("the page's recheck of a paid purchase asks no seller but the saved one and
   for (const session of ['open', 'opened again']) {
     if (session === 'opened again') await world.reopen(order.buyer);
     world.forget();
-    const answers = [await recheck(), await recheck(), ...await Promise.all([recheck(), recheck()])];
-    assert.deepEqual(answers.map(({ operation }) => operation.status), Array(4).fill('settled_verified'), session);
+    // Of two rechecks at once, one reaches the client and the other gets a read-only answer (withPaymentReport, restart-readback.mjs:69-86). The next one reaches it again.
+    const answers = [await recheck(), await recheck(), ...await Promise.all([recheck(), recheck()]), await recheck()];
+    assert.deepEqual(answers.map(({ operation }) => operation.status), Array(5).fill('settled_verified'), session);
     assert.deepEqual([world.effects().entered, world.queries, world.forbidden], [Array(4).fill('verifyDeal'), [], []], `${session}: no other step and no reading of the Listing`);
     assert.ok(world.sends.length > 0, `${session}: the seller is asked`);
     for (const { origin, parsed } of world.sends) assert.deepEqual([origin, parsed.body.route], [SELLER_ORIGIN, '/dacs/v1/payments'], session);

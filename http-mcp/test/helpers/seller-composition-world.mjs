@@ -473,7 +473,7 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
     const answer = (response) => new Response(JSON.stringify({ result: 200, response, require_reply: false, extra: null }), { headers: { 'content-type': 'application/json' } });
     const asked = world.transfers.get(data?.hash), blockNumber = 7;
     if (message === 'getTransactionStatus') return answer(asked?.state === 'included' ? { state: 'included', blockNumber } : { state: asked?.state ?? 'unknown' });
-    if (message === 'getTxByHash') return answer({ hash: data.hash, content: asked.content, status: 'confirmed', blockNumber });
+    if (message === 'getTxByHash') return answer({ hash: data.hash, content: asked.content, signature: asked.signature, status: 'confirmed', blockNumber });
     if (message === 'getBlockByNumber' && data.blockNumber === blockNumber) {
       return answer({ number: blockNumber, status: 'confirmed', hash: 'd'.repeat(64), content: { ordered_transactions: [...world.transfers].filter(([, { state }]) => state === 'included').map(([hash]) => hash), timestamp: START / 1000 } });
     }
