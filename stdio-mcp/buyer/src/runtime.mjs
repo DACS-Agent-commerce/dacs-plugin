@@ -764,6 +764,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const paymentReads = createPaymentReads(closeSignal);
       const delegated = makeDelegatedCommands({ db, accountId, address, ownClaim, binding: sdkAdmission.binding, closer, stopped, createDelegatedPurchaseApprovalReader: dacsClient.createDelegatedPurchaseApprovalReader });
       const dacsProtocol = Object.freeze({
+        signedLane: query => journal.paymentLane(durableJournal.journalId, query),
         sellerTransport: createSourceDemoSellerTransport({ authority, binding, effectBoundary: router, sessionPolicyFor,
           endpointProofFor: () => { throw new dacsClient.OperationError('endpoint_proof_unavailable', 'no seller endpoint proof is available'); },
           delegatedCommandsFor(operation) {

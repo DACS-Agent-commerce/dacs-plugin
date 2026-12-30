@@ -6,6 +6,7 @@ import test from 'node:test';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle, START } from '../helpers/pay-world.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
+const { endingTexts } = await import('../../src/outcomes.mjs');
 const { APPROVAL_ASKED_HELD_TEXT, APPROVAL_TIME_HELD_TEXT, createPayDriver } = await import('../../src/engine-pay.mjs');
 const coded = code => new OperationError(code, code), MINUTE = 60_000;
 
@@ -15,6 +16,16 @@ const resume = (world, id, driver = world.payDriver) => settle(driver.resume({ p
 /** The driver as the process has it that created the purchase, or with other ports. */
 const driverAs = (world, { isCreator = true, ...more } = {}) => createPayDriver({ ...world.payDriverPorts, ...more, resuming: { ...world.payDriverPorts.resuming, isCreator: () => isCreator } });
 const standing = async (world, id) => { const saved = { ...await world.saved(id) }; delete saved.active; return { saved, file: readFileSync(world.journalFile, 'utf8'), ledger: readFileSync(world.ledgerFile, 'utf8'), history: world.readers.history(id), status: world.readers.operation(id).status, effects: world.effects() }; };
+function checkExpiry(world, before, after, started) {
+  const { history, saved, effects, ledger } = before;
+  const at = Date.parse(after.history.at(-1).at);
+  assert.ok(started <= at && at <= world.clock.now());
+  const event = { type: 'expired', at: new Date(at).toISOString(), seq: history.length + 1, data: { reason: 'approval window elapsed' } };
+  assert.deepEqual(after.history, [...history, event]);
+  assert.deepEqual(after.saved, { ...saved, revision: saved.revision + 1, entry: { ...saved.entry, payment: 'failed' } });
+  assert.deepEqual([after.effects, after.ledger, after.status], [effects, ledger, 'expired']);
+  assert.notEqual(after.file, before.file);
+}
 const kinds = world => world.pages.map(({ kind }) => kind);
 /** Stop the first process right after Approval 2 was recorded, and start again at `startAt`. With `isHandedOut` it stops later, when the payment is handed out and not claimed. */
 async function restartAfterYes(t, startAt, { isHandedOut = false, ...opts } = {}) {
@@ -114,12 +125,13 @@ test('the continued payment keeps the limits, times and proofs of the first call
   const UNREADY = ['the seller has not confirmed the reservation', 'the seller has not recorded the order', 'the order record is not confirmed', 'the payment has ended', 'there is no entry',
     'the saved record differs', 'there is no saved record', 'the read of the payment has no answer yet'];
   for (const [name, change] of Object.entries(rows)) {
-    const { world, id } = await open(t), before = await standing(world, id), ports = change(world), { code, value } = await resume(world, id, driverAs(world, ports));
+    const { world, id } = await open(t), before = await standing(world, id), ports = change(world), started = world.clock.now(), { code, value } = await resume(world, id, driverAs(world, ports));
     for (const label of ['readers.operation', 'savedPurchases.getPurchase', 'reconciliation.run', 'reconciliation.requireReconciled']) world.on(label);
-    const { effects, history, saved, status } = await standing(world, id);
+    const after = await standing(world, id), { effects, history, saved, status } = after;
     assert.deepEqual([code, value?.outcome.class], [null, name === 'the time of the purchase is over' ? 'readback-only' : 'unknown'], name);
     if (UNREADY.includes(name)) assert.deepEqual([value.outcome.code, world.count('guard.beginStep'), world.count('lane.checkBudget')], ['purchase_release_unproven', 0, 0], name);
-    assert.deepEqual([effects, history, saved, status], [before.effects, before.history, before.saved, before.status], name);
+    if (name === 'the time of the purchase is over') checkExpiry(world, before, after, started);
+    else assert.deepEqual([effects, history, saved, status], [before.effects, before.history, before.saved, before.status], name);
   }
 });
 
@@ -136,19 +148,26 @@ test('after a restart a recorded order is never paid', async t => {
   for (const [name, startAt, allowAnchorHold, code] of [
     ['with the real gate', START + 2 * MINUTE, false, 'purchase_reconciliation_incomplete'],
     ['with a passing gate', START + 2 * MINUTE, true, 'purchase_release_unproven'],
-    ['when its time is over', START + 31 * MINUTE, true, 'purchase_release_unproven'],
+    ['when its time is over', START + 31 * MINUTE, true, 'order_recorded_never_paid'],
   ]) {
     const { world, id } = await open(t, { startAt, allowAnchorHold }), before = await standing(world, id);
+    const expired = code === 'order_recorded_never_paid';
+    let ended;
     for (const turn of [1, 2]) {
-      const res = await resume(world, id);
-      assert.deepEqual([res.code, res.value.outcome.class, res.value.outcome.code, world.count('reconciliation.run')], [null, 'unknown', code, turn], name);
-      assert.deepEqual(await standing(world, id), before, name);
+      const started = world.clock.now(), res = await resume(world, id);
+      assert.deepEqual([res.code, res.value.outcome.class, res.value.outcome.code, world.count('reconciliation.run')],
+        [null, expired ? 'readback-only' : 'unknown', code, expired ? 2 : turn], name);
+      const after = await standing(world, id);
+      if (expired && turn === 1) {
+        checkExpiry(world, before, after, started);
+        ended = after;
+      } else assert.deepEqual(after, ended ?? before, name);
     }
   }
 });
 
 test('after a restart a given approval is held and not used, whatever the clock says', async t => {
-  assert.equal(APPROVAL_TIME_HELD_TEXT, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. This version cannot end the purchase yet.");
+  assert.equal(APPROVAL_TIME_HELD_TEXT, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. This call could not end the purchase. Try again with its purchase ID after the saved approval or purchase expires.");
   const malformed = change => world => world.on('journal.approvalView', run => { const view = structuredClone(run()); for (const records of Object.values(view.approvals)) { const binding = JSON.parse(records[2].binding); change(binding); records[2].binding = JSON.stringify(binding); } return view; });
   const rows = [
     ['two minutes later', ({ issued }) => issued + 2 * MINUTE, null, true],
@@ -166,6 +185,17 @@ test('after a restart a given approval is held and not used, whatever the clock 
     change?.(world);
     const { code, value } = await resume(world, id);
     world.on('journal.approvalView');
+    if (name === 'after its end') {
+      const after = await standing(world, id);
+      assert.deepEqual([code, value.outcome.class, value.outcome.code, value.message],
+        [null, 'readback-only', 'order_recorded_never_paid', endingTexts(id)[1]]);
+      assert.deepEqual([after.status, after.saved.entry.payment, after.saved.approval2.closed, world.count('service.cancel')],
+        ['cancelled', 'failed', true, 1]);
+      assert.deepEqual([after.ledger, after.effects, after.saved.held], [before.ledger, before.effects, before.saved.held]);
+      assert.deepEqual(after.history.slice(0, -1), before.history);
+      assert.equal(after.history.at(-1).type, 'cancelled');
+      continue;
+    }
     assert.deepEqual([code, value.outcome.class, value.outcome.code, value.message], [null, 'unknown', ...(hasText ? ['unavailable', APPROVAL_TIME_HELD_TEXT] : ['purchase_release_unproven', null])], name);
     assert.deepEqual(await standing(world, id), before, name);
   }

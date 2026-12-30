@@ -6,6 +6,10 @@ import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle } from
 
 const { endingTexts, KEPT } = await import('../../src/outcomes.mjs');
 const RECORDED_HELD = 'The order was recorded. The seller was not paid. After the deadline, a request for the same Listing can end this purchase.';
+const PENDING = 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.';
+const ending = (id, free) => `${endingTexts(id)[1]} The order fee counts toward the daily limit for the day it was reserved. ` + (free
+  ? 'The amount reserved for payment is free again. It no longer counts toward the limit for the day it was reserved.'
+  : 'The amount reserved for payment still counts toward the limit for the day it was reserved.');
 let template = null;
 const open = async (t, opts) => openFromTemplate(t, await (template ??= createAnchoredTemplate(t)), opts);
 const resume = (world, input) => settle(world.payDriver.resume(input));
@@ -54,7 +58,11 @@ for (const [name, answer, status, code] of [
     const before = await standing(world, id), shown = await world.buyer.status(id);
     for (const turn of ['first', 'second']) {
       const from = world.events.length, { code: refused, value } = await resume(world, { purchaseId: id });
-      assert.deepEqual([refused, value, value?.status, value?.outcome.class], [null, shown, status, code], turn);
+      const paid = status === 'settled_verified';
+      assert.equal(shown.message, paid ? null : ending(id, true));
+      assert.deepEqual([refused, value, value?.status, value?.outcome.class],
+        [null, paid ? shown : { ...shown, message: endingTexts(id)[1] }, status, code], turn);
+      assert.deepEqual(await world.buyer.resume({ purchaseId: id }), shown, turn);
       // The call does nothing for it, so its view does not offer one.
       assert.deepEqual([value.next, value.outcome.retry], ['none', 'none'], turn);
       assert.deepEqual(callsOf(world, from).filter(each => ACTIVE.test(each) || each === 'reconciliation.run'), [], turn);
@@ -73,7 +81,7 @@ test('the buyer continues with the payment driver, and buy still takes no purcha
   assert.deepEqual(callsOf(world, from), []);
   const held = await resume(world, { purchaseId: id }), { code, value } = await goOn(world, id);
   assert.deepEqual([held.value.message, held.value.outcome.code], [RECORDED_HELD, 'purchase_release_unproven']);
-  assert.deepEqual([code, value], [null, { ...held.value, message: `${RECORDED_HELD} ${KEPT}` }]);
+  assert.deepEqual([code, value], [null, { ...held.value, message: PENDING }]);
   assert.deepEqual(await standing(world, id), before);
 });
 
@@ -84,7 +92,7 @@ test('a continued purchase names an amount that stays reserved with the words of
     const { code, value } = await goOn(world, id), repeat = await world.buy();
     assert.deepEqual([code, value.status, (await world.saved(id)).held], [null, status, held], kind);
     assert.deepEqual(value, repeat.value, kind);
-    assert.equal(value.message, status === 'settled_verified' ? null : `${endingTexts(id)[1]} ${KEPT}`, kind);
+    assert.equal(value.message, status === 'settled_verified' ? null : ending(id, kind === 'payment'), kind);
   }
 });
 
@@ -99,17 +107,18 @@ test('an amount counts as reserved when the ledger cannot be read, unless nothin
   world.on('journal.read', async run => { const saved = structuredClone(await run()); saved.approvals = {}; saved.reservations = []; return saved; });
   assert.equal((await goOn(world, id)).value.message, null);
   ledger.keyedAll.mock.mockImplementation(keyedAll);
-  assert.equal((await goOn(world, id)).value.message, `${RECORDED_HELD} ${KEPT}`);
+  assert.equal((await goOn(world, id)).value.message, PENDING);
 });
 
 test('a purchase that ends in its continued payment gets the text that the first call gives', async t => {
   // In the last case the history has a sign of a payment when the page is answered, so the end of the purchase has no proof and no text of its own.
   const unproven = world => world.on('readers.history', run => [...run(), { type: 'broadcast_reported' }]);
-  for (const [kind, status, change] of [['pay-approval', 'order_recorded_never_paid'], ['payment', 'order_recorded_never_paid'], ['pay-approval', 'cancelled', unproven]]) {
+  for (const [kind, status, change] of [['pay-approval', 'order_recorded_never_paid'], ['payment', 'order_recorded_never_paid'], ['pay-approval', 'awaiting_approval', unproven]]) {
     const answer = (page, world) => { if (page.kind !== kind) return 'approve'; change?.(world); return 'deny'; };
     const whole = await createPayWorld(t, { answer }), first = await whole.buy(), cut = await createPayWorld(t, { answer }), { id } = await cut.startAnchored();
     const { code, value } = await goOn(cut, id), own = first.value.purchaseId;
     assert.deepEqual([code, value.status, value.outcome], [null, status, first.value.outcome], kind);
+    if (change) assert.deepEqual([first.value.status, cut.count('service.cancel'), (await cut.saved(id)).held], [status, 0, ['anchor', 'payment']]);
     assert.equal(value.message, first.value.message?.replaceAll(own, id) ?? null, kind);
     assert.deepEqual([(await cut.saved(id)).held, cut.effects().broadcasts], [(await whole.saved(own)).held, whole.effects().broadcasts], kind);
   }

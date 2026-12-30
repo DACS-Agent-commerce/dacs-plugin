@@ -71,7 +71,7 @@ test('a no to the continued payment is shown with the text of a no to the first 
   // Only the ID in the text differs.
   const textOf = view => JSON.stringify(view.message).replaceAll(view.purchaseId, 'ID');
   assert.deepEqual([textOf(shown.structuredContent), outcome], [textOf(ended), ended.outcome]);
-  assert.ok(JSON.stringify(message).includes(`${endingTexts(id)[1]} ${KEPT_AMOUNT_TEXT}`));
+  assert.ok(JSON.stringify(message).includes(`${endingTexts(id)[1]} The order fee counts toward the daily limit for the day it was reserved. The amount reserved for payment still counts toward the limit for the day it was reserved.`));
   assert.deepEqual([outcome.code, paidPages(world), JSON.parse(shown.content[0].text)], ['order_recorded_never_paid', ['pay-approval'], shown.structuredContent]);
 });
 

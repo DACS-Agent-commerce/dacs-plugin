@@ -49,9 +49,10 @@ test('A payment without a preview height ends after bounded retries on repeated 
   });
   const { value } = await world.pay(order);
   // A withdrawn claim still has an issuance event in the payment history.
-  assert.deepEqual([value.status, value.outcome.cause], ['cancelled', 'buyer_operation_refused']);
+  assert.deepEqual([value.status, value.outcome.code, value.outcome.cause], ['payment_handoff', 'purchase_release_unproven', undefined]);
+  assert.equal(world.count('service.cancel'), 0);
   const { entry, approval2, held } = await world.saved(order.id);
-  assert.deepEqual([entry.payment, approval2.closed, held], ['failed', true, ['anchor']]);
+  assert.deepEqual([entry.payment, approval2.closed, held], ['approved', false, ['anchor', 'payment']]);
   checkPages(world, 'payment', [false]);
   assert.deepEqual([requests, world.count('wallet.authorizePaidWrite'), world.count('guard.withdrawPreparedWrite')], [5, 5, 5]);
   assert.deepEqual(counts(world), [1, 1, 1]);

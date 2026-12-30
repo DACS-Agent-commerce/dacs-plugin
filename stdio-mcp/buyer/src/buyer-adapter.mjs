@@ -1183,6 +1183,9 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
       const isPayStarted = !UNPAID.includes(operation.status) || approvals[id]?.[2] || useIntents[id]?.['2:payment'];
       if (canReadIssuance && isRecorded && !isPayStarted) {
         if (end === 'order_recorded_never_paid' && approvalDeadlineMs(operation) <= clock.now()) {
+          // A different process may have saved the CREATE but not its journal entry.
+          // Restore that proof before asking the keyless reader about an unsigned payment.
+          if (!journal.liveView().entries[id] && !await reconciliation.completeOrder(owner, id)) return;
           const result = await payDriver.endUnclaimed(owner, id);
           if (result.confirmedCancellation && !resuming.isStopped()) await reconciliation.run(owner, { purchaseId: id });
         }

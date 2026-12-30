@@ -10,7 +10,7 @@ import { assertHeld, BOTH, finished, NOTHING, ONE_CREATE, runStart, sentOf } fro
 import { CEILING_OS, createStartWorld, DEM, HOUR, LISTING_ID, settle, START } from '../helpers/start-world.mjs';
 import { OPEN_CLAIM_TEXT } from '../helpers/start-answers.mjs';
 import { startChild } from '../helpers/start-child.mjs';
-import { assertClientClaim, fileRecords, REAL, released, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
+import { assertClientClaim, fileRecords, REAL, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
 
 const NEW = { newPurchase: true }, OTHER = 'another-report';
 function newHome(t) {
@@ -91,12 +91,12 @@ test('a process that stops between the signature of the CREATE and its answer ne
     await fileRecords(held, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
     await held.close();
     const next = await reopen(t, home, REAL);
-    if (claimed) assert.deepEqual(await standing(next, id), released());
-    else {
-      assert.deepEqual(await standing(next, id), stillHeld({ writeState, heldStep: 'anchor-readback-unavailable' }));
-      await assertBlocked(next, id);
-      assertNothingNew(next);
-    }
+    // A local confirm-withheld record cannot retire a CREATE with a signed copy.
+    const expected = stillHeld({ writeState, heldStep: 'anchor-readback-unavailable' });
+    if (claimed) Object.assign(expected, { status: 'cancelled', writeState: 'unsent', ends: 1 });
+    assert.deepEqual(await standing(next, id), expected);
+    await assertBlocked(next, id);
+    assertNothingNew(next);
   });
 });
 

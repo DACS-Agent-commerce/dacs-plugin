@@ -7,7 +7,7 @@ import { inspect } from 'node:util';
 import { createFactoryWorld, observed } from '../helpers/factory-world.mjs';
 
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
-const { endingTexts, KEPT, KEPT_AMOUNT_TEXT } = await import('../../src/outcomes.mjs');
+const { endingTexts } = await import('../../src/outcomes.mjs');
 
 /** A world that notes each wallet session of its purchases. `events` has what happened, each with whether the wallet lock was held by that step. */
 async function notedWorld(t, options) {
@@ -60,7 +60,7 @@ const END = ['pass over', 'closed wallet let go', 'step ended'], only = (events,
 for (const [name, declined, end, stages, sent] of [
   ['a paid purchase runs each paid stage in one wallet session', null, 'settled_verified', ['anchor', 'payment'], 2],
   ['a payment declined before its session opens no wallet for it', 3, 'order_recorded_never_paid', ['anchor'], 1],
-  ['a transfer declined inside the payment session signs no transaction', 4, 'payment_uncertain', ['anchor', 'payment'], 1],
+  ['a transfer declined inside the payment session signs no transaction', 4, 'order_recorded_never_paid', ['anchor', 'payment'], 1],
 ]) {
   test(`${name}, and each session ends in the same order under its lock`, async t => {
     const { w, events, limits, openers, service, isLive } = await notedWorld(t, { answer: ({ number }) => number === declined ? 'deny' : 'approve' });
@@ -68,6 +68,7 @@ for (const [name, declined, end, stages, sent] of [
     await Promise.allSettled(w.visits);
     assert.deepEqual([view.status, w.links.length], [end, declined ?? 4], inspect(view));
 
+    if (declined) assert.deepEqual([view.outcome.code, view.outcome.cause], [end, 'approval_declined']);
     const { sessions, outside, isOpen } = sessionsOf(events);
     assert.deepEqual([sessions.length, outside, isOpen, isLive()], [stages.length, [], false, false], inspect(events));
     assert.deepEqual(events.filter(event => event.endsWith('without the lock')), []);
@@ -97,7 +98,8 @@ test('a declined payment page is answered with the text of the server, which nam
   await Promise.allSettled(w.visits);
   // The seller has the recorded order. A text of the server is a plain string here, and any other text would be an envelope.
   const { purchaseId } = view, ended = endingTexts(purchaseId)[1], timesNamed = text => text.match(/amount reserved|reserved amount/g)?.length;
-  assert.equal(view.message, `${ended} ${KEPT_AMOUNT_TEXT}`);
+  const message = `${ended} The order fee counts toward the daily limit for the day it was reserved. The amount reserved for payment still counts toward the limit for the day it was reserved.`;
+  assert.equal(view.message, message);
   assert.equal(timesNamed(view.message), 1);
   assert.deepEqual([view.status, view.next, view.labels.status], ['order_recorded_never_paid', 'none', ended]);
   assert.deepEqual(view.outcome, { class: 'readback-only', code: 'order_recorded_never_paid', cause: 'approval_declined', retry: 'none', transportInvoked: null });
@@ -111,7 +113,7 @@ test('a declined payment page is answered with the text of the server, which nam
   // Later answers name it once too, and change nothing.
   for (const [tool, args] of [['dacs_purchase_status', { purchaseId }], ['dacs_buy', w.request]]) {
     const { structuredContent: later } = await tools(tool, args);
-    assert.deepEqual([later.purchaseId, later.status, later.message, timesNamed(later.message)], [purchaseId, view.status, `${ended} ${KEPT}`, 1], tool);
+    assert.deepEqual([later.purchaseId, later.status, later.message, timesNamed(later.message)], [purchaseId, view.status, message, 1], tool);
   }
   assert.deepEqual([w.reserved(), w.effects(), w.links.length], [rows, effects, 3]);
 });

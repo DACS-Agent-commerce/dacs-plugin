@@ -17,10 +17,20 @@ test('the delegated payment stops at expiry and the client keeps its margin befo
   const files = saved(world), effects = world.effects();
   world.clock.now = () => end;
   const result = await resume(world, id);
-  assert.deepEqual([result.code, result.value?.outcome.code, result.value?.outcome.class, result.value?.next], [null, 'seller_delegation_expired', 'readback-only', 'none']);
-  assert.deepEqual([world.names(run, gate, 'page.prepare', move, ...steps), saved(world), world.effects()], [checked, files, effects]);
+  const [journal, ledger] = saved(world);
+  assert.deepEqual([result.code, result.value?.outcome.code, result.value?.outcome.cause, result.value?.outcome.class, result.value?.next,
+    world.names(run, gate, 'page.prepare', move, ...steps), world.effects(), world.count('service.cancel'),
+    world.readers.operation(id).status, (await world.saved(id)).entry.payment],
+    [null, 'order_recorded_never_paid', undefined, 'readback-only', 'none', [run, 'lane.coverage', 'lane.coverage', gate, run, 'lane.coverage', 'lane.coverage'], effects, 1, 'expired', 'failed']);
+  assert.notEqual(journal, files[0]);
+  assert.equal(ledger, files[1]);
+});
 
+test('the client keeps its signing margin on a live delegation', async t => {
+  const world = await createPayWorld(t);
+  const { id, operation } = await world.startAnchored(), end = operation.state.protocol.sessionDelegation.payload.expiresAt;
   world.events.length = 0;
+  const files = saved(world), effects = world.effects();
   world.clock.now = () => end - 1000;
   await assert.rejects(world.service.issueApprovalChallenge({ operationId: id, token: world.readers.token(id), address: operation.terms.buyer.wallet }),
     { code: 'payment_time_too_short' });

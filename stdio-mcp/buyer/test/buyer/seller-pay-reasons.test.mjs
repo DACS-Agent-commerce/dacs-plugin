@@ -5,7 +5,7 @@ import { createAnchoredTemplate, LISTING_ID, openFromTemplate } from '../helpers
 import { connectTools } from '../helpers/tool-client.mjs';
 
 const { OperationError, SellerRefusedError } = await import('@kynesyslabs/dacs-client');
-const { endingTexts, KEPT_AMOUNT_TEXT, outcomeOf } = await import('../../src/outcomes.mjs');
+const { endingTexts, outcomeOf } = await import('../../src/outcomes.mjs');
 const { projectSellerOutput, SELLER_DATA_LABEL } = await import('../../src/seller-output.mjs');
 const { createBuyerServer } = await import('../../src/server.mjs');
 
@@ -65,7 +65,8 @@ test('seller refusals carrying newly listed payment words never become local rea
     const view = res.structuredContent;
     assert.equal(view.outcome.code, 'order_recorded_never_paid', word);
     assert.equal(view.outcome.cause, 'buyer_operation_refused', word);
-    assert.equal(view.message, `${endingTexts(anchored.id)[1]} ${KEPT_AMOUNT_TEXT}`, word);
+    assert.equal(view.message, endingTexts(anchored.id)[1], word);
+    assert.deepEqual((await world.saved(anchored.id)).held, ['anchor', 'payment'], word);
     assert.doesNotMatch(res.content[0].text, /seller\.invalid|seller-provided-text/, word);
     assert.notEqual(view.labels.status, HOSTILE, word);
   }

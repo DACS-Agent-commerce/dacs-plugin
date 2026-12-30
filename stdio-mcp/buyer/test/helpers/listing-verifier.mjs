@@ -38,7 +38,7 @@ export function createListingVerifierDouble({ listing, payee, coordinateCheck, c
       assert.deepEqual(asked, { listingId: listing.listingId, version: listing.listingVersion, seller: listing.seller.identity.presentedBy });
       const checks = coordinateCheck === 'missing' ? [] : [{ name: 'directory-coordinates-match', ok: coordinateCheck !== 'failed' }];
       return { transactable: true, payee, price: { amount: '2.5', currency: 'DEM', amountOs: '2500000000' }, contentHash: hash,
-        anchor: { kind: 'storage-program', locator: 'TEST-locator' }, listing: structuredClone(listing), checks, evidence: {} };
+        anchor: { kind: 'storage-program', locator: 'TEST-locator' }, listing: structuredClone(listing), checks, evidence: { chainMode: 'public-chain-read' } };
     },
   };
 }

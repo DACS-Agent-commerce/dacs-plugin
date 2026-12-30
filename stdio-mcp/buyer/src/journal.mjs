@@ -815,6 +815,16 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     return active.accounting;
   };
   const approvalView = owner => requireOwner(owner).section;
+  // The desktop marks a payment issued before the wallet can sign. Only the
+  // current lock holder can attest to the opposite, for this wallet and order.
+  function paymentLane(walletJournalId, {operationId, kind}) {
+    const {document, section} = requireOwner(active?.owner, {inCallback: true});
+    const entry = document.entries[operationId], slot = section.useIntents[operationId]?.['2:payment'];
+    if (kind === 'native' && walletJournalId && document.walletJournalId === walletJournalId
+      && document.active === null && entry?.reservation === operationId && entry.agreementAnchor === 'done'
+      && entry.payment === 'approved' && (slot === undefined || slot.writeState === 'approved')) return 'unsigned';
+    return 'unknown';
+  }
   function viewOf(document) {
     return deepFreeze({lane: laneView(document), section: approvalSection(document), document});
   }
@@ -961,7 +971,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     });
   }
   return Object.freeze({open, read, archivedBlock, update, withLock, updateUnderOwner, isLive, isLockLost, isInOwnerCallback, liveView, approvalView, updateApprovals,
-    archiveApprovals, archivedApproval, releaseIssuedAnchor, releaseIssuedPayment, withdrawPaymentClaim});
+    archiveApprovals, archivedApproval, releaseIssuedAnchor, releaseIssuedPayment, withdrawPaymentClaim, paymentLane});
 }
 
 const compositionInvalid = field => journalError('purchase_composition_invalid', undefined, {details: {field}});

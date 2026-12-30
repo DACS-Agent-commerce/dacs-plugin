@@ -21,7 +21,7 @@ function isUnreadable(view) {
 }
 
 let template;
-async function order(t) {
+async function order(t, {stopAfterRead = false} = {}) {
   template ??= await createAnchoredTemplate(t);
   const closed = [], starts = [], runs = [], limit = createPaymentReads(new AbortController().signal, 1_000);
   const node = endsWithPaymentRead((owner, {signal}) => new Promise(resolve => {
@@ -36,7 +36,9 @@ async function order(t) {
   const purchaseId = anchored.id, resume = () => w.payDriver.resume({purchaseId});
   w.on('reconciliation.run', async (run, owner, scope) => {
     runs.push({owner, scope, start: performance.now()});
-    return run();
+    const result = await run();
+    if (stopAfterRead) w.stop('kill');
+    return result;
   });
   async function check(work, count = 1) {
     const first = runs.length, prior = starts.length;
@@ -118,8 +120,10 @@ test('ending an unbound handoff keeps the held-handoff answer when reconciliatio
   assert.equal(w.effects().broadcasts, 0);
 });
 
-test('a later listing call limits the order read when ending an unclaimed payment', async t => {
-  const {w, anchored, check} = await order(t);
+for (const stopAfterRead of [false, true]) test(stopAfterRead
+  ? 'a later listing call limits the order read when ending an unclaimed payment'
+  : 'a stop at cancellation leaves the unclaimed payment held without starting a read', async t => {
+  const {w, anchored, check} = await order(t, {stopAfterRead});
   w.on('guard.claimPreparedWrite', () => { w.stop('kill'); throw new Error('interrupted'); });
   w.on('guard.closeBinding', () => { throw new Error('interrupted'); });
   await w.pay(anchored);
@@ -127,8 +131,16 @@ test('a later listing call limits the order read when ending an unclaimed paymen
   w.stop(null);
   w.on('guard.claimPreparedWrite');
   w.on('guard.closeBinding');
-  w.on('service.cancel', async run => { const result = await run(); w.stop('kill'); return result; });
-  await check(() => w.buy('second-report', {newPurchase: true}));
+  const buy = () => w.buy('second-report', {newPurchase: true});
+  if (stopAfterRead) await check(buy);
+  else {
+    w.on('service.cancel', async run => { const result = await run(); w.stop('kill'); return result; });
+    const before = w.count('reconciliation.run');
+    await buy();
+    assert.equal(w.count('reconciliation.run'), before);
+    assert.deepEqual((await w.saved(anchored.id)).held, ['anchor', 'payment']);
+  }
+  assert.equal(w.count('service.cancel'), 1);
   assert.equal(w.readers.operation(anchored.id).status, 'cancelled');
   assert.equal(w.effects().broadcasts, 0);
 });
