@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { NODE_VERSION } from './node-version.mjs';
-import { doubles } from './purchase-doubles.mjs';
+import { doubles, loadWithTransaction } from './purchase-doubles.mjs';
 
 process.env.NODE_ENV = 'test';
 process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
@@ -17,6 +17,7 @@ const {
   createPurchaseOperations, createSourceDemoSellerTransport, OperationError, PAID_WRITE_FEE_CEILING_OS,
   verifyDealPassive,
 } = await import('@kynesyslabs/dacs-client');
+const withTransaction = await loadWithTransaction();
 const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
 const { composeNodeWalletSession, createNodeTransportOwner, demosNetworkBindingId } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
@@ -505,6 +506,10 @@ export async function createPayBarrierWorld(t, {
   await journal.open();
   opened = await journal.withLock(lockOwner => openPurchaseStore({ owner: lockOwner, journal, keystoreRealPath: realpathSync(keystorePath), clock }));
   const findNative = hash => node.included.find(({ signed }) => signed?.hash === hash && signed?.content?.type === 'native');
+  const bodyNative = hash => {
+    const block = findNative(hash);
+    return block ? { ...block.signed, status: 'confirmed', blockNumber: block.number } : null;
+  };
   const observeNative = async (hash, { updateSource = false } = {}) => {
     const block = findNative(hash);
     if (!block) return { status: 'not-found', txHash: hash };
@@ -515,7 +520,9 @@ export async function createPayBarrierWorld(t, {
         await sourceCapability.binding({ phase: 'readback', address: content.from, hash });
       }
     }
-    return { status: 'included', sourceDisposition: 'included', txHash: hash, payer: content.from, payee: content.to, amountOs: String(content.amount), blockNumber: number, includedAt: timestamp * 1000 };
+    return withTransaction({ status: 'included', execution: 'executed', nonce: content.nonce, sourceDisposition: 'included',
+      txHash: hash, payer: content.from, payee: content.to, amountOs: String(content.amount), blockNumber: number, includedAt: timestamp * 1000 },
+    bodyNative(hash));
   };
   const chain = {
     network: record.network, pinnedIdentity: record.chainIdentity, evidenceMode: 'public-chain-read', rpcOrigin: new URL(ENDPOINT).origin,
@@ -526,7 +533,7 @@ export async function createPayBarrierWorld(t, {
     observeTransfer: async hash => observeNative(hash, { updateSource: true }),
     observePurchaseTransfer: async hash => observeNative(hash, { updateSource: true }),
     observePassiveTransfer: async hash => observeNative(hash),
-    getTransaction: async hash => { const block = findNative(hash); return block ? { ...block.signed, status: 'confirmed', blockNumber: block.number } : null; },
+    getTransaction: async hash => bodyNative(hash),
     findTransferAtNonce: async () => null,
   };
   const bridgeFor = () => createPurchaseWalletBridge({
