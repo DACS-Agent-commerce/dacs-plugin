@@ -18,9 +18,10 @@ const { createLaneView, walletLane } = await import('../src/portal/agreement-cre
 const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES: wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES: resultLimit } = await import('../public/portal/agreement-create-limits.mjs');
 const { spentProof } = await import('./helpers/spent-proof.mjs');
-const { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, openStopGuard, largeAgreement, wideSignedEnvelope, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
+const { BARE_HASH_FORM, party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, openStopGuard, largeAgreement, wideSignedEnvelope, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
-const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
+const { deliveryWorld, serveDelivery, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, hashOf, composedProtocol, installedBridge, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
+const { SECOND_JOB, payableFlow } = await import('./helpers/service-flows.mjs');
 const { HOUR, bridgeReads, openHeldTransport } = await import('./helpers/relay-world.mjs');
 const { clientAction } = await import('./helpers/switch-on-world.mjs');
 const { TEST_FEE_LIMIT } = await import('./helpers/fee-limits.mjs');
@@ -483,7 +484,7 @@ test('the larger accepted put fills the journal limit and either stage one byte 
 test('two worst case wallet plans and the largest portable receipt fit the bounded journal across restart', async t => {
   for (const alternate of [false, true]) {
     const fixture = await largeAgreement(alternate), app = await evidenceApp(t), w = await claimEvidence(app, fixture);
-    assert.equal(bytes({ token: w.token, ...write(w.accepted) }), alternate ? 227507 : maximum);
+    assert.equal(bytes({ token: w.token, ...write(w.accepted) }), alternate ? 227571 : maximum);
     assert.ok(bytes(w.accepted) + headroom <= maximum + headroom);
     await both(w);
     const finished = finishedRecord(w.first);
@@ -574,7 +575,7 @@ async function clientTransition(t, { report = false, lost = false, large = false
     signed = await node.sign(request.transaction);
     assert.equal(hashOf(JSON.stringify(signed.content)), signed.hash);
     const lane = walletLane({ network: request.network, chainIdentity: signed.content.chainIdentity, address: buyer.address });
-    return { lane, stage: 'broadcast-started', hash: signed.hash, nonce: 1, signedTransaction: signed,
+    return { lane, stage: 'broadcast-started', hash: signed.hash, nonce: 1, signatureDomain: BARE_HASH_FORM, signedTransaction: signed,
       approved: { ...request, nonce: 1, transaction: answer.plan.unsignedTransaction } };
   } });
   const operation = () => h.app.services.ops.get('buyer', w.id);
@@ -681,24 +682,22 @@ test("the installed bridge retains a 24 KiB escaped Agreement and the verified r
 
 // The installed purchase client controls admission. Exercise its public action
 // before checking the mounted evidence and the client's readback transition.
+// The buyer signed the Agreement, and the node holds the CREATE that the browser sent between its two records.
 async function admittedTransition(t, { report = false, lost = false, large = false } = {}) {
-  const held = await openHeldTransport();
-  t.after(() => held.close());
-  const app = await evidenceApp(t), { h, ports } = app;
-  const fixture = large ? await largeAgreement(false) : undefined;
-  const w = await claimEvidence(app, fixture);
-  const operation = () => h.app.services.ops.get('buyer', w.id);
-  const protocol = installedProtocol({ db: h.app.db, delivery: ports.delivery, load: operation }, held, limitKeepingFactory(ports.delivery.walletFactoryFor(w.id)), w.journal());
-  try {
-    await clientAction(() => protocol.submitAgreement(operation()));
-  } catch (error) {
-    rethrowProtocolUnavailable(error);
-    throw error;
-  }
-  await both(w);
+  const { app, counts, broadcasts, purchase } = await payableFlow(t, large ? 24576 : undefined), { h, ports } = app;
+  const bought = await purchase(SECOND_JOB), { w } = bought;
+  await bought.broadcast();
   if (report) assert.equal((await w.result()).count, 1);
   if (lost) app.clock.at += HOUR;
-  await protocol.recheck(operation());
+  assert.equal(h.app.services.ops.get('buyer', w.id).status, 'agreement_pending');
+  if (large) {
+    // The seller's commit request is too small for this Agreement, so the client reads the CREATE back and stops there.
+    assert.equal(bytes(w.first.signedTransaction.content.data[1].data), 24576);
+    await bought.recheck();
+    assert.equal(bought.read().state.protocol.agreement.anchorReceipt.transactionRef.value, w.hash);
+  } else await bought.becomesPayable();
+  assert.deepEqual([counts(), broadcasts()], [[1, 1, 1], 1]);
+  if (large) await both(await claimEvidence(app, await largeAgreement(false)));
   if (report) {
     if (lost) assert.equal((await w.result()).count, 1);
     assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report));
@@ -1301,7 +1300,7 @@ test('two signed Agreements on one app lane retain separate histories and the la
       const node = new (signingNode(buyer, nonce, 7, content => JSON.parse(canonicalize(content))))();
       signed = await node.sign(structuredClone(request.transaction));
       const lane = walletLane({ network: request.network, chainIdentity: signed.content.chainIdentity, address: buyer.address });
-      return { lane, stage: 'broadcast-started', hash: signed.hash, nonce, signedTransaction: signed,
+      return { lane, stage: 'broadcast-started', hash: signed.hash, nonce, signatureDomain: BARE_HASH_FORM, signedTransaction: signed,
         approved: { ...request, nonce, transaction: answer.plan.unsignedTransaction } };
     } });
     jobs.push(w);

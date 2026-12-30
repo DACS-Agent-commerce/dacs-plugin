@@ -277,7 +277,7 @@ test('the text of an earlier version hides neither that a wallet may have the re
   assert.ok(first.shown.includes(both), first.shown);
   const second = await read(paid);
   assert.ok(second.next.startsWith(deliveryOpenText(paid.id, { place: 'on the purchase page' })), second.next);
-  assert.equal(second.evidence.protocol.next, deliveryOpenText(paid.id));
+  assert.equal(second.evidence.protocol.next, `Paid. We are still telling the seller. Do not pay again. Keep your order number: ${paid.id}.`);
   for (const told of [second.next, second.shown]) assert.ok(!told.includes('does not know whether something was signed or paid'), told);
   for (const purchase of delivered) {
     const { next, evidence, shown } = await read(purchase);

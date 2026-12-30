@@ -636,7 +636,7 @@ test('two tabs that both approved the CREATE on the bound journal give one signa
 
 // The app queues a request of at most 64 KiB, and its relay confirms and sends only the queued one. For a larger request the
 // node answers the confirmation and the broadcast, and the broadcast claim gets the lease's own answer again. Every read, the
-// binding and the lease stay the app's.
+// binding and the lease stay the app's. The key save answers like the app's: it returns the content it was given.
 function largeRequestRelay() {
   let lease = null;
   return async ({ text, node }, forward) => {
@@ -644,6 +644,11 @@ function largeRequestRelay() {
     if (body.method === 'execute') {
       const answer = await node.fetch('https://node.chain.invalid/', { method: 'POST', body: text });
       return { status: answer.status, headers: { 'content-type': 'application/json' }, body: await answer.text() };
+    }
+    if (body.method === 'saveKey') {
+      const { lane, leaseId, referenceBlock, content } = body, hash = sha256Hex(JSON.stringify(content));
+      return { status: 200, headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ saved: true, hash, content, referenceBlock, lane, leaseHash: sha256Hex(leaseId), validForMs: 60_000 }) };
     }
     if (body.phase === 'broadcast') return lease;
     const answer = await forward();
@@ -653,11 +658,15 @@ function largeRequestRelay() {
 }
 
 test('the largest record whose accepted form fits the journal is sent, and one byte more is refused before signing', async (t) => {
-  // The check measures the widest block height, so the node answers that one: then the signed record has the measured size.
+  // The check measures the widest block height and signature form, so the node answers those: then the signed record has the measured size.
+  const widest = Number.MAX_SAFE_INTEGER, networkInfo = { chainId: widest, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: true, activationHeight: 0 } } };
+  const answers = { getLastBlockNumber: widest, getNetworkInfo: networkInfo };
   const highestBlock = () => {
     const node = createAnsweringNode({ now: () => Date.now() }), answer = node.fetch;
-    node.fetch = async (input, init) => (init?.body && JSON.parse(init.body).params?.[0]?.message === 'getLastBlockNumber'
-      ? Response.json({ result: 200, response: Number.MAX_SAFE_INTEGER, require_reply: false, extra: null }) : answer(input, init));
+    node.fetch = async (input, init) => {
+      const response = init?.body && answers[JSON.parse(init.body).params?.[0]?.message];
+      return response ? Response.json({ result: 200, response, require_reply: false, extra: null }) : answer(input, init);
+    };
     return node;
   };
   // Each size has its own purchase, since a claimed purchase signs once.
@@ -694,7 +703,7 @@ test('the largest record whose accepted form fits the journal is sent, and one b
 });
 
 test('pre-sign size check, adapter over-limit check, reply cap, and full installed client bridge finish', async (t) => {
-  // 1. Adapter over-limit refusal (zero HTTP requests) and reply limit check (541,421).
+  // 1. Adapter over-limit refusal (zero HTTP requests) and reply limit check (541,485).
   let recordedMaxBytes = null;
   let httpCalls = 0;
   const checkAdapter = createAgreementCreateJournal({
@@ -710,8 +719,8 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
   const testLane = walletLane({ network: NETWORK, chainIdentity: CHAIN, address: '0x' + '11'.repeat(32) });
   checkAdapter.useLane(testLane);
   await checkAdapter.get(testLane);
-  assert.equal(REPLY_MAX_BYTES, 541_421);
-  assert.equal(recordedMaxBytes, REPLY_MAX_BYTES, 'reply maxBytes must equal the full journal reply cap of 541,421 bytes');
+  assert.equal(REPLY_MAX_BYTES, 541_485);
+  assert.equal(recordedMaxBytes, REPLY_MAX_BYTES, 'reply maxBytes must equal the full journal reply cap of 541,485 bytes');
   assert.equal(httpCalls, 1);
 
   const overhead = utf8Length(canonicalValue({ token: 'tok_size', op: 'put', lane: testLane, record: { p: '' } }));

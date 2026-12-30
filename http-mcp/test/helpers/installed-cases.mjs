@@ -277,6 +277,11 @@ export async function releasesUnfetched(t) {
       await assertSecondWaits(world);
     }
     record = unfetched;
+    if (neverCreated) { // The client issued its request, so a host without a record of it proves nothing.
+      await assert.rejects(purchase.retire(), refusal('agreement_delivery_unproven'));
+      await assertSecondWaits(world);
+      continue;
+    }
     assert.deepEqual(await purchase.retire(), { retired: true });
     await assertSecondPlans(world);
   }

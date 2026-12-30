@@ -223,7 +223,8 @@ const refusals = [
   ['a saved buyer signature', 'bundle', saveBuyerSignature],
   ['another tab saves the buyer signature before the anchor', 'bundleAnchor', saveBuyerSignature],
   ['another wallet', 'bundle', (_, body) => { body.signature.wallet = '0x' + 'cd'.repeat(32); }],
-  ['an unreadable purchase', 'bundle', w => w.db.prepare("UPDATE operations SET state='{' WHERE id=?").run(id), 'server_error', 500],
+  // The damage comes from outside the server, so no index of the server reads the row while it is written.
+  ['an unreadable purchase', 'bundle', w => w.db.exec(`DROP INDEX operations_pending_delivery; UPDATE operations SET state='{' WHERE id='${id}'`), 'server_error', 500],
   ['a start intent', 'bundle', (_, body) => { body.intent = 'fixture-start'; }, 'not_configured', 503],
   ['a missing message', 'bundle', (_, body) => { delete body.signature.message; }],
   ['a missing bundle', 'bundle', w => saveProtocol(w, { bundle: null })],

@@ -6,7 +6,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
-const { deliveryOpenText } = await import('../src/sdk/purchase-refusals.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { recheckClick } = await import('./helpers/node-change-world.mjs');
 const { paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
@@ -52,7 +51,7 @@ test('the page of a paid purchase names the network that is not proven as the re
   const { p, id, leave, back, click, view } = await atChangedNode(t);
   assert.equal(await p.restart(), 'verified');
   await until(() => p.deliveries.length === 1);
-  const paid = `${deliveryOpenText(id)} ${NODE_CHANGED}`;
+  const paid = `Paid. We are still telling the seller. Do not pay again. Keep your order number: ${id}. ${NODE_CHANGED}`;
   assert.equal((await view()).evidence.protocol.next, paid);
 
   leave();

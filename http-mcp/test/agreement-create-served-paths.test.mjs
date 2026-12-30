@@ -12,7 +12,7 @@ import { saveSessionEnd } from './helpers/session-end.mjs';
 
 const [{ loadConfig }, { transaction }, { RELAY_PHASES }, { PURPOSES }, { buildNativeTransferPayload }] = await Promise.all([import('../src/config.mjs'), import('../src/store/database.mjs'),
   import('../src/wallet/relay-access.mjs'), import('../src/wallet/challenges.mjs'), import(new URL('./dacs/wallet-transactions.mjs', import.meta.resolve('@kynesyslabs/dacs-client')))]);
-const phaseOf = (body) => { const { phase, params } = JSON.parse(body || '{}'); return phase ?? params?.[0]?.extra ?? 'other'; };
+const phaseOf = (body) => { const { method, phase, params } = JSON.parse(body || '{}'); return phase ?? params?.[0]?.extra ?? (method === 'saveKey' ? method : 'other'); };
 const phases = (d, from = 0) => d.relayRequests.slice(from).map(({ body, status }) => [phaseOf(body), status]);
 const anotherJob = (p) => ({ jobId: p.input.view.terms.protocol.jobId.replace(/.$/, (last) => (last === '0' ? '1' : '0')) });
 const sent = (d, type) => d.node.broadcasts.filter(({ content }) => content.type === type).length;
@@ -74,20 +74,21 @@ test('a payment is sent once after the page saved its Agreement record, and with
     // The server reads the CREATE back before it hands a payment out.
     const { signedTransport } = d.h.app.services.switchOn.routeInputs.portal;
     for (const { hash } of d.node.broadcasts) assert.equal((await signedTransport.binding({ phase: 'readback', address: d.address, hash })).disposition, 'included');
-    const pay = handOut(d, p), before = d.signEvents.length, from = d.relayRequests.length, answer = await pay(w.session);
+    const pay = handOut(d, p), before = d.innerSignCalls.length, from = d.relayRequests.length, answer = await pay(w.session);
     assert.deepEqual([answer.success, sent(d, 'native')], [kept, kept ? 1 : 0], JSON.stringify([answer.error, phases(d, from)]));
-    const confirmed = phases(d, from).filter(([phase]) => phase === 'confirmTx');
-    assert.deepEqual(confirmed, [['confirmTx', kept ? 200 : 403]]);
-    const signed = d.signEvents.length;
-    assert.equal(signed - before, 1);
+    // Without the record the server refuses before the wallet key is used, so nothing is signed.
+    const asked = phases(d, from).filter(([phase]) => ['saveKey', 'confirmTx', 'broadcastTx'].includes(phase));
+    assert.deepEqual(asked, kept ? [['saveKey', 200], ['confirmTx', 200], ['broadcastTx', 200]] : [['saveKey', 403]]);
+    const signed = d.innerSignCalls.length;
+    assert.equal(signed - before, kept ? 1 : 0);
     if (kept) return;
 
-    // The payment stays signed and unsent: the page's read does not say that nothing was paid, and asking again signs and sends nothing.
+    // The permission was asked for: the page's read does not say that nothing was paid, and asking again signs and sends nothing.
     assert.equal(Object.hasOwn(await w.api(`/portal/api/purchase/${p.id}/view`, { token: p.token }), 'paymentNotSent'), false);
     assert.equal((await pay(w.session)).success, false);
     await d.h.restart();
     assert.equal((await pay(w.session)).success, false);
-    assert.deepEqual([d.signEvents.length, sent(d, 'native'), phases(d, from).filter(([phase, status]) => phase === 'broadcastTx' && status === 200).length], [signed, 0, 0]);
+    assert.deepEqual([d.innerSignCalls.length, sent(d, 'native'), phases(d, from).filter(([phase]) => phase === 'confirmTx' || phase === 'broadcastTx').length], [signed, 0, 0]);
   });
 });
 

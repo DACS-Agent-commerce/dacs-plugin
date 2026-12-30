@@ -205,7 +205,7 @@ const STEPS = new Set(['agreement', 'agreement-context', 'agreement-context-read
 // continuation evidence and the delivery deadline watch.
 export const PROTOCOL_EVENTS = new Set(['protocol_step', ...[...STEPS].map((step) => `protocol_${step}`), 'protocol_identity_requested',
   'protocol_seller_session_requested', 'protocol_seller_session_delegated', 'protocol_agreement_planned', 'protocol_agreement_signed',
-  'protocol_wallet_anchor_intent', 'protocol_wallet_anchor_not_issued', 'protocol_agreement_public_projection_retained',
+  'protocol_wallet_anchor_intent', 'protocol_wallet_anchor_not_issued', 'protocol_wallet_anchor_failed', 'protocol_payment_progress', 'protocol_agreement_public_projection_retained',
   'protocol_native_transfer_observed', 'protocol_native_wallet_guard_issued', 'protocol_check_not_saved', 'protocol_chain_pointer_kept',
   'protocol_chain_readback_held', 'protocol_commitment_tuple_kept', 'protocol_delivery_deadline_overdue',
   'protocol_agreement_identity_kept', 'protocol_proposal_result_saved', 'protocol_seller_agreement_bound', 'protocol_seller_command_answered',
