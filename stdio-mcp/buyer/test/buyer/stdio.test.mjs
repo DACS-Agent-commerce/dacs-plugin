@@ -521,10 +521,10 @@ test('unknown and interrupted purchases stay read-only after restart', async t =
   const kinds = Object.fromEntries([...group('unknown', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported', 'payment_uncertain', 'settled_verified', 'invalid'),
     ...group('readback-only', 'agreement_rejected', 'payment_failed', 'payment_mismatch', 'terms_changed', 'superseded', 'expired', 'cancelled')]);
   const { rows, effects: sent } = await run('readAgain', { statuses: Object.keys(kinds) }), codes = { expired: 'expired_unpaid', cancelled: 'cancelled_unpaid', invalid: sellerData('invalid') };
-  // The handoff and every ended refusal also read the saved journal for the next step.
+  // The handoff, awaiting_approval, approved, and every ended refusal also read the saved journal for the next step (outcomes.mjs sayStart).
   assert.deepEqual(rows, Object.fromEntries(Object.entries(kinds).map(([status, kind]) => [status, {
     isSame: true, class: kind, code: codes[status] ?? status, isError: false, touched: {},
-    reads: status === 'payment_handoff' || kind === 'readback-only' ? 2 : 1,
+    reads: ['awaiting_approval', 'approved', 'payment_handoff'].includes(status) || kind === 'readback-only' ? 2 : 1,
   }])));
   assert.equal(sent, 0);
 });
