@@ -41,7 +41,7 @@ export function restartCancel({ db, journal, now, request, reads, after, state }
   const { chain, stopped, openCreateSource } = reads;
   const held = new Map([[request.operationId, 'recovery_readback_only']]);
   const options = { ...saved, journal, held, coordinates, now, stopped };
-  const check = createRestartCheck({ ...options, parts: { chain, openCreateSource, pathHeld: () => true }, paused: () => false });
+  const check = createRestartCheck({ ...options, parts: { chain, openCreateSource }, paused: () => false });
   after(() => check.close());
   const cancel = createRestartCancel({ ...options, journalOf: () => journal, currentBindingDigest: () => saved.state.binding,
     closePayment: () => saved.closePayment, payerNonce: chain.getAddressNonce });

@@ -1,6 +1,5 @@
 // A payment that is read back in a buyer session without a seller transport, with the installed client's own step after settlement: the
 // payment is saved as settled, the seller is asked nothing, and the delivery follows once a session has a transport.
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/seller-composition-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

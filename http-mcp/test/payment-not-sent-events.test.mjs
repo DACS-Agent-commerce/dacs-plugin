@@ -1,6 +1,5 @@
 // `paymentNotSent` in the answers of a purchase page: which saved events of a purchase keep it away, and that a locked or busy wallet that
 // stopped before any signed step gets it as well.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

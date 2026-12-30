@@ -1,6 +1,5 @@
 // A withdrawn purchase whose Agreement CREATE request no wallet fetched ends when the server is asked about it again, and its wallet
 // is free. The purchase client is the installed one behind the mounted routes, and reads the withdrawal from the saved purchase.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { contentHash } from '@kynesyslabs/dacs';
@@ -121,7 +120,7 @@ test('a clicked Start itself ends a withdrawn purchase that no wallet fetched, a
 function endings(w) {
   const asks = [];
   return { asks, delivery: (gates = {}) => createAgreementCreateDelivery({ db: w.db, starts: w.starts, signedLane: createSignedLaneReader({ db: w.db }), now: w.clock.now,
-    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false, endPurchase: async args => { asks.push(args); return { ended: { state: 'ended' }, walletRelease: null }; }, ...gates } }) };
+    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, endPurchase: async args => { asks.push(args); return { ended: { state: 'ended' }, walletRelease: null }; }, ...gates } }) };
 }
 
 test('only a withdrawn, open and readable purchase that no wallet fetched is ended, and only while every gate is open', async t => {
@@ -130,7 +129,7 @@ test('only a withdrawn, open and readable purchase that no wallet fetched is end
   assert.equal(await delivery().endWithdrawn(id), false, 'not withdrawn');
   await withdraw(w);
   const closedGates = { 'purchases are off': { purchasesOn: () => false }, 'writes are stopped': { stopped: () => true }, 'a binding cause': { bindingCause: () => 'TEST' },
-    'the purchase path is held': { pathHeld: () => true }, 'the purchase is held for readback': { recoveryHeld: held => held === id }, 'no way to end a purchase': { endPurchase: undefined } };
+    'the purchase is held for readback': { recoveryHeld: held => held === id }, 'no way to end a purchase': { endPurchase: undefined } };
   for (const [name, gates] of Object.entries(closedGates)) assert.equal(await delivery(gates).endWithdrawn(id), false, name);
   assert.deepEqual(asks, []);
   assert.equal(await delivery({ endPurchase: async () => ({ ended: { state: 'record-unreadable' }, walletRelease: null }) }).endWithdrawn(id), false, 'nothing ended');

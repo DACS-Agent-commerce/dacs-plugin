@@ -1,4 +1,3 @@
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
@@ -134,7 +133,7 @@ async function setupRealPayment(t, { outcome = 'failed', mutateJournal } = {}) {
   const saved = closeParts(db, { now: s.clock.now, state: savedBefore.state });
   const held = new Map([['purchase', 'recovery_readback_only']]);
   const options = { ...saved, journal, held, coordinates: client.createCoordinateStore({ db }), now: s.clock.now, stopped: () => false };
-  const check = createRestartCheck({ ...options, parts: { chain, openCreateSource, pathHeld: () => true }, paused: () => false });
+  const check = createRestartCheck({ ...options, parts: { chain, openCreateSource }, paused: () => false });
   t.after(() => check.close());
   const cancel = createRestartCancel({
     ...options, journalOf: () => journal, currentBindingDigest: () => saved.state.binding,

@@ -3,9 +3,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import express from 'express';
 import { createPortalRouter } from '../src/portal/routes.mjs';
-import { admittedSessionWorld } from './helpers/admitted-session.mjs';
 import { Node, fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
-import { postJson, purchaseArgs } from './helpers/switch-on-world.mjs';
 
 const terms = {
   buyer: { wallet: 'TEST-wallet' }, seller: { claim: 'TEST-seller', payee: 'TEST-payee' },
@@ -53,40 +51,11 @@ test('a paused Agreement distinguishes a known expiry from an unknown outcome an
   assert.equal(view.status, 'expired');
   assert.equal(view.writesSuspended, true);
   assert.deepEqual(calls, []);
-  assert.equal(view.canDecline, false);
+  assert.equal(view.canDecline, true);
   const ended = await post('decline', { page: 'agreement' });
   assert.deepEqual(calls, [{ accountId: operation.accountId, operationId: operation.id, why: 'agreement' }]);
   assert.equal(ended.writesSuspended, false);
   assert.equal(ended.canDecline, undefined);
-});
-
-test('a held purchase path keeps paused expiries on the page with their saved wallet status', async t => {
-  const world = await admittedSessionWorld(t), buyer = await world.linkBuyer(), { h } = world;
-  const { db, services: { ops } } = h.app;
-  const { operation: other } = await h.app.services.purchases.prepare(world.prepareArgs(buyer));
-  const { operation: holder } = ops.createIdempotent(purchaseArgs(h, buyer.user, { jobId: 'TEST-job' }));
-  ops.appendEvent(holder.id, 'protocol_wallet_anchor_intent', { logicalAddress: 'TEST-agreement' });
-  for (const { id: operationId } of [holder, other]) await t.test(operationId === holder.id ? 'the wallet holder' : 'another purchase on the same wallet', async t => {
-    db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1).toISOString(), operationId);
-    db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, 'stopped', 'test')").run(operationId, new Date().toISOString());
-    const token = ops.handoffTokenFor(operationId), path = `/portal/api/purchase/${operationId}`;
-    const view = await postJson(h, `${path}/view`, { token });
-    assert.equal(view.status, 200, JSON.stringify(view.body));
-    assert.deepEqual([view.body.status, view.body.writesSuspended], ['expired', true]);
-    assert.equal(view.body.walletHeld, operationId === holder.id);
-    const page = view.body.evidence.protocol.stage === 'identity' ? 'start' : 'agreement';
-    const refused = await postJson(h, `${path}/decline`, { token, page });
-    assert.deepEqual([refused.status, refused.body.error], [409, 'purchase_path_held']);
-    assert.equal(ops.get(buyer.accountId, operationId).status, 'agreement_pending');
-    assert.equal((await postJson(h, `${path}/view`, { token })).body.writesSuspended, true);
-    const { flow, window } = await expiredPage(t, view.body);
-    assert.deepEqual(flow.querySelectorAll('button').map(b => b.text), []);
-    assert.match(flow.text, /You cannot end this expired purchase while purchases are on hold\./);
-    assert.doesNotMatch(flow.text, /No, end this purchase|request release/i);
-    assert.equal(/still holds your wallet/i.test(flow.text), operationId === holder.id);
-    assert.equal(window.demos.request.mock.callCount(), 0);
-    assert.equal(view.body.canDecline, false);
-  });
 });
 
 async function expiredPage(t, overrides) {

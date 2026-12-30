@@ -11,7 +11,6 @@ import { fileURLToPath } from 'node:url';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { startOfflineTester, parseArgs } from '../bin/dacs-chatgpt-offline-test.mjs';
 import { createTesterDashboard, buildFeedbackExport, safeMessage, toolErrorMessage, githubHandles, CHECKLIST_ITEMS } from '../bin/offline-fixtures/tester-dashboard.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { act } from './helpers/overnight-acceptance-dashboard.mjs';
 import { switchedOn, tp1Node } from './helpers/switch-on-world.mjs';
@@ -119,7 +118,6 @@ async function listingDashboard(t) {
     },
   });
   t.after(() => read.close({ keepFixtures: true }));
-  assert.equal(purchasePathHeld(), true);
   await read.app.services.chain.getIdentities(h.listing.sellerAddress);
   return { action: act.bind(null, read), storageRead: () => node.reads.includes('storage-program ' + h.listing.locator) };
 }

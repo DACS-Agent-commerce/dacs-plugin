@@ -32,7 +32,7 @@ function run() {
   const signedLane = createSignedLaneReader({ db });
   return createAgreementCreateDelivery({
     db, starts: { current: () => null, get: () => null }, signedLane: (input) => { inTransaction(); return signedLane(input); }, now,
-    gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false,
+    gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null,
       endRetired: endGate({ db, ops: createOperationStore({ db, handoffSecret: 'TEST-'.repeat(8) }), now: () => nowMs }) },
   }).retire(retireArgs);
 }

@@ -1,6 +1,5 @@
 // The page side of one Agreement CREATE over the app's real routes: a scripted TP-1 node, a signed-in page with its gate and
 // wallet session, and purchases whose Start is approved and whose request waits for the page.
-import './lift-purchase-hold.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 

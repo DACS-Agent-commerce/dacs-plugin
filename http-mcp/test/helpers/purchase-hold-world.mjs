@@ -1,17 +1,15 @@
-// What the purchase hold tests share: a switched-on server on which nothing but the plugin's own refusals stops a
-// purchase, one whose own Listing check has to pass, the kinds of saved purchase, and the client service's member names.
+// What the purchase mode tests share: a switched-on server on which nothing but the plugin's own refusals stops a purchase,
+// one whose own Listing check has to pass, the saved purchases outside the Agreement mode, and the client service's member names.
 import assert from 'node:assert/strict';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { fixtureListing } from '../fixtures/listings.mjs';
-import { AGREEMENT_PROFILE, publishListing, seedHandoffPurchase, switchOnHarness, tp1Node } from './switch-on-world.mjs';
+import { publishListing, seedHandoffPurchase, switchOnHarness, tp1Node } from './switch-on-world.mjs';
 
 /** The unsigned payment a saved purchase holds in these tests; `marker` appears in no other value. */
 export const STORED_PAYMENT = Object.freeze({ marker: 'stored-unsigned-payment', to: `0x${'ee'.repeat(32)}`, amount: '1000000000' });
 
-/** `[kind, terms.protocol, refusal code]` for each kind of saved purchase. */
+/** `[kind, terms.protocol, refusal code]` for each kind of saved purchase outside the Agreement mode. */
 export const SAVED_PURCHASES = Object.freeze([
-  ['made in the Agreement mode', { profile: AGREEMENT_PROFILE, jobId: 'job-agreement' }, 'purchase_path_held'],
-  ['made in the Agreement mode with native payment', { profile: AGREEMENT_PROFILE, jobId: 'job-native', nativePayment: 'native-dem-once-after-public-agreement-and-fixture-commitment' }, 'purchase_path_held'],
   ['made without a protocol', null, 'agreement_mode_required'],
   ['made in an older protocol profile', { profile: 'dacs-chatgpt-plugin/fixed-price-pay-dem/v1', jobId: 'job-older' }, 'agreement_mode_required'],
 ]);

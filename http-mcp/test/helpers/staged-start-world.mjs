@@ -1,9 +1,8 @@
 // The server side of a Start over a recorded seller exchange. Real: the portal router, the Start store, the operation store
 // and its database. Stand-ins: the client's staged purchase steps, which save into the same purchase row in the client's own
 // order, the buyer session selector, the nonce reader and the CREATE delivery. Nothing reaches a network or a wallet.
-// Importing this file lifts the purchase hold and hands the private begin call of a world's own purchases to its recorder;
+// Importing this file hands the private begin call of a world's own purchases to its recorder;
 // any other purchases object still reaches the real one. Import it first and the modules under test after it.
-import './lift-purchase-hold.mjs';
 import { savedAgreement, requestFor } from './saved-agreement.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';

@@ -2,7 +2,6 @@
 // answers `included` only when both agree with the copy. The copy reader is made with the database and the wallet alone.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const { transaction } = await import('../src/store/database.mjs');
 const { confirmedCopyMatchesChain, executedPaymentMatches, osString, resultRecorded, saveConfirmedPaymentCopy } = await import('../src/wallet/confirmed-payment-copy.mjs');

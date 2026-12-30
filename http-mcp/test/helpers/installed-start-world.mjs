@@ -2,7 +2,6 @@
 // portal's and the Agreement CREATE's real routes, the real Start store, delivery store and stop file. The page side is the page's
 // own `runStart` and gate. Doubles: the node, the seller and the wallet, each with its own test keys. Nothing leaves this machine.
 //
-// Import ./lift-purchase-hold.mjs before this module.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -111,13 +110,13 @@ export async function installedStart(t, { askWaitMs, reserve, ungranted = false,
     const ended = end({ accountId, operationId, why });
     if (ended.state === 'ended') w.ended.push(why);
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId))
-      ? await releaseUnsentAgreement({ act: (name, args) => service[name](args), end, delivery, signedLane, ops, accountId, wallet: buyer.address, now: clock.now, pathHeld: () => false, stopped: () => world.stop.on }) : null };
+      ? await releaseUnsentAgreement({ act: (name, args) => service[name](args), end, delivery, signedLane, ops, accountId, wallet: buyer.address, now: clock.now, stopped: () => world.stop.on }) : null };
   }
   const starts = createStartIntents({ purchases, accounts, now: clock.now, reservedStartId: id => rows.get(id)?.start_id ?? null, endWithdrawn: id => delivery.endWithdrawn(id), paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain: { getAddressNonce: async address => node.nonceOf(address) },
     readPurchase: (id, token) => ops.getByHandoff(id, token), admittedBindingFor: async operation => Object.freeze({ state: 'admitted', wallet: operation.terms.buyer.wallet }) });
   const stopSync = createStopFileCheckSync({ dataDir: dir, logger }), stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: dir, now: clock.now, logger });
   stopGuard.start();
-  delivery = createAgreementCreateDelivery({ db, starts, signedLane, now: clock.now, askWaitMs, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, pathHeld: () => false, endPurchase,
+  delivery = createAgreementCreateDelivery({ db, starts, signedLane, now: clock.now, askWaitMs, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: stopGuard.stoppedNow, endPurchase,
     deliveryIdFor: id => rows.get(id).delivery_id, followStart: ids?.followStart ?? rows.followStart, endRetired: ended => endRetired({ ...ended, ops, signedLane, now: clock.now }) } });
   const signedAdmission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: world.held.transport, journalOf: () => opened.journal,
     currentBinding: () => ({ current: true, binding: world.held.admission.binding }), stopped: stopGuard.stoppedNow, clientNamespace: client, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, now: clock.now });

@@ -1,5 +1,4 @@
 // A signed relay grant issued with its capability, the recovery pass on a signed lane, and a payment read back by its hash.
-import './helpers/lift-purchase-hold.mjs';
 import { transport, holdNext } from './helpers/signed-transport-calls.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';

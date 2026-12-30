@@ -2,7 +2,6 @@
 // source, evidenceMode falls back to the process reader, and an ended session refuses all three.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');
 const { transaction } = await import('../src/store/database.mjs');

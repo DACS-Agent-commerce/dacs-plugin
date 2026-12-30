@@ -53,7 +53,7 @@ test('the expired view identifies a saved wallet hold until the purchase ends', 
   assert.doesNotMatch(free.evidence.next ?? '', /still holds your wallet/);
   ops.record('order', 'protocol_wallet_anchor_intent', {});
   const view = await post('view');
-  assert.deepEqual([view.status, view.canDecline, view.writesSuspended], ['expired', false, true]);
+  assert.deepEqual([view.status, view.canDecline, view.writesSuspended], ['expired', true, true]);
   assert.equal(view.walletHeld, true);
   assert.match(view.evidence.next, /still holds your wallet/);
   assert.deepEqual([calls, read().status, rows()], [[], 'agreement_pending', [['order', 'intent/sign']]]);
@@ -94,7 +94,7 @@ test('a refused No keeps the pause even when a separate action already ended the
   assert.deepEqual([refused.writesSuspended, rows()], [true, [['order', 'intent/sign']]]);
   ops.record('order', 'protocol_wallet_anchor_intent', {});
   const { evidence } = await post('view');
-  assert.match(evidence.next, /wallet may still be locked\. Do not send its request again\.$/);
+  assert.match(evidence.next, /wallet may still be locked\. Do not send its request again\. Preparing another purchase in ChatGPT tries the release again\.$/);
 });
 
 test('an active stop keeps a paused expiry read only', async t => {
@@ -102,7 +102,6 @@ test('an active stop keeps a paused expiry read only', async t => {
   stop();
   const view = await post('view');
   assert.deepEqual([view.status, view.canDecline, view.writesStopped, view.walletHeld], ['expired', false, true, false]);
-  assert.equal(view.purchaseHeld, true);
   assert.deepEqual([calls, rows()], [[], [['order', 'intent/sign']]]);
 });
 
@@ -116,7 +115,7 @@ for (const state of ['try-again', 'uncertain']) test(`an ended purchase keeps it
   const reload = await post('view');
   assert.equal(reload.writesSuspended, true);
   assert.equal(reload.canDecline, undefined);
-  assert.equal(reload.evidence.next, 'This purchase was cancelled. Its wallet may still be locked. Do not send its request again.');
+  assert.equal(reload.evidence.next, 'This purchase was cancelled. Its wallet may still be locked. Do not send its request again. Preparing another purchase in ChatGPT tries the release again.');
   ops.record('order', 'protocol_wallet_anchor_not_issued', {});
   assert.doesNotMatch((await post('view')).evidence.next ?? '', /wallet release|still be locked/i);
   assert.deepEqual([calls, rows()], [['agreement'], [['order', 'intent/sign']]]);
@@ -136,7 +135,6 @@ test('a paused earlier purchase past expiry gives the same read-only guidance wi
 
 test('earlier purchase wording offers No only for an available action', () => {
   assert.doesNotMatch(earlierVersionText({ canDecline: false }), /with No/);
-  assert.doesNotMatch(earlierVersionText({ held: true, canDecline: true }), /with No/);
   assert.match(earlierVersionText({ canDecline: true }), /with No/);
 });
 

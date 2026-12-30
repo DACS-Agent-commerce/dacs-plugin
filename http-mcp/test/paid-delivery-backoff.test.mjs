@@ -11,7 +11,6 @@ import { createOperationStore } from '../src/operations.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createRecoveryRows } from '../src/sdk/purchase-recovery.mjs';
 import { createRestartCheck, withPaymentReport } from '../src/sdk/restart-readback.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 
 function paid(t, path = ':memory:') {
   let time = Date.now();
@@ -40,7 +39,7 @@ function paid(t, path = ':memory:') {
     },
     server() {
       return createRestartCheck({ db, ops, coordinates, now, held: new Map(), paused: () => w.paused, stopped: () => w.stopped,
-        parts: { pathHeld: () => w.hold?.() ?? false, createPurchaseWalletBridge: (...args) => requests.push(args), openSource: assert.fail, verifyDealOver: assert.fail },
+        parts: { createPurchaseWalletBridge: (...args) => requests.push(args), openSource: assert.fail, verifyDealOver: assert.fail },
         deliver: async request => { reports.push(request); await w.answer?.(); } });
     },
     async pass(ms) {
@@ -93,7 +92,6 @@ for (const [status, error] of [[502, 'gateway'], [503, 'restarting'], [408, 'pee
 }
 
 for (const [name, block] of [
-  ['purchase hold', w => { w.hold = purchasePathHeld; }],
   ['stop', w => { w.stopped = true; }],
   ['pause', w => { w.paused = true; }],
   ['seller suspension', w => w.change({ sellerSuspension: { id: 'suspended' } })],

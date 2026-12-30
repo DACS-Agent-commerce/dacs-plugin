@@ -222,8 +222,8 @@ export async function retainCreate(h, operationId, { wallet, retained, stage }, 
 }
 
 /**
- * Builds an enabled app over one scripted node. Each bind goes through the normal buyer session producer, so the test
- * must lift the purchase hold first (lift-purchase-hold.mjs). `account` stands for the caller's sign-in, for purchases whose
+ * Builds an enabled app over one scripted node. Each bind goes through the normal buyer session producer.
+ * `account` stands for the caller's sign-in, for purchases whose
  * wallet has no key: each request is signed in as `w.signedIn.account`. With `account: null` the app's own check decides.
  */
 export async function mountedRelay(t, { appOptions = {}, env = {}, node, settings, account = 'buyer' } = {}) {

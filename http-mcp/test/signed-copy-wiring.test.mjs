@@ -2,7 +2,6 @@
 // readback after a restart. Every node here is scripted; nothing signs, sends or asks a wallet.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');
 const { nativeWalletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/effect-history');

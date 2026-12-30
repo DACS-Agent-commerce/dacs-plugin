@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { signedWorld, sendCreate, payable, sendPayment } = await import('./helpers/signed-relay-world.mjs');
 const { JOURNAL_LIMITS, checkJournalRoom, readJournalUsage } = await import('../src/wallet/relay-journal-room.mjs');
 

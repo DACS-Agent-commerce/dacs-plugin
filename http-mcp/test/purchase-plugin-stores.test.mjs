@@ -1,9 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sellerComposition, gateway } from './helpers/seller-composition-world.mjs';
-const { purchasePathHeld } = await import('../src/sdk/purchase-hold.mjs');
 
-assert.equal(purchasePathHeld(), true);
 const world = await sellerComposition({ after });
 const { ops, db, facade, pin, seller, queries, sends, coordinates } = world;
 

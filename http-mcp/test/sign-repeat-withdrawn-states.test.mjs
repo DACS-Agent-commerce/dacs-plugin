@@ -1,6 +1,5 @@
 // A withdrawal in every state of a purchase's Agreement CREATE, and each way to ask the server again after it. Then when the
 // purchase client reads back the CREATE of a withdrawn purchase. The client is the installed one behind the mounted routes.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

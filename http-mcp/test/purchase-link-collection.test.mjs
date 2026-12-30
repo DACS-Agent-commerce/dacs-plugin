@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import * as installed from '@kynesyslabs/dacs-client';
 import { createPurchasePoll } from '../src/portal/purchase-poll.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { createAgreementCreateEvidenceRouter } from '../src/portal/agreement-create-evidence.mjs';
 import { OperationError } from '../src/operations.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
+import { paymentCalls, withCommitment } from './helpers/committed-purchase.mjs';
 import { postJson, purchaseArgs, saveRow, switchOnHarness } from './helpers/switch-on-world.mjs';
 
 const hash = 'ab'.repeat(32);
@@ -45,7 +47,7 @@ async function setup(t, portal = createPortalRouter) {
       }
       return row;
     }
-    return {
+    const service = {
       ...installed.createPurchaseService(options), portalOperation,
       status(accountId, id, token) {
         const operation = portalOperation(id, token);
@@ -63,6 +65,7 @@ async function setup(t, portal = createPortalRouter) {
         return changes.get(operation.id)?.(operation, reads.length) ?? { operation, verification: { outcome: 'unavailable' } };
       },
     };
+    return Object.assign(service, paymentCalls(options, { portalOperation, read: args => service.verifyDeal(args) }));
   } };
   const routerFactory = options => portal({
     ...options,
@@ -85,7 +88,7 @@ async function setup(t, portal = createPortalRouter) {
   const { accounts, ops, purchases } = h.app.services, db = h.app.db;
   const accountId = accounts.loginWithWallet({ address: wallet, challengeId: 'test-login' }).id;
   function seed(key, status = 'payment_uncertain', stage = 'seller-committed') {
-    const input = purchaseArgs(h, { wallet: { address: wallet } }, { key, at: now() });
+    const input = withCommitment(purchaseArgs(h, { wallet: { address: wallet } }, { key, at: now() }), now());
     input.state.protocol.stage = stage;
     const { operation: { id }, handoffToken: token } = ops.createIdempotent({ ...input, status });
     saveRow(h, { operationId: id, accountId, wallet });
@@ -106,8 +109,13 @@ async function setup(t, portal = createPortalRouter) {
       assert.deepEqual(await post('auto/recheck'), expected);
     })();
   }
-  assert.equal(purchasePathHeld(), true);
-  return { h, db, ops, purchases, accountId, seed, reads, changes, clock, errors, writeCount, assertIsolated };
+  // A check that meets the operator's stop reads on its own poll key.
+  async function whileStopped(work) {
+    const stop = join(h.dataDir, 'KILL');
+    writeFileSync(stop, '');
+    try { return await work(); } finally { unlinkSync(stop); }
+  }
+  return { h, db, ops, purchases, accountId, seed, reads, changes, clock, errors, writeCount, assertIsolated, whileStopped };
 }
 
 test('an overlapping report keeps both closing outcomes and leaves a later poll fresh', async () => {
@@ -195,7 +203,7 @@ test('an overlapping report keeps its own closing outcome when the check fails',
   let report;
   try {
     assert.equal((await post('auto/recheck')).body.poll.pending, true);
-    report = post('report', { walletError: 'timeout' });
+    report = post('report', { txHash: hash });
     assert.equal(await Promise.race([secondStarted.promise, report]), undefined);
     const saved = ops.transition(id, 'payment_uncertain', 'payment_failed');
     firstGate.reject(new OperationError('unavailable', 'check unavailable'));
@@ -246,16 +254,16 @@ test('a check begun while the link is live remains collectible after expiry', as
 });
 
 test('a verified closing result on one poll key takes precedence over an error on the other', async t => {
-  const { seed, changes, clock, ops, db, reads, writeCount, assertIsolated } = await setup(t);
+  const { seed, changes, clock, ops, db, reads, writeCount, assertIsolated, whileStopped } = await setup(t);
   const { id, post } = seed('error-vs-verified', 'settled_verified', 'payment-evidenced');
   const firstGate = Promise.withResolvers(), secondGate = Promise.withResolvers();
   changes.set(id, (_row, count) => count === 1 ? firstGate.promise : secondGate.promise);
   try {
     // Live check starts under the plain purchase key.
     assert.equal((await post('auto/recheck')).body.poll.pending, true);
-    // Elapsed check starts under the read-only key.
+    // An elapsed check that meets the stop starts under the read-only key.
     clock.value += week;
-    assert.equal((await post('auto/recheck')).body.poll.pending, true);
+    assert.equal((await whileStopped(() => post('auto/recheck'))).body.poll.pending, true);
     db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.stage', 'delivered') WHERE id = ?").run(id);
     const saved = ops.getByHandoff(id, ops.handoffTokenFor(id));
     firstGate.reject(new OperationError('unavailable', 'check unavailable'));
@@ -284,10 +292,10 @@ async function twoSettledChecks(t, key, verifications) {
     ...options,
     purchases: { ...options.purchases, verifyDeal: () => gates[count++].promise },
   }));
-  const { seed, clock, ops, db } = world, { id, post } = seed(key, 'settled_verified', 'payment-evidenced');
+  const { seed, clock, ops, db, whileStopped } = world, { id, post } = seed(key, 'settled_verified', 'payment-evidenced');
   assert.equal((await post('auto/recheck')).body.poll.pending, true);
   clock.value += week;
-  assert.equal((await post('auto/recheck')).body.poll.pending, true);
+  assert.equal((await whileStopped(() => post('auto/recheck'))).body.poll.pending, true);
   assert.equal(count, 2);
   db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.stage', 'delivered') WHERE id = ?").run(id);
   const operation = ops.getByHandoff(id, ops.handoffTokenFor(id));

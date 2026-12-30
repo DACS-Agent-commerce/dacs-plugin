@@ -25,12 +25,11 @@
 // TP-1 binding and builds a separate purchase service for each buyer session.
 // With DACS_INTENT_APPROVAL on, it also builds the Agreement
 // CREATE delivery and its challenge, claim and pass routes, which read KILL on
-// every call and share the portal's relay capability store. The paid purchase
-// path is held (src/sdk/purchase-hold.mjs), and behind the hold a new purchase is
-// refused unless the passive reader is there. Its chain reader adds the
+// every call and share the portal's relay capability store. A new
+// purchase needs a working passive reader with all six read methods. Its chain reader adds the
 // client's public testnet reads, pinned to the SDK record's chain identity. The
 // native relay serves passive reads and retained readback. Signed phases use
-// one admission and the registered transport behind the purchase hold. The composition's process
+// one admission and the registered transport. The composition's process
 // descriptor is returned as `services.switchOn`. With
 // DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 it also serves GET
 // /portal/api/tp1/authority, the embedded wallet's unsigned authority reading,

@@ -9,7 +9,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from '../portal/agreement-create-lane.mjs';
 import { PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS } from './activation-seams.mjs';
-import { purchasePathHeld } from './purchase-hold.mjs';
 import { PAYMENT_OPEN_STATUSES, restartHeldText, earlierVersionText } from './purchase-refusals.mjs';
 import { REPORTED_HASH_SQL } from './restart-payment-cancel.mjs';
 
@@ -27,7 +26,7 @@ const text = value => typeof value === 'string' && value.length > 0;
 export function validRecoveryId(id) { return text(id) && id.length <= MAX_OPERATION_ID; }
 const operationOf = row => ({ status: row.status, terms: JSON.parse(row.terms), state: JSON.parse(row.state) });
 /** Returns the refusal of a purchase without a recovery row. Only `prepare` writes a row, so such a purchase is older than that. */
-export const rowMissing = () => new OperationError('recovery_held', earlierVersionText({ held: purchasePathHeld(), canDecline: false }), { cause: 'recovery_row_missing' });
+export const rowMissing = () => new OperationError('recovery_held', earlierVersionText({ canDecline: false }), { cause: 'recovery_row_missing' });
 
 /** Returns a digest stable across connections. Invalid binding fields fail canonicalization. */
 export function bindingDigestOf({ profile, recordDigest, local: { endpoint, transportAuthority } }) {
@@ -227,7 +226,7 @@ export function restartRefusal(descriptor, args, cause) {
   if (cause === 'recovery_row_missing') return rowMissing();
   const nodeChanged = cause === 'recovery_binding_changed' && descriptor.isNodeChangedReadback?.(args) === true;
   let proof;
-  const checkCancel = !purchasePathHeld() && (nodeChanged || cause === 'recovery_readback_only');
+  const checkCancel = nodeChanged || cause === 'recovery_readback_only';
   try { proof = descriptor.readRestartProof?.(args?.operationId, { checkCancel, nodeChanged }); } catch { proof = undefined; }
   return new OperationError('recovery_held', restartHeldText({ ...proof, nodeChanged }), { cause });
 }

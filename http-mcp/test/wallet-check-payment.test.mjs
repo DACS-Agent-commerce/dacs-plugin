@@ -1,6 +1,5 @@
 // The server's check right before the wallet is asked for a payment, on the enabled app with the installed client: it says yes only to a
 // handed-out payment of the purchase's own buyer that no side paused, and it saves nothing, sends nothing and hands nothing out.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';

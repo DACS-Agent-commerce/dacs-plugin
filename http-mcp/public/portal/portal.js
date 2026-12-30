@@ -1549,9 +1549,7 @@ async function purchaseFlow(id) {
       const notice = ev.next ?? (view.walletHeld ? 'This paused purchase has expired. This purchase still holds your wallet.' : 'This paused purchase has expired.');
       const actionText = view.canDecline
         ? (view.walletHeld ? ' Choose “No, end this purchase” to request release.' : '')
-        : view.writesStopped && view.purchaseHeld ? ' You cannot end this expired purchase while writes are stopped and purchases are on hold.'
-        : view.writesStopped ? ' You cannot end this expired purchase while writes are stopped.'
-        : ' You cannot end this expired purchase while purchases are on hold.';
+        : ' You cannot end this expired purchase while writes are stopped.';
       nodes.push(el('p', { class: 'warn', role: 'alert' }, notice + actionText));
       if (view.canDecline) nodes.push(decline());
     } else

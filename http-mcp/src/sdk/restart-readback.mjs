@@ -151,7 +151,7 @@ function memoryJournal(entries) {
  * pause, and before records of an Agreement are written. A proven payment is saved under a new link too; the recovery gate then
  * decides about its delivery. `stopsMet()` counts the stops that this check met by `stopped`.
  */
-export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, pathHeld, openCreateSource, createPurchaseWalletBridge, readCreateSession, recovery, noteChainProof }, db, ops, coordinates, journal, held, deliver, now, paused, stopped, linkCurrent = () => true, busy = () => false, logger }) {
+export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, openCreateSource, createPurchaseWalletBridge, readCreateSession, recovery, noteChainProof }, db, ops, coordinates, journal, held, deliver, now, paused, stopped, linkCurrent = () => true, busy = () => false, logger }) {
   if (typeof paused !== 'function' || typeof stopped !== 'function') throw new TypeError('createRestartCheck requires paused and stopped functions');
   const rows = createRecoveryRows({ db, now });
   const paymentOut = db.prepare(`SELECT o.id AS operationId, o.account_id AS accountId, json_extract(o.terms, '$.buyer.wallet') AS wallet
@@ -292,7 +292,6 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   }
   let cursor = '';
   async function retryPaid(signal, limit) {
-    if (pathHeld()) return;
     const at = now(), batch = pending.all(cursor, new Date(at - FIRST_GAP).toISOString(), at, at, limit);
     for (const target of batch) {
       if (signal.aborted) break;
@@ -311,7 +310,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     const { state, revision } = rows.get(operationId);
     if (!['recovered', 'active'].includes(state) && !(state === 'recovering' && keepHeld && deliversHeld(operationId))) return null;
     if (!keepHeld && state === 'recovered') rows.advance(operationId, 'active', revision);
-    if (pathHeld() || pausedNow || savedPause.get(operationId) || (retry && busy(operationId)) || !eligible(target)) return false;
+    if (pausedNow || savedPause.get(operationId) || (retry && busy(operationId)) || !eligible(target)) return false;
     const key = 'delivery/' + operationId, prior = deliverySchedule(db, operationId, now());
     if (prior?.end <= now() || (keepHeld && prior?.delay === HOUR)) return false;
     if (!retry) {
@@ -401,7 +400,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     const row = claimedCreate.get(id), rec = rows.get(id), events = ops.history(id);
     const pending = pendingReleases.get(id);
     const finishing = anchored && rec?.state === 'active' && pending?.revision === p.revision && isDeepStrictEqual(pending?.row, rec);
-    const current = () => !signal.aborted && !pathHeld() && !savedPause.get(id)
+    const current = () => !signal.aborted && !savedPause.get(id)
       && held.get(id) === 'recovery_readback_only' && linkCurrent(id) && sameChainBinding(id)
       && isDeepStrictEqual(rec, rows.get(id)) && isDeepStrictEqual(operation, ops.get(accountId, id))
       && isDeepStrictEqual(row, claimedCreate.get(id)) && isDeepStrictEqual(events, ops.history(id))
@@ -464,8 +463,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       const finish = () => {
         const active = rows.get(id);
         if (held.get(id) !== 'recovery_readback_only' || active?.state !== 'active' || active.revision !== rec.revision + (finishing ? 0 : 1)
-          || !isDeepStrictEqual(pendingReleases.get(id)?.row, active) || signal.aborted
-          || pathHeld() || blockedByStop(id) || savedPause.get(id) || !linkCurrent(id)) return 'readback_only';
+          || !isDeepStrictEqual(pendingReleases.get(id)?.row, active) || signal.aborted || blockedByStop(id) || savedPause.get(id) || !linkCurrent(id)) return 'readback_only';
         held.delete(id);
         pendingReleases.delete(id);
         return 'verified';

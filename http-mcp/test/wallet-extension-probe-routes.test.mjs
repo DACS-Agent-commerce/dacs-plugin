@@ -77,7 +77,7 @@ const legacy = {
   // The payment review shows the named notice and terms without payment controls or a report reminder.
   // The page carries the lost-permission sentence itself.
   // Show the saved next step while the seller checks a verified payment.
-  'portal.js': 'b6a17e5e043048977880f6ab3458cea1ef51c47db15a6a000dec3021ccd53911',
+  'portal.js': '8d53b476140d324fa5c7ede638d829118f6883cb61d01704b8b26579449715e9',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
@@ -90,7 +90,7 @@ test('probe switch requires exactly 1, stays off by default, and its switch file
   assert.deepEqual(Object.keys(view).sort(), SWITCHES.map((s) => s.env).sort());
 });
 
-test('switch off hides every probe page/asset and retired publication route while retained portal bytes and purchase hold stay pinned', async () => {
+test('switch off hides every probe page/asset and retired publication route while retained portal bytes stay pinned', async () => {
   const h = await startHarness();
   try {
     for (const path of ['/portal/wallet-extension-probe', '/portal/wallet-extension-probe/assets/index.html', '/portal/wallet-extension-probe/assets/main.mjs', '/portal/wallet-extension-probe/assets/adapter.mjs', '/portal/wallet-extension-probe/assets/checks.mjs', '/portal/wallet-extension-probe/assets/vectors.mjs', '/portal/assets/wallet-extension-probe/index.html', '/portal/assets/%2e%2e/wallet-extension-probe/index.html']) {

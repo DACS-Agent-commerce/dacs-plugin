@@ -1,7 +1,6 @@
 // Real-browser checks of the modules the page serves for the Agreement CREATE journal. The rules of signing, sending,
 // readback, record size and lock steps are tested in ../agreement-create-journal-node.test.mjs.
-// Lifts the purchase hold only through lift-purchase-hold.mjs; skips when DACS_TEST_CHROME is unset.
-import '../helpers/lift-purchase-hold.mjs';
+// Skips when DACS_TEST_CHROME is unset.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

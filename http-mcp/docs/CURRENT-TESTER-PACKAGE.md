@@ -68,8 +68,8 @@ checks:
 7. **Installed import graph:** every module that installed code imports resolves
    inside the tester project.
 8. **Installed wallet in Chrome** creates and links a wallet on the installed
-   pages and opens a prepared purchase. Start returns HTTP 409 with
-   `purchase_path_held`. The simulated chain records zero writes.
+   pages and opens a prepared purchase and clicks Start. The simulated chain
+   records zero writes.
 
 ### What this does not prove
 
@@ -79,7 +79,7 @@ checks:
 - Linux x64 and the recorded Node runtime only.
 - Everything is simulated on loopback. This is not testnet, settlement,
   Listing/Vet/revocation, finality, ChatGPT or security evidence.
-- The browser case ends at the held Start. It covers neither Agreement
+- The browser case ends at the Start click. It covers neither Agreement
   signing nor payment approval.
 
 ## Local install by a tester (separate from ChatGPT)

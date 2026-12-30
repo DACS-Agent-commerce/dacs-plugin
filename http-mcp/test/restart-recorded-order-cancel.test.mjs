@@ -1,7 +1,6 @@
 // Ending a purchase after a restart when its Agreement order record is on the chain and read back, the seller has committed,
 // and no payment was handed out: chat and page flows, exact DB and wallet journal proofs, races against handout, late actions,
 // repeated and concurrent cancels, stop/pause/binding/link/account/wallet refusals, and page rendering.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';

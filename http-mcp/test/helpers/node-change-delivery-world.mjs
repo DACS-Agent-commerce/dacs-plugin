@@ -2,7 +2,6 @@
 // between two starts. The seller, the buyer and the purchase up to its payment are those of seller-composition-world.mjs, and what
 // the chain shows of the seller's records is set here.
 //
-// Import ./lift-purchase-hold.mjs and ./seller-composition-world.mjs before this module, as static imports.
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';

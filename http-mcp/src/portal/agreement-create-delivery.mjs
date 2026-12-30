@@ -163,10 +163,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     eventInsert.run(deliveryId, seq, kind, canonicalWithPreserved(body, preserve), new Date(now()).toISOString());
     return seq;
   }
-  // The purchase path is held unless its gate answers exactly false.
-  const held = () => (gates.pathHeld?.() === false ? null : 'purchase_path_held');
   function requireOpen(operationId) {
-    if (held()) fail('purchase_path_held');
     if (gates.recoveryHeld?.(operationId)) fail('recovery_held');
   }
   // Without a relay grant a wallet could fetch the request and never send it. Asked before anything is issued or used up.
@@ -190,13 +187,13 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     requireLink(operationId);
     requireUnsuspended(purchase.get(operationId));
   }
-  // The switch, the write stop, any binding cause and the purchase hold refuse, in that order; the stop is reported before
+  // The switch, the write stop and any binding cause refuse, in that order; the stop is reported before
   // a binding cause so it is never hidden.
   function gate() {
     if (!gates.purchasesOn()) return 'sdk_purchases_off';
     if (gates.stopped()) return 'writes_stopped';
     const cause = gates.bindingCause();
-    return cause == null ? held() : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
+    return cause == null ? null : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
   }
   const wasFetched = operationId => stored.get(operationId)?.state === 'claimed';
   // Whether the request in `row` has a retirement event that names its whole proof. An event that cannot be read proves nothing.
@@ -484,7 +481,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   // purchase does not either: its hold refuses the step before the client is asked.
   async function fetchedUnproven(operationId, journal) {
     const row = stored.get(operationId), operation = purchase.get(operationId);
-    if (held() || gates.recoveryHeld?.(operationId) || row?.state !== 'claimed' || operation?.status !== 'agreement_pending' || !(Date.parse(operation.expires_at) > now()) || forOperation(operationId).retirement === 'retired') return false;
+    if (gates.recoveryHeld?.(operationId) || row?.state !== 'claimed' || operation?.status !== 'agreement_pending' || !(Date.parse(operation.expires_at) > now()) || forOperation(operationId).retirement === 'retired') return false;
     try {
       const request = JSON.parse(Buffer.from(row.request_bytes)), { content } = request.transaction;
       const record = await createLaneView({ journal }).get(walletLane({ network: request.network, chainIdentity: content.chainIdentity, address: row.wallet }));

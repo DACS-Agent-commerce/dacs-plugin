@@ -1,6 +1,5 @@
 // Interactions where the staged Start routes, staged Start page, stop file,
 // unknown-outcome handling and plugin restarts meet on one branch.
-import './helpers/lift-purchase-hold.mjs';
 import { requestFor, signingProtocol, unsignedAgreement } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -209,7 +208,7 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
       return { ended, walletRelease };
     };
     queue = askWaitMs && createAgreementCreateDelivery({ db, starts: w.starts, signedLane, now: () => clock.at, askWaitMs,
-      gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => existsSync(w.killPath), pathHeld: () => false, endPurchase } });
+      gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => existsSync(w.killPath), endPurchase } });
     const router = createPortalRouter({
       config: { publicOrigin: 'https://portal.example', intentApproval: 'on', portalAutoAdvance: 'off' },
       db, accounts, purchases, now: () => clock.at,

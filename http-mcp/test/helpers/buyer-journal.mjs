@@ -4,7 +4,6 @@ import * as client from '@kynesyslabs/dacs-client';
 import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import { createApp } from '../../src/app.mjs';
 import { loadConfig } from '../../src/config.mjs';
-import { purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
 import { createLogger } from '../../src/util/log.mjs';
 import { LISTING, SELLER, fixtureVerifier } from './admitted-session.mjs';
 import { NODE_ORIGIN, switchedOn, tp1Node } from './switch-on-world.mjs';
@@ -56,7 +55,6 @@ export async function openServer(dataDir, { namespace = client, nodeWalletNamesp
   }
   async function close() {
     await app.close();
-    assert.equal(purchasePathHeld(), true);
     assert.deepEqual(walletRequests, []);
     assert.deepEqual(bridges, []);
     assert.deepEqual(writes, []);

@@ -1,5 +1,4 @@
 // Browser tests of the served recovery stage for an empty wallet history. Each test gives the history and the retirement reply itself.
-import { purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -33,7 +32,6 @@ const SAMPLE_DESCRIPTOR = {
 };
 
 async function openRetireBrowser(t) {
-  assert.equal(purchasePathHeld(), true);
   const cleanups = createCleanupStack();
   t.after(() => cleanups.run());
   const clock = testClock();

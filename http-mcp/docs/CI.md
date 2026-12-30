@@ -399,8 +399,7 @@ node is a double on an `.invalid` origin. The pinned client admits a verified
 `testnet-tp1` binding and rechecks authority on each action. Purchases default
 to off. With the switch on, a new approval still requires the passive evidence
 reader. The tests check that its absence stops preparation before a purchase
-is stored. The host also holds the paid path (`src/sdk/purchase-hold.mjs`);
-tests that look behind the hold lift it for their own process. The pinned
+is stored. The pinned
 client supplies the
 evidence-recorder subpath; the recorder lookup rows that need a missing or
 broken subpath use a stand-in namespace or a module hook.

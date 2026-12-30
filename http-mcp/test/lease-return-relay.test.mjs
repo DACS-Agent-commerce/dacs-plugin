@@ -1,7 +1,6 @@
 // A lease that is given back through the mounted signed relay: the two orders of its first save and the save of the lease hash, a
 // signature answer that never comes, and the relay record of a returned lease.
 import { holdNext, transport } from './helpers/signed-transport-calls.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { separateConnections } from './fixtures/purchase-record.mjs';

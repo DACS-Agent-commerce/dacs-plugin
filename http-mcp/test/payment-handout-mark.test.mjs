@@ -1,7 +1,6 @@
 // A payment handout is marked before the client is asked, and its grant names that mark. A handout with a mark and without a
 // grant reads 'unsigned', because no page got its payment. Without a mark, or once a payment could go out without a grant, a
 // handout without a grant reads 'unknown'. A cancel closes the mark first, and then no grant can follow.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -1,6 +1,5 @@
 // What a repeated Agreement sign step and a re-check may answer from the saved request, and what they leave to the purchase client.
 // The purchase client is the installed one, with its own service, journal and store.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -13,7 +12,7 @@ const { payableParts, seedDelegatedPurchase } = await import('./helpers/answerin
 const { serviceParts } = await import('./helpers/create-delivery-world.mjs');
 const { SELLER_ENDPOINT } = await import('./helpers/seller-connection.mjs');
 
-const OPEN_GATES = { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false };
+const OPEN_GATES = { purchasesOn: () => true, bindingCause: () => null, stopped: () => false };
 const SUSPENSION = { id: '5d1f0f5e-0000-4000-8000-000000000001', cause: 'writes_stopped', path: '/dacs/v1/agreements/proposals', at: '2026-01-01T00:00:00.000Z' };
 
 /** The world after a click on Start whose signed step was taken: the request is saved and waits for the wallet. */
@@ -74,7 +73,7 @@ test('a saved request waits for its wallet only while the purchase, its claim an
   assert.equal(undo(delivery({ start_record_id: start, claim_expires_at: String(clock.now()) })), true, 'the Start that holds it is over');
   assert.deepEqual(Object.entries(refused).filter(([, change]) => undo(change) !== false).map(([name]) => name), []);
   const closedGates = { 'purchases are off': { purchasesOn: () => false }, 'writes are stopped': { stopped: () => true }, 'a binding cause': { bindingCause: () => 'TEST' },
-    'the purchase path is held': { pathHeld: () => true }, 'the purchase is held for readback': { recoveryHeld: () => true }, 'a hold that cannot be read': { recoveryHeld() { throw new Error('TEST'); } } };
+    'the purchase is held for readback': { recoveryHeld: () => true }, 'a hold that cannot be read': { recoveryHeld() { throw new Error('TEST'); } } };
   assert.deepEqual(Object.entries(closedGates).filter(([, gates]) => reader(gates) !== false).map(([name]) => name), []);
   assert.equal(reader(), true, 'every change was undone');
 });

@@ -1,4 +1,4 @@
-// A linked page, the enabled app and a delegated seller on loopback. Import lift-purchase-hold first.
+// A linked page, the enabled app and a delegated seller on loopback.
 import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';

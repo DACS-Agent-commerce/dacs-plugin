@@ -1,6 +1,5 @@
 // What the chat's cancel says of a purchase that is held after a restart and paused, beside what the page of that purchase shows
 // and does in the same state, and a pause that is saved while the cancel waits. Over the enabled app and the installed client.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';

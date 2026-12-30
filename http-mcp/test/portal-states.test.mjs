@@ -28,13 +28,11 @@ import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { startChainFixture } from './fixtures/chain-server.mjs';
 import { startDirectoryFixture } from './fixtures/directory-server.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
-import { assertShippedForm, enabledConfig, recorderNamespace, startEnabledRpcFixture } from './helpers/enabled-rpc.mjs';
+import { enabledConfig, recorderNamespace, startEnabledRpcFixture } from './helpers/enabled-rpc.mjs';
 import { cleanupStack } from './helpers/overnight-acceptance-browser.mjs';
 import { accountOf, capturedClient, postJson } from './helpers/switch-on-world.mjs';
 import { fixtureVerifier } from './helpers/admitted-session.mjs';
 import { linkAccount } from './helpers/oauth.mjs';
-
-assertShippedForm();
 
 let h;
 let seller;

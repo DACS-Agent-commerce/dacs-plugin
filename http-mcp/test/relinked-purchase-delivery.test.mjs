@@ -4,7 +4,6 @@
 // transport. The node is a double that lists every message it gets, and what the chain shows of the seller's records is set here.
 //
 // Both helpers below change modules as they load. As static imports each sets its hooks before either loads the client.
-import './helpers/lift-purchase-hold.mjs';
 import { MINUTE, SELLER_ORIGIN, START, digest, sellerComposition } from './helpers/seller-composition-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

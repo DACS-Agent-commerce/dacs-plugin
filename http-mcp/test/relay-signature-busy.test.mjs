@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { boundaryAnswer, EmbeddedWalletError } from '../public/portal/embedded-wallet/outcome-classes.mjs';
-await import('./helpers/lift-purchase-hold.mjs');
 const { signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { gatedRelay } = await import('./helpers/gated-relay.mjs');
 

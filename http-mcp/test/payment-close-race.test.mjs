@@ -1,5 +1,4 @@
 // A close against another process on the same files: only one of a relay step and the close wins, and a crash frees nothing.
-import './helpers/lift-purchase-hold.mjs';
 import { transport, holdNext } from './helpers/signed-transport-calls.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';

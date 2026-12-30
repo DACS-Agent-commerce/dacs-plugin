@@ -1,6 +1,6 @@
 // The app with SDK purchases and intent approval on, as a listening server, through the shared boot of
 // helpers/live-start-world.mjs: what is there before any buyer, what a restart keeps, and what a refused boot leaves open.
-// No test here sends a Start, and nothing lifts the purchase hold.
+// No test here sends a Start.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ConfigError } from '../src/config.mjs';

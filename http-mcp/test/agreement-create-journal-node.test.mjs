@@ -3,7 +3,6 @@
 // canonical readback, concurrent-pass single-signature guarantee, and installed
 // client bridge finish transition over the real mounted server routes.
 import { createEffect } from './helpers/wallet-check.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';

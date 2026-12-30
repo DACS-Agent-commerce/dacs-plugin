@@ -1,6 +1,5 @@
 // `paymentNotSent` in the answers of a purchase page: present only while saved facts prove that no signed step of a handed-off
 // native payment was taken, over the enabled app with the installed client.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';

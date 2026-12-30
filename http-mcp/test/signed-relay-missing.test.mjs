@@ -3,7 +3,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as installedClient from '@kynesyslabs/dacs-client';
-import './helpers/lift-purchase-hold.mjs';
 
 const { bindStart, releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 const { post } = await import('./helpers/spent-request.mjs');

@@ -1,5 +1,4 @@
 // The same approved journal can finish automatically after a buyer asks during the hour.
-import './helpers/lift-purchase-hold.mjs';
 import { MINUTE } from './helpers/seller-composition-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

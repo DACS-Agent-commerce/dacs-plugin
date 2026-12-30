@@ -1,4 +1,4 @@
-// The begin step of a purchase Start with the purchase hold lifted: what it reserves and sends, and what a repeat, a second
+// The begin step of a purchase Start: what it reserves and sends, and what a repeat, a second
 // tab, another buyer and a restart get. Real: the app with its mounted routes, the admission, the reservation row and the
 // installed client over a loopback HTTPS seller. The node is scripted, and no wallet is asked for a transaction.
 import test from 'node:test';
@@ -10,14 +10,12 @@ import { inspect } from 'node:util';
 import { installSellerConnectorHooks } from './helpers/seller-connector-scope.mjs';
 
 const connector = await installSellerConnectorHooks();
-await import('./helpers/lift-purchase-hold.mjs');
 
 const { canonicalize } = await import('@kynesyslabs/dacs');
 const { DACS_SELLER_SESSION_PATHS, TESTNET_PROFILE_TP1 } = await import('@kynesyslabs/dacs/wire');
 const { createDelegatedPurchaseApprovalReader, OFFLINE_AGREEMENT_MODE } = await import('@kynesyslabs/dacs-client');
 const { PURCHASE_LIMITS } = await import('../src/config.mjs');
 const { SESSION_BEGIN_ACTIONS } = await import('../src/sdk/activation-seams.mjs');
-const { purchasePathHeld } = await import('../src/sdk/purchase-hold.mjs');
 const { invokeBuyerBegin } = await import('../src/sdk/switch-on.mjs');
 const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
@@ -28,7 +26,6 @@ const refusalOf = (work) => work.then(() => assert.fail('the call was not refuse
 const requestBytes = ({ requestBytes: bytes }) => Buffer.from(bytes).toString('hex');
 
 test('the begin step of a purchase Start', async (t) => {
-  assert.equal(purchasePathHeld(), false, 'the helper lifted the hold in this process');
   let sign = null, world = null;
   const startupBinding = () => world.h.app.services.switchOn.startupResult.binding;
   const seller = await startDelegatedSellerFixture(t, { signBuyerMessage: (message) => sign(message), discovery: () => ({ binding: startupBinding() }) });

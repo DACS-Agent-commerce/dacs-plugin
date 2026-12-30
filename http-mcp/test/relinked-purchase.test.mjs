@@ -1,7 +1,6 @@
 // The purchases of a wallet that was linked to the same account again, over the enabled app with the installed client. The link
 // page's own routes make the new link. No route ends a link today, so the world deletes the wallet's row before that. The seller's
 // commitment is saved in the client's own form, because nothing in this world answers for a seller.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

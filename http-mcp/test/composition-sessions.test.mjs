@@ -8,9 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { FIXTURE_CHAIN, accountOf, prepareArgs, prepareRefused, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');

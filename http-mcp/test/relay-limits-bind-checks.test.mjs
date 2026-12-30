@@ -1,7 +1,6 @@
 // What a bind of the signed relay asks before it marks anything: each saved end of the seller session, and room in the wallet journal.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { createFlow, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { furtherBuyer, saveRow } = await import('./helpers/more-buyers.mjs');
 const { JOURNAL_FULL_CODE, JOURNAL_FULL_RELAY_CAUSE, ROWS_PER_PURCHASE } = await import('../src/wallet/relay-journal-room.mjs');

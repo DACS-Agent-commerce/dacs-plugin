@@ -9,7 +9,6 @@ import * as installedClient from '@kynesyslabs/dacs-client';
 import { sha256Hex } from '../../src/util/ids.mjs';
 import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { loadConfig } from '../../src/config.mjs';
-import { purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
 import { createRecoveryRows } from '../../src/sdk/purchase-recovery.mjs';
 import { startHarness } from './harness.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
@@ -125,7 +124,7 @@ export async function switchOnHarness(t, { node = tp1Node(), settings = {}, orig
 
 const isHold = (error) => error?.code === 'profile_not_admitted' && error.cause === undefined;
 
-/** Returns what `work` resolves; the client's purchase hold is rethrown as the one fixed line HELD. */
+/** Returns what `work` resolves; the client's refusal of a session that is not admitted is rethrown as the one fixed line HELD. */
 export async function clientAction(work) {
   try {
     return await work();
@@ -136,7 +135,7 @@ export async function clientAction(work) {
 }
 
 /**
- * Returns the error `work` rejects with. The client's purchase hold (profile_not_admitted with no cause) is
+ * Returns the error `work` rejects with. The client's refusal of a session that is not admitted (profile_not_admitted with no cause) is
  * rethrown as the one fixed line HELD, as the expected-until-card entries name it; a call that resolves fails.
  */
 export async function clientRefusal(work) {
@@ -169,13 +168,12 @@ export const AGREEMENT_PROFILE = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
  * with its handoff open until `handoffExpiresAt` (stored as given). `protocol` is its terms' protocol: an Agreement
  * purchase by default, null for none, and `terms` holds further terms. Returns its `{ id, token }`, the token being its real handoff token.
  * It gets its recovery row as `prepare` saves it, where a prepare could: with SDK purchases bound and the wallet linked to the account.
- * With `row: false` it has none, as a purchase from before `prepare` wrote rows. That is the default for one further than `prepare` leaves
- * it while the purchase path is held: behind the hold no purchase gets further, so only an earlier server can have saved it.
+ * With `row: false` it has none, as a purchase from before `prepare` wrote rows.
  */
 export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', handoffExpiresAt = new Date(Date.now() + 3_600_000).toISOString(), jobId = null,
   status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, terms = {},
   state = status === 'awaiting_approval' && protocol === null ? { protocol: { sessionCommandCapability: { expiresAt: Date.parse(terms.approvalExpiresAt) } } } : undefined,
-  row = !purchasePathHeld() || ['awaiting_approval', 'agreement_pending'].includes(status) }) {
+  row = true }) {
   const { ops, accounts, switchOn } = h.app.services;
   const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
   const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: key, request: { key },
@@ -206,7 +204,7 @@ export function capturedClient() {
 }
 
 /**
- * Opens `user`'s buyer session on `h`, whose client is a capturedClient() and whose purchase hold is lifted, and returns
+ * Opens `user`'s buyer session on `h`, whose client is a capturedClient(), and returns
  * the client service the session holds. A call on it passes none of the server's own checks, the Agreement mode included.
  * `refused` tells whether an error is the client's refusal of the purchase that opens the session.
  */

@@ -1,9 +1,6 @@
 // Two buyers side by side on one app. The route and tool tables below are compared both ways with what the app really mounts in
 // each composition, so a new route or tool needs a row here. Then every purchase action, purchase tool and the native relay's
 // guard is asked by one buyer for what belongs to the other.
-//
-// The purchase hold stands in this process: only preparing and reading are open. A buyer's own request for any later step
-// answers `purchase_path_held` here, which shows that the account check let it through and nothing more.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
@@ -228,12 +225,11 @@ test('with purchases on each buyer reads its own purchase and no other', async (
   });
 
   await t.test('every action refuses the other buyer\'s token as it refuses an unknown purchase', async () => {
-    const held = new Set(actionsOf(ON, ['create', 'start'])), before = sessions();
+    const before = sessions();
     for (const action of actionsOf(ON, SCOPED)) {
       const asked = (id, given) => withoutEffect(h, counters, action, async () => said(await act(h, id, action, { address: b.address, ...given })));
       const foreign = await asked(mine.id, { token: yours.token });
-      // The CREATE and Start routes meet the purchase hold first; their account checks are asked where a test lifts it.
-      assert.deepEqual([foreign.status, foreign.body.error], held.has(action) ? [409, 'purchase_path_held'] : [404, 'not_found'], action);
+      assert.deepEqual([foreign.status, foreign.body.error], [404, 'not_found'], action);
       assert.deepEqual(await asked(UNKNOWN, { token: yours.token }), foreign, `${action}: an unknown purchase`);
       const bare = await asked(mine.id, {});
       if (action.startsWith('agreement-create/')) {
@@ -251,15 +247,18 @@ test('with purchases on each buyer reads its own purchase and no other', async (
     const owned = actionsOf(ON, ['purchase read', 'purchase action']), answers = { view: [200, undefined], 'withdraw-approval': [200, undefined], 'native-payment/readback': [409, 'native_payment_lane_held'] };
     for (const action of owned) {
       const own = await act(h, mine.id, action, { token: mine.token, address: a.address });
-      assert.deepEqual([own.status, own.body.error], answers[action] ?? [409, 'purchase_path_held'], action);
+      if (answers[action]) assert.deepEqual([own.status, own.body.error], answers[action], action);
+      else assert.notEqual(own.body.error, 'not_found', `${action}: the account check lets the buyer through`);
       const elsewhere = await act(h, mine.id, action, { token: mine.token, address: a.address, headers: { ...b.bearer(), cookie: b.jar.header(h.origin + '/portal/api') } });
       // An approval can be withdrawn once; the second request is told so, as the same browser would be.
       if (action === 'withdraw-approval') assert.deepEqual([elsewhere.status, elsewhere.body.error], [409, 'approval_withdrawn']);
+      // The first recheck after that ends the purchase, so the second finds it ended.
+      else if (action === 'protocol/recheck') assert.deepEqual([own.status, own.body.status, elsewhere.status, elsewhere.body.error], [200, 'cancelled', 409, 'invalid_state']);
       else {
-        // The page view also tells the server's time, which the second request reads later.
+        // A page view, which the buyer's No answers too, also tells the server's time, which the second request reads later.
         const [later, first] = [elsewhere, own].map((answer) => { const { serverNow, ...body } = answer.body; return { serverNow, answer: said({ ...answer, body }) }; });
         assert.deepEqual(later.answer, first.answer, `${action} from the other browser`);
-        assert.ok(action === 'view' ? later.serverNow >= first.serverNow : later.serverNow === undefined && first.serverNow === undefined, `${action}: the server's time`);
+        assert.ok(['view', 'decline'].includes(action) ? later.serverNow >= first.serverNow : later.serverNow === undefined && first.serverNow === undefined, `${action}: the server's time`);
       }
     }
     const { body } = await act(h, mine.id, 'view', { token: mine.token, headers: b.bearer() });
@@ -291,8 +290,6 @@ test('with purchases on each buyer reads its own purchase and no other', async (
     }
     assert.equal(sessions(), before);
     for (const tool of ['get_purchase_status', 'verify_deal']) assert.equal((await a.call(tool, { operationId: mine.id })).value.operationId, mine.id, tool);
-    // The owner's own cancel is refused by the purchase hold, not by the account check.
-    assert.equal((await a.call('cancel_wallet_handoff', { operationId: mine.id })).value.error, 'purchase_path_held');
   });
 
   await t.test('a tool takes no wallet of the other buyer', async () => {
@@ -309,25 +306,34 @@ test('with purchases on each buyer reads its own purchase and no other', async (
 
 // The stop file is written after the start: a start that finds it keeps a row of its own.
 test('refused purchase actions keep both buyers’ saved pauses and all other rows', async t => {
-  const { h, counters, a, b } = await enabled(t), mine = await prepared(a), yours = await prepared(b);
+  const { h, counters, sent, a, b } = await enabled(t), mine = await prepared(a), yours = await prepared(b);
   for (const { id } of [mine, yours]) {
     h.app.services.stopGuard.commitObservation({ operationId: id, route: 'challenge' });
     assert.equal(h.app.services.stopGuard.isSuspended(id), true);
   }
   const actions = actionsOf(ON, ['purchase action']);
   assert.equal(actions.length, 10);
+  // A signature answers an earlier click, so the pause refuses it. A click of the buyer passes the pause and meets the client's own
+  // refusal at this step; its session reads the node, and nothing is sent. Two clicks are taken at this step and are asked below.
+  const clicks = { challenge: 'invalid_state', handoff: 'invalid_state', 'native-payment/lane': 'native_payment_lane_held', 'completion/request': 'invalid_state' };
+  const taken = ['agreement/identity', 'decline'], named = ['challenge', 'agreement/identity'];
+  async function refused(action, { token, address }, status, code) {
+    const answer = await withoutEffect(h, Object.hasOwn(clicks, action) ? sent : counters, action, () => act(h, mine.id, action, { token, address }));
+    assert.deepEqual([answer.status, answer.body.error], [status, code], action);
+    assert.equal(Object.hasOwn(answer.body, 'payload'), false, action);
+  }
   for (const action of actions) {
-    const refusal = ['approve', 'agreement/plan', 'agreement/sign', 'completion/countersign'].includes(action)
-      ? 'writes_suspended' : 'purchase_path_held';
-    for (const [token, address, status, code] of [
-      [yours.token, b.address, 404, 'not_found'],
-      [mine.token, b.address, 409, refusal],
-      [mine.token, a.address, 409, refusal],
-    ]) {
-      const answer = await withoutEffect(h, counters, action, () => act(h, mine.id, action, { token, address }));
-      assert.deepEqual([answer.status, answer.body.error], [status, code], action);
-      assert.equal(Object.hasOwn(answer.body, 'payload'), false, action);
-    }
+    await refused(action, { token: yours.token, address: b.address }, 404, 'not_found');
+    if (named.includes(action)) await refused(action, { token: mine.token, address: b.address }, 409, 'wrong_wallet');
+    if (!taken.includes(action)) await refused(action, { token: mine.token, address: a.address }, 409, clicks[action] ?? 'writes_suspended');
+  }
+  // The buyer's own click can end the buyer's own pause, never the other buyer's.
+  const others = () => ['operations WHERE id', 'stop_suspensions WHERE operation_id', 'purchase_session_recovery WHERE operation_id'].map((where) => h.app.db.prepare(`SELECT * FROM ${where} = ?`).all(yours.id)), before = others();
+  assert.deepEqual(before.map((rows) => rows.length), [1, 1, 1]);
+  for (const action of taken) {
+    const own = await act(h, mine.id, action, { token: mine.token, address: a.address });
+    assert.ok(!['not_found', 'writes_suspended'].includes(own.body.error), `${action}: ${own.body.error}`);
+    assert.deepEqual(others(), before, `${action}: the other buyer's rows`);
   }
 });
 

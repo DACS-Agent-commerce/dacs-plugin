@@ -2,7 +2,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
-import './helpers/lift-purchase-hold.mjs';
 
 const { paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');

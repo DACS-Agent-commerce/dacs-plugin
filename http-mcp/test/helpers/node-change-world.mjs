@@ -1,6 +1,5 @@
 // A node whose address the server's settings can change between two starts, while the same chain answers at both addresses.
 //
-// Import ./lift-purchase-hold.mjs before this module for a test of what lies behind the purchase hold.
 import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

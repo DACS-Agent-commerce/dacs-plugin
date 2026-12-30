@@ -5,7 +5,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import './helpers/lift-purchase-hold.mjs';
 
 const { DELIVERY_STARTED, RECHECK_BOUNDS, createRestartCheck } = await import('../src/sdk/restart-readback.mjs');
 const { paymentStatusText } = await import('../src/sdk/purchase-refusals.mjs');

@@ -1,6 +1,5 @@
 // The Agreement sign step asked again, and the re-check, after the CREATE request was saved and before the wallet fetched it. The
 // purchase client is the installed one, with its own service, journal and store.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

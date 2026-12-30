@@ -1,7 +1,6 @@
 // Timing, ownership and object-identity guarantees between the purchase page's Start hook, runStart, the intent gate and the
 // Agreement creation stage: while the stage's result is held back, the gate stays open and finishes once only afterwards; the
 // exact frozen stage result comes back unchanged; and a late answer from a dropped or superseded Start does nothing.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

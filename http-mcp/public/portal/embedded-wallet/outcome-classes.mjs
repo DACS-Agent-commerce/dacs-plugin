@@ -16,7 +16,7 @@ export const TYPED_REFUSAL = /^(writes_stopped|stop_check_[a-z]+|wallet_auth_clo
 /** Codes shown as the wallet's own; a code read from a relay answer is shown only when it is in RELAY_REFUSAL. */
 export const WALLET_REFUSAL = new Set(['user_rejected', 'locked', 'busy', 'held_for_review', 'invalid_params', 'not_configured', 'unsupported', 'unsupported_node_fee', 'fee_limit_exceeded', 'identity_mismatch', 'wrong_wallet', 'stale_plan', 'payload_mismatch', 'approval_consumed', 'journal_error', 'transaction_preimage_refused', 'sdk_error', 'upstream_unavailable']);
 /** Codes the operator's relay may answer. */
-export const RELAY_REFUSAL = new Set(['payment_cancelled', 'network_binding_required', 'network_binding_unavailable', 'purchase_path_held', 'relay_access_denied', 'wrong_origin', 'wallet_auth_stale', 'wallet_auth_replayed', 'wallet_auth_busy', 'profile_not_admitted', 'transfer_mismatch', 'transfer_unreadable', 'fee_view_mismatch']);
+export const RELAY_REFUSAL = new Set(['payment_cancelled', 'network_binding_required', 'network_binding_unavailable', 'relay_access_denied', 'wrong_origin', 'wallet_auth_stale', 'wallet_auth_replayed', 'wallet_auth_busy', 'profile_not_admitted', 'transfer_mismatch', 'transfer_unreadable', 'fee_view_mismatch']);
 /** Codes the relay answers to a bind before it admits it, so nothing was signed or paid in that step. */
 const BIND_REFUSAL = new Set(['relay_busy', 'journal_capacity', 'signed_relay_payment_window_ended']);
 /** A code read from a saved record is shown only when it is here: the wallet's stop codes and both lists above. Any other gives no `cause`. */

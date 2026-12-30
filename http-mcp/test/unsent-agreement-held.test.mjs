@@ -1,13 +1,10 @@
-// While the purchase hold is closed nothing is freed, ended, signed or sent, and a status read changes nothing at any time.
-// Only `prepare` is open; every other action keeps the hold.
+// A payment that is not proven is shown as unknown, never as not paid, and a status read signs, sends and saves nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { purchasePathHeld } = await import('../src/sdk/purchase-hold.mjs');
 const { OperationError } = await import('../src/operations.mjs');
 const { VERIFY_OUTCOMES, decodeSellerDataEnvelope } = await import('../src/mcp/seller-content.mjs');
 const { PAYMENT_OPEN_STATUSES, paymentStatusText } = await import('../src/sdk/purchase-refusals.mjs');
-const { releaseUnsentAgreement } = await import('../src/sdk/unsent-agreement.mjs');
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { openPurchase, releaseWorld, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
 
@@ -15,8 +12,7 @@ const UNKNOWN = 'Payment status: unknown. Do not pay again.', CANCEL = ' You can
 const textFor = status => UNKNOWN + (status === 'broadcast_reported' ? '' : CANCEL);
 const refusal = (code, details) => new OperationError(code, `TEST ${code}`, details);
 
-async function heldWorld(t) {
-  assert.equal(purchasePathHeld(), true, 'the shipped hold stands');
+async function openWorld(t) {
   const w = await releaseWorld(t), buyer = await w.linkBuyer();
   await w.nextPrepare(buyer); // opens the buyer's session
   return { w, buyer };
@@ -31,35 +27,8 @@ async function read(w, buyer, { operationId }, name = 'verify_deal') {
   return { isError: isError === true, text: content.map(part => part.text).join('\n'), out: structuredContent };
 }
 
-test('with the purchase hold closed cancel and prepare reach no release call, journal or wallet, also when prepare alone is open', async t => {
-  const { w, buyer } = await heldWorld(t), held = { code: 'purchase_path_held' }, { accountId, wallet } = buyer;
-  const stranded = await strandedAgreement(w, buyer, { held: true }), plan = await stranded.plan(), before = wireCounts(w);
-  w.end(buyer, stranded, 'cancelled');
-  await assert.rejects(w.cancel(buyer, stranded), held);
-  assert.equal(await w.nextPrepare(buyer), undefined, 'prepare alone is open, and its answer has no release');
-  const saved = await w.saved();
-  await assert.rejects(w.cancel(buyer, stranded), held);
-  assert.equal(await w.saved(), saved);
-  assert.deepEqual([w.asked, await stranded.plan(), wireCounts(w)], [[], plan, before]);
-
-  const calls = [], counted = name => new Proxy(() => {}, { get: (_target, member) => { calls.push(`${name}.${String(member)}`); }, apply: () => { calls.push(name); } });
-  const parts = Object.fromEntries(['act', 'end', 'delivery', 'signedLane', 'ops'].map(name => [name, counted(name)]));
-  assert.equal(await releaseUnsentAgreement({ ...parts, accountId, wallet, now: Date.now, pathHeld: () => true }), null);
-  assert.deepEqual(calls, []);
-
-  const ranOut = await openPurchase(w, buyer, { expiresAt: Date.now() - 1 }), rows = await w.saved();
-  const post = async (action, body) => {
-    const response = await fetch(`${w.h.origin}/portal/api/purchase/${ranOut.operationId}/${action}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: ranOut.token, ...body }) });
-    return { ok: response.ok, ...await response.json() };
-  };
-  const declined = await post('decline', { page: 'agreement' }), page = await post('view');
-  assert.deepEqual([declined.ok, declined.error], [false, 'purchase_path_held']);
-  assert.deepEqual([page.ok, page.status, page.canDecline, page.ended, page.walletRelease], [true, 'expired', undefined, undefined, undefined], 'the page shows the client\'s status read');
-  assert.equal(await w.saved(), rows, 'and saves no expiry');
-});
-
 test('a payment that is not proven is shown as unknown, never as not paid or failed, and the answer says not to pay again', async t => {
-  const { w, buyer } = await heldWorld(t);
+  const { w, buyer } = await openWorld(t);
   for (const status of PAYMENT_OPEN_STATUSES) {
     const purchase = await purchaseAt(w, buyer, status);
     for (const failure of [null, refusal('chain_unavailable'), refusal('a_code_of_a_later_client')]) {
@@ -86,9 +55,9 @@ test('a payment that is not proven is shown as unknown, never as not paid or fai
 });
 
 test('a status read signs, sends and writes nothing, and when it cannot be made the answer is unknown', async t => {
-  const { w, buyer } = await heldWorld(t), stranded = await strandedAgreement(w, buyer, { held: true }), paying = await purchaseAt(w, buyer, 'payment_handoff');
+  const { w, buyer } = await openWorld(t), stranded = await strandedAgreement(w, buyer), paying = await purchaseAt(w, buyer, 'payment_handoff');
   const purchases = [stranded, paying, await purchaseAt(w, buyer, 'payment_uncertain'), await purchaseAt(w, buyer, 'cancelled')];
-  const before = [await w.saved(), wireCounts(w)];
+  const before = [await w.saved(), wireCounts(w)], asked = [...w.asked];
   for (const purchase of purchases) for (const name of ['get_purchase_status', 'verify_deal']) assert.equal((await read(w, buyer, purchase, name)).isError, false, name);
 
   w.faults.verify = () => { throw refusal('chain_unavailable'); };
@@ -107,5 +76,5 @@ test('a status read signs, sends and writes nothing, and when it cannot be made 
   w.faults.status = () => { throw refusal('stored_read_failed'); };
   assert.equal(await first(refusal('chain_unavailable')), 'chain_unavailable', 'the first error, not that of the stored read');
   assert.deepEqual([await w.saved(), wireCounts(w)], before);
-  assert.deepEqual(w.asked, []);
+  assert.deepEqual(w.asked, asked);
 });

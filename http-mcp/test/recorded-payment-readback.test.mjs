@@ -4,7 +4,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import './helpers/lift-purchase-hold.mjs';
 
 const { sha256Hex } = await import('../src/util/ids.mjs');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');

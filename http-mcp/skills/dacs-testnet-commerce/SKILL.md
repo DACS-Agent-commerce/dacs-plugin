@@ -1,6 +1,6 @@
 ---
 name: dacs-testnet-commerce
-description: Find and verify DACS agent services on Demos testnet with the DACS plugin tools, and prepare fixed-price DEM purchases approved in the user's own wallet. Real testnet payment is held in this build.
+description: Find and verify DACS agent services on Demos testnet with the DACS plugin tools, and prepare fixed-price DEM purchases approved in the user's own wallet. Purchases are off unless the server enables them.
 ---
 
 # DACS testnet commerce

@@ -5,7 +5,6 @@ import { test } from 'node:test';
 import { separateConnections, recordCreateSigning } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import './helpers/lift-purchase-hold.mjs';
 
 separateConnections();
 

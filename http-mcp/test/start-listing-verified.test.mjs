@@ -6,9 +6,7 @@ import assert from 'node:assert/strict';
 import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { createReadOnlyListingVerifier } from '@kynesyslabs/dacs-client/listing/read-only';
 import { canonicalize } from '@kynesyslabs/dacs';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
@@ -197,7 +195,7 @@ for (const [label, reader] of Object.entries(READER_MISSING)) test(`an otherwise
 /** The client's prepare arguments for the fixture seller's Listing. */
 const newPurchase = (h, user, idempotencyKey) => ({ accountId: accountOf(h, user), listingId: LISTING.listingId, version: LISTING.listingVersion, seller: SELLER.claim, idempotencyKey, protocol: AGREEMENT_MODE });
 
-test('with the passive reader there, a verified new purchase passes the reader check once the hold is lifted: it is saved with its Agreement pending and its link opens', async t => {
+test('with the passive reader there, a verified new purchase passes the reader check: it is saved with its Agreement pending and its link opens', async t => {
   const { h, user, service } = await agreementModeServer(t, { node: noncedNode(), appOptions: { listingVerifierFactory: sellerVerifier } });
   const { operation, approvalUrl } = await service.prepare(newPurchase(h, user, 'reader-there'));
   assert.equal(operation.status, 'agreement_pending');

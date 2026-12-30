@@ -1,6 +1,6 @@
 // Isolated child test for per-buyer seller selection, approval reader methods,
-// reader/scope refusals and begin-entry authentication controls with the
-// purchase hold lifted. Its begin steps go straight to the seller gate; those
+// reader/scope refusals and begin-entry authentication controls.
+// Its begin steps go straight to the seller gate; those
 // through invokeBuyerBegin are in begin-admission.test.mjs.
 // No static app, test-world or client-root imports.
 import test from 'node:test';
@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { installSellerConnectorHooks } from './seller-connector-scope.mjs';
 
 const connectorScope = await installSellerConnectorHooks();
-await import('./lift-purchase-hold.mjs');
 
 const SWITCH_ON_URL = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
 const observed = {
@@ -99,7 +98,6 @@ const installedClient = await import('@kynesyslabs/dacs-client');
 const { OFFLINE_AGREEMENT_MODE, createDelegatedPurchaseApprovalReader, createProtocolPurchases, createPurchaseService, createSourceDemoSellerTransport } = installedClient;
 const { PURCHASE_LIMITS } = await import('../../src/config.mjs');
 const { invokeBuyerBegin } = await import(SWITCH_ON_URL);
-const { purchasePathHeld } = await import('../../src/sdk/purchase-hold.mjs');
 const { SELLER_ENDPOINT, admittedSessionWorld } = await import('./admitted-session.mjs');
 const { startDelegatedSellerFixture } = await import('./delegated-seller-fixture.mjs');
 const { startHarness } = await import('./harness.mjs');
@@ -109,7 +107,6 @@ const tokenOf = (approvalUrl) => new URLSearchParams(new URL(approvalUrl).hash.s
 const refusalOf = (work) => work.then(() => assert.fail('expected refusal'), (error) => error);
 
 test('each buyer uses only its own verified seller and approval reader for begin controls and approval guards', async (t) => {
-  assert.equal(purchasePathHeld(), false, 'child process lifts the purchase hold');
   let worldDefault = null;
   let worldOffer = null;
   let offHarness = null;

@@ -1,7 +1,6 @@
 // Child-process worker for restart-killed-delivery.test.mjs: boots the real app on an existing data folder so the
 // startup readback verifies the paid purchase, saves `restart_delivery_started`, and starts the delivery request against
 // the parent's scripted seller, which holds the reply open until the parent kills this process with SIGKILL.
-import '../helpers/lift-purchase-hold.mjs';
 import * as installedClient from '@kynesyslabs/dacs-client';
 
 const { createApp } = await import('../../src/app.mjs');

@@ -40,7 +40,7 @@ export const PAYMENT_OPEN_STATUSES = Object.freeze(['payment_handoff', 'broadcas
 /**
  * Returns the text of a purchase from before recovery rows were written by `prepare`. The page can offer No only when it shows the action.
  */
-export const earlierVersionText = ({ held = false, canDecline = true } = {}) => `This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat.${held || !canDecline ? '' : ' While no wallet has fetched its request, you can end it with No on its page.'} The server does not know whether something was signed or paid for it. Do not pay again.`;
+export const earlierVersionText = ({ canDecline = true } = {}) => `This purchase was started with an earlier version of this server. It is held. It cannot go on, and it cannot be cancelled from the chat.${!canDecline ? '' : ' While no wallet has fetched its request, you can end it with No on its page.'} The server does not know whether something was signed or paid for it. Do not pay again.`;
 const restartProofText = ({ requestFetched = null, paymentHandedOut = null } = {}) => {
   const request = requestFetched === true ? 'A wallet fetched the Agreement request.'
     : requestFetched === false ? 'No wallet fetched the Agreement request.'
@@ -129,7 +129,7 @@ export const WITHDRAWN_UNKNOWN_TEXT = 'It is not known whether your wallet signe
  */
 export const withdrawnFetchedText = ({ recordMayCome, provable = false }) => `This purchase cannot go on, and the wallet that fetched its request stays locked for it.${recordMayCome ? ' If its order record is on the chain, cancel the purchase in the chat and check it again: that frees the wallet.' : ''}${provable ? ` ${NUMBER_USED} this page again.` : ''}`;
 /** The text when a withdrawal comes while no wallet fetched the saved Agreement request. It names only the steps that are open. */
-export const withdrawnUnfetchedText = ({ pathHeld, held }) => `This purchase cannot go on. No wallet fetched its request.${pathHeld ? '' : held ? ' Say No on its page: that ends it.'
+export const withdrawnUnfetchedText = ({ held }) => `This purchase cannot go on. No wallet fetched its request.${held ? ' Say No on its page: that ends it.'
   : ' Say No on its page, or check the purchase again: that ends it, and its wallet can then be freed.'}`;
 
 /** Returns the text of a purchase held after a restart whose order is recorded and the price was not paid. */

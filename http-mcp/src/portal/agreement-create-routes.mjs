@@ -50,9 +50,9 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, o
         if (members.some(key => key !== 'history' && typeof body[key] !== 'string')) fail('invalid_request');
         req.body = body;
         const refusal = delivery.gate();
-        // The purchase hold and a failed startup TP-1 binding answer their own codes; any other binding cause stays profile_not_admitted.
+        // Purchases that are off and a failed startup TP-1 binding answer their own codes; any other binding cause stays profile_not_admitted.
         if (refusal === 'writes_stopped') throw new WritesStopped('writes_stopped');
-        if (['sdk_purchases_off', 'purchase_path_held'].includes(refusal) || refusal?.startsWith('tp1_')) fail(refusal);
+        if (refusal === 'sdk_purchases_off' || refusal?.startsWith('tp1_')) fail(refusal);
         if (refusal) {
           const error = new OperationError('profile_not_admitted', 'profile_not_admitted'); error.cause = { code: refusal }; throw error;
         }

@@ -14,9 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { createNodeTransportOwner } from '@kynesyslabs/dacs-client/node-wallet';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { ConfigError, SWITCHES, loadConfig } = await import('../src/config.mjs');
 const { createApp } = await import('../src/app.mjs');
 const { createLogger } = await import('../src/util/log.mjs');

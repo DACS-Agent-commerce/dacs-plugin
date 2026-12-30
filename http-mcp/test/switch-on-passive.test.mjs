@@ -1,6 +1,5 @@
 // What the enabled app reads of a saved purchase without a buyer session, a prepare while one of those readers is missing, and a
 // prepare whose first job id is taken. switch-on-sessions.test.mjs has the readers' refusals, their arguments and their snapshots.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';

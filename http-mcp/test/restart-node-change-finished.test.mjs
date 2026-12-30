@@ -1,6 +1,5 @@
 // The delivery of a paid purchase up to its saved report after the server's node address was changed on the same chain. The seller,
 // its answer and its published records are those of helpers/node-change-delivery-world.mjs; the checks go through the app's own routes.
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/seller-composition-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

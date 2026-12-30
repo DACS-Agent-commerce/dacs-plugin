@@ -1,7 +1,6 @@
 // A call for a purchase that waited for the call before it meets the stop, a pause, a hold, a withdrawal and the end of the time to
 // approve as a new call does: before anything ends and before the purchase client is asked. The purchase client is the installed one
 // behind the mounted routes.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -116,19 +115,17 @@ test('the end of the time to approve during the wait refuses the call, and a lat
 });
 
 test('a hold that is there after the wait refuses the call', async t => {
-  const w = await installedStart(t), { id: operationId } = w.purchase, holds = { path: false, recovery: false };
+  const w = await installedStart(t), { id: operationId } = w.purchase;
+  let held = false;
   await undecided(w);
   const delivery = createAgreementCreateDelivery({ db: w.db, starts: w.starts, signedLane: createSignedLaneReader({ db: w.db }), now: w.clock.now,
-    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => holds.path, recoveryHeld: id => id === operationId && holds.recovery } });
-  for (const [hold, code] of [['path', 'purchase_path_held'], ['recovery', 'recovery_held']]) {
-    const first = Promise.withResolvers(), call = ask => delivery.askClient({ operationId, journal: w.opened.journal, ask, readBack: () => assert.fail('nothing is read back') });
-    const other = call(() => first.promise), waiting = call(() => assert.fail('the client is not asked'));
-    holds[hold] = true;
-    first.resolve();
-    await other;
-    await assert.rejects(waiting, { code });
-    holds[hold] = false;
-  }
+    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, recoveryHeld: id => id === operationId && held } });
+  const first = Promise.withResolvers(), call = ask => delivery.askClient({ operationId, journal: w.opened.journal, ask, readBack: () => assert.fail('nothing is read back') });
+  const other = call(() => first.promise), waiting = call(() => assert.fail('the client is not asked'));
+  held = true;
+  first.resolve();
+  await other;
+  await assert.rejects(waiting, { code: 'recovery_held' });
 });
 
 test('a pause saved while the wallet journal is read refuses the call before the client is asked', async t => {

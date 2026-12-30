@@ -1,13 +1,12 @@
-// Buyer sessions across a restart in the shipped server, where the purchase hold stands: startup recovery opens no
-// session, a failed startup binding still binds the journal for the evidence ports, a held purchase's lane read opens
-// a session that only reads, and its status says it is held. Nothing here lifts the hold.
+// Buyer sessions across a restart in the shipped server: startup recovery opens no session, a failed startup binding
+// still binds the journal for the evidence ports, the lane read of a purchase held after the restart opens a session
+// that only reads, and its status says it is held.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { toolRaw } from './helpers/flows.mjs';
-import { FIXTURE_CHAIN, postJson, purchaseArgs, recordingClient, recoveryRow } from './helpers/switch-on-world.mjs';
-import { admittedSessionWorld, sessionProtocolClient } from './helpers/admitted-session.mjs';
-import * as installedClient from '@kynesyslabs/dacs-client';
+import { FIXTURE_CHAIN, purchaseArgs, recordingClient, recoveryRow } from './helpers/switch-on-world.mjs';
+import { admittedSessionWorld } from './helpers/admitted-session.mjs';
 
 const HELD_SENTENCE = 'This purchase is on hold after a restart. A payment may still be open. Do not pay again.';
 const events = (world) => world.h.logs.map((line) => JSON.parse(line));
@@ -64,7 +63,7 @@ test('a restart after a failed startup binding builds no session source and keep
   assert.equal(world.captured.recorders.length, recorders + 1, 'the recorder was built over the reopened journal');
   assert.equal(world.captured.recorders.at(-1).journal, clientJournal);
   await assert.rejects(purchases.agreementSubmit({ operationId, accountId: buyer.accountId }), { code });
-  // With no startup binding there is no reader for a saved purchase: status refuses, so it never answers without the hold.
+  // With no startup binding there is no reader for a saved purchase: status refuses, so it never answers without saying that the purchase is held.
   await assert.rejects(async () => purchases.status(buyer.accountId, operationId), { code: 'not_configured' });
   const tool = await toolRaw(world.h, buyer.user, 'get_purchase_status', { operationId });
   assert.equal(tool.isError, true);
@@ -119,14 +118,14 @@ test('a held purchase can open a lane reader after restart without attaching a h
     assert.equal(warm.recoveryHeld, true);
     assert.equal(warm.approval, null);
     assert.equal(purchases.planRunning(warm.operation), false, 'no plan');
-    await assert.rejects(purchases.agreementSubmit({ operationId: held.operationId, accountId: buyer.accountId }), { code: 'purchase_path_held' });
+    await assert.rejects(purchases.agreementSubmit({ operationId: held.operationId, accountId: buyer.accountId }), { code: 'recovery_held' });
     assert.deepEqual(await snapshot(world), before, 'no record, journal entry, bridge, wallet, seller or node write changed');
     const sessionCalls = recorder.calls.slice(readerCalls).filter((call) => !call.reader).map((call) => call.name);
     assert.deepEqual([...new Set(sessionCalls)], ['nativePaymentLaneRead'], 'the session only read the lane');
   }
 });
 
-test('the status of a purchase held after a restart says so while the purchase path is held, and the read writes nothing', async (t) => {
+test('the status of a purchase held after a restart says so, and the read writes nothing', async (t) => {
   const world = await admittedSessionWorld(t);
   const buyer = await world.linkBuyer();
   const held = await savedPurchase(world, buyer, 'retained', { retained: true });
@@ -145,7 +144,7 @@ test('the status of a purchase held after a restart says so while the purchase p
     assert.equal(answers.fresh.next.includes(HELD_SENTENCE), false);
   };
   check(await read());
-  await assert.rejects(world.h.app.services.purchases.agreementSubmit({ operationId: held.operationId, accountId: buyer.accountId }), { code: 'purchase_path_held' });
+  await assert.rejects(world.h.app.services.purchases.agreementSubmit({ operationId: held.operationId, accountId: buyer.accountId }), { code: 'recovery_held' });
   check(await read());
   assert.deepEqual(await snapshot(world), before, 'no row, journal entry or counter changed');
   assert.deepEqual(builds(world), [0, 0]);
@@ -166,26 +165,3 @@ test('a status read during a held payment leaves every record and every wallet s
   assert.deepEqual(builds(world), [0, 0], 'a status read opens no session');
 });
 
-test("while the purchase path is held the page's automatic recheck only reads, even with its setting on", async (t) => {
-  let rechecks = 0;
-  const recheck = async (operation) => { rechecks += 1; return operation; };
-  const world = await admittedSessionWorld(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' },
-    appOptions: { purchaseClientNamespace: sessionProtocolClient(installedClient, { listingInputs: true, recheck }) } });
-  const buyer = await world.linkBuyer();
-  const { operationId, handoffToken: token } = await savedPurchase(world, buyer, 'auto');
-  const before = await snapshot(world);
-  const post = (body = {}) => postJson(world.h, `/portal/api/purchase/${operationId}/auto/recheck`, { token, ...body });
-  const cold = await post();
-  assert.deepEqual([cold.status, cold.body.verification?.outcome], [200, 'readback_only']);
-  assert.equal(world.captured.sources.length, 0, 'the cold recheck opened no session');
-  await world.h.app.services.purchases.nativePaymentLaneRead({ operationId, token, key: 'lane' }).catch(() => {});
-  assert.equal(world.captured.sources.length, 1, 'the lane read warmed one session');
-  const warm = await post();
-  assert.deepEqual([warm.status, warm.body.verification?.outcome], [200, 'readback_only']);
-  const hashed = await post({ txHash: 'cd'.repeat(32) });
-  assert.equal(hashed.body.error, 'invalid_state');
-  assert.equal(rechecks, 0, 'recheck calls');
-  assert.equal(world.captured.sources.length, 1, 'no second session source');
-  assert.equal(recoveryRow(world.h, operationId), undefined, 'nothing was reserved');
-  assert.deepEqual(await snapshot(world), before);
-});

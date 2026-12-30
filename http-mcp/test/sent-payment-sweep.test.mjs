@@ -1,6 +1,5 @@
 // What the sweep of old relay admissions leaves of a payment that was sent: its one admitted broadcast. The purchase record reads
 // it as signed activity, a payment that failed on the network can still end, and what is left takes no room of the next sweep.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sha256Hex } from '@kynesyslabs/dacs';

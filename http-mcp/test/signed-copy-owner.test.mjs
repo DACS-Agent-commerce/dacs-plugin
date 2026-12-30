@@ -2,7 +2,6 @@
 // for one of them. Each way of reading a payment back settles the asking purchase with its own copy and with no other purchase's.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 
 const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');

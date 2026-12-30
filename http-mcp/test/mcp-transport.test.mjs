@@ -3,7 +3,6 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { publishListing, switchedOn, tp1Node } from './helpers/switch-on-world.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
@@ -104,12 +103,12 @@ test('initialize, list tools with honest annotations and schemas, call public se
 
 // What the model is told about payment: settled_verified is one RPC node's
 // tuple-only observation, never paid-and-final, a purchase-specific receipt or
-// fulfilled service. TP-1 holds payment without independent commitment finality.
+// fulfilled service, and the user approves each payment in their own wallet.
 test('payment wording: instructions and purchase tools never present settled_verified as final, a receipt or delivery', async () => {
   const { client } = await connect();
   const instructions = client.getInstructions() ?? '';
   assert.doesNotMatch(instructions, /approved, paid or final unless/, 'no instruction that settled_verified means paid or final');
-  for (const phrase of ['settled_verified', 'one configured Demos RPC node', 'tuple-only', 'not finality', 'not a purchase-specific receipt', 'not service fulfillment', 'Payment is held because independent commitment finality is unavailable.', 'never asks an installed wallet extension to pay']) {
+  for (const phrase of ['settled_verified', 'one configured Demos RPC node', 'tuple-only', 'not finality', 'not a purchase-specific receipt', 'not service fulfillment', 'The user approves each payment on the purchase page and signs it in their own wallet. The seller commitment and the transfer are read from one Demos RPC node; neither is proven final.', 'never asks an installed wallet extension to pay']) {
     assert.ok(instructions.includes(phrase), `instructions say: ${phrase}`);
   }
   const { tools } = await client.listTools();
@@ -161,7 +160,6 @@ test('get_listing independently verifies chain readback and labels simulation', 
     },
   });
   t.after(() => read.close());
-  assert.equal(purchasePathHeld(), true);
   const locator = publishListing(read, node, seller, listing);
   await read.app.services.chain.getIdentities(seller.address);
   const { client } = await connect(read);

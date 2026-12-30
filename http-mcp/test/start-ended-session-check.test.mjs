@@ -1,6 +1,5 @@
 // The server's check right before the Agreement signature once the seller session of the purchase has ended, over the real routes with
 // the installed purchase client, and what the page says after a signature whose step was refused only because of its time.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { makeStagedFixture, makeStagedWorld } from './helpers/start-staged-tp1-world.mjs';

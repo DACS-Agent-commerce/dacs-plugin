@@ -3,7 +3,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
-import './helpers/lift-purchase-hold.mjs';
 import { createStage5 } from '../public/portal-intent/create-stage.mjs';
 import { buildIntent } from '../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../public/portal/seller-session-delegation.mjs';

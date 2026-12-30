@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import './helpers/lift-purchase-hold.mjs';
 
 const { canReleaseRetired } = await import('../src/sdk/purchase-refusals.mjs');
 const { releaseWorld } = await import('./helpers/stranded-agreement.mjs');

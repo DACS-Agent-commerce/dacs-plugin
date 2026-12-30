@@ -1,22 +1,19 @@
-// Isolated child test for private begin-caller entry refusals with the purchase
-// hold lifted: missing, switched-off, copied and closing-started facades must
+// Isolated child test for private begin-caller entry refusals:
+// missing, switched-off, copied and closing-started facades must
 // reject TypeError before any dispatch, verification or seller request.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { installSellerConnectorHooks } from './seller-connector-scope.mjs';
 
 const connectorScope = await installSellerConnectorHooks();
-await import('./lift-purchase-hold.mjs');
 
 const installedClient = await import('@kynesyslabs/dacs-client');
 const { invokeBuyerBegin } = await import('../../src/sdk/switch-on.mjs');
-const { purchasePathHeld } = await import('../../src/sdk/purchase-hold.mjs');
 const { admittedSessionWorld } = await import('./admitted-session.mjs');
 const { startDelegatedSellerFixture } = await import('./delegated-seller-fixture.mjs');
 const { startHarness } = await import('./harness.mjs');
 
 test('begin entry refuses missing, switched-off, copied and closing facades before dispatch or seller contact', async (t) => {
-  assert.equal(purchasePathHeld(), false, 'child process lifts the purchase hold');
   let world = null;
   let offHarness = null;
   let fixture = null;

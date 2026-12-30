@@ -1,7 +1,6 @@
 // What the relay answers once a payment's broadcast was admitted: that it was taken and is only read back, whatever time or room is left.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { payable, sendCreate, sendPayment, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { furtherBuyer, saveRow } = await import('./helpers/more-buyers.mjs');
 const { gatedRelay, turns, until } = await import('./helpers/gated-relay.mjs');

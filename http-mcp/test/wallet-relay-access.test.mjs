@@ -1,7 +1,6 @@
 // The native wallet relay admits only the wallet bound to a live purchase handoff, through a capability minted
 // with the handoff. The mounted route uses keyless views. Direct fixtures exercise the header and body checks.
 import './helpers/purchase-admission-hook.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import { setAdmission } from './helpers/purchase-admission-double.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';

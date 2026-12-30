@@ -2,9 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { contentHash } from '@kynesyslabs/dacs';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { createLaneView } = await import('../src/portal/agreement-create-lane.mjs');
 const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
@@ -130,7 +128,7 @@ test("a purchase with no recovery row at startup is read-back-only: every action
   assert.equal(databaseRows(h.app.db), before);
 });
 
-test('a purchase that a restart held stays held when the server without the purchase hold opens the same files', async t => {
+test('a purchase that a restart held stays held when another server opens the same files', async t => {
   const world = await admittedSessionWorld(t), { h, captured, counters } = world, buyer = await world.linkBuyer(), { accountId } = buyer, { prepared } = await world.openSession(buyer);
   // The files of a server that answered its hold first: a purchase with the terms of a real prepare and no recovery row.
   const jobId = 'job-without-a-row', terms = { ...prepared.terms, protocol: { ...prepared.terms.protocol, jobId } };

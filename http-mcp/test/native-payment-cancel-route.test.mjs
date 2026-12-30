@@ -5,9 +5,7 @@
 // the comparison with the configured chain. That refusal is the control. Both reads are the same request on the real route.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
-// This case looks behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { canonicalize } = await import('@kynesyslabs/dacs');
 const { sha256Hex } = await import('../src/util/ids.mjs');
 const { PURPOSES } = await import('../src/wallet/challenges.mjs');

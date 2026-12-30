@@ -1,5 +1,4 @@
 // A fetched Agreement request without a relay grant: its lane is not known, and only the whole proof that the request is spent ends it.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

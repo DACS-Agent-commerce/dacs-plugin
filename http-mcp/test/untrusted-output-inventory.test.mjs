@@ -1,7 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import express from 'express';
 import { transaction } from '../src/store/database.mjs';
@@ -15,7 +13,7 @@ import { memoryAnchorJournal } from './helpers/dacs-storage-anchor-wallet-fixtur
 import { fakeDocument } from './helpers/portal-auto-dom.mjs';
 import { modelReport, UNSAFE } from './helpers/model-report.mjs';
 
-// The inventory lists what every route can answer, so it looks behind the purchase hold, which this fixture lifts first; purchase-hold.test.mjs covers the hold itself.
+// The inventory lists what every route can answer.
 const { NONCE, refusal, refused, stagedWorld } = await import('./helpers/staged-start-world.mjs');
 const { SURFACES, HOSTILE, classify, discoverSurfaces, scanInventory, unmatchedRoutes, walkRoutes, worlds, purchaseTools, purchasePath } = await import('./helpers/output-surfaces.mjs');
 const { deliveryWorld, serveDelivery, signedHistory, SIGNED_HASH } = await import('./helpers/create-delivery-world.mjs');
@@ -35,10 +33,6 @@ function run() {
       const found = discoverSurfaces(world);
       await world.drive();
       if (!child && world.name === 'default') {
-        const passive = execFileSync(process.execPath, [fileURLToPath(new URL('./helpers/held-report-view.mjs', import.meta.url))], { timeout: 60000, encoding: 'utf8' });
-        const answers = passive.split('\n').filter(line => line.startsWith('HELD_REPORT '));
-        assert.equal(answers.length, 1);
-        for (const label of JSON.parse(answers[0].slice('HELD_REPORT '.length))) reached.add(label);
         const expiredPauses = await world.shapes();
         const pauses = () => [...world.reached].filter(id => id.includes('walletHeld'));
         assert.equal(pauses().length, 0, 'expired pauses have their own fixtures');

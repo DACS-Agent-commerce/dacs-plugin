@@ -1,5 +1,5 @@
 // The Start routes of a wallet purchase: what a Start checks before it opens anything, what it resumes from the saved steps, and
-// what each step takes and refuses. The world is test/helpers/staged-start-world.mjs; it lifts the purchase hold in this process.
+// what each step takes and refuses. The world is test/helpers/staged-start-world.mjs.
 import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
 import { createStartIntents, HOUR, JOB, MINUTE, NONCE, PAID_WRITE_FEE_CEILING_OS, refusal, refused, SECRET, stagedWorld, STEPS, until } from './helpers/staged-start-world.mjs';
 import test from 'node:test';

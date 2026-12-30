@@ -7,12 +7,9 @@ import { canonicalize, contentHash, sha256Hex } from '@kynesyslabs/dacs';
 import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
 import { agreementRequestHash, createCoordinateStore } from '@kynesyslabs/dacs-client';
 import { createOperationStore } from '../src/operations.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { createRecoveryReaders, createRecoveryRows, recoverAtStartup } from '../src/sdk/purchase-recovery.mjs';
 import { createRestartCheck } from '../src/sdk/restart-readback.mjs';
 import * as unissued from '../src/sdk/unissued-purchase.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { startPortal } from './helpers/portal-world.mjs';
 import { savedAgreement } from './helpers/saved-agreement.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 
@@ -85,10 +82,10 @@ async function restartedOrder(t, { finished = true, paused = false, leaseHash = 
       await recoverAtStartup({ descriptor: readers, journal, db, held, logger: { info() {}, warn() {} }, now });
       assert.equal(held.get(id), HELD);
     },
-    restartCheck(pathHeld) {
+    restartCheck() {
       return createRestartCheck({ db, ops, coordinates, journal, held, deliver: assert.fail, now, stopped: () => w.stopped, linkCurrent: () => w.linked,
         paused: () => Boolean(db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id=?').get(id)),
-        parts: { chain: { network: NETWORK, pinnedIdentity: CHAIN }, openSource: assert.fail, verifyDealOver: assert.fail, pathHeld, recovery,
+        parts: { chain: { network: NETWORK, pinnedIdentity: CHAIN }, openSource: assert.fail, verifyDealOver: assert.fail, recovery,
           openCreateSource: async () => ({ pins: { endpoint: 'http://127.0.0.1', network: NETWORK }, async close() {} }),
           createPurchaseWalletBridge: ({ walletFactory }) => ({ async resume() {
             const copy = walletFactory().journal;
@@ -99,34 +96,12 @@ async function restartedOrder(t, { finished = true, paused = false, leaseHash = 
           readCreateSession: async () => ({ current: () => true, commitment: w.commitment }) } });
     },
     async resume() {
-      const check = w.restartCheck(() => false);
+      const check = w.restartCheck();
       try { return (await check.recheck(w.order(), { resume: true })).outcome; } finally { await check.close(); }
     } };
   await w.restart();
   return w;
 }
-
-test('while purchases are held, a manual portal re-check reads the recorded CREATE receipt and leaves the order held', async t => {
-  assert.equal(purchasePathHeld(), true);
-  const w = await restartedOrder(t), { db, id, ops } = w, token = ops.handoffTokenFor(id);
-  db.prepare('UPDATE operations SET handoff_token_hash=? WHERE id=?').run(sha256Hex('dacs-handoff-hash:' + token), id);
-  const restartCheck = w.restartCheck(purchasePathHeld);
-  const purchases = { portalOperation: ops.getByHandoff, portalEvidence: () => ({ protocol: { stage: 'agreement-signing' } }),
-    status: () => ({ recoveryHeld: restartCheck.isHeld(id) }) };
-  const portal = await startPortal({ db, id, operations: ops, purchases, restartCheck, config: { sdkPurchases: 'on' } });
-  try {
-    const before = databaseRows(db), journal = await w.journal.entries();
-    for (const body of [{ token, resume: true }, { token }]) {
-      const res = await portal.post('protocol/recheck', body);
-      assert.equal(res.status, 200, res.body.error);
-      assert.deepEqual(res.body.verification, { outcome: 'verified' });
-      assert.equal(res.body.recoveryHeld, true);
-      assert.equal(w.held.get(id), HELD);
-      assert.equal(databaseRows(db), before);
-      assert.deepEqual(await w.journal.entries(), journal);
-    }
-  } finally { await portal.close(); await restartCheck.close(); }
-});
 
 test('a resume under a saved pause still finishes the readback of the CREATE, and the order stays held', async t => {
   const w = await restartedOrder(t, { finished: false, paused: true }), before = w.order();

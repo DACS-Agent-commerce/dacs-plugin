@@ -2,7 +2,7 @@
 // on a listening server, a node double and two loopback fixtures behind its one outbound fetch, a signed Listing its verifier
 // accepts, and recorders around the router factories and around the selector a Start asks for its buyer session.
 //
-// It never lifts the purchase hold. The selector's recorder goes in while src/sdk/switch-on.mjs loads, so a test imports this
+// The selector's recorder goes in while src/sdk/switch-on.mjs loads, so a test imports this
 // file first and everything that loads the app (./flows.mjs and ./harness.mjs too) with `await import(...)` after its first
 // boot. A boot whose selector was not recorded fails.
 //
@@ -215,8 +215,8 @@ export function observationsOf(h) {
 }
 
 /**
- * The shared boot with an enrolled seller and one linked buyer, for tests that send a Start; closed after the test `t`. The purchase
- * hold stands unless the test lifted it. Resolves `{ h, listing, buyer, linkBuyer, prepare, post, start, protocol, refuseNextSelector,
+ * The shared boot with an enrolled seller and one linked buyer, for tests that send a Start; closed after the test `t`.
+ * Resolves `{ h, listing, buyer, linkBuyer, prepare, post, start, protocol, refuseNextSelector,
  * setChainIdentity }`: `prepare(buyer)` runs the real prepare_purchase tool and resolves `{ id, token, buyer }`; `post(purchase, route,
  * fields)` and `start(purchase, address)` resolve `{ status, body }`, also for a refusal; `protocol(purchase)` is the saved protocol
  * state; `refuseNextSelector()` answers the next selector call of the running app null, once, without asking it; and

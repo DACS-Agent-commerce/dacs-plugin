@@ -6,7 +6,6 @@ import { createOperationStore } from '../src/operations.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createRecoveryRows } from '../src/sdk/purchase-recovery.mjs';
 import { createRestartCheck, RESTART_BOUNDS } from '../src/sdk/restart-readback.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 
 // No waiting on a wall clock. Recreate the checker on the same saved rows to lose all in-process state.
 function world(t) {
@@ -38,7 +37,7 @@ function world(t) {
     start() {
       check = createRestartCheck({ db, now, ops, coordinates, held: new Map(), linkCurrent: () => !w.relinked,
         paused: () => Boolean(w.paused), stopped: () => Boolean(w.stopped), busy: () => Boolean(w.busy),
-        parts: { pathHeld: () => w.hold?.() ?? false, createPurchaseWalletBridge: (...args) => walletRequests.push(args), openSource: assert.fail, verifyDealOver: assert.fail },
+        parts: { createPurchaseWalletBridge: (...args) => walletRequests.push(args), openSource: assert.fail, verifyDealOver: assert.fail },
         deliver: async request => { reports.push(request); await w.answer?.(request.operationId); } });
       return check;
     },
@@ -74,16 +73,6 @@ test('the first gap is 15 seconds, saved gaps double up to five minutes and cont
     expected.push({ operationId: id, accountId: 'buyer' });
     assert.deepEqual(w.reports, expected);
   }
-});
-
-test('with the purchase hold standing no delivery is asked for', async t => {
-  const w = world(t);
-  w.hold = purchasePathHeld;
-  assert.equal(w.hold(), true);
-  w.paid();
-  w.advance(600_000);
-  await w.pass();
-  assert.deepEqual(w.reports, []);
 });
 
 test('a saved hash without verified coordinates does not qualify even with a paid status', async t => {
@@ -262,16 +251,6 @@ for (const [name, stop] of stops) {
     assert.deepEqual(w.reports, name === 'access ended' ? [{ operationId: id, accountId: 'buyer' }] : []);
   });
 }
-
-test('the purchase hold prevents an otherwise due seller review', async t => {
-  const w = world(t), id = w.paid(true, w.now());
-  w.protocol(id, { attempts: [review] });
-  w.hold = purchasePathHeld;
-  assert.equal(w.hold(), true);
-  w.advance(hour);
-  await w.pass();
-  assert.deepEqual(w.reports, []);
-});
 
 test('an old ten-minute wait is capped once at five minutes and restart keeps the shorter wait', async t => {
   const w = world(t), id = w.paid();

@@ -1,7 +1,6 @@
 // Several buyers want the one node connection of the signed relay: each gets it alone, in the order they came, with an own answer.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { sha256Hex } = await import('@kynesyslabs/dacs');
 const { payable, sendCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { gatedRelay, turns, until } = await import('./helpers/gated-relay.mjs');

@@ -13,7 +13,7 @@ import { emptyJournalOf } from './empty-journal.mjs';
 
 const db = openDatabase(process.argv[2]), accounts = createAccountService({ db, builtinIssuer: 'https://test.invalid' });
 const ops = createOperationStore({ db, handoffSecret: 'TEST-'.repeat(8) }), starts = createStartIntents({ purchases: null, accounts });
-const delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
+const delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null } });
 const relayAccess = createRelayAccess({ db });
 const admission = createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane: createSignedLaneReader({ db }),
   registeredNativeTransport: {}, journalOf: emptyJournalOf, currentBinding: () => ({ current: false }), stopped: () => false, clientNamespace: client,

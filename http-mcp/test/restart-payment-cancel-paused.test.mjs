@@ -1,7 +1,6 @@
 // The cancel after a restart of a payment that stopped before signing, while the purchase carries its own pause. The pause is no
 // reason to refuse this one cancel, and neither is the general one. The proof is the same as without a pause, the pause stays saved,
 // and a signature and the cancel exclude each other in both orders. Every case runs over a copy of the store of one such payment.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';

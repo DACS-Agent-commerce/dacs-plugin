@@ -23,8 +23,9 @@ export const G3_VET_LABEL = REGISTER_LABELS.G3;
 /** What the server can say about purchases without an enabled purchase service. */
 export const PURCHASES_OFF_TEXT = 'Purchases are not enabled on this server.';
 
-/** Why a purchase cannot proceed to payment. */
-export const HELD_PAYMENT_TEXT = 'Payment is held because independent commitment finality is unavailable.';
+/** Who decides a payment, and what a readback does not prove. */
+export const PAYMENT_TEXT =
+  'The user approves each payment on the purchase page and signs it in their own wallet. The seller commitment and the transfer are read from one Demos RPC node; neither is proven final.';
 
 const labels = Object.entries(REGISTER_LABELS).map(([id, label]) => `${id}: ${label}`).join('\n');
 
@@ -34,8 +35,8 @@ export const TP1_INSTRUCTION_LINES = Object.freeze([
     `Use these register labels to interpret results. They do not say which stages a purchase has reached.\n${labels}`,
   'search_agents and get_listing are public discovery tools and directory results are hints. Only get_listing verifies a listing through chain readback and the DACS reader.',
   'When purchases are enabled, prepare_purchase binds fixed-price DEM terms on Demos testnet. The user opens the approval link and approves each signature and Agreement CREATE in their wallet. Never approve on their behalf.',
-  HELD_PAYMENT_TEXT,
-  'No payment approval or handoff is offered. The portal never asks an installed wallet extension to pay. Never ask the user to pay or wait for a report. Check get_purchase_status before reporting approval, payment or delivery.',
+  `When purchases are enabled: ${PAYMENT_TEXT}`,
+  'The portal never asks an installed wallet extension to pay. Never approve or pay for the user, and never ask them to pay outside the purchase page. Check get_purchase_status before reporting approval, payment or delivery.',
   'After a timeout or lost response, check get_purchase_status or verify_deal. Never request a second payment. When purchases are enabled, cancel_wallet_handoff can end a purchase after a proven decline before signing or a verified failure of its own payment on the chain. Never use it because of a timeout or a lost response.',
   'settled_verified means the one configured Demos RPC node observed an included transfer matching the approved payer, payee, amount and reserved nonce slot. This is a tuple-only observation, not finality, not a purchase-specific receipt and not service fulfillment.',
   'Report transfer, purchase evidence, service, completed copies and human acceptance separately. Show protocol.delivery.report only at delivery-ready or delivered, with its hash unless it is a truncated preview. Check protocol.delivery.evidenceHold for pending evidence.',

@@ -1,6 +1,5 @@
 // The cancel after a restart in a server process of its own, over the app's database and wallet journal files. The process ends
 // itself with SIGKILL once the payment's close is committed, before the cancel has freed the wallet.
-import './lift-purchase-hold.mjs';
 import { writeSync } from 'node:fs';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 const { createAccountService } = await import('../../src/accounts.mjs');

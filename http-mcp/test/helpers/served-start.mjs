@@ -3,7 +3,6 @@
 // builds the session are this module's own. The server's Start and sign answers of a purchase whose Agreement is signed are
 // given here, so that a click goes straight to the CREATE stage; every other request reaches the app.
 //
-// Import ./lift-purchase-hold.mjs before this module.
 import { registerHooks } from 'node:module';
 import { createSdkWalletSession, hookedProviderUrl } from './create-journal-driver.mjs';
 

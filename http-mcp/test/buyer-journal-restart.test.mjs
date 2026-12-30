@@ -103,7 +103,7 @@ async function opening(dir, previous, firstRead) {
     assert.ok(proof.verifiedAt);
     if (previous) assert.deepEqual(proof, previous.proof);
     assert.equal(server.db.prepare("SELECT count(*) AS total FROM operations WHERE kind = 'purchase'").get().total, orders.length);
-    await assert.rejects(purchases.protocolRecheck({ operationId: paid.id, token: ops.handoffTokenFor(paid.id) }), { code: 'purchase_path_held' });
+    if (previous) await assert.rejects(purchases.protocolRecheck({ operationId: paid.id, token: ops.handoffTokenFor(paid.id) }), { code: 'recovery_held' });
     assert.deepEqual(ops.get(paid.accountId, paid.id), payment);
     const next = { orders, connection: binding.local.connectionId, journalId: journal.journalId, proof };
     if (firstRead === 'restart' && !previous) {
@@ -163,7 +163,7 @@ if (process.argv[2] === 'open') {
       assert.equal(session.journal, clientJournal);
       assert.equal(clientJournal.journalId, journal.journalId);
       assert.deepEqual(await clientJournal.entries(), entries);
-      await assert.rejects(purchases.protocolRecheck({ operationId: id, token: ops.handoffTokenFor(id) }), { code: 'purchase_path_held' });
+      await assert.rejects(purchases.protocolRecheck({ operationId: id, token: ops.handoffTokenFor(id) }), { code: 'recovery_held' });
       assert.equal(purchases.status(accountId, id).recoveryHeld, true);
       assert.deepEqual(ops.get(accountId, id), row);
       assert.deepEqual(ops.history(id), events);

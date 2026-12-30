@@ -115,7 +115,7 @@ export function gateway() {
  * verification with its wallet and result), `entries` (each service call with its arguments, scope and outcome), `lookups`
  * (each delegated resolution), `policies` (each policy call, by the gate or the client), `sends` (each seller request), `factory` (each protocol factory call and its protocol) and
  * `forbidden` (calls of a member no test may reach). With `automaticRecheck` the page's `auto/recheck` route is mounted over
- * the composition's own reader, as it is once the purchase path is open; `reserved` then lists each recovery reservation.
+ * the composition's own reader; `reserved` then lists each recovery reservation.
  * With `relayed` the buyer's payment source is the client's keyless one, which sends nothing, and a stand-in answers for the relay
  * whether it took a signed payment: `'signed'` once `pay` sent it, else `'unsigned'`; `laneAsked` lists each question. A payment
  * handed to the page then gets the app's own relay capability, and its payment grant in the same transaction, as in the app.
@@ -346,7 +346,7 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
   if (automaticRecheck) {
     world.reserved = [];
     facade.verifyDeal = createPassiveReaders({ ops: tracedOps, accounts, now, open: sessions.open, lookup: sessions.lookup, settled: sessions.settled, tokens: new WeakMap(), off: {}, held: new Map(),
-      buildReader: () => ({ verifyDeal: forbid('passive verifyDeal') }), pathHeld: () => false, admitEffect: (effect) => { world.reserved.push(effect); },
+      buildReader: () => ({ verifyDeal: forbid('passive verifyDeal') }), admitEffect: (effect) => { world.reserved.push(effect); },
       dispatchRecheck: gate.dispatchBuyerRecheck }).readers.verifyDeal;
   }
   Object.assign(world, { facade, slotInputs, begin: dispatch(gate.dispatchBuyerBegin) });

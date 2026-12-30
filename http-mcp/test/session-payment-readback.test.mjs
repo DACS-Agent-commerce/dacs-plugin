@@ -1,9 +1,7 @@
 // A buyer session reads its own payment back through its source, which compares the node's answer with the signed copy in the
-// wallet journal. The session builder, the client and the journal are the real ones; the node is scripted. The hold is lifted
-// here; session-payment-readback-held.test.mjs reads the same purchase with the hold standing.
+// wallet journal. The session builder, the client and the journal are the real ones; the node is scripted.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const nodeWallet = await import('@kynesyslabs/dacs-client/node-wallet');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');

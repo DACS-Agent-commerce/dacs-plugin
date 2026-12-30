@@ -1,6 +1,6 @@
 // DACS_BUYER_CHAIN_READBACK=off (the default) preserves the base capture after
 // asserting the two intended commitment safety metadata changes below, and
-// except for the MCP tool descriptions, which now state that payment is held
+// except for the MCP tool descriptions, whose wording has changed since
 // (the tools digest is the only recorded digest that differs from the base):
 // tool output, routes, Agreement and artifact
 // bytes, transport bindings, seller answers and every journal and database row.

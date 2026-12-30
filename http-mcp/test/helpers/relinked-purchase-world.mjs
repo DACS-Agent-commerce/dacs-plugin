@@ -1,7 +1,6 @@
 // The steps the relinked-purchase tests share over a start-to-delivery world: a live Start, a purchase whose Agreement CREATE was
 // fetched or read back, a new link of the same wallet with or without a restart, and what is saved and asked outside the server.
 //
-// Import ./lift-purchase-hold.mjs before this module.
 import assert from 'node:assert/strict';
 import { pageWallet } from './page-wallet.mjs';
 

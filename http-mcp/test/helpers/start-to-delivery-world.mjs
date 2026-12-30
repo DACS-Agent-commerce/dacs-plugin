@@ -5,7 +5,6 @@
 // purchase is prepared, sent as an Agreement CREATE through the mounted relay and handed out by the steps of
 // declined-payment-world.mjs. The base has no seller package, so nothing in this world answers for a seller.
 //
-// Import ./lift-purchase-hold.mjs before this module.
 import assert from 'node:assert/strict';
 import { createPrivateKey, sign } from 'node:crypto';
 import { canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';

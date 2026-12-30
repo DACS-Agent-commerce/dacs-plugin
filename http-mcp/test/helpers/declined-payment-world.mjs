@@ -2,7 +2,6 @@
 // sessions, relay, signed admission, wallet source and journal are the app's own. The test's are the node, the buyer's wallet
 // and the step that hands a payment out: one transaction that saves it with the app's own relay capability and payment grant.
 //
-// Import ./lift-purchase-hold.mjs before this module.
 import assert from 'node:assert/strict';
 import { PURPOSES } from '../../src/wallet/challenges.mjs';
 import { RELAY_PHASES } from '../../src/wallet/relay-access.mjs';

@@ -1,11 +1,9 @@
 // Browser tests of the served Agreement creation stage, descriptor store, gate and read-only dialog. Each test gives the wallet
 // history, the purchase view and the retirement reply itself; the page module, a restart and the app's routes are in the Node tests.
-// Runs with the purchase path hold standing.
 // Every rule here also has a Node test over the real modules in ../agreement-create-recovery-stage.test.mjs,
 // ../agreement-create-recovery-served.test.mjs, ../agreement-create-recovery-node.test.mjs and ../agreement-create-descriptor.test.mjs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
 import { createCleanupStack, launchTestChrome, openRecordedPage } from '../helpers/embedded-wallet-fixtures.mjs';
 import { switchOnHarness } from '../helpers/switch-on-world.mjs';
 import { testClock } from '../helpers/relay-world.mjs';
@@ -36,7 +34,6 @@ const SIGNED_HELD_ANSWER = { kind: 'recovery', answer: 'signed-held', code: null
 const SIGNED_HASH = 'a1'.repeat(32);
 
 async function openRecoveryBrowser(t) {
-  assert.equal(purchasePathHeld(), true, 'recovery tests run with the purchase hold standing');
   const cleanups = createCleanupStack();
   t.after(() => cleanups.run());
   const clock = testClock();

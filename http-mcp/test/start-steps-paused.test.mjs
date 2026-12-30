@@ -1,6 +1,5 @@
 // The server's own steps of a Start, the context and the Agreement signature, while the seller's side of the purchase is paused: the code
 // and the sentence are those of a Start, no client call follows, the Start keeps its place, and the purchase goes on after the pause.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

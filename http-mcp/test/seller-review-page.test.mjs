@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const { paidPurchase } = await import('./helpers/paid-readback-world.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');

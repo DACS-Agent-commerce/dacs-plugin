@@ -1,7 +1,7 @@
 // The mounted Agreement CREATE and Start routes of the real app over its switch positions: which routes each start serves,
 // in which order, which objects the portal and the CREATE router share, and what the routes answer with SDK purchases off.
 // Three positions start: purchases off with intent approval off or on, and both on. Purchases on without intent approval
-// does not start. Nothing here starts a purchase with purchases on, and nothing lifts the purchase hold: this file proves
+// does not start. Nothing here starts a purchase with purchases on: this file proves
 // the mounts and their refusals, not that an admitted purchase runs.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -166,7 +166,7 @@ async function retainedOffApp(t) {
   const purchase = seedHandoffPurchase(h, { accountId, wallet, jobId, status: 'agreement_pending', terms: { network: 'testnet' }, state: { protocol: { stage: 'agreement-signing' } } });
   const { db, services: { ops, switchOn: { starts }, clientJournal } } = h.app;
   saveTermsHash(db, purchase.id);
-  const gates = { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false,
+  const gates = { purchasesOn: () => true, stopped: () => false, bindingCause: () => null,
     deliveryIdFor: id => db.prepare('SELECT delivery_id FROM purchase_session_recovery WHERE operation_id = ?').get(id).delivery_id };
   const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: createSignedLaneReader({ db }) });
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: 'testnet', owner: `did:demos:agent:${wallet.slice(2)}`,

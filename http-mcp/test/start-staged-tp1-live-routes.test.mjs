@@ -1,7 +1,6 @@
 // End-to-end browser-to-server staged Start integration: drives real runStart, real createIntentGate
 // and real boundedJson over loopback HTTP against real createPortalRouter, createStartIntents,
-// startPlan and SQLite operation storage. Lifts the purchase hold only through the existing test helper.
-import './helpers/lift-purchase-hold.mjs';
+// startPlan and SQLite operation storage.
 import { requestFor, signingProtocol } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

@@ -82,7 +82,7 @@ function world(t, { path, previous, accepts = false, autoRelease = true } = {}) 
   const fetched = createFetchedRequestCheck({ delivery, journalOf: () => journal, now, stopped: gates.stopped, openSource: async () => source });
   const buyer = { ...args, wallet, ops, delivery, now, signedLane };
   const end = data => endAgreement({ ...buyer, db, why: 'agreement', ...data });
-  const release = () => releaseUnsentAgreement({ ...buyer, end, pathHeld: gates.pathHeld, stopped: gates.stopped,
+  const release = () => releaseUnsentAgreement({ ...buyer, end, stopped: gates.stopped,
     act: async (method, given) => {
       assert.equal(method, 'retireUnsentAgreementPlan');
       assert.deepEqual(given, args);
@@ -139,7 +139,7 @@ test('a saved claim reserves the purchase across a check, cancel, restart and ex
   await next.check();
   next.held();
   assert.deepEqual(await next.release(), { state: 'record-unreadable', purchaseId: operationId, provable: true });
-  assert.deepEqual(await releaseUnsentAgreement({ ...next.buyer, signedLane: ({ kind }) => (kind === 'pay' ? 'unknown' : 'unsigned'), pathHeld: () => false, stopped: () => false }),
+  assert.deepEqual(await releaseUnsentAgreement({ ...next.buyer, signedLane: ({ kind }) => (kind === 'pay' ? 'unknown' : 'unsigned'), stopped: () => false }),
     { state: 'record-unreadable', purchaseId: operationId }, 'beside a payment that is unknown no such check helps');
   next.gateState.stopped = true;
   assert.equal((await next.release()).provable, undefined, 'no check reads the chain while writes are stopped');

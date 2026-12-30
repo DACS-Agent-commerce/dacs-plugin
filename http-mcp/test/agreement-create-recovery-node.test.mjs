@@ -1,9 +1,7 @@
 // Node-runnable verification of the recovery-only create stage, gate hand-off,
 // checked claim context, read-only approval dialog and recovery messages.
-// Runs with the purchase path hold standing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { createStage5 } from '../public/portal-intent/create-stage.mjs';
 import { createIntentGate } from '../public/portal-intent/gate.mjs';
 import { IntentMismatch, buildIntent, describeRecovery } from '../public/portal-intent/intent.mjs';
@@ -160,8 +158,7 @@ async function openApprovedStart(gate, address, at, { checkAgreement = false } =
   return { intent };
 }
 
-test('purchase path hold stands during recovery tests and utf8Length counts UTF-8 bytes', () => {
-  assert.equal(purchasePathHeld(), true);
+test('utf8Length counts UTF-8 bytes', () => {
   assert.equal(utf8Length('abc'), 3);
   assert.equal(utf8Length('café'), 5);
   assert.equal(utf8Length('€'), 3);

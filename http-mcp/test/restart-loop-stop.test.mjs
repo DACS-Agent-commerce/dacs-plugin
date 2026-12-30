@@ -1,6 +1,5 @@
 // Which answers make the readback after a restart begin another pass: only a stop that this server sees. Over the enabled app with the
 // installed client held as a whole, over a client that answers every readback with `readback_only`, and over the loop itself.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';

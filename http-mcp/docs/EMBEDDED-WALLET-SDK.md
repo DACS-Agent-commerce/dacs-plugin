@@ -302,13 +302,11 @@ phases use the process's one registered keyless relay transport. The public
 profile requires a successful startup binding and an HTTPS origin. Present the
 purchase's relay capability in the `x-dacs-relay-access` header. The portal's
 approve and handoff answers include one, as `relayAccess: {capability, expiresAt}`,
-whenever they hand the wallet a payment payload. With signed admission and an
-open purchase path, the capability and its payment grant commit in one
+whenever they hand the wallet a payment payload. With signed admission
+the capability and its payment grant commit in one
 transaction; a grant refusal rolls the capability back with 409
 `signed_relay_recovery_unavailable` if the lane already signed, or 403
-`relay_access_denied` otherwise. The capability hash stays on the server. The paid
-purchase path is held (see [SWITCHES.md](SWITCHES.md)), so no payment payload is
-handed over now. A live handoff and bound buyer session allow network
+`relay_access_denied` otherwise. The capability hash stays on the server. A live handoff and bound buyer session allow network
 information, network parameters, the last block number and the linked wallet's nonce.
 The caller must also be signed in as that purchase's account, by the portal
 session or an MCP bearer; without that the relay answers 403 `relay_access_denied`.
@@ -316,8 +314,7 @@ session or an MCP bearer; without that the relay answers 403 `relay_access_denie
 A buyer session is an account and one of its wallets linked by the wallet-link
 challenge. Unlinking or linking the wallet again ends that session.
 A lane read or page recheck may open a session, but only a
-purchase action enables it for relay node reads. While the paid purchase
-path is held only readback can answer.
+purchase action enables it for relay node reads.
 
 After expiry or restart, readback requires the linked wallet and a retained
 journal entry. A CREATE hash must match a signed stage for this purchase.
@@ -326,7 +323,7 @@ the saved request may omit the block height. New signatures require it.
 A payment hash must match its retained signed confirmation. Readback never
 resends. Release returns 403 `relay_access_denied`. So do bind, signature, the
 `broadcast` claim and execute, unless the app built signed admission over the
-registered keyless relay and the purchase path is open. Then each is admitted
+registered keyless relay. Then each is admitted
 once at its turn in the purchase's queue, against the capability's grant and a
 fresh RPC authentication from the linked wallet. The claim names the exact
 confirmed hash and is accepted once. A repeated or other-hash claim returns

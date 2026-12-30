@@ -5,9 +5,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: FINISH_HEADROOM, AGREEMENT_CREATE_JOURNAL_MAX_BYTES: JOURNAL_LIMIT } = await import('../public/portal/agreement-create-limits.mjs');

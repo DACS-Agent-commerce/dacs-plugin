@@ -1,5 +1,5 @@
 // Isolated child test for signed-offer prepare, internal connector scoping and
-// pre-dispatch resolver isolation with the purchase hold lifted. The begin
+// pre-dispatch resolver isolation. The begin
 // steps through invokeBuyerBegin are in begin-admission.test.mjs.
 // No static app, test-world or client-root imports.
 import test from 'node:test';
@@ -8,7 +8,6 @@ import { registerHooks } from 'node:module';
 import { installSellerConnectorHooks } from './seller-connector-scope.mjs';
 
 const connectorScope = await installSellerConnectorHooks();
-await import('./lift-purchase-hold.mjs');
 
 const SWITCH_ON_URL = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
 const capturedResolvers = [];
@@ -51,14 +50,12 @@ globalThis.__sellerOfferObserver = {
 const { contentHash } = await import('@kynesyslabs/dacs');
 const installedClient = await import('@kynesyslabs/dacs-client');
 const { CREATE_STORAGE_RESERVE_OS, OFFLINE_AGREEMENT_MODE, PAID_WRITE_FEE_CEILING_OS } = installedClient;
-const { purchasePathHeld } = await import('../../src/sdk/purchase-hold.mjs');
 const { DECLARATIONS, admittedSessionWorld } = await import('./admitted-session.mjs');
 const { startDelegatedSellerFixture } = await import('./delegated-seller-fixture.mjs');
 const { DEFAULT_NODE_BALANCE_OS, DEFAULT_NODE_FEES, tp1Node } = await import('./switch-on-world.mjs');
 const { createEphemeralWallet } = await import('../fixtures/wallet.mjs');
 
 test('a paid prepare with a signed fixture offer pins that seller and keeps the resolver empty before begin dispatch', async (t) => {
-  assert.equal(purchasePathHeld(), false, 'child process lifts the purchase hold');
   let world = null;
   let fixture = null;
   const cleanupErrors = [];

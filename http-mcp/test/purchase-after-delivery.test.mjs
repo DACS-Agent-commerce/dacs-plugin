@@ -1,6 +1,5 @@
 // A buyer pays once, the page's check saves the seller's delivery, and the same buyer buys again. The page, the enabled app and the installed client run
 // over one database; the chain and the seller answer from fixtures.
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/seller-composition-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

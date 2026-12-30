@@ -2,7 +2,6 @@
 // record of another order or of this one. An unfinished record of another order gives tp1_earlier_order_pending without that
 // order's hash or nonce, a record of this order or of no clear one gives outcome_unknown, and a proven earlier order is passed.
 import { createEffect } from './helpers/wallet-check.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirectDriver, createSdkWalletSession } from './helpers/create-journal-driver.mjs';

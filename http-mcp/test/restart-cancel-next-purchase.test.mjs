@@ -1,6 +1,5 @@
 // After a restart the buyer cancels a payment that stopped before signing. The saved record shows that this payment can never be
 // sent, so the client asks for no review of the ended order when the same Listing is bought again. The web page offers no such review.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -1,6 +1,5 @@
 // A paused purchase whose order request is ready, on the drawn page over the real routes: the button that records the order stays, says
 // that it resumes the purchase, and does so with no new Agreement signature. After a restart the page offers what the server still takes.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';

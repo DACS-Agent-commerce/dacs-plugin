@@ -350,7 +350,7 @@ function packedPageFile(name, hooks) {
   return own.length === 0 ? packed : Buffer.from(own.reduce((text, { anchor, replacement }) => text.replace(anchor, () => replacement), String(packed)));
 }
 
-test('Chrome links the installed built-in wallet and opens a prepared purchase whose Start is held', { timeout: 240_000 }, async (t) => {
+test('Chrome links the installed built-in wallet and opens a prepared purchase', { timeout: 240_000 }, async (t) => {
   assert.ok(state.installed);
   const { enabledBinEnv } = await import('./helpers/enabled-https-node.mjs');
   const { linkedUser, portal, tokenFrom, tool } = await import('./helpers/flows.mjs');
@@ -423,7 +423,7 @@ test('Chrome links the installed built-in wallet and opens a prepared purchase w
   ]);
   const start = await answer.json();
 
-  // The page can neither ask for a payment approval nor be handed a payment.
+  // Before the Agreement is complete the page can neither ask for a payment approval nor be handed a payment.
   for (const step of ['challenge', 'handoff']) {
     const { status, payload } = await portal(server, `/portal/api/purchase/${purchase.operationId}/${step}`, { token: tokenFrom(purchase.approvalUrl), address });
     assert.deepEqual([status, payload], [409, undefined], step);
@@ -440,7 +440,6 @@ test('Chrome links the installed built-in wallet and opens a prepared purchase w
   assertNoSecrets(rec.requests, [password, phrase], 'browser requests');
   assertNoSecrets([run.out, run.err], [password, phrase], 'server output');
   assert.deepEqual([blocked, readJson(refusedHosts)], [[], []], 'nothing leaves this machine');
-  t.diagnostic(JSON.stringify({ chrome: launched.version, executable: launched.executablePath, pageFiles: files.size, chainWrites: chain.writes.length, start: answer.status() }));
-  assert.deepEqual([answer.status(), start.error], [409, 'purchase_path_held']);
-  assert.equal(chain.writes.length, 0, 'a held Start makes no writes to the simulated chain');
+  t.diagnostic(JSON.stringify({ chrome: launched.version, executable: launched.executablePath, pageFiles: files.size, chainWrites: chain.writes.length, start: [answer.status(), start.error] }));
+  assert.equal(chain.writes.length, 0, 'a Start makes no writes to the simulated chain');
 });

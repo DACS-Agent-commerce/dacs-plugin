@@ -463,10 +463,10 @@ test('enabled and default instructions describe partial v2 and the result the mo
   delivery.deliverableRef.contentHash = delivery.payloadHash = contentHash(delivery.report);
   delivery.anchorReceipt = { nativeAddress: `stor-${'b'.repeat(40)}`, blockRef: { id: 'a'.repeat(64), height: '1', timestamp: 1 } };
   const server = (showcaseReportView, sdkPurchases) => createMcpServerFactory({ config: { ...stubConfig, showcaseReportView, sdkPurchases }, services, logger: stubLogger })();
-  assert.equal(createHash('sha256').update(INSTRUCTIONS).digest('hex'), '3a5222f84a3847eb35a229279019488ed11869f9886c48bd93ba9a0582c95a0d');
-  assert.match(INSTRUCTIONS, /Payment is held/);
-  assert.match(INSTRUCTIONS, /no payment approval or handoff is offered/i);
-  assert.match(server(false, 'on')._registeredTools.prepare_purchase.description, /Payment is held/);
+  assert.equal(createHash('sha256').update(INSTRUCTIONS).digest('hex'), '9e6e44c0e9c152cae656f241dbda18518bdf8040352d51d5f35cd48441edbee8');
+  assert.match(INSTRUCTIONS, /The user approves each payment on the purchase page/);
+  assert.match(INSTRUCTIONS, /Never approve or pay for the user/);
+  assert.match(server(false, 'on')._registeredTools.prepare_purchase.description, /The user approves each payment on the purchase page/);
   assert.doesNotMatch(INSTRUCTIONS, /exactly one native DEM payment|After the user pays/);
   for (const sdkPurchases of ['on', 'off']) {
     assert.equal(server(false, sdkPurchases).server._instructions, INSTRUCTIONS);

@@ -7,9 +7,7 @@ import assert from 'node:assert/strict';
 import { sellerComposition } from './helpers/seller-composition-world.mjs';
 // Loaded after the world, whose hooks must be in place before the client loads.
 const { portalHarness, tabStorage } = await import('./helpers/portal-auto-harness.mjs');
-const { purchasePathHeld } = await import('../src/sdk/purchase-hold.mjs');
 
-assert.equal(purchasePathHeld(), true);
 const world = await sellerComposition({ after }, { relayed: true });
 const { h, ops, coordinates, facade } = world;
 

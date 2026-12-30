@@ -1,7 +1,6 @@
 // When a page action is refused, the saved end of its seller session is looked up only if that end can be the reason.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const { OperationError, SellerRefusedError } = await import('@kynesyslabs/dacs-client');
 const { sessionError } = await import('../src/portal/start-disposition.mjs');
@@ -34,7 +33,7 @@ async function refusedStep(t, { error, end, operation = livePurchase(), find }) 
 }
 
 test('a saved end of the seller session is still told as the seller\'s, also with a code that this server uses itself', async (t) => {
-  for (const code of ['seller_rate_limited', 'not_found', 'purchase_path_held']) await t.test(code, async (t) => {
+  for (const code of ['seller_rate_limited', 'not_found', 'recovery_held']) await t.test(code, async (t) => {
     const { status, body, lookups, asked } = await refusedStep(t, { error: new OperationError(code, reasonOf(code)), end: endedWith(code) });
     assert.deepEqual([status, body.error, body.message, lookups, asked], [409, 'seller_refused', 'the seller refused this request', [['op-relay', 'handoff-token']], 1]);
   });

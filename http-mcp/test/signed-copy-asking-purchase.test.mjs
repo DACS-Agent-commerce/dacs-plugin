@@ -3,7 +3,6 @@
 // neither hides A's saved signed copy nor receives A's copy itself.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 
 const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');

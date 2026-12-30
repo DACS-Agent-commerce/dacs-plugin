@@ -2,7 +2,6 @@
 // and createRestartCheck throws TypeError immediately unless both paused and stopped are functions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 
 const { paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
@@ -79,7 +78,7 @@ test('portal purchaseView exposes nodeChanged and says the same readback-only se
 
 test('createRestartCheck throws TypeError unless both paused and stopped are functions', () => {
   const base = {
-    parts: { chain: {}, openSource: async () => {}, verifyDealOver: () => {}, pathHeld: () => false },
+    parts: { chain: {}, openSource: async () => {}, verifyDealOver: () => {} },
     db: { prepare: () => ({ get: () => null, all: () => [], run: () => {} }) },
     ops: {},
     coordinates: {},

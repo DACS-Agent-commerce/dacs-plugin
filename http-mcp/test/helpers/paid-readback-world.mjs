@@ -3,7 +3,6 @@
 // wallet's signed payment is put into the journal as the relay keeps it, and a scripted node answers for it. Nothing here
 // sends: the node records every confirm and broadcast it is asked for in `sent` and refuses it.
 //
-// Import ./lift-purchase-hold.mjs before this module for a test of what lies behind the purchase hold.
 import assert from 'node:assert/strict';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { nativeWalletLaneKey } from '@kynesyslabs/dacs-client/wallet/effect-history';

@@ -1,10 +1,8 @@
 // Recovery dialog with a full Agreement claim record saved in the real descriptor store: opening and closing the
 // read-only dialog follows one descriptor and one history read and leaves the whole record intact.
-// Runs with the purchase path hold standing.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { createStage5 } from '../public/portal-intent/create-stage.mjs';
 import { approvalRevision } from '../public/portal-intent/effect-context.mjs';
 import { createIntentGate } from '../public/portal-intent/gate.mjs';
@@ -88,7 +86,6 @@ function installDialogDom(t) {
 }
 
 test('opening and closing the recovery dialog keeps a full saved claim record unchanged in the real store', async (t) => {
-  assert.equal(purchasePathHeld(), true);
   const dom = installDialogDom(t);
   const savedLocation = globalThis.location;
   globalThis.location = new URL('https://127.0.0.1:8443/portal/purchase/pur_recovery_saved');

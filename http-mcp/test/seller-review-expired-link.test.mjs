@@ -1,6 +1,5 @@
 // The first report is automatic, after the handoff has expired. A signed answer to a
 // lookup must finish the delivery without repeating the report.
-import './helpers/lift-purchase-hold.mjs';
 import { MINUTE } from './helpers/seller-composition-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

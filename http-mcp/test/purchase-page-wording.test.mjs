@@ -11,7 +11,7 @@ test('the purchase page names the busy wallet and the uncertain payment separate
 });
 
 test('the withdrawal text names the page action or cancellation in the chat', () => {
-  assert.match(withdrawnUnfetchedText({ pathHeld: false, held: false }), /Say No on its page/);
+  assert.match(withdrawnUnfetchedText({ held: false }), /Say No on its page/);
   assert.match(withdrawnFetchedText({ recordMayCome: true }), /cancel the purchase in the chat/);
   assert.doesNotMatch(withdrawnFetchedText({ recordMayCome: false }), /cancel the purchase/);
 });

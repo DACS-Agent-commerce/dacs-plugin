@@ -8,7 +8,6 @@
 //
 // Its clock runs `behindMs` behind, so a claim that it leaves in the journal has ended by now.
 import { transport } from './signed-transport-calls.mjs';
-import './lift-purchase-hold.mjs';
 import http from 'node:http';
 import { writeSync } from 'node:fs';
 import express from 'express';

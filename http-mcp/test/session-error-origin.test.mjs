@@ -5,7 +5,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import './helpers/lift-purchase-hold.mjs';
 
 const client = await import('@kynesyslabs/dacs-client');
 const { sessionError } = await import('../src/portal/start-disposition.mjs');

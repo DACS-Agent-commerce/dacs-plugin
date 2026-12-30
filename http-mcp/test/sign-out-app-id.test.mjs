@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { CALLBACK_URL, startHarness } from './helpers/harness.mjs';
 import { CookieJar } from './helpers/oauth.mjs';
 
-test('sign-out distinguishes a registered app name from an assigned id with purchases held', async t => {
-  assert.equal(purchasePathHeld(), true);
+test('sign-out distinguishes a registered app name from an assigned id', async t => {
   const h = await startHarness();
   t.after(() => h.close());
   const metadata = await (await fetch(h.origin + '/oauth/.well-known/openid-configuration')).json();

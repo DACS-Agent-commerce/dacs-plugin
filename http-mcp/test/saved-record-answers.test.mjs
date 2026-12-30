@@ -1,6 +1,5 @@
 // What a purchase answers from its saved record: which refusal a CREATE grant outside its claim gives, when a request whose lane
 // admitted only the bind is retired, and how a purchase with the client's claim and no saved request is shown.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

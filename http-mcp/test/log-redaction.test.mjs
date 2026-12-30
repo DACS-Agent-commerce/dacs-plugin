@@ -2,7 +2,6 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { sellerComposition } from './helpers/seller-composition-world.mjs';
 const { linkedUser, tool } = await import('./helpers/flows.mjs');
-const { purchasePathHeld } = await import('../src/sdk/purchase-hold.mjs');
 const { createLogger } = await import('../src/util/log.mjs');
 
 test('the logger drops every field whose name marks a secret', () => {
@@ -38,7 +37,6 @@ test('declared refusal codes are bounded text under cause and the startup cause 
 });
 
 test("a purchase through the portal and a tool call leave no token, signature or link in the server's log", async t => {
-  assert.equal(purchasePathHeld(), true);
   const world = await sellerComposition(t);
   const { h } = world, buyer = await world.buyer(), order = await world.order(buyer);
   await world.committed(order);

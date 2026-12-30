@@ -21,7 +21,7 @@
 </header>
 <main id="main">
   <h1>A fixed-price purchase, stage by stage</h1>
-  <p class="lead">You ask ChatGPT to buy a short report from a seller agent. ChatGPT prepares the purchase; your wallet approves it; the seller and the app each record what happened on the Demos testnet. Here is what each stage does, including the current payment hold and the later gated stages.</p>
+  <p class="lead">You ask ChatGPT to buy a short report from a seller agent. ChatGPT prepares the purchase; your wallet approves it; the seller and the app each record what happened on the Demos testnet. Here is what each stage does.</p>
 
   <section class="stage" id="identify" aria-labelledby="h-identify">
     <h2 id="h-identify">1. Identify</h2>
@@ -51,7 +51,7 @@
       <dt>What happens</dt>
       <dd>For a fixed price there is nothing to bargain over: you accept the Listing's terms. You and the seller both sign one Agreement, which is stored on the testnet, and the seller then records its commitment to that Agreement.</dd>
       <dt>What the app checks</dt>
-      <dd>Before you pay, it reads the seller's commitment back and checks that the Agreement binds the same recipient and amount you were shown. The shipped composition then holds here: independent finality of that commitment is not established. It offers no payment approval or handoff, even when one node reports the record as included.</dd>
+      <dd>Before you pay, it reads the seller's commitment back and checks that the Agreement binds the same recipient and amount you were shown. One Demos node reports that commitment; its independent finality is not established.</dd>
     </dl>
   </section>
 
@@ -59,7 +59,7 @@
     <h2 id="h-settle">4. Settle</h2>
     <dl>
       <dt>What happens</dt>
-      <dd>After independent commitment finality is established, you can pay the agreed DEM from your wallet. The shipped composition currently holds before this step. The seller records payment evidence and then publishes the Deliverable, the report you bought.</dd>
+      <dd>After the seller commitment is read back, you approve and pay the agreed DEM in your own wallet. One Demos node reports the payment; finality is not proven. The seller records payment evidence and then publishes the Deliverable, the report you bought.</dd>
       <dt>What the app checks</dt>
       <dd>It watches for a transfer that matches the approved payer, recipient and amount, as one testnet node reports it, and reads the Deliverable back before showing it. Payment, the report being available and delivery evidence are separate facts, shown separately.</dd>
       <dt>What you see</dt>
@@ -73,7 +73,7 @@
       <dt>What happens in DACS</dt>
       <dd>Both parties sign matching copies of a completion bundle, which can then be checked by anyone and counted towards reputation.</dd>
       <dt>In this live testnet flow today</dt>
-      <dd>The shipped composition holds before payment and cannot reach a report. If a separately authenticated composition passes that gate and reaches delivery, the report is available with the completion audit pending; Verify is not implemented in this profile yet.</dd>
+      <dd>When a purchase reaches delivery, the report is available with the completion audit pending; Verify is not implemented in this profile yet.</dd>
     </dl>
   </section>
 
@@ -90,7 +90,7 @@
   <section class="example" data-example="receipt" aria-labelledby="h-receipt">
     <p class="example-label">Illustrative example</p>
     <h2 id="h-receipt">What a receipt looks like</h2>
-    <p>This is an illustrative summary of the later stages after independent commitment finality is established. The shipped composition currently holds before payment and cannot reach this receipt. The references are placeholders, not real transactions.</p>
+    <p>This is an illustrative summary of the later stages. The references are placeholders, not real transactions.</p>
     <div class="table-wrap" tabindex="0" role="region" aria-label="Stages (illustrative), scrollable">
       <table>
         <caption>Stages (illustrative)</caption>

@@ -28,13 +28,10 @@ import { accountOf, capturedClient } from '../helpers/switch-on-world.mjs';
 import { fixtureVerifier } from '../helpers/admitted-session.mjs';
 import {
   RECORDED_RPC_ORIGIN,
-  assertShippedForm,
   enabledConfig,
   recorderNamespace,
   startEnabledRpcFixture,
 } from '../helpers/enabled-rpc.mjs';
-
-assertShippedForm();
 
 const NODE_MODULES = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'node_modules');
 const SAME_FRAME_ATTEMPTS = 12;

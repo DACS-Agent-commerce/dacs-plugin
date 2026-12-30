@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as receipts from '@kynesyslabs/dacs-client/dacs/sr2-receipts';
 import * as nodeWallet from '@kynesyslabs/dacs-client/node-wallet';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { admittedSessionWorld } from './helpers/admitted-session.mjs';
 
 test('a session reader preserves the transfer source status, disposition and reason', async t => {
@@ -27,7 +26,6 @@ test('a session reader preserves the transfer source status, disposition and rea
     dacsProtocol.walletAgreement.sourceCapability = source;
     dacsProtocol.nativeAgreementPayment = source;
   };
-  assert.equal(purchasePathHeld(), true);
   await world.openSession(await world.linkBuyer());
   const { chain } = world.captured.serviceOptions.at(-1);
   const hash = 'a'.repeat(64);

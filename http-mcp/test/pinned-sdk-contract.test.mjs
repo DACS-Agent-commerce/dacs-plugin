@@ -11,9 +11,7 @@ import { createRequire } from 'node:module';
 import { relative, dirname, join, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import * as client from '@kynesyslabs/dacs-client';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { loadConfig, ConfigError, SWITCHES } = await import('../src/config.mjs');
 const { createApp } = await import('../src/app.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');

@@ -1,5 +1,5 @@
 // Records each call the installed client's keyless signed relay receives, in place: a wrapper would not be the
-// registered transport. Import this file before anything that loads the client, the purchase hold lift included.
+// registered transport. Import this file before anything that loads the client.
 import { registerHooks } from 'node:module';
 
 /** `calls` holds the phase or execute stage of every walletBinding and rpc call, in order; a set `gate(stage)` is awaited before the call goes on. */

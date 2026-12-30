@@ -13,7 +13,6 @@ import { createStage5 } from '../public/portal-intent/create-stage.mjs';
 import { createDescriptorStore } from '../public/portal/agreement-create-descriptor.mjs';
 import { boundedJson } from '../public/portal/embedded-wallet/bounded-http.mjs';
 import { createSessionBoundary } from '../public/portal/embedded-wallet/session-boundary.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { createFakeIndexedDb } from './helpers/indexeddb-double.mjs';
 import { createFakeLocks } from './helpers/wallet-fence-doubles.mjs';
 import { deliveryWorld, hashOf, signedHistory, SIGNED_HASH } from './helpers/create-delivery-world.mjs';
@@ -30,7 +29,6 @@ const answer = (name, code = null, saved = scope) => ({ kind: 'recovery', answer
 const message = (...args) => describeRecovery(answer(...args));
 
 async function retained(t, { signed = false, tabs = 1 } = {}) {
-  assert.equal(purchasePathHeld(), true);
   const dir = mkdtempSync(join(tmpdir(), 'recovery-'));
   chmodSync(dir, 0o700);
   const journal = openDurableWalletJournal({ path: join(dir, 'records.db'), mode: 'create' });
@@ -38,7 +36,6 @@ async function retained(t, { signed = false, tabs = 1 } = {}) {
   const data = new Map(), dbPath = join(dir, 'purchase.db');
   const open = seed => {
     const world = deliveryWorld({ path: dbPath, seed, jobId: '1'.repeat(26), wallet: { address } });
-    world.gateState.held = true;
     world.gateState.on = false;
     return world;
   };
@@ -105,7 +102,6 @@ async function retained(t, { signed = false, tabs = 1 } = {}) {
     assert.deepEqual(posts, Array(count).fill([path, capability, canonicalize(empty)]));
     assert.deepEqual(reads, Array(count).fill({ lane: '["create","purchase"]', identity: null, hash: null, records: [] }));
     assert.deepEqual(await journal.entries(), entries);
-    assert.equal(purchasePathHeld(), true);
   };
   return { run, events, check, dialogs, record, read: () => store().read(id), retry: () => direct(origin, empty),
     state: () => w.delivery.forOperation(id).retirement, prove: () => { proof = spentProof(w.db); } };
