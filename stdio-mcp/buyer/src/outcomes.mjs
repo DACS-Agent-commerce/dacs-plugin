@@ -287,6 +287,7 @@ const isFreedUnsent = ({ id, state }, { settlementIntents = [] }) => state.proto
   settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true && row.settlementId.startsWith(`${UNSENT}${stage}:`)));
 const listLimit = message => message === OUTWARD_REFUSALS.open_paid_order || message === `${OUTWARD_REFUSALS.open_paid_order} ${KEPT}`;
 function paymentReason({ outcome: { cause }, message }, forOrderEnd = false) {
+  if (forOrderEnd && cause === 'approval_expired' && message?.startsWith(PAYMENT_EXPIRED_TEXT)) return PAYMENT_EXPIRED_TEXT + ' ';
   if (cause === 'paid_approval_stale') return (forOrderEnd ? FEE_CHANGED_REASON : FEE_CHANGED_TEXT) + ' ';
   if (cause === 'purchase_charge_cap') return 'Network fees have risen. This payment would exceed the purchase limit for fees, gas and storage. ';
   if (listLimit(message)) return OUTWARD_REFUSALS.open_paid_order + ' ';

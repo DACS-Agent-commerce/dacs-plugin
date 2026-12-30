@@ -620,7 +620,11 @@ export function createPayDriver({
               if (shortWindow(error)) throw error;
               if (isStopped?.() || (!isSellerAnswer(error) && error?.code === 'writes_stopped')) refuse('writes_stopped');
               // Let the next step recheck a saved preview after a temporary refusal before the first claim.
-              if (!claimDone && !saved?.claimTried && !isSellerAnswer(error) && ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code) && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
+              // An interrupted replacement page or save has already voided the previous yes.
+              // Only a matching saved replacement can survive the next step's preview check.
+              const interrupted = renewed.get(purchaseId)?.voided && (!error?.code || error.code === 'buyer_operation_refused');
+              if (!claimDone && !saved?.claimTried && !isSellerAnswer(error) && (interrupted || ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code))
+                && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
               return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory);
             }
           } };
@@ -932,8 +936,14 @@ export function createPayDriver({
     }
     if (!['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(operation.status)
       || !eligible(saved) || !await mayCancelRecorded(protocol, operation, saved.history) || !eligible(savedState(owner, purchaseId))) return held();
-    try { await service.cancel({ accountId: operation.accountId, operationId: purchaseId }); } catch { /* Expiry can be saved before a refusal. */ }
-    if (!await closeRecorded(owner, purchaseId, operation)) return held();
+    const { cancelErr } = await cancelAndReread(purchaseId, purchaseId, () => saved.history.length);
+    if (!await closeRecorded(owner, purchaseId, operation)) {
+      // A lost answer may follow a saved cancellation. Only report the refusal on the unchanged open handoff.
+      if (cancelErr && operation.status === 'payment_handoff' && eligible(savedState(owner, purchaseId))) {
+        return { view: mapPurchaseView(operation, { historyMark: saved.history.length, clientResult: cancelErr }) };
+      }
+      return held();
+    }
     const view = mapPurchaseView(readers.operation(purchaseId));
     return { confirmedCancellation: true, view: reason ? withCause(view, reason) : view };
   }
@@ -945,8 +955,7 @@ export function createPayDriver({
     if (before && (operation.accountId !== before.accountId || operation.termsHash !== before.termsHash
       || operation.state.protocol.agreement.signedProjection.hash !== before.state.protocol.agreement.signedProjection.hash)) return false;
     if (entry?.payment === 'approved') await markPaymentFailed(owner, purchaseId);
-    await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
-    return true;
+    return closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
   }
 
   /** A Start that did not finish is not continued. Its one cleanup ends it on the saved proof that nothing was sent, or changes nothing. */

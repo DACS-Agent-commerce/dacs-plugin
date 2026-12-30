@@ -452,6 +452,17 @@ export function recordedTermsChange(operation, history) {
     && recorded(operation) !== null && unpaid(operation, history) && !history.some(event => event.type === 'payment_handoff');
 }
 
+/** Reconciliation also needs the exact cancellation for the recorded guard and handoff. */
+export function recordedWithdrawal(operation, history) {
+  if (operation.status !== 'cancelled' || !recordedGuard(operation, history)) return false;
+  const order = recorded(operation), handoff = history.find(row => row.type === 'payment_handoff');
+  const guard = history.find(row => row.type === GUARD_ISSUED), last = history.at(-1);
+  const reason = 'native payment cancelled before issue; chain nonce and source journal show nothing sent, and the source refuses this transfer';
+  return last?.type === 'cancelled' && /^[a-f0-9]{64}$/.test(handoff.data.payloadHash)
+    && isDeepStrictEqual(guard.data, {stage: 'seller-committed', createHash: order.hash, createNonce: order.content.nonce})
+    && isDeepStrictEqual(last.data, {reason, nonceFence: handoff.data.nonceFence});
+}
+
 /** A complete saved end for this order, without a payment hash or a guard issued to the wallet. */
 export function recordedEnd(operation, history) {
   return ['cancelled', 'expired'].includes(operation.status) && history.at(-1)?.type === operation.status

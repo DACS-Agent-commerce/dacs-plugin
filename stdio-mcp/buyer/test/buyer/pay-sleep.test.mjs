@@ -103,12 +103,15 @@ test('a payment with time remaining and a recent block signs once and completes 
   const { world, anchored, sleep, effects, resume } = await open(t);
   const blockTime = world.node.included.at(-1).timestamp * 1000;
   world.advance(blockTime + 5000 - world.clock.now());
+  // The client checks before saving the key call and again before signing. Simulate one sleep.
+  let slept = false;
   world.on('guard.finalCheck', (run, { phase, ahead }) => {
-    if (phase === 'sign' && !ahead) sleep(235);
+    if (phase === 'sign' && !ahead && !slept) { slept = true; sleep(235); }
     if (phase === 'confirmTx') sleep(70);
     return run();
   });
   assert.equal((await world.pay(anchored)).value.status, 'settled_verified');
+  assert.equal(slept, true);
   assert.equal((await resume()).value.status, 'settled_verified');
   assert.deepEqual(effects(), [1, 1, 1]);
 });

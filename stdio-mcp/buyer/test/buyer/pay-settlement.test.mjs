@@ -127,8 +127,10 @@ for (const cut of ['binding', 'cancel', 'wallet', 'owner', 'settlement', 'paid']
     if (cut === 'settlement' || paid) world.on('reconciliation.run', failure);
     const result = await world.pay(anchored);
     world.on('journal.isLive', null);
-    assert.equal(world.count('service.cancel'), paid || cut === 'binding' ? 0 : 1);
-    if (cut === 'wallet' || cut === 'settlement') {
+    // With issuance evidence the client saves cancellation before the host closes the binding.
+    assert.equal(world.count('service.cancel'), paid ? 0 : 1);
+    if (cut === 'binding') assert.equal(world.count('guard.closeBinding'), 1);
+    if (cut === 'binding' || cut === 'wallet' || cut === 'settlement') {
       assert.equal(world.readers.operation(anchored.id).status, 'cancelled');
       assert.equal(world.history(anchored.id).filter(type => type === 'cancelled').length, 1);
     }
