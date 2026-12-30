@@ -120,7 +120,7 @@ for (const [days, reported] of [[7, true], [30, true], [90, false]]) {
     const original = expiry(), retained = [];
     w.native.chain.observeRetainedTransfer = async request => {
       retained.push(request);
-      return w.native.state.transfers.get(hash)?.observation ?? {status: 'unavailable'};
+      return w.native.state.transfers.has(hash) ? w.native.chain.observePassiveTransfer(hash) : {status: 'unavailable'};
     };
     w.clock.offset += (days * 24 + 1) * HOUR;
     await w.start();

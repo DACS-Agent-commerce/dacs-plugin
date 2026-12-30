@@ -160,7 +160,7 @@ export async function commitAgreement(world, operation) {
   const hash = sha256Hex(`agreement ${id}`), locator = `stor-${sha256Hex(`locator ${id}`).slice(0, 40)}`;
   // The client compares the Agreement, its artifact and the retained CREATE at the payment guard.
   const deadline = Math.min(Date.parse(terms.approvalExpiresAt), Date.parse(operation.expiresAt));
-  const content = {from: wallet, nonce: world.native.state.nonce, id, data: ['create', {data: {terms: {deadline}}}],
+  const content = {from: wallet, nonce: world.native.state.nonce, id, data: ['create', {data: {jobId, terms: {deadline}}}],
     transaction_fee: {network_fee: '1000000', rpc_fee: '0', additional_fee: '0'},
     gcr_edits: ['1000000000', '1000000'].map(amount => ({type: 'balance', operation: 'remove', account: wallet, amount}))};
   const createHash_ = sha256Hex(JSON.stringify(content)), nativeAddress = `stor-${sha256Hex(`native ${id}`).slice(0, 40)}`;
@@ -180,7 +180,8 @@ export async function commitAgreement(world, operation) {
   const members = {
     sessionBegin: state.protocol.sessionBegin ?? {scope: {buyer, seller: SELLER.claim, jobId, agreementHash: null, expiresAt}, approvalSnapshot},
     stage: 'seller-committed',
-    agreement: {hash, ref: {anchor: {kind: 'storage-program', locator}, contentHash: hash}, anchorReceipt: {nativeAddress, transactionRef: {value: createHash_}},
+    agreement: {hash, ref: {anchor: {kind: 'storage-program', locator}, contentHash: hash},
+      anchorReceipt: {nativeAddress, transactionRef: {value: createHash_}, contentHash: hash, state: 'finalized', observationDisposition: 'established'},
       signedProjection: {hash: createHash_, content}, terms: {payee: terms.seller.payee, price: {amountOs: terms.price.amountOs}, deadline},
       artifact: {jobId, terms: {deadline}}},
     commitment, chainReadback: {[finalityCommitmentAddress(jobId)]: {hash: sha256Hex(`commitment write ${id}`)}},
