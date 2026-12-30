@@ -9,7 +9,7 @@ const {PURCHASE_SERVICE_MEMBERS} = await import('../../src/purchase-store.mjs');
 
 test('only the reviewed purchase service can read an issued payment after a day', async t => {
   const w = await world(t), id = await w.buy('issued'), hash = await w.pay(id);
-  assert.deepEqual([...PURCHASE_SERVICE_MEMBERS].sort(), Object.keys(w.service).sort());
+  assert.deepEqual([...PURCHASE_SERVICE_MEMBERS, 'acknowledgePaidOrders'].sort(), Object.keys(w.service).sort());
   const request = {operationId: id, token: w.readers.token(id)}, sent = {...w.transport};
   w.clock.offset += 25 * HOUR;
   const {change} = doubles;
@@ -124,7 +124,9 @@ for (const [days, reported] of [[7, true], [30, true], [90, false]]) {
     };
     w.clock.offset += (days * 24 + 1) * HOUR;
     await w.start();
-    assert.throws(() => w.service.portalOperation(id, token), {code: 'not_found'});
+    assert.equal(w.service.portalOperation(id, token).id, id);
+    assert.equal(w.service.portalEvidence(id, token).actionable, false);
+    await assert.rejects(w.service.prepareHandoff({operationId: id, token}), {code: 'not_found'});
     const issuedPayment = w.readers.operation(id);
     assert.equal(w.useRetainedPayment(issuedPayment, w.service), true);
     assert.equal(w.useRetainedPayment(issuedPayment, {...w.service, anotherAction() {}}), false);
@@ -142,7 +144,9 @@ for (const [days, reported] of [[7, true], [30, true], [90, false]]) {
     await w.run();
     assert.equal(w.entry(id).payment, 'done');
     assert.equal(w.record(id, 'payment').settlements.length, 1);
-    assert.throws(() => w.service.portalOperation(id, token), {code: 'not_found'});
+    assert.equal(w.service.portalOperation(id, token).id, id);
+    assert.equal(w.service.portalEvidence(id, token).actionable, false);
+    await assert.rejects(w.service.prepareHandoff({operationId: id, token}), {code: 'not_found'});
     assert.deepEqual([claims(), w.transport, w.counts.signatures, expiry()], [issued, sent, signatures, original]);
   });
 }
