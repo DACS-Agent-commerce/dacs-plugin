@@ -740,19 +740,30 @@ const laneLists = ['reservations', 'moves', 'settlementIntents', 'resolutionAudi
 const stageKey = (id, stage) => JSON.stringify([id, stage]);
 const belongs = (name, id, row) => name === 'moves' ? row.key === stageKey(id, row.stage) : row.purchaseId === id;
 
-/** The exact rows to file, including refused attempts and the operator's proof. */
+/** The most bytes of the archive file, on both read and write. The file only grows. */
+export const APPROVAL_ARCHIVE_MAX_BYTES = 8_388_608;
+
+/** The exact rows to file, including refused attempts and the operator's proof. A purchase that never started has no entry. */
 export function purchaseAccounting(document, id) {
-  const account = {entry: ownRecord(document.entries, id)};
+  const entry = ownRecord(document.entries ?? {}, id), account = entry === undefined ? {} : {entry};
   for (const name of laneLists) account[name] = document[name]?.filter(row => belongs(name, id, row)) ?? [];
   return account;
 }
+/** The purchase of a row. A day move names it only in its key. */
+function ownerOf(name, row) {
+  if (name !== 'moves') return row.purchaseId;
+  try { const [id] = JSON.parse(row.key); return belongs(name, id, row) ? id : undefined; } catch { return undefined; }
+}
+/** Every purchase that `document` holds an entry or a row of. */
+export const accountingIds = document => new Set([...Object.keys(document.entries ?? {}),
+  ...laneLists.flatMap(name => (document[name] ?? []).map(row => ownerOf(name, row)))]);
 
 // The old seal may already cover the approvals. Until the journal commits, exclude only the new
 // part of that record, and only if every row reads back exactly as it is in the journal.
 function partition(moved, document) {
-  const both = [], sealed = {...moved};
+  const both = [], sealed = {...moved}, present = accountingIds(document);
   for (const [id, record] of Object.entries(moved)) {
-    if (record?.accounting && Object.hasOwn(document.entries ?? {}, id)) {
+    if (record?.accounting && present.has(id)) {
       const {accounting, ...rest} = record;
       if (!same(accounting, purchaseAccounting(document, id))) refuse('approval_archive_conflict');
       sealed[id] = rest;
@@ -795,29 +806,29 @@ export function isUnsentOnly({useIntents = {}}, id) {
   return claimed.length > 0 && claimed.every(([, {writeState}]) => writeState === 'unsent');
 }
 
-/** The archive text that adds purchases `ids`, and the journal members left after they moved. The archive only grows. */
-export function movedApprovals(document, {moved}, ids, groupId) {
+/** The archive text that adds purchases `ids`, those in `whole` with their accounting, and the journal members left. The archive only grows. */
+export function movedApprovals(document, {moved}, ids, whole = []) {
   const all = {...moved}, members = {approvals: without(document.approvals, ids), useIntents: without(document.useIntents, ids)};
   for (const id of ids) all[id] ??= recordOf(document, id);
-  if (groupId !== undefined) {
-    all[groupId] = {...ownRecord(all, groupId), accounting: purchaseAccounting(document, groupId)};
+  if (whole.length) {
+    for (const id of whole) all[id] = {...ownRecord(all, id), accounting: purchaseAccounting(document, id)};
     members.archivedAccounting = true;
-    members.entries = without(document.entries, [groupId]);
-    for (const name of laneLists) if (document[name]) members[name] = document[name].filter(row => !belongs(name, groupId, row));
+    members.entries = without(document.entries, whole);
+    for (const name of laneLists) if (document[name]) members[name] = document[name].filter(row => !whole.includes(ownerOf(name, row)));
   }
   members.approvalArchive = sealOf(partition(all, {...document, ...members}).sealed);
   return {text: archiveText(all), members};
 }
 
 /** Allow one deletion: closed purchases whose same copy is in the archive on disk, sealed in the same change. */
-export function checkApprovalMove(prev, next, archive, groupId) {
+export function checkApprovalMove(prev, next, archive, whole = []) {
   const ids = archive.both.filter(id => !Object.hasOwn(next.approvals, id));
   checked('approval_transition_invalid', () => {
-    requireValid((ids.length || groupId !== undefined) && ids.every(id => closedStages(prev, id)));
-    if (groupId !== undefined) requireValid(archive.moved[groupId]?.accounting);
-    const {members} = movedApprovals(prev, archive, ids, groupId);
-    const active = prev.active === groupId ? null : prev.active;
-    requireValid(same(groupId === undefined ? members : {...prev, ...members, active}, next));
+    requireValid((ids.length || whole.length) && ids.every(id => closedStages(prev, id)));
+    requireValid(whole.every(id => archive.moved[id]?.accounting));
+    const {members} = movedApprovals(prev, archive, ids, whole);
+    const active = whole.includes(prev.active) ? null : prev.active;
+    requireValid(same(whole.length ? {...prev, ...members, active} : members, next));
   });
 }
 

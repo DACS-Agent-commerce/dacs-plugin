@@ -7,7 +7,8 @@ const { fillTo } = await import('./approval-archive-child.mjs');
 const { createColdStatus } = await import('../../src/cold-status.mjs');
 const { operationIsOver } = await import('../../src/approval-records.mjs');
 
-async function moved(t) {
+/** `isWhole` moves the entry and accounting rows too. */
+async function moved(t, isWhole) {
   const fixture = await recordedOrder(t), { world, id, resume } = fixture;
   const ended = await resume(world);
   assert.equal(ended.status, 'order_recorded_never_paid');
@@ -19,14 +20,17 @@ async function moved(t) {
   await journal.withLock(async owner => {
     const released = world.lane.releasedStages();
     const count = await journal.archiveApprovals(owner, (key, stages) =>
-      operationIsOver(world.readers.operation(key)) && stages.every(stage => released(key).includes(stage)));
+      operationIsOver(world.readers.operation(key)) && stages.every(stage => released(key, false, false, isWhole).includes(stage)) && (isWhole ? 'ended' : true));
     assert.equal(count, 1);
-    assert.deepEqual(journal.archivedApproval(owner, id), { approvals: saved.approvals[id], useIntents: saved.useIntents[id] });
+    const { accounting, ...approvals } = journal.archivedApproval(owner, id);
+    assert.deepEqual(approvals, { approvals: saved.approvals[id], useIntents: saved.useIntents[id] });
+    assert.deepEqual(accounting?.entry, isWhole ? saved.entries[id] : undefined);
   });
   const after = await journal.read();
   assert.equal(after.approvals[id], undefined);
   assert.equal(after.useIntents[id], undefined);
-  assert.deepEqual(after.entries[id], saved.entries[id]);
+  assert.deepEqual(after.entries[id], isWhole ? undefined : saved.entries[id]);
+  assert.equal(after.reservations.some(row => row.purchaseId === id), !isWhole);
   return { ...fixture, debits, ended };
 }
 
@@ -46,8 +50,8 @@ async function startNext(w, { id, debits, ended }, calls) {
   assert.equal(w.count('service.cancel'), calls);
 }
 
-test('moved approvals support fresh proof, repeated readback and a new purchase in the same session', async t => {
-  const fixture = await moved(t), { world, id, resume, ended, debits } = fixture;
+for (const [what, isWhole] of [['approvals', false], ['whole records', true]]) test(`moved ${what} support fresh proof, repeated readback and a new purchase in the same session`, async t => {
+  const fixture = await moved(t, isWhole), { world, id, resume, ended, debits } = fixture;
   const before = world.effects(), checks = world.count('walletEnding.verify');
   await verify(world, id);
   await world.payDriver.endUnclaimed();
@@ -57,6 +61,54 @@ test('moved approvals support fresh proof, repeated readback and a new purchase 
   assert.deepEqual(world.effects(), before);
   assert.equal(world.count('service.cancel'), 1);
   await startNext(world, fixture, 1);
+});
+
+test('an unpaid end that moved whole is read again after a restart and lets the next purchase start', async t => {
+  const fixture = await moved(t, true), { id, restart, debits, ended } = fixture, before = await fixture.world.journal.read();
+  const world = await restart(fixture.world);
+  assert.equal(world.reconciliation.heldStep(id), null);
+  assert.equal((await world.buyer.status(id)).message, ended.message);
+  assert.deepEqual((await world.saved(id)).debits, debits);
+  assert.equal((await world.journal.read()).revision, before.revision, 'reading a moved purchase writes nothing');
+  await startNext(world, fixture, 0);
+});
+
+test('a new purchase stops before it is prepared while the history of an order that moved whole no longer proves its end', async t => {
+  const fixture = await moved(t, true), { id, restart, debits } = fixture;
+  let { world } = fixture;
+  const event = world.db.prepare("SELECT seq FROM operation_events WHERE type = 'approved' AND operation_id = ?").get(id);
+  const set = type => world.db.prepare('UPDATE operation_events SET type = ? WHERE operation_id = ? AND seq = ?').run(type, id, event.seq);
+  /** The order is named, and nothing is prepared, saved, signed or sent. */
+  const stops = async () => {
+    const before = world.effects(), saved = await world.journal.read(), prepared = world.count('service.prepare');
+    await assert.rejects(world.payDriver.endUnclaimed(), error => error.details?.operationId === id);
+    await assert.rejects(world.buyer.buy(world.requestOf('second-report', { newPurchase: true })), error => error.details?.operationId === id);
+    assert.equal(world.count('service.prepare'), prepared);
+    assert.deepEqual(world.effects(), before);
+    assert.deepEqual((await world.journal.read()).entries, saved.entries);
+    assert.deepEqual((await world.saved(id)).debits, debits);
+  };
+  set('payment_nonce_used');
+  await stops();
+  world = await restart(world);
+  assert.equal(world.reconciliation.heldStep(id), 'unmatched-reservation');
+  await stops();
+  // With the whole history back, the same wallet can buy again.
+  set('approved');
+  world = await restart(world);
+  await startNext(world, fixture, 0);
+});
+
+test('without the archive a new purchase stops, and a failed read names no order that has ended', async t => {
+  const { world, id } = await moved(t, true), file = world.keystorePath + '.purchase-approvals.json', text = readFileSync(file, 'utf8');
+  const unavailable = new Error('journal unavailable');
+  world.on('journal.read', () => { world.on('journal.read'); throw unavailable; });
+  await assert.rejects(world.payDriver.endUnclaimed(), error => error === unavailable);
+  unlinkSync(file);
+  await assert.rejects(world.payDriver.endUnclaimed(), { code: 'approval_archive_missing' });
+  writeFileSync(file, text, { mode: 0o600 });
+  await world.payDriver.endUnclaimed();
+  assert.equal(world.reconciliation.heldStep(id), null);
 });
 
 test('a new purchase after restart requires the sealed approvals of the ended payment', async t => {

@@ -310,7 +310,7 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 32);
+  assert.equal(fixedEntries.length, 33);
   // Claim instructions belong to a local refusal. Even a marked purchase view must suppress them.
   const claimRefusals = new Set(['purchase_files_older', 'purchase_claim_mark_failed']);
   for (const code of claimRefusals) {
@@ -319,7 +319,7 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
     assert.equal(fixedRefusalText(code, { code, status: 409 }), null);
   }
   const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'open_paid_order', 'open_paid_order_unknown', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
-  const beforeApprovalCodes = new Set(['approval_record_full', 'payment_clock_unavailable', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
+  const beforeApprovalCodes = new Set(['approval_record_full', 'approval_archive_full', 'payment_clock_unavailable', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
   const transports = [true, null, undefined, false];
   for (const [code, text] of fixedEntries) {
     for (const transport of transports) {

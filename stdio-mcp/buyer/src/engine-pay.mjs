@@ -7,6 +7,7 @@ import { osToDem } from '../dist/amount.js';
 import { isClaimRefusal } from './claim-mark.mjs';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { approvalBinding, closeOpenApprovals, operationIsOver, paidContentMatches, previewBehind, repeatsPreview } from './approval-records.mjs';
+import { isArchivedEntry, withMoved } from './journal.mjs';
 import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, hasPaymentBinding, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HELD_HANDOFF_TEXT, isRecheckStage, KEPT, KEPT_AMOUNT_TEXT, orderOnHold, PAYMENT_EXPIRED_TEXT, plainRefusal, recheckReason, recordedOrderHeldView, recordedOrderView, sayOrderHold, sayPaymentRetry, SHORT_WINDOW, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
@@ -762,7 +763,7 @@ export function createPayDriver({
       });
     } catch {
       if (paymentBound === undefined) {
-        try { paymentBound = hasPaymentBinding(await journal.read(), purchaseId) ?? null; } catch { paymentBound = null; }
+        try { paymentBound = hasPaymentBinding(withMoved(await journal.read()), purchaseId) ?? null; } catch { paymentBound = null; }
       }
       return show({ paymentBound });
     }
@@ -793,7 +794,7 @@ export function createPayDriver({
     requireRunning();
     if (!needsWalletProof(readers.operation(id), readers.history(id))) throw orderOnHold(id);
     await reconciliation.run(owner, { purchaseId: id });
-    const snapshot = await journal.read();
+    const snapshot = withMoved(await journal.read());
     requireOwner(owner);
     if (reconciliation.heldStep(id) === 'unmatched-reservation' || !walletEndShown(readers.operation(id), readers.history(id), snapshot)) throw orderOnHold(id);
     renewed.delete(id);
@@ -846,14 +847,18 @@ export function createPayDriver({
 
   /** The client omits elapsed approvals from its open count. Find those orders across Listings before preparing a new one. */
   async function checkHeldOrders() {
-    let snapshot, unavailable;
+    let snapshot, unavailable, archiveError;
     try { snapshot = await journal.read(); } catch (error) {
       // A locked snapshot can still name the order. This call cannot end it.
       unavailable = error;
       snapshot = await journal.withLock(async owner => ({ ...journal.liveView(), ...journal.approvalView(owner) }));
     }
+    // An order that moved to the archive is checked like the others. Without the archive those still in the journal are checked first.
+    try { snapshot = withMoved(snapshot); } catch (error) { archiveError = error; }
     for (const [id, entry] of Object.entries(snapshot.entries)) {
       if (entry.agreementAnchor !== 'done' || !['approved', 'failed'].includes(entry.payment)) continue;
+      // The locked snapshot has no approvals of a moved order. This call refuses below in any case.
+      if (unavailable && isArchivedEntry(snapshot, id)) continue;
       try {
         const operation = readers.operation(id);
         if (operation.status === 'cancelled') {
@@ -880,7 +885,7 @@ export function createPayDriver({
         throw orderOnHold(id);
       }
     }
-    if (unavailable) throw unavailable;
+    if (unavailable ?? archiveError) throw unavailable ?? archiveError;
   }
 
   /** Before a new purchase, check recorded orders. For a particular unresolved handoff, ask the client under the caller's lock. */

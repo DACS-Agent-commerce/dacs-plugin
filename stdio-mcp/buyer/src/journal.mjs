@@ -17,7 +17,7 @@
 //   `reservation` is that same ID. `store` names the wallet's SQLite purchase store (purchase-store.mjs), and
 //   `walletJournalId` the wallet's record of what it sent (wallet-journal.mjs).
 // Approval maps have their own strict record validator. The journal schema checks all other keys.
-// Finished approvals and the accounting of paid purchases that are over move to the same sealed .purchase-approvals.json file (0600).
+// Finished approvals and the accounting of purchases that are over, paid or not, move to the same sealed .purchase-approvals.json file (0600).
 // Nothing is deleted: the archive is written first, and the journal drops only what it reads back there.
 // An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
@@ -31,7 +31,7 @@ import {randomBytes} from 'node:crypto';
 import {dirname} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {
-  checkApprovalMove, checkApprovalTransition, closedStages, isUnsentOnly, largestRest, MAX_APPROVAL_SECTION_BYTES, movedApprovals,
+  accountingIds, APPROVAL_ARCHIVE_MAX_BYTES, checkApprovalMove, checkApprovalTransition, closedStages, isUnsentOnly, largestRest, MAX_APPROVAL_SECTION_BYTES, movedApprovals,
   operationIsOver, otherClosings, purchaseAccounting, purchaseRecords, readApprovalArchive, validateApprovalSection,
 } from './approval-records.mjs';
 
@@ -287,23 +287,25 @@ function checkResolutionAudit({resolutionAudit = []}) {
 const approvalSection = ({approvals = {}, useIntents = {}}) => ({approvals, useIntents});
 
 /** Checks a change of the approval records. Only a new seal may drop any, and a purchase that has moved gets no new approval. */
-function checkApprovalChange(previous, section, document, openArchive, groupId) {
-  if (groupId === undefined && document.archivedAccounting !== previous.archivedAccounting) throw journalError('approval_transition_invalid');
+function checkApprovalChange(previous, section, document, openArchive, whole) {
+  if (!whole && document.archivedAccounting !== previous.archivedAccounting) throw journalError('approval_transition_invalid');
   if (document.approvalArchive !== previous.approvalArchive) {
-    const next = groupId === undefined ? {...section, approvalArchive: document.approvalArchive} : document;
-    return checkApprovalMove(previous, next, openArchive(previous), groupId);
+    const next = whole ? document : {...section, approvalArchive: document.approvalArchive};
+    return checkApprovalMove(previous, next, openArchive(previous), whole);
   }
   checkApprovalTransition(previous, section);
   const added = Object.keys(section.approvals).filter(id => !Object.hasOwn(previous.approvals, id));
-  if (!added.length) return;
+  // No entry, reservation, move or settlement of a purchase that has moved whole comes back either.
+  const known = previous.archivedAccounting && accountingIds(previous), returned = known ? [...accountingIds(document)].filter(id => !known.has(id)) : [];
+  if (!added.length && !returned.length) return;
   const {sealed} = openArchive(previous);
-  if (added.some(id => Object.hasOwn(sealed, id))) throw journalError('approval_binding_closed');
+  if (added.some(id => Object.hasOwn(sealed, id)) || returned.some(id => sealedRecord(sealed, id)?.accounting)) throw journalError('approval_binding_closed');
 }
 
-function checkApprovals(document, previous, openArchive, groupId) {
+function checkApprovals(document, previous, openArchive, whole) {
   const section = approvalSection(document);
   validateApprovalSection(section);
-  if (previous) checkApprovalChange(previous, section, document, openArchive, groupId);
+  if (previous) checkApprovalChange(previous, section, document, openArchive, whole);
   for (const [id, records] of Object.entries(section.approvals)) {
     for (const [key, record] of Object.entries(records)) {
       if (!record.closed) continue;
@@ -433,42 +435,108 @@ export function laneView(document) {
   return view;
 }
 
-const archivedEntries = new WeakSet();
-export const isArchivedEntry = (view, id) => archivedEntries.has(entryOf(view, id));
+/** The purchases whose accounting came from the archive, by the entries of their view. One that never started has no entry. */
+const archivedIds = new WeakMap();
+export const isArchivedEntry = ({entries}, id) => archivedIds.get(entries)?.has(id) === true;
+const LISTS = ['reservations', 'moves', 'settlementIntents', 'resolutionAudit'];
 
 // Keep the journal and its bounds active-only. Lane readers still see exactly one intent per
 // ledger event, including bindings and move history needed for the ordinary two-way checks.
 function withAccounting(lane, sealed) {
-  const view = {...lane, entries: {...lane.entries}};
-  const lists = ['reservations', 'moves', 'settlementIntents', 'resolutionAudit'];
-  const activeKeys = new Set(lists.flatMap(name => lane[name].map(row => row.key)));
-  for (const name of lists) view[name] = lane[name].slice();
+  const view = {...lane, entries: {...lane.entries}}, ids = new Set();
+  const activeKeys = new Set(LISTS.flatMap(name => lane[name].map(row => row.key)));
+  for (const name of LISTS) view[name] = lane[name].slice();
   for (const [id, {accounting}] of Object.entries(sealed)) {
     if (!accounting) continue;
     if (accounting.reservations.some(row => activeKeys.has(row.key))) throw journalError('approval_archive_conflict');
-    archivedEntries.add(accounting.entry);
-    view.entries[id] = accounting.entry;
-    for (const name of lists) accounting[name].forEach(row => view[name].push(row));
+    ids.add(id);
+    if (accounting.entry) view.entries[id] = accounting.entry;
+    for (const name of LISTS) accounting[name].forEach(row => view[name].push(row));
   }
+  archivedIds.set(view.entries, ids);
   return deepFreeze(view);
+}
+/** A snapshot of read() with the accounting of every moved purchase put back, and the approvals of `id` if it moved whole. A reader then
+ * answers as before the move, or the archive's own refusal passes through. */
+export function withMoved(snapshot, id) {
+  if (!snapshot.archivedAccounting) return snapshot;
+  const sealed = snapshotArchives.get(snapshot)?.();
+  if (!sealed) throw journalError('approval_archive_missing');
+  const lane = {...snapshot, ...Object.fromEntries(LISTS.map(name => [name, snapshot[name] ?? []]))}, record = sealedRecord(sealed, id);
+  if (record?.accounting) for (const name of ['approvals', 'useIntents']) lane[name] = {...snapshot[name], [id]: record[name]};
+  const whole = withAccounting(lane, sealed);
+  snapshotArchives.set(whole, key => key === undefined ? sealed : sealedRecord(sealed, key));
+  return whole;
+}
+
+/** The rows of a purchase if each has its own key and no saved confirmation still refers to it, or null. */
+function ownAccounting(document, id) {
+  const account = purchaseAccounting(document, id), rows = LISTS.flatMap(name => account[name]);
+  if ((!account.entry && !rows.length) || document.withheldOrders?.some(row => row.purchaseId === id)) return null;
+  return rows.some(row => row.key !== JSON.stringify([id, row.stage])) ? null : account;
+}
+/**
+ * Whether the rows of a purchase that ended without a verified delivery can leave. Each stage that was claimed or marked done needs its own
+ * saved, releasing settlement. Only a purchase that sent nothing has none, and then no payment may have been bound. A payment that may
+ * still land has neither, so it stays.
+ */
+function endedAccounting(document, id) {
+  const account = ownAccounting(document, id), claimed = closedStages(document, id);
+  if (!account || !claimed || holds(account.entry ?? {})) return false;
+  const marks = {anchor: account.entry?.agreementAnchor, payment: account.entry?.payment};
+  if (sentNothing(document, id)) return !Object.values(marks).includes('done') && !account.reservations.some(row => row.stage === 'payment' && row.binding);
+  return Object.keys(marks).every(stage => (marks[stage] !== 'done' && !claimed.includes(stage))
+    || account.settlementIntents.some(row => row.stage === stage && row.state === 'done' && row.release));
 }
 
 // A paid purchase is over once it is delivered and read back, or rejected. The rows must show the same two executed writes for both.
-function finishedAccounting(document, id, operation) {
-  if (operation?.id !== id || operation.status !== 'settled_verified' || !operation.state?.protocol || !operationIsOver(operation)
-    || document.withheldOrders?.some(row => row.purchaseId === id)) return false;
-  const {entry, reservations, settlementIntents, resolutionAudit} = purchaseAccounting(document, id);
+const finishedAccounting = (document, id, operation) => operation?.id === id && operation.status === 'settled_verified' && !!operation.state?.protocol
+  && operationIsOver(operation) && paidAccounting(document, id);
+function paidAccounting(document, id) {
+  const {entry, reservations, settlementIntents} = ownAccounting(document, id) ?? {};
   if (entry?.reservation !== id || entry.agreementAnchor !== 'done' || entry.payment !== 'done') return false;
   const {slots} = purchaseRecords(document, id);
   // An older issued slot has no writeState. A claim or a saved refusal cannot stand for an issued write.
   if (![slots['1:anchor-create'], slots['2:payment']].every(slot => slot && (slot.writeState ?? 'issued') === 'issued')) return false;
-  if ([...reservations, ...settlementIntents, ...resolutionAudit].some(row => row.key !== JSON.stringify([id, row.stage]))) return false;
   return ['anchor', 'payment'].every(stage => {
     const linked = reservations.filter(row => row.stage === stage && row.state === 'linked');
     const done = settlementIntents.filter(row => row.stage === stage && row.state === 'done');
     return linked.length === 1 && linked[0].binding?.operationId === id && done.length === 1
       && done[0].release && done[0].settlementId.endsWith(':executed');
   });
+}
+
+/** What an answer of `isOver` lets leave besides the approvals. A plain true moves the approvals alone. */
+const LEAVING = {paid: paidAccounting, ended: endedAccounting, either: (document, id) => paidAccounting(document, id) || endedAccounting(document, id)};
+/**
+ * The purchases that may leave `document` now: `ids` with their approvals, `whole` with their accounting too. One whose approvals moved
+ * earlier is looked at again while its rows are still here. `sealed` holds what has moved.
+ */
+function movable(document, sealed, except, isOver) {
+  const {approvals = {}} = document, ids = [], whole = [];
+  const left = [...accountingIds(document)].filter(id => !Object.hasOwn(approvals, id) && Object.hasOwn(sealed, id));
+  for (const id of [...Object.keys(approvals), ...left]) {
+    const isLeft = !Object.hasOwn(approvals, id), source = isLeft ? {...document, ...archivedSection(id, sealedRecord(sealed, id))} : document;
+    const stages = archivableStages(source, id, except);
+    if (!stages || (isLeft && !LEAVING.either(source, id))) continue;
+    const over = isOver(id, stages, sentNothing(source, id)), isKnown = Object.hasOwn(LEAVING, over), isWhole = isKnown && LEAVING[over](source, id);
+    if (isWhole) whole.push(id);
+    if (isWhole || (!isLeft && (over === true || isKnown))) ids.push(id);
+  }
+  return {ids, whole};
+}
+/**
+ * The journal as a move would leave it, for a room check that moves nothing: `{document, used, isFull}`. `used` names every purchase that has
+ * moved. `isFull` says that the archive file has no room for the move, and then `document` is the snapshot. An archive that cannot be read
+ * counts as empty here: the first approval refuses it before anything is signed. Accounting leaves only when `isOver`, the move's own check, says so.
+ */
+export function afterMove(snapshot, isDayOver, isOver) {
+  let sealed;
+  try { sealed = snapshotArchives.get(snapshot)?.(); } catch { /* see above */ }
+  const used = Object.keys(sealed ??= {}), {ids, whole} = movable(snapshot, sealed, undefined, (id, stages, isUnsent) => (!isUnsent || isDayOver(id)) && (isOver(id, stages, isUnsent) || true));
+  if (!ids.length) return {document: snapshot, used, isFull: false};
+  const {text, members} = movedApprovals(snapshot, {moved: sealed}, ids, whole);
+  return Buffer.byteLength(text) > APPROVAL_ARCHIVE_MAX_BYTES ? {document: snapshot, used, isFull: true} : {document: {...snapshot, ...members}, used, isFull: false};
 }
 
 function tooLarge(action = '') {
@@ -618,7 +686,9 @@ async function withWalletLock(fs, {lock: lockPath, keystore}, fn) {
  * - archiveApprovals(owner, isOver, purchaseId, paidId, operation) moves every closed purchase for which the synchronous isOver(purchaseId, claimedStages)
  *   returns true, once the journal is above half its bound, or with `purchaseId` once that purchase lacks room for its
  *   largest rest. With paidId, moves just that closed purchase after both settlements, regardless of space. Resolves how many moved. Refuses approval_archive_write_failed.
- *   A paid operation that is over can also move its entry and accounting, including after an earlier approval-only move.
+ *   A paid operation that is over can also move its entry and accounting, including after an earlier approval-only move. Without paidId an
+ *   isOver answer of 'paid' or 'ended' does the same for a purchase whose rows prove that end. While the archive has no room nothing moves,
+ *   and a purchase that needs the room refuses approval_archive_full.
  * - archivedApproval(owner, purchaseId) returns the frozen {approvals, useIntents, accounting?} of a moved purchase, or null.
  *   Both, and any new purchase in the approval maps, refuse approval_archive_missing, approval_archive_invalid or
  *   approval_archive_conflict while the archive is not the sealed one. Reading the journal alone needs no archive.
@@ -673,7 +743,10 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   /** Reads the archive that belongs to these approval records. Without a file and a seal nothing has moved yet. */
   function openArchive(p, document, expectedText) {
     let text;
-    try { text = fs.readFileSync(p.approvals, 'utf8'); } catch (cause) {
+    try {
+      if (fs.statSync(p.approvals).size > APPROVAL_ARCHIVE_MAX_BYTES) throw new RangeError('larger than its limit');
+      text = fs.readFileSync(p.approvals, 'utf8');
+    } catch (cause) {
       if (cause.code !== 'ENOENT') throw journalError('approval_archive_invalid', cause);
       if (document.approvalArchive !== undefined) throw journalError('approval_archive_missing', cause);
     }
@@ -776,7 +849,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
     // With a payment out, a save over a bound says what became of that payment and what to do.
     if (out && (jsonBytes({...next, revision: revision + 1}) > PURCHASE_JOURNAL_MAX_BYTES || jsonBytes(approvalSection(next)) > MAX_APPROVAL_SECTION_BYTES)) throw historyFull(id, paymentState(next, id));
-    checkApprovals(next, previous, document => openArchive(p, document, checks?.archiveText), checks?.groupId);
+    checkApprovals(next, previous, document => openArchive(p, document, checks?.archiveText), checks?.whole);
     if (out) keepRoom(next, out);
     next.revision = revision + 1;
     if (owner) requireOwner(owner, checks);
@@ -925,17 +998,24 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
               && row.release && row.settlementId.endsWith(':executed')))) throw unchanged;
         } else if (purchaseId === undefined ? jsonBytes(document) <= ARCHIVE_ABOVE_BYTES : hasRoom(document, purchaseId)) throw unchanged;
         const archive = openArchive(paths, document);
-        const prior = paidId && sealedRecord(archive.sealed, paidId);
-        const source = prior ? {...document, ...archivedSection(paidId, prior)} : {...document};
-        if (paidId === source.active) source.active = null;
-        const ids = (paidId === undefined ? Object.keys(document.approvals ?? {}) : [paidId]).filter(id => {
-          const stages = archivableStages(source, id, purchaseId);
-          if (!stages || isOver(id, stages, sentNothing(source, id)) !== true) return false;
-          if (paidId && finishedAccounting(source, id, operation)) checks.groupId = id;
-          return !prior || checks.groupId === id;
-        });
+        let ids, whole;
+        if (paidId === undefined) ({ids, whole} = movable(document, archive.sealed, purchaseId, isOver));
+        else {
+          const prior = sealedRecord(archive.sealed, paidId);
+          const source = prior ? {...document, ...archivedSection(paidId, prior)} : {...document};
+          if (paidId === source.active) source.active = null;
+          const stages = archivableStages(source, paidId, purchaseId), isDone = !!stages && isOver(paidId, stages, sentNothing(source, paidId)) === true;
+          whole = isDone && finishedAccounting(source, paidId, operation) ? [paidId] : [];
+          ids = isDone && (!prior || whole.length) ? [paidId] : [];
+        }
         if (!ids.length) throw unchanged;
-        const {text, members} = movedApprovals(document, archive, ids, checks.groupId);
+        const {text, members} = movedApprovals(document, archive, ids, whole);
+        if (Buffer.byteLength(text) > APPROVAL_ARCHIVE_MAX_BYTES) {
+          // Nothing moves. Only a purchase that needs the room is refused.
+          if (purchaseId === undefined) throw unchanged;
+          throw journalError('approval_archive_full');
+        }
+        if (whole.length) checks.whole = whole;
         // Written even when the file already has this text: after a stop its rename may not have been synced.
         try { writeDurably(fs, paths.approvals, text); } catch (cause) { throw journalError('approval_archive_write_failed', cause); }
         openArchive(paths, document, text);

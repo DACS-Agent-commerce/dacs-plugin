@@ -452,8 +452,8 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   function isOrphan(purchaseId, debits) {
     const view = journal.liveView(), records = debits.filter(own(purchaseId)), operation = readers.operation(purchaseId);
     // An older purchase store cannot reopen a purchase whose accounting has already been filed.
-    if (isArchivedEntry(view, purchaseId) && (operation?.status !== 'settled_verified'
-      || !operation.state?.protocol || !operationIsOver(operation))) return true;
+    if (isArchivedEntry(view, purchaseId) && (!operationIsOver(operation)
+      || (operation.status === 'settled_verified' && !operation.state?.protocol))) return true;
     if (isReleasedStart(records, view.settlementIntents.filter(own(purchaseId)), operation, view, purchaseId)) return false;
     return records.some(({stage, settlements}) => !operation || (settlements.length > 0 && bindingOf(view, purchaseId, stage)?.operationId !== operation.id));
   }
@@ -1157,8 +1157,9 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     }
     const payments = new Map(), pending = paymentReads.canRead && [];
     for (const purchaseId of purchases) {
-      // The lane matched both event IDs and the store still proves completion. No release or readback remains.
-      if (!withheld.has(purchaseId) && isArchivedEntry({entries}, purchaseId)) continue;
+      // The lane matched both event IDs and the store still proves completion. No release or readback remains. An unpaid end is read again
+      // as before its move: what its saved proof no longer shows must hold the wallet. That read writes nothing about it.
+      if (!withheld.has(purchaseId) && isArchivedEntry({entries}, purchaseId) && readers.operation(purchaseId)?.status === 'settled_verified') continue;
       // What a release cannot prove or finish is held below.
       if (!withheld.has(purchaseId)) await release(owner, purchaseId).catch(() => {});
       if (!withheld.has(purchaseId)) await completeOrder(owner, purchaseId).catch(() => {});

@@ -4,7 +4,7 @@ import {agreementRequestHash, purchaseApprovalChallengeText, readAnchorReservedW
 import {nativeWalletLaneKey, withCheckedOperationHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {deriveStorageAddress} from '../dist/storage_tx.js';
 import {beforeKey, calledKey, purchaseRecords} from './approval-records.mjs';
-import {savedApprovalSection} from './journal.mjs';
+import {savedApprovalSection, withMoved} from './journal.mjs';
 
 // The wallet recheck and the client's checked close identify this cancellation across restarts.
 export function needsWalletProof(operation, history) {
@@ -314,7 +314,7 @@ export function createWalletEnding({db, coordinates, ops, accountId, wallet, sou
   }
   async function check(scope, ended, records, closed = true) {
     const {journal, id} = scope, before = read(scope, ended, closed), revision = journal.liveView().revision;
-    const snapshot = await journal.read();
+    const snapshot = withMoved(await journal.read());
     need(snapshot.revision === revision && snapshot.active === null
       && same(purchaseRecords(ended ? savedApprovalSection(snapshot, id) : snapshot, id), purchaseRecords(approvalsOf(scope, ended), id)));
     const rows = await source.journal.entries();

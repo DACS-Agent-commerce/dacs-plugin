@@ -12,6 +12,7 @@ import {
   readKeptRequest, replaceReapprovalRound, requireTextSizes, stageOf,
 } from './approval-records.mjs';
 import {purchaseRoom} from './journal.mjs';
+import {overChecker} from './purchase-gates.mjs';
 
 const BAD_BINDING = 'approval_binding_invalid';
 const BAD_MATERIAL = 'approval_material_invalid';
@@ -344,20 +345,9 @@ export function createApprovalGuard(ports) {
   }
   const insertIntent = (owner, {purchaseId, slot, kept}) => commit(owner, section => addIntent(section, {purchaseId, slot, kept}), purchaseId);
 
-  /** Whether each purchase asked about has ended with nothing held. One ledger read serves them all, and no clear answer means no. */
-  function overChecker() {
-    let releasedStages;
-    return (purchaseId, claimed, isUnsent) => {
-      try {
-        releasedStages ??= lane.releasedStages();
-        const released = releasedStages(purchaseId, isUnsent);
-        return released !== null && claimed.every(stage => released.includes(stage)) && operationIsOver(readOperation(purchaseId));
-      } catch { return false; }
-    };
-  }
   /** Move finished approvals away if purchase `id` lacks room for its largest rest. */
   async function makeRoom(owner, id) {
-    try { return await journal.archiveApprovals(owner, overChecker(), id); } catch (error) {
+    try { return await journal.archiveApprovals(owner, overChecker({lane, readOperation}), id); } catch (error) {
       // Only a new purchase depends on the archive. A running one can use the space it already has.
       if (error.code?.startsWith('approval_archive_')) return 0;
       throw error;
@@ -385,7 +375,7 @@ export function createApprovalGuard(ports) {
     if (isNew) {
       demand(journal.archivedApproval(owner, purchaseId) === null, 'approval_binding_closed');
       // A move of many purchases can take seconds, so every check of this approval comes after it.
-      const isOver = overChecker();
+      const isOver = overChecker({lane, readOperation});
       await journal.archiveApprovals(owner, isOver);
       await journal.archiveApprovals(owner, isOver, purchaseId);
       checkOpen();
