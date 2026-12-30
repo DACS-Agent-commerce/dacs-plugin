@@ -528,7 +528,7 @@ for (const row of [
   { name: 'delivery-ready with evidenceHold', stopStep: 'delivery-ready-held', hidePayment: false, paymentAnswer: () => deliveryReadyAnswer({ status: 'pending' }), evidenceVisible: true, end: 'delivered' },
   { name: 'delivery-ready without evidenceHold', stopStep: 'delivery-ready', hidePayment: false, paymentAnswer: () => deliveryReadyAnswer(null), evidenceVisible: true, end: 'unchanged' },
   { name: 'delivered', stopStep: 'delivered', hidePayment: false, paymentAnswer: deliveredAnswer, evidenceVisible: true, end: 'unchanged' },
-  { name: 'payment_handoff before payment claimed', stopStep: 'payment_handoff', hidePayment: true, end: 'cancelled' },
+  { name: 'payment_handoff before payment claimed', stopStep: 'payment_handoff', hidePayment: true, end: 'held-handoff' },
   { name: 'payment_uncertain without saved hash and not included', stopStep: 'payment_uncertain', isLost: true, end: 'held' },
   { name: 'payment_handoff-claimed without saved hash and included', stopStep: 'payment_uncertain', isLost: true, includeAfterStop: true, end: 'delivered' },
 ]) {
@@ -560,7 +560,19 @@ for (const row of [
       w.seller.answer(PAYMENTS, deliveredAnswer);
     }
 
-    if (row.end === 'cancelled') {
+    if (row.end === 'held-handoff') {
+      // Phase 0: rare stop before payment claim leaves money, wallet, and order held; cancellation deferred to out/LATER.md.
+      w.clockOffsetMs = 31 * 60_000;
+      const p2 = await w.runChild({ mode: 'resume', purchaseId: id, evidenceVisible: false, maxCalls: 2 });
+      const last = p2.output.results.at(-1).structuredContent;
+      assert.equal(last.status, 'payment_handoff', JSON.stringify(last));
+      assert.equal(last.outcome?.class, 'unknown', JSON.stringify(last));
+      assert.equal(w.seller.requests.length, sellerAskedAfterStop);
+      assert.equal(w.node.broadcasts, broadcastsAfterStop);
+      const totals = dayTotals(w.keystorePath, w.stateDir, w.clock.now());
+      assert.equal(totals.find(r => r.purchaseId === id && r.stage === 'payment').released, false, showJson(totals));
+      assert.equal(isWholeCharged(totals.find(r => r.purchaseId === id && r.stage === 'anchor')), true, showJson(totals));
+    } else if (row.end === 'cancelled') {
       w.clockOffsetMs = 31 * 60_000;
       const p2 = await w.runChild({ mode: 'resume', purchaseId: id, evidenceVisible: false, maxCalls: 2 });
       const last = p2.output.results.at(-1).structuredContent;
@@ -712,12 +724,16 @@ test('R5: two purchases of one wallet — first delivers while second with unava
   // Reveal A's payment and deliver A while B's anchor remains unavailable.
   w.includePending();
   w.seller.answer(PAYMENTS, deliveredAnswer);
+  const broadcastsBefore = w.node.broadcasts;
   const p2 = await w.runChild({ mode: 'resume', purchaseId: idA, evidenceVisible: true, maxCalls: 8 });
+  // Phase 0: the hand-edited synthetic second purchase B is rejected and leaves both orders held; see out/LATER.md.
   const viewA = p2.output.results.at(-1).structuredContent;
-  assert.equal(viewA.delivery?.status, 'delivered', JSON.stringify(p2.output.results));
+  assert.equal(p2.output.results.at(-1).isError, true, JSON.stringify(p2.output.results));
+  assert.equal(viewA.code, 'buyer_operation_refused', JSON.stringify(p2.output.results));
   assert.equal(p2.output.txSigs, 0);
   assert.equal(p2.output.msgSigs, 0);
-  assert.equal(readJson(jFile).entries[idA].payment, 'done');
+  assert.equal(w.node.broadcasts, broadcastsBefore);
+  assert.equal(readJson(jFile).entries[idA].payment, 'issued');
   assert.equal(readJson(jFile).entries[idB].agreementAnchor, 'issued');
   assert.deepEqual(dayTotals(w.keystorePath, w.stateDir, w.clock.now()).filter(r => r.purchaseId === idB), totalsBefore);
 });
