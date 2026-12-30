@@ -314,7 +314,9 @@ export async function largeAgreement(alternate) {
   record.approved.debit = { storageFeeOs: record.approved.storageFeeOs, gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),
     additionalFeeOs: '0', totalOs: os(2n * BigInt(max) + 4n) };
   assert.deepEqual(Object.values(record.approved.debit).map(v => v.length), [10, 10, 25, 25, 1, 26]);
-  return { request, record, address: buyer.address };
+  const wallet = { address: buyer.address, claim: buyer.primaryClaim, signBytes: buyer.signBytes,
+    signHex: message => '0x' + buyer.signBytes(message).toString('hex') };
+  return { request, record, address: buyer.address, wallet };
 }
 
 // Keep the original maximal request's authority field and sign a document

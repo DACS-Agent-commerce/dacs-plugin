@@ -493,6 +493,7 @@ test('two worst case wallet plans and the largest portable receipt fit the bound
     await w.journal().withWalletLock(w.key, () => w.journal().put(w.key, finished));
     await app.restart(false);
     assert.deepEqual(await w.current(), finished);
+    assert.deepEqual((await w.get()).record, finished);
   }
 });
 
@@ -685,8 +686,26 @@ test("the installed bridge retains a 24 KiB escaped Agreement and the verified r
 // before checking the mounted evidence and the client's readback transition.
 // The buyer signed the Agreement, and the node holds the CREATE that the browser sent between its two records.
 async function admittedTransition(t, { report = false, lost = false, large = false } = {}) {
-  const { app, counts, broadcasts, purchase } = await payableFlow(t, large ? 24576 : undefined), { h, ports } = app;
-  const bought = await purchase(SECOND_JOB), { w } = bought;
+  const fixture = large ? await largeAgreement(false) : undefined;
+  const artifact = fixture?.request.transaction.content.data[1].data;
+  const { app, counts, broadcasts, purchase } = await payableFlow(t, large ? bytes(artifact) : undefined, fixture?.wallet);
+  const { h, ports } = app;
+  // purchase calls the installed protocol's submitAgreement before returning its claimed CREATE.
+  const bought = await purchase(fixture?.request.jobId ?? SECOND_JOB), { w } = bought;
+  if (large) {
+    assert.equal(w.address, fixture.address);
+    assert.equal(w.jobId, fixture.request.jobId);
+    assert.equal(bytes(fixture.request), 65536);
+    assert.equal(bytes(fixture.record), maximum - wrapper - 1);
+    // The wallet boundary fixture has no listing pin, deliverable or deadline. The purchase client
+    // requires those terms and derives its own signed draft. Keep its exact signature and approval,
+    // and fill the remaining journal space with escaped text outside the signed transaction.
+    const room = bytes(fixture.record) - bytes({ ...w.first, testPadding: '' });
+    const text = '"'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
+    for (const stage of [w.first, w.accepted, w.pending]) stage.testPadding = text;
+    assert.equal(bytes({ token: w.token, ...write(w.first) }), maximum - 1);
+    assert.equal(bytes({ token: w.token, ...write(w.accepted) }), maximum);
+  }
   await bought.broadcast();
   if (report) assert.equal((await w.result()).count, 1);
   if (lost) app.clock.at += HOUR;
@@ -698,17 +717,22 @@ async function admittedTransition(t, { report = false, lost = false, large = fal
     assert.equal(bought.read().state.protocol.agreement.anchorReceipt.transactionRef.value, w.hash);
   } else await bought.becomesPayable();
   assert.deepEqual([counts(), broadcasts()], [[1, 1, 1], 1]);
-  if (large) await both(await claimEvidence(app, await largeAgreement(false)));
   if (report) {
     if (lost) assert.equal((await w.result()).count, 1);
     assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report));
   }
   assert.deepEqual(w.events().map(event => event.record), [w.first, w.accepted]);
   const current = await w.current();
-  assert.ok(current.anchorReceipt && current.observation);
+  assert.equal(current.anchorReceipt.transactionRef.value, w.hash);
+  assert.equal(current.observation, 'native-read-visible');
   assert.equal(current.stage, 'broadcast-accepted');
+  if (large) {
+    assert.deepEqual(current, { ...w.accepted, anchorReceipt: current.anchorReceipt, observation: 'native-read-visible' });
+    assert.ok(bytes(current) > maximum);
+  }
   assert.ok(bytes(current) <= maximum + headroom);
   await app.restart(false);
+  assert.deepEqual(await w.current(), current);
   assert.deepEqual((await w.get()).record, current);
 }
 
@@ -724,7 +748,7 @@ test("a submitted wallet result after the accepted CREATE makes the purchase eli
 test("a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility",
   t => admittedTransition(t, { report: true, lost: true }));
 
-test("the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too",
+test("the installed client submits a 24 KiB Agreement, finishes a full-size journal record on recheck and reads back the same record after restart",
   t => admittedTransition(t, { large: true }));
 
 const neverSigned = { token: 'purchase', hash: null, history: [] };
