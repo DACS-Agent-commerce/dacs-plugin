@@ -27,7 +27,7 @@ const unknownWindow = { code: 'buyer_operation_refused' };
 const isUnconfirmed = error => !isSellerAnswer(error) && UNCONFIRMED.includes(error?.code);
 const PROVEN_ENDINGS = ['cancelled', 'expired', 'terms_changed', 'agreement_rejected'], STILL_CAN_LAND = ['superseded', 'payment_failed'];
 const MAY_BE_OUT = [...STILL_CAN_LAND, 'payment_uncertain', 'broadcast_reported'], FIVE_MINUTES = 300_000, SIGN_MARGIN_MS = 60_000;
-/** PAYMENT_START_MIN_LEFT_MS in @kynesyslabs/dacs-client 0.1.0-alpha.3, protocol-purchases.mjs:190, is internal. */
+/** PAYMENT_START_MIN_LEFT_MS in @kynesyslabs/dacs-client 0.1.0-alpha.4, protocol-purchases.mjs:206, is internal. */
 const PAYMENT_START_MIN_LEFT_MS = 7 * 60_000;
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };

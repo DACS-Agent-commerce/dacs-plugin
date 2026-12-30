@@ -18,10 +18,10 @@ const families = ['canonical-json', 'artifact-crypto', 'job-id', 'agreement-hash
 const CORE = '@kynesyslabs/dacs';
 // Only the version comes from the lock, so the fixtures follow it. The digests below stay independent of it.
 const CORE_VERSION = JSON.parse(fs.readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8')).packages[`node_modules/${CORE}`].version;
-const CORE_INTEGRITY = 'sha512-D690zk+jGlSg7yqQnRSznTfsV7Cq0PpBRghDlZowkr7bDFUh3RnE+X249ueL9WSHCBHCHaSg0T90vlcYDJ3K2Q==';
+const CORE_INTEGRITY = 'sha512-1s1OEo99/agZrXX39Vnv1Pn+OFTt+D4zEbwGUqyjjCR26xIhKqkmHeSX5xXiH5ymp8AlIjzTdgiXE6M7fpXPQA==';
 // The other two archives of the same approved SDK build.
-const CLIENT_PIN = {name: '@kynesyslabs/dacs-client', integrity: 'sha512-8tc2Tc9C9/R8HQJV+QdZzNjEg1Ydw6/9a8QSmdlvt9Ebi+NZD48x+v9qg0S9N+PK7mEXTLr/2BEhpYEEIZPqRg=='};
-const NODE_PIN = {name: '@kynesyslabs/dacs-node', integrity: 'sha512-bxcRgE1bP0OdrnI82GCtBcXdwpB8VUSS6S9eNhFmub/mp+lOkkF5pTjhXnvJ0qq2+ms0Es1OMPw4C2omcYNKWg=='};
+const CLIENT_PIN = {name: '@kynesyslabs/dacs-client', integrity: 'sha512-0pcKdqzGYn/6e/R95X9tJxPw10uHxUMz++6aZ9NlhlTZlWGYK4O9C7lmW4x0BuQlFChvxUyYendSc50raIB3Ng=='};
+const NODE_PIN = {name: '@kynesyslabs/dacs-node', integrity: 'sha512-k9OLwQxaG9tJLD9vImQvF9CPfu0lVmfcEyZbB5GZaSW61qp/BpGCch///gDN8x71tI32vhqMktqB270dmWr+TA=='};
 
 /** A fixture whose server imports the core from a registry lock record with the given integrity, pinned to integrityOf('core'). */
 function coreFixture(t, integrity) {
