@@ -118,7 +118,8 @@ function delegatedReads(chainReads, assertCurrent, confirmedCopy, transactionSta
     // A session that ended or an abort throws here as it does in the first read, whether the second read answered or failed.
     assertCurrent();
     options?.signal?.throwIfAborted?.();
-    return confirmedCopyMatchesChain({ seen, body, copy, hash }) ? { ...seen, sourceDisposition: 'included' } : UNVERIFIED_COPY;
+    // The client keeps the signed transaction by this very object: it settles nothing from a copy of it.
+    return confirmedCopyMatchesChain({ seen, body, copy, hash }) ? seen : UNVERIFIED_COPY;
   };
   return reads;
 }
@@ -130,7 +131,8 @@ function delegatedReads(chainReads, assertCurrent, confirmedCopy, transactionSta
  * `evidenceMode` included, and throws once the reader's session has ended. An
  * included transfer without `sourceDisposition` is answered `unavailable`
  * unless `confirmedCopy` returns a verified signed copy that matches the
- * observation's finality and full transaction body. That copy path first asks
+ * observation's finality and full transaction body; then the observation of
+ * `chainReads` itself is the answer. That copy path first asks
  * `transactionStatus(hash, options)`, the node's `getTransactionStatus` answer,
  * and is `pending` until the result of the including block is recorded.
  *
