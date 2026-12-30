@@ -170,9 +170,16 @@ async function readsBack(open, { id }) {
     assert.deepEqual([purchaseId, status, outcome.class, outcome.code, outcome.retry, next, message], [id, 'agreement_pending', hasTime ? 'progress' : 'unknown', 'purchase_in_progress', 'none', 'none', null], JSON.stringify(views));
 }
 /** The job is admitted under its own Listing: the read has the scope of the job, looks that job up again and checks exactly its saved Listing. */
-async function isAdmitted(open, { id, jobId }, offer) {
+async function isAdmitted(open, { id, jobId }, offer, settled = false) {
   const { noted } = open.w, from = Object.fromEntries(Object.entries(noted).map(([name, list]) => [name, list.length])), since = name => noted[name].slice(from[name]);
   assert.deepEqual(open.saved(id).pin, fullPin(offer));
+  if (settled) {
+    // The verified purchase keeps its seller. Discovery still checks the current enrollment.
+    assert.equal(open.saved(id).status, 'settled_verified');
+    assert.deepEqual(await leavesSaved(open, id, () => readersOf(() => open.job(jobId))), [null, []]);
+    assert.deepEqual([since('scopes'), since('checks'), since('registered'), since('lookups')], [[], [], [], [jobId]]);
+    return;
+  }
   assert.deepEqual(await leavesSaved(open, id, () => readersOf(() => open.job(jobId))), [null, [shortPin(offer)]]);
   assert.deepEqual([since('scopes'), since('checks'), since('registered')], [[[SELLER.claim, jobId]], [{ listingId: offer.listing.listingId, version: 1, seller: SELLER.claim, fresh: true }], []]);
   // The client looks the job up once, and the sources read it before the check of the Listing, after it and around the enrollment.
@@ -235,7 +242,7 @@ test('a later purchase from the same seller leaves the earlier job on its own Li
   await readsBack(open, job);
   await isOnSecond(open);
   await isAdmitted(open, job, w.one);
-  await isAdmitted(open, second, w.two);
+  await isAdmitted(open, second, w.two, true);
   await isOnSecond(open);
 });
 
@@ -247,7 +254,7 @@ test('a newer valid Listing cannot rescue a changed or revoked earlier Listing',
     await readsBack(open, job);
     await isRefused(open, job);
     await isOnSecond(open);
-    await isAdmitted(open, second, w.two);
+    await isAdmitted(open, second, w.two, true);
     await readsBack(open, job);
   });
   await t.test('a revocation with an empty registry', async t => {
