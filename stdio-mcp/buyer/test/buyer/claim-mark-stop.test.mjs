@@ -88,15 +88,26 @@ test('a start finishes the first mark but signing records without a client claim
   }
 });
 
-test('a withheld confirmation after the client claim ends the order unsent and the next purchase goes on', async t => {
+test('after the client claim only the unsigned order frees the wallet and lets the mark advance', async t => {
   const home = await stoppedOrder(t, { name: 'bridgeWallet.request', when: 'before', startAt: START });
-  const world = await createStartWorld(t, { ...withState(home), ...REAL, skipReconcileRun: true });
+  const signed = copyHome(t, home);
+  const world = await createStartWorld(t, { ...withState(signed), ...REAL, skipReconcileRun: true });
   const { id, state } = world.newest(), before = await world.saved(id);
   const claims = world.readers.history(id).filter(row => row.type === 'protocol_wallet_anchor_claimed');
   assert.deepEqual([state.protocol.walletAnchorClaimed, claims.length], [true, 1]);
   assert.deepEqual([before.writeState, before.held], ['claimed', BOTH]);
   await fileRecords(world, id, WITHHELD);
   await world.close();
+  // A withheld confirmation cannot undo the signed history. An open slot keeps the full request.
+  const held = await openStart(t, signed), retained = await held.saved(id);
+  assert.deepEqual(retained.slots[RECORD], { ...before.slots[RECORD], writeState: 'unsent' });
+  assert.deepEqual([retained.approval1.closed, retained.held, retained.debits], [false, BOTH, before.debits]);
+  await assertBlocksNext(held, id);
+  assert.equal(markOf(signed).purchaseId, id);
+  assert.deepEqual(sentOf(held.effects()), NOTHING);
+  await held.close();
+
+  // The same stop without that signature has the exited holder and an unsigned wallet history.
   const older = copyHome(t, home), next = await openStart(t, home);
   const saved = await next.saved(id), slot = saved.slots[RECORD];
   assert.deepEqual([slot.writeState, slot.closed, slot.clientRequestHash], ['unsent', true, claims[0].data.requestHash]);
