@@ -12,7 +12,7 @@ import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCa
 import { isPurchaseId } from './purchase-id.mjs';
 import { deliveryDue, deliveryPending } from './delivery-readback.mjs';
 import { canReadIssuance, mayCancelRecorded, recordedEnd, recordedGuard, recordedTermsChange, readPaymentNetworkFeeOs } from './purchase-store.mjs';
-import { needsWalletProof, walletEndShown } from './wallet-ending.mjs';
+import { checkedUnissued, needsWalletProof, walletEndShown } from './wallet-ending.mjs';
 import { isSellerAnswer, markPaymentHold } from './seller-output.mjs';
 
 /** How many pages may show a changed payment, and how many tries one yes has: the first and the four fresh previews the journal has room for. */
@@ -302,7 +302,7 @@ export function createPayDriver({
     const events = readers.history(id), end = events.at(-1), handoff = history.findLast(row => row.type === 'payment_handoff');
     if (isStopped() || after.status !== 'cancelled' || after.termsHash !== operation.termsHash || after.accountId !== operation.accountId
       || after.state.protocol.nativePaymentRequestHash !== state.protocol.nativePaymentRequestHash
-      || events.length !== history.length + 1 || !isDeepStrictEqual(events.slice(0, -1), history)
+      || events.length !== history.length + (checkedUnissued(events) ? 2 : 1) || !isDeepStrictEqual(events.slice(0, history.length), history)
       || end.type !== 'cancelled' || end.data.txHash || end.data.hashNamed || end.data.nonceFence !== handoff?.data.nonceFence
       || !Number.isSafeInteger(end.data.nonceFence) || reconciliation.heldStep(id) === 'unmatched-reservation') return held();
     await markPaymentFailed(owner, id);
