@@ -1086,7 +1086,8 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
       resuming.requireRunning();
       if (clock.now() >= expiresAt) return 'expired';
       try {
-        const result = orderResult(await service.acknowledgePaidOrders({ operationId, token: readers.token(operationId), operationIds: question.operationIds }));
+        // The client saves the yes only for the whole list that the page showed.
+        const result = orderResult(await service.acknowledgePaidOrders({ operationId, token: readers.token(operationId), operationIds: question.operationIds }, orders));
         demand(result !== false && !result?.refused, 'buyer_operation_refused');
         return answer;
       } catch (error) { orders = changedOrders(error); }
