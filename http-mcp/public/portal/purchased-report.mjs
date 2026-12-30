@@ -91,7 +91,9 @@ export function purchasedReportView(protocol, error = null) {
   ], seller: error ? [] : seller([['Last attempt reason', protocol?.lastAttempt?.reason]]) };
   const native = nativeReport && d.substrate === 'source-native-one-node-delivery'
     && typeof d.anchorReceipt?.nativeAddress === 'string' && !/fixture|simulated/i.test(d.anchorReceipt?.substrate ?? '');
-  const evidence = {
+  // The client's reason when the seller offered no signed delivery record at all: there is nothing to wait for (portal.js has the same rule).
+  const noRecord = d.evidencePublication === 'pending-readback' && String(d.evidenceHold?.reason ?? '').startsWith('the original signed SettlementEvidence CREATE is not available yet');
+  const evidence = noRecord ? 'The report is verified and shown here. This seller publishes no separate delivery record.' : {
     'native-read-back': 'Verified: seller delivery evidence read back separately',
     'pending-readback': 'Not read back yet',
     'held-evidence-rejected': 'Did not verify against the report',
@@ -109,7 +111,7 @@ export function purchasedReportView(protocol, error = null) {
     ['Seller / writer', quote(r.producer ?? d.anchorReceipt?.writer ?? protocol.sellerAgent)],
     ['Delivery substrate', quote(d.substrate ?? protocol.substrate)],
     ['Completion', protocol.layers.completedCopies === 'both-copies-verified' ? 'Both completed copies verified (SIMULATED fixture only)' : 'Report available; completion audit pending'],
-  ], seller: seller([['Delivery evidence hold reason', d.evidenceHold?.reason]]) };
+  ], seller: seller([['Delivery evidence hold reason', noRecord ? null : d.evidenceHold?.reason]]) };
 }
 
 // The App's input is the tool result's structuredContent, which is the model's

@@ -706,7 +706,7 @@ async function linkFlow() {
 const LAYER_TEXT = {
   transfer: { 'observed-by-one-rpc-tuple-only': 'Observed by one RPC node (tuple-only; finality not established)', 'not-observed': 'Not observed' },
   dacsPurchase: { 'payment-evidence-verified': 'Evidenced: seller-signed DACS-4 payment evidence verified at its canonical address for your transaction, block and amount', 'not-evidenced': 'Not evidenced yet' },
-  service: { 'test-report-delivered-and-verified': 'Delivered: the test report verifies on chain', 'not-delivered': 'Not delivered yet' },
+  service: { 'test-report-delivered-and-verified': 'Delivered: the test report verifies on chain', 'not-delivered': 'Not delivered yet', 'not-confirmed': 'Paid, delivery not confirmed yet' },
   completedCopies: { 'both-copies-verified': 'Both completed DACS-5 copies verified (yours and the seller\'s)', 'not-exchanged': 'Not exchanged yet' },
   humanAcceptance: { 'not-recorded': 'Not recorded: your counter-signature records protocol completion, not satisfaction with the service' },
 };
@@ -719,7 +719,18 @@ const EVIDENCE_TEXT = {
   'held-evidence-rejected': 'Did not verify against the delivered report',
   'deferred-to-explicit-sdk-finaliser': 'Not published in this purchase profile',
 };
+// The client's reason when the seller offered no signed delivery record at all, as the packaged seller command never does.
+// Any other reason is about a record that did not read back, and only that one is worth another check.
+const NO_DELIVERY_RECORD = 'the original signed SettlementEvidence CREATE is not available yet';
+const NO_DELIVERY_RECORD_TEXT = 'This seller publishes no separate delivery record.';
+const noDeliveryRecord = (delivery) => delivery?.evidencePublication === 'pending-readback' && String(delivery.evidenceHold?.reason ?? '').startsWith(NO_DELIVERY_RECORD);
+// "Delivered" stands only with a report that verified.
+const reportFailed = (delivery) => !delivery || delivery.reportOmitted === 'hash-mismatch';
+const serviceText = (p) => (p.layers.service === 'test-report-delivered-and-verified' && reportFailed(p.delivery) ? 'Not confirmed: there is no report that verifies' : LAYER_TEXT.service[p.layers.service]);
+// The client's next step promises to read the record again; for such a seller the page says that there is none.
+const nextText = (p) => (noDeliveryRecord(p.delivery) ? p.next.replace("The seller's delivery evidence has not read back yet (delivery.evidenceHold); verify_deal re-checks it.", NO_DELIVERY_RECORD_TEXT) : p.next);
 function deliveryEvidenceText(delivery) {
+  if (noDeliveryRecord(delivery)) return `${reportFailed(delivery) ? '' : 'The report is verified. '}${NO_DELIVERY_RECORD_TEXT}`;
   const text = EVIDENCE_TEXT[delivery?.evidencePublication] ?? 'Unknown';
   return delivery?.evidenceHold?.reason ? `${text} (${sellerTextLine(delivery.evidenceHold.reason)})` : text;
 }
@@ -745,7 +756,7 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
   const layers = [
     ['Transfer', LAYER_TEXT.transfer[p.layers.transfer]],
     ['DACS purchase', LAYER_TEXT.dacsPurchase[p.layers.dacsPurchase]],
-    ['Service', LAYER_TEXT.service[p.layers.service]],
+    ['Service', serviceText(p)],
     ...(p.delivery ? [['Delivery evidence', deliveryEvidenceText(p.delivery)]] : []),
     ['Completed bundle', LAYER_TEXT.completedCopies[p.layers.completedCopies]],
     ['Human acceptance', LAYER_TEXT.humanAcceptance[p.layers.humanAcceptance]],
@@ -761,7 +772,7 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
     p.lastAttempt && p.lastAttempt.outcome !== 'verified' && p.lastAttempt.outcome !== 'anchored' && p.lastAttempt.outcome !== 'accepted' && p.lastAttempt.outcome !== 'ready'
       ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.causeCode ? ` (${p.lastAttempt.causeCode})` : ''}.${p.lastAttempt.reason ? ' Its saved reason is not shown, because the seller or the operator may have written it.' : ''}`)
       : null,
-    showNext && p.next ? el('p', {}, sellerTextLine(p.next)) : null,
+    showNext && p.next ? el('p', {}, sellerTextLine(nextText(p))) : null,
   ].filter(Boolean);
 }
 

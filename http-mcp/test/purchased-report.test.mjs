@@ -34,6 +34,16 @@ test('renders the projected report, payload sha256 and exact Deliverable readbac
   assert.match(purchasedReportNarration(p), new RegExp(p.delivery.payloadHash));
 });
 
+test('a seller that offered no delivery record is named as such beside the shown report', () => {
+  const p = reportProjection();
+  p.delivery.evidenceHold.reason = 'the original signed SettlementEvidence CREATE is not available yet; nothing is inferred from its absence';
+  const view = purchasedReportView(p), row = () => purchasedReportView(p).rows.find(([k]) => k === 'Delivery evidence')[1];
+  assert.deepEqual([view.available, row(), view.seller], [true, 'The report is verified and shown here. This seller publishes no separate delivery record.', []]);
+  assert.match(renderer().render(p), /TEST signed report text/);
+  p.delivery.report.title = 'TEST changed title';
+  assert.equal(row(), 'Not established by the current report projection', 'a report that does not verify is not named as verified');
+});
+
 test('report availability stays separate from pending, rejected, deferred and verified delivery evidence', () => {
   for (const [state, label] of [['pending-readback', 'Not read back yet'], ['held-evidence-rejected', 'Did not verify against the report'], ['deferred-to-explicit-sdk-finaliser', 'Not published in this purchase profile'], ['native-read-back', 'Verified: seller delivery evidence read back separately'], ['unknown', 'Unknown']]) {
     const p = reportProjection(); p.delivery.evidencePublication = state;
