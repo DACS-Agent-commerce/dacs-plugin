@@ -1,6 +1,7 @@
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { toolRaw } from './helpers/flows.mjs';
 import * as client from '@kynesyslabs/dacs-client';
 
 const { AUTH_RETENTION_MS } = await import('../src/wallet/relay-record.mjs');
@@ -37,7 +38,10 @@ test('live cancel asks the client for fresh failure proof after the relay sweep'
     if (call.message === 'getTransactionStatus') throw new Error('test read unavailable');
     return fetch(input, init);
   };
-  assert.equal((await w.cancel(order)).cancelled, false);
+  const refusedCancel = await toolRaw(w.h, w.buyer.user, 'cancel_wallet_handoff', { operationId: order.id });
+  assert.equal(refusedCancel.isError, true);
+  assert.equal(JSON.parse(refusedCancel.content[0].text).error, 'upstream_unavailable');
+  assert.equal(w.status(order), 'payment_uncertain');
   assert.deepEqual(calls, [order.id]);
   assert.equal(w.events(order, 'cancelled').length, 0);
   await assert.rejects(w.prepare('next'), { code: 'unresolved_payment' });
