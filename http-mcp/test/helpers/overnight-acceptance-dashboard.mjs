@@ -55,14 +55,12 @@ async function follow(url, jar, stopWhen = () => false) {
   throw new Error('too many redirects');
 }
 
-// Dashboard sign-in ("Sign in" or "Sign in as seller") completed in the normal
-// portal with the synthetic wallet key; ends on the dashboard again.
+// Dashboard sign-in completed in the normal portal with the synthetic wallet key; ends on the dashboard again.
 export async function signIn(h, role, wallet) {
-  const out = await act(h, role === 'seller' ? 'seller-sign-in' : 'sign-in');
+  const out = await act(h, 'sign-in');
   if (!out.ok) throw new Error(`${role} sign-in did not start: ${out.error}`);
-  const s = role === 'seller' ? out.state.seller.signIn : out.state.signIn;
   const jar = new CookieJar();
-  const atPortal = await follow(s.authorizationUrl, jar, (u) => /\/portal\/authorize\//.test(u.pathname));
+  const atPortal = await follow(out.state.signIn.authorizationUrl, jar, (u) => /\/portal\/authorize\//.test(u.pathname));
   const uid = /\/portal\/authorize\/([^/?#]+)/.exec(atPortal.pathname)?.[1];
   if (!uid) throw new Error(`authorization did not reach the portal (${atPortal.pathname})`);
   const view = await portalPost(h, `/portal/authorize/${uid}/api/view`, {}, jar);
@@ -95,10 +93,6 @@ export async function submitTx(chainUrl, tx) {
 }
 
 // Independent readback through the chain's public RPC/HTTP (not the plugin).
-export async function txByHash(chainUrl, hash) {
-  const r = await rpc(chainUrl, { method: 'nodeCall', params: [{ message: 'getTxByHash', data: { hash } }] });
-  return r?.response ?? null;
-}
 export async function readStoragePublic(chainUrl, locator) {
   const res = await fetch(`${chainUrl}/storage-program/${locator}`);
   return { http: res.status, body: await res.json() };
@@ -108,41 +102,3 @@ export const portalPath = (url) => {
   const u = new URL(url);
   return { path: u.pathname, token: new URLSearchParams(u.hash.slice(1)).get('t'), id: u.pathname.split('/').pop() };
 };
-
-// Seller publication through the documented portal publish page API, with the
-// stand-in key. `after` is called between steps so a test can check what the
-// dashboard shows at each point. Returns the coordinates.
-export async function publishFromPortal(h, wallet, portalUrl, after = async () => {}) {
-  const { id, token } = portalPath(portalUrl);
-  const base = `/portal/api/publish/${id}`;
-  const view = await portalApi(h, `${base}/view`, { token });
-  const identity = await portalApi(h, `${base}/identity`, { token, address: wallet.address, signature: wallet.signHex(view.signRequest.message) });
-  const listed = await portalApi(h, `${base}/listing`, { token, signature: wallet.signHex(identity.signRequest.message) });
-  if (listed.status !== 'publication_handoff') throw new Error(`listing signature step: ${listed.status ?? listed.error}`);
-  await after('signed', listed);
-  const sent = await submitTx(h.fixtures.chain, signTx(wallet, listed.payload));
-  if (!sent.broadcast) throw new Error(`storage write not accepted: ${sent.reason}`);
-  await after('broadcast', sent);
-  const report = await portalApi(h, `${base}/report`, { token, txHash: sent.txHash });
-  await after('reported', report);
-  const req = await portalApi(h, `${base}/registration`, { token });
-  const registered = await portalApi(h, `${base}/register`, { token, signedAt: req.signedAt, signature: wallet.signHex(req.message) });
-  await after('registered', registered);
-  return { storageAddress: listed.payload.content.data[1].storageAddress, txHash: sent.txHash, report, registered };
-}
-
-// Buyer approval and payment through the documented purchase portal API.
-export async function payFromPortal(h, wallet, approvalUrl, { rejectTransfer = false } = {}) {
-  const { id, token } = portalPath(approvalUrl);
-  const base = `/portal/api/purchase/${id}`;
-  const challenge = await portalApi(h, `${base}/challenge`, { token, address: wallet.address });
-  const approved = await portalApi(h, `${base}/approve`, { token, challengeId: challenge.challengeId, signature: wallet.signHex(challenge.message) });
-  if (approved.status !== 'payment_handoff') throw new Error(`approve: ${approved.status ?? approved.error}`);
-  if (rejectTransfer) return { approved, report: await portalApi(h, `${base}/report`, { token, walletError: 'User rejected the request' }) };
-  const sent = await submitTx(h.fixtures.chain, signTx(wallet, approved.payload));
-  if (!sent.broadcast) throw new Error(`transfer not accepted: ${sent.reason}`);
-  const report = await portalApi(h, `${base}/report`, { token, txHash: sent.txHash });
-  return { approved, sent, report };
-}
-
-export const stageStates = (listing) => Object.fromEntries((listing?.stages ?? []).map((s) => [s.id, s.state]));

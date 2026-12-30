@@ -1,9 +1,4 @@
 {
-  "http-mcp/bin/offline-fixtures/tester-dashboard.mjs": {
-    "no-unused-vars": {
-      "count": 4
-    }
-  },
   "http-mcp/bin/offline-fixtures/tester-ui/dashboard.js": {
     "no-useless-assignment": {
       "count": 2
@@ -235,16 +230,6 @@
   "http-mcp/test/overnight-acceptance-core.test.mjs": {
     "no-useless-assignment": {
       "count": 1
-    }
-  },
-  "http-mcp/test/overnight-acceptance-ui.test.mjs": {
-    "no-unused-vars": {
-      "count": 12
-    }
-  },
-  "http-mcp/test/overnight-ui.test.mjs": {
-    "no-unused-vars": {
-      "count": 8
     }
   },
   "http-mcp/test/portal-auto-assets.test.mjs": {

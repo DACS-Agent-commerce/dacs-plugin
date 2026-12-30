@@ -12,8 +12,11 @@ const read = name => JSON.parse(readFileSync(path(name)));
 const fixture = 'test/fixtures/deferred-pass-allowlist.json';
 const frozen = 'deferred-pass-allowlist-frozen.json';
 const revisions = 'test/fixtures/deferred-pass-revisions.json';
-const committed = read('test/expected-until-card.json');
 const { rows } = read(fixture);
+// These tests replay the states before the launcher's rows were retired, so those rows count as listed here.
+const isRetired = entry => entry.kind === 'retired-row';
+const retiredRows = read(revisions).revisions.filter(isRetired).map(entry => rows.find(row => row.file === entry.file && row.test === entry.test));
+const committed = [...read('test/expected-until-card.json'), ...retiredRows];
 const owners = new Map([
   ['test/agreement-create-delivery.test.mjs', 'the purchase delivery work'],
   ['test/composition-sdk.test.mjs', 'the composition work'],
@@ -127,6 +130,7 @@ function example(t, passed) {
     if (!has(passed, row)) line.exit = 1;
   }
   const current = read(fixture), log = read(revisions);
+  log.revisions = log.revisions.filter(entry => !isRetired(entry));
   const audit = (overrides = {}) => {
     writeFileSync(paths.resultsPath, [...lines.values()].map(line => JSON.stringify(line)).join('\n') + '\n');
     writeFileSync(paths.registryPath, JSON.stringify(registry));

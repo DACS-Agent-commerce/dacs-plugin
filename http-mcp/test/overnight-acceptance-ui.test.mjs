@@ -1,35 +1,11 @@
-// Overnight ORDINARY functional acceptance of the guided dashboard's seller
-// wizard and buyer flow through its PUBLIC HTTP interface, the portal API and
-// the fixture chain's public RPC, on the offline launcher (the installed user
-// path). SIMULATED fixtures only. Source-aware; NOT a security review, NOT live
-// Demos testnet, NOT ChatGPT, NOT v0.1 acceptance.
-//
-// Expected texts and stages come from the public tester guide
-// (docs/OVERNIGHT-UI.md, docs/TESTER-DASHBOARD.md) and the behaviour contract,
-// not from the dashboard's own tests. Seller and buyer "wallets" are synthetic
-// extension-wallet stand-ins (labelled); the built-in wallet's publication is
-// covered (and currently failing) in the browser file.
-import { test, after } from 'node:test';
+// Overnight ORDINARY functional acceptance of the offline launcher's fixture
+// chain through its public RPC. SIMULATED fixtures only. NOT a security review,
+// NOT live Demos testnet, NOT ChatGPT, NOT v0.1 acceptance.
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { startOfflineTester } from '../bin/offline-fixtures/operator.mjs';
 import { startFixtureChain, deriveStorageAddress } from '../bin/offline-fixtures/chain.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { demToOs, unique } from './helpers/overnight-acceptance-flows.mjs';
-import {
-  act, dashState, evidence, signIn, signTx, submitTx, rpc, txByHash, readStoragePublic, publishFromPortal, payFromPortal, stageStates,
-} from './helpers/overnight-acceptance-dashboard.mjs';
-
-const launchers = [];
-async function launcher() {
-  const h = await startOfflineTester({ dashboard: true, logLevel: 'silent' });
-  launchers.push(h);
-  return h;
-}
-after(async () => {
-  for (const h of launchers) await h.stop();
-});
-
-const SELLER_STAGES = ['prepared', 'signed', 'submitted', 'chain', 'directory', 'discoverable'];
+import { signTx, submitTx, rpc, readStoragePublic } from './helpers/overnight-acceptance-dashboard.mjs';
 
 // Fixture chain storage-program CREATE: ordinary accepting and refusing
 // controls (fixture behaviour, not protocol probing).

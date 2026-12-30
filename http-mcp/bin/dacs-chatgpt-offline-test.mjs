@@ -82,7 +82,7 @@ function banner(s) {
     '==================================================================',
     ' DACS ChatGPT plugin: OFFLINE TESTER (SIMULATED FIXTURES ONLY)',
     ' NOT Demos testnet. NOT funded. NOT ChatGPT. NOT security reviewed.',
-    ' Fixture acceptance of a payment or identity change is NOT settlement.',
+    ' Identity changes are fixture observations. No purchase is offered.',
     '==================================================================',
     ...(s.dashboard ? [`Tester dashboard:    ${s.dashboard}   (START HERE: guided steps in your browser)`] : []),
     `Plugin (MCP):        ${s.mcp}`,

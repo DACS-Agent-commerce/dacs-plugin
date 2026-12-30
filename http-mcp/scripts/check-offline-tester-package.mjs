@@ -15,10 +15,8 @@
 //  4. Real Chromium (DACS_TEST_CHROME, playwright-core from the source dev
 //     dependencies as the DRIVER only) against the installed services:
 //     - OAuth sign-in with a freshly created embedded wallet;
-//     - verifying the shipped fixed-price listing;
-//     - approving the exact payment terms, with exactly one accepted broadcast
-//       and the server's independent settlement receipt (buyer, seller, amount,
-//       nonce), cross-checked by the driver's own chain read;
+//     - the directory hint for the shipped listing; get_listing refuses, because
+//       listing verification and purchases are off in this launcher;
 //     - GitHub identity add through the shipped proof publisher, then remove,
 //       read back through get_identities and the chain;
 //     - encrypted backup restore in a fresh browser context.
@@ -61,11 +59,10 @@ export const LAUNCHER_FILES = [
   'docs/OFFLINE-TESTER.md',
 ];
 export const DEFAULT_OVERALL_MS = 540_000;
-const SCOPE = 'dacs.account.read dacs.purchases.write dacs.identities.write';
+const SCOPE = 'dacs.account.read dacs.identities.write';
 const GITHUB_HANDLE = 'offline-tester';
 
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-const strip0x = (s) => String(s ?? '').toLowerCase().replace(/^0x/, '');
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function inside(parent, child) {
@@ -572,42 +569,13 @@ export async function runCheck({ keep = false, overallTimeoutMs = DEFAULT_OVERAL
     const account = await tool(provider, 'get_account_status');
     check('server linked the embedded wallet address after verifying its signature', account.wallets?.some((w) => w.address === address));
 
-    // B. Shipped fixed-price listing.
+    // B. The shipped listing is found as a directory hint.
     const found = await tool(null, 'search_agents', { query: 'offline fixture' });
     check('search_agents lists the shipped fixture listing (simulated-fixture)', found.evidenceMode === 'simulated-fixture' && found.results.some((r) => r.listingId === h.listing.listingId && r.seller === h.listing.seller));
-    const listing = await tool(null, 'get_listing', { listingId: h.listing.listingId, version: 1, seller: h.listing.seller });
-    check('get_listing verifies the shipped listing: transactable, 1.5 DEM, chain readback simulated-fixture', listing.transactable === true && listing.disposition === 'verified' && listing.price?.amountOs === '1500000000' && listing.evidence?.chainMode === 'simulated-fixture', JSON.stringify({ t: listing.transactable, d: listing.disposition, p: listing.price }));
 
-    // C. Payment: exact terms, one broadcast, independent receipt.
-    const prepared = await tool(provider, 'prepare_purchase', { listingId: h.listing.listingId, version: 1, seller: h.listing.seller, idempotencyKey: `otpkg-buy-${Date.now()}`, walletAddress: address });
-    check('prepare_purchase awaits approval with the listing terms', prepared.status === 'awaiting_approval' && prepared.terms.amountOs === '1500000000' && prepared.terms.payee === h.listing.sellerAddress, prepared.status);
-    const before = h.chainStats();
-    const pay = await open(context);
-    const paid = await step(pay, 'portal purchase: unlock, approve exact terms, approve the transaction, simulated receipt shown', async () => {
-      await pay.page.goto(prepared.approvalUrl);
-      await useEmbedded(pay);
-      if ((await unlock(walletOf(pay), password)) !== address) throw new Error('unlock restored a different address');
-      await connect(pay, address);
-      await pay.page.getByText('Approve DEM testnet purchase').waitFor({ timeout: 15000 });
-      await pay.page.getByRole('button', { name: 'Approve exact terms' }).click();
-      await approve(pay, ['approve-purchase', h.listing.sellerAddress]);
-      const tx = await approve(pay, [h.listing.sellerAddress, '1500000000', address, 'SIMULATED']);
-      if (!/nonce/i.test(tx)) throw new Error('transaction approval does not show the nonce');
-      await pay.page.getByRole('heading', { name: 'Simulated purchase receipt' }).waitFor({ timeout: 30000 });
-    });
-    const after = h.chainStats();
-    check('exactly one accepted confirm and one accepted broadcast for the purchase', after.confirmAccepted - before.confirmAccepted === 1 && after.broadcastAccepted - before.broadcastAccepted === 1 && after.broadcastRejected === before.broadcastRejected, JSON.stringify({ confirm: after.confirmAccepted - before.confirmAccepted, broadcast: after.broadcastAccepted - before.broadcastAccepted }));
-    if (paid) {
-      const status = await tool(provider, 'get_purchase_status', { operationId: prepared.operationId });
-      const s = status.settlement ?? {};
-      const o = s.observation ?? {};
-      check('server observation: settled_verified from the server\'s own read of the one simulated-fixture RPC (tuple-only; not finality or a purchase-specific receipt)', status.status === 'settled_verified' && s.chainMode === 'simulated-fixture' && o.status === 'included', JSON.stringify({ status: status.status, mode: s.chainMode }));
-      check('server observation: exact buyer, seller, amount and nonce', strip0x(o.payer) === strip0x(address) && strip0x(o.payee) === strip0x(h.listing.sellerAddress) && o.amountOs === '1500000000' && s.txNonce === 1 && status.expectedNonce === 1, JSON.stringify({ amountOs: o.amountOs, txNonce: s.txNonce, expected: status.expectedNonce }));
-      const chainTx = await nodeCall(h.fixtures.chain, 'getTxByHash', { hash: s.txHash });
-      const c = chainTx.body.response?.content ?? {};
-      check('driver chain readback: the same transaction from buyer to seller, 1500000000 OS, nonce 1', chainTx.simulated === 'fixture' && strip0x(c.from) === strip0x(address) && strip0x(c.to) === strip0x(h.listing.sellerAddress) && String(c.amount) === '1500000000' && c.nonce === 1);
-      check('receipt page shows the transaction hash', await pay.page.getByText(strip0x(s.txHash)).first().isVisible().catch(() => false) || await pay.page.getByText(`0x${strip0x(s.txHash)}`).first().isVisible().catch(() => false));
-    }
+    // C. Listing verification and purchases are off in this launcher.
+    const refused = await tool(null, 'get_listing', { listingId: h.listing.listingId, version: 1, seller: h.listing.seller }).then(() => 'answered', (error) => error.message);
+    check('get_listing refuses with not_configured: listing verification is off in this launcher', /not_configured/.test(refused), refused);
 
     // D. GitHub identity add through the shipped proof publisher.
     const add1 = await tool(provider, 'start_identity_action', { idempotencyKey: `otpkg-add-${Date.now()}`, action: 'add', kind: 'github', walletAddress: address });
@@ -672,7 +640,7 @@ export async function runCheck({ keep = false, overallTimeoutMs = DEFAULT_OVERAL
       const ids = handlesOf(await tool(provider, 'get_identities', { walletAddress: address }));
       check('get_identities after remove: observed, no github handle', ids.status === 'observed' && ids.web2 === 0 && ids.github.length === 0, JSON.stringify(ids));
       const nonce = await nodeCall(h.fixtures.chain, 'getAddressNonce', { address });
-      check('buyer nonce is 3 after payment, add and remove', nonce.body.response === 3, `nonce ${nonce.body.response}`);
+      check('wallet nonce is 2 after add and remove', nonce.body.response === 2, `nonce ${nonce.body.response}`);
     }
 
     // F. Encrypted backup restore in a fresh context, in named substeps. Each

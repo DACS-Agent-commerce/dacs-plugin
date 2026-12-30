@@ -116,25 +116,10 @@ test elsewhere.
 - Import the paper phrase in a fresh profile. Same address. A mistyped phrase must be
   refused, not turned into a different wallet.
 
-### 3. Purchase: amount, approval, receipt
+### 3. Purchase: not part of this plan
 
-- Link the embedded wallet to your test account (the wallet-link page asks for one
-  signature; it moves no funds).
-- Ask for a fixed-price purchase of a SIMULATED listing. Open the approval link.
-- On the purchase page, check the listing, seller payee, amount (DEM and OS), network
-  and your wallet. Click "Approve exact terms", then approve the sign request in the
-  wallet dialog.
-- The wallet then shows a second dialog for the transaction. Before you approve, its
-  exact content must show the same payee (`to`), the same amount and your wallet
-  (`from`). If anything differs, reject.
-- Reject once first. Nothing may be sent, and the purchase must stay unpaid.
-- Then approve. The page must show "Simulated purchase receipt" with the transaction
-  hash, block, amount, payee and your wallet. `get_purchase_status` must say
-  `settled_verified` with simulated evidence.
-- If the page reports an unknown outcome, do NOT retry. Retry is blocked by design.
-  With the purchase's wallet connected, the purchase page reports the hash that it
-  knows. `verify_deal` only reads the saved purchase: a hash given to it must match
-  the recorded one, and it cannot save a new hash.
+The offline launcher offers no purchase, so there is no purchase to approve here.
+The automated purchase checks of the wallet are listed above.
 
 ### 4. Identity actions: limits
 

@@ -3,7 +3,7 @@
 This guide is for a person trying the installed DACS ChatGPT plugin package:
 
 - **Installed-package usage:** run the server from a package tarball and check it locally.
-- **Installed offline fixture operator:** try the built-in wallet and simulated commerce without a wallet extension or live services.
+- **Installed offline fixture operator:** try the built-in wallet, sign-in and simulated identity links without a wallet extension or live services. It offers no purchase.
 - **Source-developer fixture tests:** run the repository's test suites against simulated services.
 
 These instructions do not connect to ChatGPT or the live Demos testnet. The embedded wallet uses the real SDK to create fresh local keys, but its automated write flows use visibly simulated fixtures and no funds. This partial-v2 build has **not** been accepted: every live check is still outstanding. The external security review is on hold.
@@ -29,9 +29,9 @@ and supports encrypted backup, lock/unlock and approved signing. Its phrase and
 password stay in that browser page, never in ChatGPT or the server. It is not
 security reviewed. The external security review is on hold. On a normal server, writes are off; in the
 explicit simulated-loopback profile, which the installed offline tester
-launcher uses, it supports native fixed-price purchases, GitHub/Twitter identity
-add/remove. Listing publication is unavailable in this plugin. The fixture
-provides the baseline seller and Listing; use your throwaway buyer wallet.
+launcher uses, it supports GitHub/Twitter identity add/remove. That launcher
+offers no purchase. Listing publication is unavailable in this plugin. The
+fixture provides the baseline seller and Listing; use your throwaway wallet.
 See `OVERNIGHT-CORE.md` for historical v1 publication context (operator recovery
 only), and `OFFLINE-TESTER.md` for
 the installed simulated setup and `EMBEDDED-WALLET-TESTER.md` for key lifecycle
@@ -87,9 +87,8 @@ This shipped operator starts the normal app and fresh loopback-only chain,
 directory and proof fixtures. It prints the MCP URL, embedded-wallet page and
 local proof publisher. Use a fresh throwaway wallet; never enter its recovery
 material into chat. Follow `OFFLINE-TESTER.md` for normal OAuth sign-in, wallet
-linking, the fixed-price fixture purchase, GitHub/Twitter association and
-removal, backup/recovery and clean shutdown. A simulated receipt is not testnet
-settlement. No real GitHub/X post is needed or made.
+linking, GitHub/Twitter association and removal, backup/recovery and clean
+shutdown. The launcher offers no purchase. No real GitHub/X post is needed or made.
 
 ### Run the normal server without fixtures
 

@@ -1,6 +1,4 @@
-> Seller publication steps below are historical v1 only: v2 has no publication tools or signing routes. Use the baseline fixture for v2 buyer checks.
-
-> V2 simulated buyer testing remains available. Listing publication and seller sign-in are retired; seller workflow sections below describe v1 only. Contact the operator for historical publication recovery. A separate seller kit is coming.
+> The launcher offers no purchase and no listing publication. It covers the built-in wallet, sign-in, GitHub/Twitter identities, the checklist and the two downloads. Contact the operator for historical publication recovery. A separate seller kit is coming.
 
 # Offline tester launcher (SIMULATED fixtures only)
 
@@ -13,8 +11,8 @@ tools.
 - The external security review is on hold.
 - Live, testnet, ChatGPT and security acceptance are all held. This partial v2 build is
   **not** accepted.
-- When a fixture accepts a payment or identity change, that is a simulated
-  receipt, not settlement. A successful model reply is not settlement either.
+- When a fixture accepts an identity change, that is a simulated observation,
+  not a real link. A successful model reply is not evidence either.
 
 ## What it starts
 
@@ -23,7 +21,7 @@ Everything listens on `127.0.0.1` on free ports, fresh for each run.
 | Service | What it is |
 | --- | --- |
 | Plugin | The normal plugin app (`src/config.mjs` + `src/app.mjs`), unchanged. It keeps its normal OAuth, portal approval and independent chain-readback rules, and the launcher adds no routes to the app. Separately, the launcher's own HTTP server answers `/tester/` for the offline-only guided tester dashboard (unless `--no-dashboard`) and passes every other request to the app. The production binary never serves the dashboard. The launcher turns on the simulated-loopback embedded-wallet profile (see below). |
-| Fixture chain | A simulated Demos RPC. It serves the reads the plugin uses (including `GET /storage-program/<stor-…>`), the SDK's `getNetworkInfo`/`getNetworkParameters`/`getAddressNonce`/`getTweet`, and `execute` `confirmTx`/`broadcastTx` in the bundled demosdk 4.0.16 envelope. It accepts native DEM sends, GitHub/Twitter identity changes and storage-program CREATE writes (seller listing publication). |
+| Fixture chain | A simulated Demos RPC. It serves the reads the plugin uses (including `GET /storage-program/<stor-…>`), the SDK's `getNetworkInfo`/`getNetworkParameters`/`getAddressNonce`/`getTweet`, and `execute` `confirmTx`/`broadcastTx` in the bundled demosdk 4.0.16 envelope. It accepts native DEM sends, GitHub/Twitter identity changes and storage-program CREATE writes. The launcher itself offers only the identity changes. |
 | Fixture directory | A simulated Community directory. It starts with one visible fixed-price baseline listing and indexes seller registrations whose owner signature verifies, from the fixture chain's storage (see below). |
 | Proof publisher | A simulated GitHub/X stand-in. It offers `GET /users/<handle>` in the GitHub API shape, plus a plain form where you "publish" your wallet's proof text. |
 
@@ -36,10 +34,7 @@ Keys:
   seller. A fresh Ed25519 key is made with `node:crypto` for each run, used with
   the bundled `@kynesyslabs/dacs` canonical encoding, and never written to disk
   or printed.
-- **Your seller:** a listing you publish through the dashboard's seller wizard
-  (or `register_agent`) is signed by your own seller wallet in the portal. The
-  launcher holds no seller key for it.
-- **Buyer:** the launcher holds no buyer key. Your buyer key is created and
+- **Your wallet:** the launcher holds no key of yours. Your key is created and
   held in your browser by the experimental embedded wallet, or by your own
   wallet extension.
 
@@ -94,30 +89,25 @@ The launcher sets:
 
 With these, the app's same-origin wallet relay (`/portal/api/wallet-rpc`) forwards
 the browser SDK's requests to the fixture chain, and GitHub user lookups to the
-proof publisher. The embedded wallet can then pay, add or remove GitHub and
-Twitter identities, and publish a seller listing (sign the identity, listing
-and directory-registration messages, and send one storage-program CREATE),
-all against the fixtures.
+proof publisher. The embedded wallet can then add or remove GitHub and Twitter
+identities, all against the fixtures.
 
 `POST /portal/api/embedded-wallet/profile` on the plugin origin reports this
 public, non-secret profile; in the launcher it answers `writes:
 "simulated-loopback"`, `evidenceMode: "simulated-fixture"`, `label: "SIMULATED
 loopback fixture (not Demos testnet)"` and `capabilities: {payment: true,
-identity: true, publication: true}`. The source test `overnight-ui.test.mjs`
-checks this for both the programmatic launcher and the CLI.
-
-Payment and identities were exercised end to end from the installed tarball in
-real Chromium; built-in-wallet publication was exercised from source in real
-Chromium (`overnight-ui.browser.test.mjs`); see Tests below. Production and
-live enabling stay held.
+identity: true, publication: false}`. `payment: true` describes the wallet: it
+can sign a transfer on the fixture chain. It is not an offer: this launcher runs
+with SDK purchases off, so no purchase can be prepared. The source test
+`overnight-ui.test.mjs` checks the profile for both the programmatic launcher
+and the CLI. Production and live enabling stay held.
 
 ## Tester checklist (embedded wallet, all simulated)
 
 The guided tester dashboard (see `TESTER-DASHBOARD.md`) walks through these
-steps with buttons, without an MCP Inspector, and adds a seller wizard (publish
-your own listing, then buy it from a separate buyer). The manual MCP route
-below stays available. `OVERNIGHT-UI.md` is a step-by-step validation guide
-that needs no source.
+steps with buttons, without an MCP Inspector. The manual MCP route below stays
+available. `OVERNIGHT-UI.md` is a step-by-step validation guide that needs no
+source.
 
 1. **Start.** Run the launcher. Note the MCP URL and the proof publisher URL.
 2. **Sign in.**
@@ -128,25 +118,11 @@ that needs no source.
       page shows.
    4. Click **Connect wallet**, then **Sign in and allow**, and **Approve** the
       `account-login` request.
-3. **Find the listing.** `search_agents` with `offline fixture`, then
-   `get_listing`. Expect `transactable: true`, 1.5 DEM (`1500000000` OS) and
-   `chainMode: simulated-fixture`.
-4. **Buy.**
-   1. Call `prepare_purchase` and open its approval link.
-   2. Unlock the wallet, click **Connect wallet**, then **Approve exact terms**.
-   3. Approve the approval challenge.
-   4. Approve the transaction. It shows the seller, `1500000000`, your address,
-      the nonce and "SIMULATED".
-   5. **Expect a "Simulated purchase receipt"** with the transaction hash.
-      `get_purchase_status` should be `settled_verified`, with `settlement` showing:
-      - `chainMode: simulated-fixture`;
-      - payer = your address;
-      - payee = the listing seller;
-      - `amountOs: 1500000000`;
-      - `txNonce` = `expectedNonce` (1 for a fresh wallet).
-
-   This is a simulated receipt from the fixture chain, not real settlement.
-5. **Add a GitHub identity.**
+3. **Find the listing.** `search_agents` with `offline fixture` finds the
+   shipped listing as an unverified directory hint. `get_listing` answers
+   `not_configured`: listing verification is off in this launcher, and so are
+   purchases. That answer is expected; go on with the next step.
+4. **Add a GitHub identity.**
    1. Call `start_identity_action` with `action: add`, `kind: github` and open the link.
    2. Click **Use my connected wallet**, then **Get proof text from my wallet**, and approve.
    3. Open the proof publisher. Choose `github`, enter a handle (letters,
@@ -160,17 +136,17 @@ that needs no source.
    from the publisher. The source browser test `overnight-ui.browser.test.mjs`
    exercises Twitter add and remove through the dashboard with the embedded
    wallet; the installed-package checker still covers GitHub only.
-6. **Remove the identity.** Call `start_identity_action` with `action: remove`,
+5. **Remove the identity.** Call `start_identity_action` with `action: remove`,
    `kind: github`, `username: <handle>`. Then **Use my connected wallet**,
    **Approve in my wallet**, and expect "Association no longer observed on
    chain." Your published proof and past transactions are not deleted.
-7. **Back up and recover.**
+6. **Back up and recover.**
    1. In the unlocked wallet, choose **Export encrypted backup** and keep the text.
    2. In a fresh browser profile on the same origin, open the embedded-wallet
       page, choose **Restore backup**, paste the text, and **Unlock** with your
       password.
    3. Expect the same address.
-8. **Stop.** Press Ctrl-C. Every listener closes and the state is deleted.
+7. **Stop.** Press Ctrl-C. Every listener closes and the state is deleted.
 
 ## What the fixture chain checks
 
@@ -201,20 +177,18 @@ data, salt, …}]`):
 
 The stored bytes are exactly `data`, owned by `content.from`, served at
 `GET /storage-program/<stor-…>` as `{success, data, owner, programName}`. The
-fixture does not interpret the listing; the plugin's readback compares the
-canonical bytes the seller signed.
+fixture does not interpret the data.
 
 An accepted broadcast goes into a new block. The plugin then reads it back on
-its own, through `getTransactionStatus`/`getTxByHash`/`getBlockByNumber` (the
-pay-DEM observer), `gcr_routine getIdentities` and the storage-program read.
+its own, through `gcr_routine getIdentities`.
 
 ## What the fixture directory checks
 
 `GET /api/dacs/listings` (`q` matches title and description, `primaryClaim`,
 `category`, `limit` ≤ 50, `cursor`) and
 `GET /api/dacs/listings/<id>/<version>?seller=<claim>` serve the indexed
-listings. `POST /api/dacs/register` (the body the portal's **Register with
-directory** sends) is indexed only when:
+listings. `POST /api/dacs/register` (the Community registration body; no page of the
+launcher sends it) is indexed only when:
 
 - `primaryClaim` is `did:demos:agent:<64 lowercase hex>`, `displayName` is
   set, and `listingAnchors` holds 1 to 8 `stor-` locators;
@@ -228,8 +202,8 @@ Indexed anchors get the same summary shape as the baseline listing, with the
 content hash of the stored bytes; the answer is
 `{ok: true, ownerVerified: true, queued: false, indexed, skipped}`. Errors are
 `400` (malformed or stale), `401` (signature) or `422` (nothing indexable,
-with the reasons). The directory is still only a discovery hint: the plugin's
-`get_listing` verifies the chain bytes, signatures and validity itself.
+with the reasons). The directory is only a discovery hint; this launcher does
+not verify listings.
 
 ## Simulated limitations (exact)
 
@@ -256,8 +230,6 @@ with the reasons). The directory is still only a discovery hint: the plugin's
   binary encoding); there are no storage fees.
 - **Directory.** Registration indexes immediately (no queue); there is no
   revocation or de-listing.
-- **Storage fee.** The embedded wallet shows the SDK's storage fee and gas for
-  the write; the fixture chain charges nothing (no balances).
 - **Limits.**
   - Request bodies: 256 KiB (64 KiB for the directory, 4 KiB for proofs).
   - Request timeout: 15 s.
@@ -273,41 +245,29 @@ You lose it if you:
 - clear the site data;
 - use another browser.
 
-The dashboard keeps the seller and buyer sign-ins for the whole launcher
-run, so a new profile shows **Sign in** / **Sign in as seller** disabled,
-and the portal links need the old wallet.
+The dashboard keeps the sign-in for the whole launcher run, so a new profile
+shows **Sign in** disabled, and the portal links need the old wallet.
 
-The dashboard says this where you need it:
-
-- next to each sign-in: "Your built-in wallet is stored in this browser
-  profile. Keep using the same browser window for the whole run. Lost it (new
-  window or profile, cleared site data)? Press Start over as a new buyer (or
-  seller) and sign in with a new wallet, or restart the launcher.";
-- next to the purchase and publication portal links: "Approve with the same
-  built-in wallet that signed in …".
+The dashboard says this next to the sign-in: "Your built-in wallet is stored in
+this browser profile. Keep using the same browser window for the whole run. Lost
+it (new window or profile, cleared site data)? Press Start over as a new buyer
+and sign in with a new wallet, or restart the launcher."
 
 **Start over (same run).**
 
-1. Press **Start over as a new buyer** (step 2) or **Start over as a new
-   seller** (S1). The role shows `Not signed in.` / `Seller not signed in.`,
-   and focus moves to its sign-in button.
-2. Sign in with a new built-in wallet and continue. A new buyer wallet
-   completing a baseline purchase was checked; so was a new seller wallet
-   preparing a new listing.
+1. Press **Start over as a new buyer** (step 2). The page shows `Not signed
+   in.`, and focus moves to **Sign in**.
+2. Sign in with a new built-in wallet and continue.
 
 The earlier session is not deleted and nothing on the plugin, fixture chain or
 directory is changed or cancelled.
 
 - The dashboard lists it under **Earlier buyer sign-ins in this run (as last
-  observed)** or **Earlier seller sign-ins in this run (as last observed)**:
-  the old wallet, and the purchase or listing with the status it last had.
-  For example: "purchase pur_… for offline-fixture-report was
-  awaiting_approval. Last observed status, not refreshed; only that wallet can
-  approve anything still pending."
-- Anything still pending stays with the old wallet. If you still have that
-  wallet, cancel a pending purchase (**Cancel pending purchase**) or listing
-  (**Cancel unpublished listing**) before **Start over**.
-- The evidence file lists these under `earlier`.
+  observed)**: the old wallet and its identity actions with the status they last
+  had. Only that wallet can approve anything still pending.
+- To free the old wallet, cancel an open identity action on its portal page
+  (**Cancel this identity action**) before **Start over**.
+- The evidence file lists these sessions under `earlier`.
 
 **Or restart the launcher**, which starts a fresh run with nothing left over.
 
@@ -353,8 +313,7 @@ portal's report never reached the server). This is unchanged: the action
 stays open until chain readback shows the change. Meanwhile, that wallet's
 new identity actions are refused with `identity_operation_in_progress`, and
 the action can no longer be cancelled ("An identity action can be cancelled
-only before your wallet is asked; this one was already asked."). Purchases
-and publications are not affected.
+only before your wallet is asked; this one was already asked.").
 
 ### On the tester dashboard
 
@@ -369,7 +328,7 @@ The dashboard follows the same rule, in the same running launcher:
    then shows `association_observed` and the handle.
 
 No launcher restart is needed. A restart still works, but it starts a fresh run
-and discards every sign-in, listing, purchase and identity from the old one.
+and discards every sign-in, search and identity from the old one.
 
 ## Reset, persistence and recovery
 
@@ -411,9 +370,9 @@ the installed-artifact checker verifies this.
   2. Imports and starts the **installed** launcher, recording every module it
      resolves.
   3. Drives real Chromium (`DACS_TEST_CHROME`) through: OAuth sign-in with a
-     fresh embedded wallet; listing verification; an exact-terms purchase with
-     one broadcast and the server's receipt; GitHub add/remove through the
-     proof publisher; backup restore.
+     fresh embedded wallet; the directory hint and the `not_configured` answer
+     of `get_listing`; GitHub add/remove through the proof publisher; backup
+     restore.
   4. Checks stop and reset.
   5. Runs the installed CLI `--json` with SIGTERM.
 
@@ -433,7 +392,7 @@ the installed-artifact checker verifies this.
   secret scan, its TCP port probe and argument parsing.
 - **`test/offline-tester.test.mjs`:** covers
   - start/stop;
-  - the MCP listing workflow and refusal without OAuth;
+  - the MCP listing search and refusal without OAuth;
   - the core profile (relay and GitHub lookup through the app);
   - the SDK wire envelope (`getTweet`, confirm fields, broadcast `txHash`);
   - fixture confirm/broadcast with ed25519 verification and independent readback;
@@ -445,5 +404,5 @@ the installed-artifact checker verifies this.
   embedded-wallet page from the launched plugin, and round-trips the proof form.
 - **`test/overnight-ui.test.mjs`** and
   **`test/browser/overnight-ui.browser.test.mjs`:** storage-program writes,
-  directory indexing, and the dashboard seller wizard with a separate buyer;
-  see `OVERNIGHT-UI.md`.
+  directory indexing, and the dashboard sign-in, search box, identities,
+  restart notice and evidence file; see `OVERNIGHT-UI.md`.

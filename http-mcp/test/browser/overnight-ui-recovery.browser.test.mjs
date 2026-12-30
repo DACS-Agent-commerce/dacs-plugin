@@ -25,7 +25,6 @@ import { chromium } from 'playwright-core';
 import { startOfflineTester } from '../../bin/dacs-chatgpt-offline-test.mjs';
 import { Profile } from '../helpers/overnight-ui-browser.mjs';
 import { FAILED_BEFORE_SEND, isClosedNotSent, mistypedPost } from '../helpers/closure-acceptance-identity.mjs';
-import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
 
 const CHROME = process.env.DACS_TEST_CHROME;
 const TW_HANDLE = `p7_tw_${Math.random().toString(36).slice(2, 6)}`; // Twitter allows "_"
@@ -64,7 +63,7 @@ const statusOf = async (id) => (await t.textOf(id)).trim().match(/^[a-z_]+/)?.[0
 test('setup: built-in wallet, buyer sign-in', { timeout: 120_000 }, async () => {
   await t.open();
   await t.createWallet();
-  await t.signIn('buyer');
+  await t.signIn();
 });
 
 test('trigger: the built-in wallet refuses a Twitter add (mistyped post URL) before signing; the portal explains it and closes the action', { timeout: 120_000 }, async () => {
@@ -132,17 +131,6 @@ test('same wallet, same run, no restart: Add starts a NEW Twitter action and the
   await t.waitText('tw-add-status', /^association_observed/);
   assert.equal(await t.dash.locator('#restart-notice').isVisible(), false, 'no launcher restart happened');
   seen.sameRunRecovery = 'works: same wallet, same run, no restart, Twitter add observed';
-});
-
-test('same wallet, same run: purchases are not blocked', { timeout: 60_000 }, async () => {
-  await requireSdkPurchases(h.origin);
-  await t.click('Find test service');
-  await t.waitText('v-result', /^Verified: transactable$/);
-  await t.click('Prepare simulated purchase');
-  await t.waitText('p-status', /^awaiting_approval/);
-  await t.click('Cancel pending purchase');
-  await t.waitText('p-status', /^cancelled$/);
-  seen.purchaseUnaffected = true;
 });
 
 test('same run: Sign in stays disabled; the only way to another buyer wallet in this run is Start over as a new buyer', async () => {

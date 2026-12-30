@@ -29,6 +29,7 @@ const fail = { pass: 0, fail: 1, skip: 0, todo: 0, cancel: 0 };
 const pass = { ...fail, pass: 1, fail: 0 };
 const identity = ({ file, test, card }) => ({ file, test, card });
 const same = (a, b) => a.file === b.file && a.test === b.test;
+const isRetired = entry => entry.kind === 'retired-row';
 const encode = lines => lines.map(line => JSON.stringify(line)).join('\n') + '\n';
 
 function setup(t, { later = true } = {}) {
@@ -41,8 +42,12 @@ function setup(t, { later = true } = {}) {
   const fixture = read('./fixtures/deferred-pass-allowlist.json');
   const log = read('./fixtures/deferred-pass-revisions.json');
   const registry = read('./expected-until-card.json');
+  // These tests replay the states before the launcher's rows were retired; the retirement has a test of its own.
+  const retired = log.revisions.filter(isRetired);
+  assert.equal(retired.length, 10);
+  log.revisions = log.revisions.filter(entry => !isRetired(entry));
   const missing = fixture.rows.filter(row => !registry.some(item => same(item, row)));
-  const expectedMissing = fixture.rows.filter(row => row.card !== 'P42aa2b' || BROWSER_GROUP_1_KEYS.has(JSON.stringify([row.file, row.test])));
+  const expectedMissing = fixture.rows.filter(row => row.card !== 'P42aa2b' || BROWSER_GROUP_1_KEYS.has(JSON.stringify([row.file, row.test])) || retired.some(item => same(item, row)));
   assert.deepEqual(missing.map(identity), expectedMissing.map(identity));
   registry.push(...missing.map(row => ({ ...row })));
   const added = log.revisions.find(entry => entry.stage === 't27w');
@@ -109,6 +114,35 @@ test('the frozen fixture holds exactly 32 six-field rows with unique identities,
   const w = setup(t);
   writeFileSync(w.frozenPath, frozen + ' ');
   w.refused();
+});
+
+test('a retired browser row is accepted only while it is neither listed nor run, and only with its exact card and recorded cause', t => {
+  const retire = row => ({ kind: 'retired-row', ...identity(row), old: row.expect, new: null, reason: 'The feature was removed' });
+  const [row, other] = browserHeld;
+  function retiredSetup(entry = retire(row)) {
+    const w = setup(t);
+    w.log.revisions.push(entry);
+    w.registry.splice(w.registry.findIndex(item => same(item, row)), 1);
+    delete w.lines.get(row.file).events[row.test];
+    return w;
+  }
+  const good = retiredSetup();
+  good.accepted('A', [row]);
+  good.lines.get(row.file).events[row.test] = { ...pass };
+  good.refused(row);
+  const listed = retiredSetup();
+  listed.registry.push({ ...row });
+  listed.refused(row);
+  const more = retiredSetup();
+  more.registry.splice(more.registry.findIndex(item => same(item, other)), 1);
+  more.refused(other);
+  for (const change of [{ card: 'P41d' }, { old: row.expect + ' ' }, { new: row.expect }, { test: 'unknown' }]) retiredSetup({ ...retire(row), ...change }).refused();
+  const twice = retiredSetup();
+  twice.log.revisions.push(retire(row));
+  twice.refused();
+  const outside = setup(t);
+  outside.log.revisions.push(retire(outside.fixture.rows.find(item => item.file === delivery[0].file && item.test === delivery[0].test)));
+  outside.refused();
 });
 
 test('state A: every fixture row live with one exact failure and a non-null file exit is accepted', t => {
@@ -389,6 +423,8 @@ test('the command audits the committed files, prints the state and exits 1 on a 
   const w = setup(t);
   const allRetired = w.fixture.rows.filter(row => row.card !== 'P42aa2b' || BROWSER_GROUP_1_KEYS.has(JSON.stringify([row.file, row.test])));
   w.remove(...allRetired);
+  // The command reads the committed revisions, and the tests of the retired rows no longer run.
+  for (const entry of read('./fixtures/deferred-pass-revisions.json').revisions.filter(isRetired)) delete w.lines.get(entry.file).events[entry.test];
   w.save();
   const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: w.dir, encoding: 'utf8' });
   const path = w.paths.resultsPath, before = readFileSync(path);

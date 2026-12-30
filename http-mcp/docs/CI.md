@@ -445,7 +445,7 @@ P42aa's PR, the last of those cards. The file is kept unchanged.
 
 ### Failing tests not covered by the baseline
 
-`test/expected-until-card.json` lists 14 cases. All 14 run in the browser. The
+`test/expected-until-card.json` lists 4 cases. All 4 run in the browser. The
 file is the source of truth. The runner removes the absolute run-directory prefix from failure messages before
 matching each entry's cause. A matching failure is expected until its card
 lands. A passing case, a different failure, or a missing case fails the gate.
@@ -457,27 +457,21 @@ directory segment and a file extension, such as `src/util/example.mjs`, or a
 package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 `expect`, as is an absolute path.
 
-- `test/browser/closure-dashboard-recovery.browser.test.mjs` — F1 [accepting control first]: a purchase settles with a receipt; Prepare then starts a new one and the settled purchase with its receipt stays listed, after reload and in the evidence file — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/embedded-wallet-flow.browser.test.mjs` — B1 [browser-real + sdk-real] portal purchase with the embedded wallet: exact-terms approval, one broadcast, simulated receipt — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-ui-recovery.browser.test.mjs` — same wallet, same run: purchases are not blocked — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-ui-start-over.browser.test.mjs` — accepting control: same profile, no reset, the buyer buys the baseline listing — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-ui-start-over.browser.test.mjs` — earlier buyer operations stay shown truthfully, bound to the old wallet, and are not changed — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-ui-start-over.browser.test.mjs` — lost wallet, buyer: a new built-in wallet signs in and completes a baseline purchase — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-ui.browser.test.mjs` — C1/C4/C5/C6 buyer: discovers the baseline listing, rejection, interruption, purchase settles only on readback — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-ui.browser.test.mjs` — C7 evidence download by keyboard reflects the actual workflow and carries no secrets — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/portal.browser.test.mjs` — changed listing terms surface before any signature is requested (F9) — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/portal.browser.test.mjs` — embedded wallet payment: another-network session sends nothing; the approval shows the full debit and the receipt its limits — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/portal.browser.test.mjs` — DACS purchase in the portal: Agreement, commitment-gated payment, evidence, delivery and counter-signature with the embedded wallet — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/tester-dashboard.browser.test.mjs` — guided dashboard: wallet, OAuth sign-in, verified listing, purchase receipt, GitHub add/remove, cancel, checklist, export — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-acceptance.browser.test.mjs` — OA-B1 [C1,C6] keyboard-only dashboard steps, wallet input errors, Escape-declined sign-in, retained unlock, keyboard approval — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
-- `test/browser/overnight-acceptance.browser.test.mjs` — OA-B2 [C4,C5,C7] interrupted purchase approval resumes without duplication; rejected/cancelled purchases never show success; export reflects actions — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 
 The `test/browser/` entries are the tests that drive a purchase, or read one an
 earlier test in the file makes. With SDK purchases off each stops at
 `requireSdkPurchases` (`test/helpers/sdk-purchases.mjs`) right before its first
 purchase step, with one fixed line; the steps before that call still run. The
-identity, sign-in, wallet-link and dashboard tests in the same files run in
-full.
+identity, sign-in and wallet-link tests in the same files run in full.
+
+The offline launcher's ten entries were removed together with its practice
+purchase. `test/fixtures/deferred-pass-revisions.json` records each as a
+`retired-row`: `scripts/audit-deferred-passes.mjs` accepts such a row only
+while the list no longer holds it and no results file names its test.
 
 The seller control of `test/mutant-helper-verdicts.test.mjs` was removed because
 it read `src/devnet-demo/seller-write-batch.mjs`, which is not carried; card P303a

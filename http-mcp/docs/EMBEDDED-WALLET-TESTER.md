@@ -70,7 +70,8 @@ native send, then lock/refusal with no second broadcast. The public transport
 shape and flags are documented in EMBEDDED-WALLET-SDK.md. A
 159-file source build passed 209 Node tests with no skips,
 TODOs or failures. This is ordinary fixture evidence, not live/security proof.
-Use OFFLINE-TESTER.md for installed-package human flows; the source-only
+Use OFFLINE-TESTER.md for installed-package human flows (wallet, sign-in and
+identities; no purchase); the source-only
 lifecycle harness is not shipped.
 
 ## Covered behaviour

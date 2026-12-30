@@ -15,8 +15,7 @@ import {
   browserPrerequisites, cleanupStack, launchBrowser, startLauncher, recordedContext, password, createOnWalletPage, useEmbedded,
   unlock, connect, openUnlocked, approve, reject, portalLog, step, accountWithEmbeddedWallet, dashboard, dashboardSignIn, popupFrom, tabStops, focusAndPress,
 } from '../helpers/overnight-acceptance-browser.mjs';
-import { ok, call, unique, demToOs } from '../helpers/overnight-acceptance-flows.mjs';
-import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
+import { ok, call, unique } from '../helpers/overnight-acceptance-flows.mjs';
 
 const root = cleanupStack();
 let browser;
@@ -57,7 +56,7 @@ async function createThrowawayWallet(rec, d) {
   return { pw, address };
 }
 
-test('OA-B1 [C1,C6] keyboard-only dashboard steps, wallet input errors, Escape-declined sign-in, retained unlock, keyboard approval', { timeout: 180_000 }, async (t) => {
+test('OA-B1 [C1,C6] keyboard-only wallet creation and sign-in: wrong-password and unlock messages, Escape-declined sign-in, retained unlock, keyboard approval', { timeout: 180_000 }, async (t) => {
   const { h, rec, d } = await freshTester(t);
   const page = d.page;
   // C1: persistent simulation labels.
@@ -72,7 +71,8 @@ test('OA-B1 [C1,C6] keyboard-only dashboard steps, wallet input errors, Escape-d
   t.diagnostic(`tab stops before sign-in: ${JSON.stringify(stops)}`);
   assert.equal(stops[0], 'Skip to steps');
   for (const name of ['Open the built-in wallet page', 'Sign in', 'Find test service']) assert.ok(stops.includes(name), `Tab reaches "${name}"`);
-  assert.ok(!stops.includes('Prepare simulated purchase'), 'Prepare is not reachable before sign-in');
+  for (const name of ['Add test GitHub identity', 'Add test Twitter identity', 'Refresh identities']) assert.ok(!stops.includes(name), `"${name}" is not reachable before sign-in`);
+  assert.equal(await page.getByRole('button', { name: /purchase|receipt/i }).count(), 0, 'no purchase is offered');
 
   // Wallet page opened with the keyboard; ordinary create-form input errors, then the accepting control.
   const [w] = await Promise.all([rec.context.waitForEvent('page', { timeout: 15000 }), focusAndPress(page, page.getByRole('link', { name: 'Open the built-in wallet page', exact: true }))]);
@@ -127,101 +127,14 @@ test('OA-B1 [C1,C6] keyboard-only dashboard steps, wallet input errors, Escape-d
   await approve(page, ['account-login', address], { keyboard: true });
   await page.waitForURL(/\/tester\//, { timeout: 20000 });
   await d.waitText('sign-in-status', new RegExp(`^Signed in\\. Linked wallet: ${address}$`));
-
-  // Primary steps continue from the keyboard.
-  await requireSdkPurchases(h.origin);
-  await focusAndPress(page, page.getByRole('button', { name: 'Find test service', exact: true }));
-  await d.waitText('v-result', /^Verified: transactable$/);
-  await focusAndPress(page, page.getByRole('button', { name: 'Prepare simulated purchase', exact: true }));
-  await d.waitText('p-status', /^awaiting_approval/);
-  assert.ok(await d.visible('receipt-waiting'), 'waiting is shown as not complete');
-  assert.equal(await d.visible('receipt'), false);
   assert.deepEqual(rec.consoleErrors, [], 'no console errors');
   assert.equal(h.chainStats().broadcastAccepted, 0, 'nothing was broadcast');
 });
 
-test('OA-B2 [C4,C5,C7] interrupted purchase approval resumes without duplication; rejected/cancelled purchases never show success; export reflects actions', { timeout: 240_000 }, async (t) => {
+test('OA-B2 [C7] feedback export after sign-in reflects the actions taken and carries no address, password, link or token', { timeout: 180_000 }, async (t) => {
   const { h, rec, d } = await freshTester(t);
   const { pw, address } = await createThrowawayWallet(rec, d);
   await dashboardSignIn(d, pw, address);
-  await requireSdkPurchases(h.origin);
-  await d.click('Find test service');
-  await d.waitText('v-result', /^Verified: transactable$/);
-  const priceOs = demToOs(h.listing.price.amount);
-
-  // 1) Interrupt: reload the portal while the transfer approval is open.
-  await d.click('Prepare simulated purchase');
-  await d.waitText('p-status', /^awaiting_approval/);
-  const op1 = await d.textOf('p-op');
-  const reviewUrl = await d.page.locator('#purchase-review').getAttribute('href');
-  const portalPage = await rec.context.newPage();
-  await openUnlocked(portalPage, reviewUrl, pw, address);
-  const base = h.chainStats().broadcastAccepted;
-  await portalPage.getByRole('button', { name: 'Approve exact terms' }).click();
-  await approve(portalPage, ['approve-purchase', h.listing.sellerAddress]);
-  await portalPage.locator('dialog').waitFor({ timeout: 20000 }); // transfer approval now open
-  await portalPage.reload();
-  await portalPage.getByRole('heading', { name: 'DEM testnet purchase status' }).waitFor({ timeout: 20000 });
-  assert.match(await portalPage.locator('#flow').innerText(), /payment_handoff/);
-  assert.equal(h.chainStats().broadcastAccepted, base, 'the interrupted approval sent nothing');
-  await d.click('Refresh receipt');
-  await d.waitText('p-status', /^payment_handoff/);
-  assert.equal(await d.visible('receipt'), false, 'an interrupted purchase shows no receipt');
-  await d.page.reload();
-  await d.waitText('p-status', /^payment_handoff/);
-  assert.equal(await d.textOf('p-op'), op1, 'dashboard reload keeps the same operation');
-
-  // Resume in the reloaded portal: one transfer, then the receipt.
-  await useEmbedded(portalPage);
-  assert.equal(await unlock(portalPage, pw), address);
-  await connect(portalPage, address);
-  await portalPage.getByRole('button', { name: 'Send payment from wallet' }).click();
-  await approve(portalPage, [h.listing.sellerAddress, priceOs, address]);
-  await portalPage.getByRole('heading', { name: 'Simulated purchase receipt' }).waitFor({ timeout: 30000 });
-  assert.equal(h.chainStats().broadcastAccepted - base, 1, 'exactly one broadcast after resume');
-  await portalPage.reload();
-  await portalPage.getByRole('heading', { name: 'Simulated purchase receipt' }).waitFor({ timeout: 20000 });
-  assert.equal(await portalPage.getByRole('button', { name: /Approve exact terms|Send payment from wallet/ }).count(), 0, 'a settled purchase offers no further approval');
-  await d.click('Refresh receipt');
-  await d.waitText('p-status', /^settled_verified$/);
-  assert.equal(strip0x(await d.textOf('r-payer')), strip0x(address));
-  assert.equal(strip0x(await d.textOf('r-payee')), strip0x(h.listing.sellerAddress));
-  assert.ok((await d.textOf('r-amount')).includes(priceOs));
-
-  // 2) Reject the signature: still awaiting approval, no receipt, nothing sent.
-  await d.click('Prepare simulated purchase');
-  await d.waitText('p-status', /^awaiting_approval/);
-  const op2 = await d.textOf('p-op');
-  assert.notEqual(op2, op1, 'a new purchase after a settled one is a new operation');
-  const review2 = await d.page.locator('#purchase-review').getAttribute('href');
-  await openUnlocked(portalPage, review2, pw, address);
-  await portalPage.getByRole('button', { name: 'Approve exact terms' }).click();
-  await reject(portalPage);
-  await portalPage.locator('#log .bad').first().waitFor({ timeout: 10000 });
-  await d.click('Refresh receipt');
-  await d.waitText('p-status', /^awaiting_approval/);
-  assert.equal(await d.visible('receipt'), false);
-
-  // 3) Approve the signature but reject the transfer: not completed, nothing sent.
-  await portalPage.getByRole('button', { name: 'Approve exact terms' }).click();
-  await approve(portalPage, ['approve-purchase']);
-  await reject(portalPage);
-  await portalPage.locator('#log .bad').last().waitFor({ timeout: 10000 });
-  assert.equal(h.chainStats().broadcastAccepted - base, 1, 'a rejected transfer is not broadcast');
-  await d.click('Refresh receipt');
-  await d.waitText('p-status', /^(payment_handoff|approved)/);
-  assert.equal(await d.visible('receipt'), false, 'a rejected transfer shows no receipt');
-
-  // 4) Cancel from the dashboard; the portal then offers nothing and shows no receipt.
-  await d.click('Cancel pending purchase');
-  await d.waitText('p-status', /^cancelled$/);
-  await portalPage.reload();
-  await portalPage.getByRole('heading', { name: 'DEM testnet purchase status' }).waitFor({ timeout: 20000 });
-  assert.match(await portalPage.locator('#flow').innerText(), /cancelled/);
-  assert.equal(await portalPage.getByRole('button', { name: /Approve exact terms|Send payment from wallet/ }).count(), 0, 'a cancelled purchase offers no approval');
-  assert.equal(await portalPage.getByRole('heading', { name: /purchase receipt/i }).count(), 0, 'a cancelled purchase shows no receipt');
-
-  // 5) Export: non-empty JSON in the task-owned download dir, reflecting these actions.
   const note = `overnight ${unique('note')}`;
   await d.page.getByLabel(/Your note/).fill(note);
   const [download] = await Promise.all([d.page.waitForEvent('download', { timeout: 15000 }), d.click('Download feedback file')]);
@@ -236,12 +149,13 @@ test('OA-B2 [C4,C5,C7] interrupted purchase approval resumes without duplication
   assert.match(data.notice, /SIMULATED/);
   assert.equal(data.feedback, note);
   assert.deepEqual(
-    { signIn: data.observed.signIn, verification: data.observed.listingVerification, purchase: data.observed.purchase, receipt: data.observed.receipt, identityAdd: data.observed.identityAdd },
-    { signIn: 'signed_in', verification: 'transactable', purchase: 'cancelled', receipt: 'not_observed', identityAdd: 'not_started' },
+    { signIn: data.observed.signIn, verification: data.observed.listingVerification, identityAdd: data.observed.identityAdd },
+    { signIn: 'signed_in', verification: 'not_checked', identityAdd: 'not_started' },
   );
   for (const secret of [strip0x(address), pw, 'http', 'Bearer', 'access_token']) assert.ok(!body.toLowerCase().includes(secret.toLowerCase()), 'export carries no address, password, link or token');
   t.diagnostic(`export bytes ${size}; observed ${JSON.stringify(data.observed)}`);
-  assert.deepEqual(rec.consoleErrors.filter((e) => !/Failed to load resource/.test(e)), [], 'no console errors other than refused HTTP requests');
+  assert.deepEqual(rec.consoleErrors, [], 'no console errors');
+  assert.equal(h.chainStats().broadcastAccepted, 0, 'nothing was broadcast');
 });
 
 for (const kind of ['github', 'twitter']) {

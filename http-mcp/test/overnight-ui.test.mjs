@@ -1,16 +1,13 @@
 // Retained simulated dashboard checks: fixture indexing, input validation,
-// purchase targets, evidence export and failure reporting. V2 has no seller
-// publication wizard. Browser execution is checked separately on the host.
+// evidence export and failure reporting. The dashboard has no purchase and no
+// seller publication wizard. Browser execution is checked separately on the host.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { contentHash } from '@kynesyslabs/dacs';
 import { startOfflineTester } from '../bin/dacs-chatgpt-offline-test.mjs';
 import { deriveStorageAddress } from '../bin/offline-fixtures/chain.mjs';
 import { registrationMessage } from '../bin/offline-fixtures/directory.mjs';
-import { validateListingInput, listingIdFor, publicationStages, buildEvidenceExport, CALLBACK_PATH, SELLER_CALLBACK_PATH } from '../bin/offline-fixtures/tester-dashboard.mjs';
-import {
-  createEphemeralWallet, dashboardClient, completeDashboardSignIn, signTransaction, broadcastTransaction, publishWithSyntheticWallet, payWithSyntheticWallet,
-} from './helpers/overnight-ui-actors.mjs';
+import { buildEvidenceExport } from '../bin/offline-fixtures/tester-dashboard.mjs';
+import { createEphemeralWallet, dashboardClient, signTransaction, broadcastTransaction } from './helpers/overnight-ui-actors.mjs';
 
 let h;
 let d;
@@ -22,7 +19,6 @@ after(async () => {
   await h?.stop();
 });
 
-const unique = (label) => `${label} ${Date.now().toString(36)}${Math.floor(Math.random() * 1e6).toString(36)}`;
 const storageCreate = (wallet, { nonce, programName = 'dacs1-test', data = { hello: 'fixture' }, storageAddress, encoding = 'json' }) => ({
   content: {
     type: 'storageProgram', from: wallet.address, to: storageAddress, amount: 0,
@@ -34,20 +30,6 @@ const readStorage = async (locator) => {
   const res = await fetch(`${h.fixtures.chain}/storage-program/${locator}`);
   return { status: res.status, body: await res.json() };
 };
-
-async function signIn(role, wallet) {
-  const out = await d.action(role === 'seller' ? 'seller-sign-in' : 'sign-in');
-  assert.equal(out.ok, true, out.error);
-  const s = role === 'seller' ? out.state.seller.signIn : out.state.signIn;
-  assert.equal(s.status, 'redirected');
-  assert.equal(new URL(s.authorizationUrl).searchParams.get('redirect_uri'), `${h.origin}${role === 'seller' ? SELLER_CALLBACK_PATH : CALLBACK_PATH}`);
-  assert.equal(await completeDashboardSignIn(h, s.authorizationUrl, wallet, role === 'seller' ? SELLER_CALLBACK_PATH : CALLBACK_PATH), 303);
-  const state = await d.state();
-  const after = role === 'seller' ? state.seller.signIn : state.signIn;
-  assert.equal(after.status, 'signed_in', after.error ?? '');
-  assert.deepEqual(after.wallets, [wallet.address]);
-  return state;
-}
 
 // ---------------- launcher runs the publication-capable simulated profile ----------------
 async function embeddedProfile(origin) {
@@ -171,8 +153,6 @@ test('fixture directory: refuses unsigned, stale or unowned registrations with p
 });
 
 test('dashboard actions refuse empty or out-of-order input with plain messages', async () => {
-  const st = await d.state();
-  assert.equal(st.seller.signIn.status, 'signed_out');
   assert.match((await d.action('seller-register', { title: 'Valid title', priceDem: '1' })).error, /unknown action/i);
   assert.match((await d.action('seller-refresh')).error, /unknown action/i);
   assert.match((await d.action('search-listings', { query: '   ' })).error, /Type part of a service title/);
@@ -187,14 +167,12 @@ test('evidence export never carries portal links, OAuth values or idempotency ke
   const state = {
     signIn: { status: 'signed_in', wallets: [`0x${'a'.repeat(64)}`], authorizationUrl: 'http://127.0.0.1:1/oauth?code=SECRETCODE' },
     listing: { discovery: null, verification: null, search: null },
-    purchase: { operationId: 'pur_x', status: 'awaiting_approval', approvalUrl: 'http://127.0.0.1:1/portal/p#t=HANDOFF', idempotencyKey: 'tester-buy-KEY', terms: { listingId: 'l', amount: '1 DEM', amountOs: '1000000000', network: 'offline-fixture', payee: 'p' }, receipt: null },
-    identity: { add: { status: 'prepared', portalUrl: 'http://x/#t=ID', idempotencyKey: 'tester-add-K' }, remove: null, observed: null },
+    identity: { add: { operationId: 'idn_x', status: 'prepared', portalUrl: 'http://x/#t=HANDOFF', idempotencyKey: 'tester-add-K' }, remove: null, observed: null },
     checklist: { lock: true },
-    seller: { signIn: { status: 'redirected', wallets: [], authorizationUrl: 'http://127.0.0.1:1/auth?state=STATEVALUE' }, listing: { idempotencyKey: 'tester-sell-K', operationId: 'pub_y', portalUrl: 'http://x/#t=PUB', title: 'T', priceDem: '1', publicationStatus: 'awaiting_identity_signature' } },
     activity: [{ at: 'now', action: 'sign-in', ok: true }],
   };
   const text = JSON.stringify(buildEvidenceExport(state, { runId: 'r' }));
-  assert.doesNotMatch(text, /SECRETCODE|HANDOFF|STATEVALUE|#t=|tester-(buy|sell|add)-K/);
-  assert.match(text, /awaiting_approval/);
-  assert.match(text, /"unfinished":\[/);
+  assert.doesNotMatch(text, /SECRETCODE|HANDOFF|#t=|tester-add-K/);
+  assert.match(text, /"unfinished":\[\{"step":"identity-add","status":"prepared"/);
+  assert.doesNotMatch(text, /purchase|receipt/i, 'the evidence file holds no purchase');
 });
