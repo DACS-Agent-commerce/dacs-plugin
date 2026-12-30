@@ -657,12 +657,13 @@ export function createPayDriver({
               }
             }
           });
+          let priorRefusal;
           for (let isOpen = true; isOpen;) {
             const ended = await takePermit();
             if (ended) return ended;
             sendAnswer = sendError = preSendView = failure = null;
             claimDone = false;
-            const priorRefusal = guard.lastRefusal(purchaseId);
+            priorRefusal = guard.lastRefusal(purchaseId);
             try { await claimAndSend(); } catch (error) {
               // No wallet request was made. Only the guard can prove that the saved claim can be withdrawn.
               if (isClaimRefusal(error) && error.code === 'purchase_claim_mark_failed') {
@@ -694,7 +695,9 @@ export function createPayDriver({
           if (preSendView) return { paymentClaimed: claimDone, view: claimFailed ? heldClaim(preSendView, true) : preSendView };
           const view = await reportAndRecheck({ owner, purchaseId, operationId, token, sendAnswer, sendError, deadlineAt: capped, isStopped, markHistory });
           if (readers.operation(purchaseId)?.status === 'settled_verified') renewed.delete(purchaseId);
-          return { paymentClaimed: true, view };
+          const current = guard.lastRefusal(purchaseId);
+          const clockRefused = sendAnswer?.error?.code === 'unavailable' && current !== priorRefusal && current?.code === 'unavailable';
+          return { paymentClaimed: true, view: clockRefused && view.outcome.class === 'unknown' ? withCause(view, current.code) : view };
         },
       });
     } catch (error) {
