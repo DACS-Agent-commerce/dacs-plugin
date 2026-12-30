@@ -22,8 +22,6 @@ const ABSOLUTE_PATH = /(?:^|[^\w.-])\//;
 const DOT_SEGMENT = /(?:(?:^|[^\w.-]|\/)\.{1,2}\/|\/\.{1,2}(?![\w.-]))/;
 const CAUSE_TOKEN =/(?:^|[\s'"(])(?:[\w.-]+\/)+[\w.-]+\.[a-zA-Z0-9]+(?=$|[\s'":,)])|@[\w.-]+\/[\w.-]+@[0-9][\w.+-]*/;
 const TEST_ROOT = 'test';
-// Shared fixture modules named *.test.mjs that register no tests.
-const MODULES = ['test/dacs-loopback-fixture.test.mjs'];
 let ownTmp, current;
 
 // The test files under dir/prefix; browser files (browser/ and *.browser.test.mjs) only when browser is set.
@@ -31,7 +29,7 @@ export function discover(dir, prefix, browser = false) {
   return readdirSync(join(dir, prefix), { withFileTypes: true }).flatMap((entry) => {
     const file = `${prefix}/${entry.name}`;
     if (entry.isDirectory()) return ['fixtures', 'helpers', ...browser ? [] : ['browser']].includes(entry.name) ? [] : discover(dir, file, browser);
-    return entry.isFile() && entry.name.endsWith('.test.mjs') && (browser || !entry.name.endsWith('.browser.test.mjs')) && !MODULES.includes(file) ? [file] : [];
+    return entry.isFile() && entry.name.endsWith('.test.mjs') && (browser || !entry.name.endsWith('.browser.test.mjs')) ? [file] : [];
   });
 }
 
