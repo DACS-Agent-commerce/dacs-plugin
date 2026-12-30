@@ -214,7 +214,8 @@ this boundary: they still open a wallet, sign and broadcast themselves.
 
 The `stdio-mcp` workflow runs the checker's own tests with
 `npm run test:thin-plugin`. One of those tests expects the checker to exit `1`
-because of local copies in `src/dacs/` with no missing tool registrations. A
+because of the known `canonical-json:createReconciliation` false positive in
+`buyer/src/reconcile.mjs`, with no `local-dacs-module` copies remaining. A
 green step means the checker works as tested, not that this package passes it.
 CI does not run `npm run check:thin-plugin`.
 

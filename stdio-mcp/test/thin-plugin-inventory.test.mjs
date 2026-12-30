@@ -277,7 +277,13 @@ test('the source-tree assertion rejects every src/dacs/ path; a forbidden module
 
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url))], {encoding: 'utf8'});
   const report = JSON.parse(r.stdout);
+  assert.equal(r.status, 1, 'real-tree check exits 1 only for the known canonical-json:createReconciliation false positive');
+  assert.equal(report.exitCode, 1);
   assert.deepEqual(report.violations.filter(v => v.rule === 'local-dacs-module'), []);
+  assert.deepEqual(
+    report.violations.map(v => [v.rule, v.file, v.detail]),
+    [['local-protocol-primitive', 'buyer/src/reconcile.mjs', 'canonical-json:createReconciliation']],
+  );
   assert.equal(report.modules.includes('src/canonical.ts'), false, 'src/server.ts is no longer a scanOnlyRoot');
   const legacyCfg = path.join(tmpCopy, 'legacy-scan.json');
   fs.writeFileSync(legacyCfg, JSON.stringify({...config, scanOnlyRoots: ['src/server.ts']}));
