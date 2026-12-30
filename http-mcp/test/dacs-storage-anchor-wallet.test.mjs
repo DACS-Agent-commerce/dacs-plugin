@@ -143,7 +143,7 @@ async function sendLimitRequest(wide, anchorJournal) {
     connectWallet() {}
     getAddress() { return buyer.address; }
     connect(url) { this.rpc_url = url; }
-    getNetworkInfo() { return { forks: { osDenomination: { activated: true, activationHeight: 0 } } }; }
+    getNetworkInfo() { return { chainId: widest, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: true, activationHeight: 0 } } }; }
     nodeCall(method) {
       if (method === 'getAddressNonce') return request.transaction.content.nonce - 1;
       if (method === 'getNetworkParameters') return { networkFee: widest, rpcFee: widest };
@@ -162,7 +162,7 @@ async function sendLimitRequest(wide, anchorJournal) {
         context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
       edit('balance', 'remove', '1000000000'), edit('nonce', 'add', 1)];
       tx.hash = digest(JSON.stringify(c));
-      tx.signature = this.signMessage(tx.hash);
+      tx.signature = this.signMessage(`demos-tx:v1:${widest}:${tx.hash}`);
       return tx;
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }

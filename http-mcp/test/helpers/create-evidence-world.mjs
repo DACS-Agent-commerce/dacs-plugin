@@ -238,13 +238,14 @@ function requestFor(buyer, alternate) {
 // `orderContent` is an optional test-only sorter (defaults to identity; callers like wideSignedEnvelope sort tx.content before signing).
 // The two fees are safe whole-DEM integers. Their OS values are 25
 // digits, their sum uses 26, gas and three storage chunks each use 10, and additional fee uses 1.
-// `feeOs` replaces both fees in the signed content.
-export function signingNode(buyer, nonce, referenceBlock = max, orderContent = value => value, feeOs = os(max)) {
+// `feeOs` replaces both fees in the signed content. With a `chainId` its signatureDomain fork is active, and it signs in that form.
+export function signingNode(buyer, nonce, referenceBlock = max, orderContent = value => value, feeOs = os(max), chainId = undefined) {
+  const active = chainId !== undefined;
   return class {
     connectWallet() {}
     getAddress() { return buyer.address; }
     connect(url) { this.rpc_url = url; }
-    getNetworkInfo() { return { forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } }; }
+    getNetworkInfo() { return { forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: active } }, ...(active && { chainId }) }; }
     nodeCall(method) {
       if (method === 'getAddressNonce') return nonce - 1;
       if (method === 'getNetworkParameters') return { networkFee: max, rpcFee: max };
@@ -261,7 +262,7 @@ export function signingNode(buyer, nonce, referenceBlock = max, orderContent = v
         context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
       edit('balance', 'remove', os(1)), edit('nonce', 'add', 1)];
       tx.content = orderContent(c);
-      tx.hash = sha256Hex(JSON.stringify(tx.content)); tx.signature = this.signMessage(tx.hash);
+      tx.hash = sha256Hex(JSON.stringify(tx.content)); tx.signature = this.signMessage(active ? `demos-tx:v1:${chainId}:${tx.hash}` : tx.hash);
       return tx;
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
@@ -306,10 +307,10 @@ export async function issueCreate(transport, buyer, signed, clock, leaseId) {
   } finally { await transport.walletBinding({ phase: 'release', address, leaseId }); }
 }
 
-/** Captures a real wallet plan before egress, including the six approval amounts. */
+/** Captures a real wallet plan before egress, including the six approval amounts and the longest form that a record names for its signature. */
 export async function largeAgreement(alternate) {
   const buyer = party('buyer'), request = requestFor(buyer, alternate);
-  const record = await walletRecord(buyer, request, signingNode(buyer, request.transaction.content.nonce));
+  const record = await walletRecord(buyer, request, signingNode(buyer, request.transaction.content.nonce, max, undefined, undefined, max));
   record.approved.debit = { storageFeeOs: record.approved.storageFeeOs, gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),
     additionalFeeOs: '0', totalOs: os(2n * BigInt(max) + 4n) };
   assert.deepEqual(Object.values(record.approved.debit).map(v => v.length), [10, 10, 25, 25, 1, 26]);
