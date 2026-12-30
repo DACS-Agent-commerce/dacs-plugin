@@ -29,6 +29,17 @@ for (const moment of ['receipt', 'entry', 'row']) test(`after an end at the save
   pass(45);
   call = await w.serverTools();
   const next = answerOf(await call('dacs_buy', { ...w.request, new_purchase: true }));
+  if (moment === 'receipt') {
+    // DECIDED (on the later list): a stop right after the receipt was saved stays held for now.
+    assert.deepEqual([next.status, next.outcome?.class, next.outcome?.code], ['agreement_pending', 'unknown', 'buyer_operation_refused'], JSON.stringify(next));
+    assert.notEqual(next.purchaseId, id);
+    const ended = answerOf(await call('dacs_buy', { purchaseId: id }));
+    assert.deepEqual([ended.status, ended.outcome.code], ['agreement_pending', 'purchase_release_unproven']);
+    await w.closeServer();
+    assert.deepEqual(journalOf(w).entries[id], entry);
+    assert.deepEqual([w.sigs.transactions, sentOf(w)], [0, ['order']], 'no later order or payment was signed or sent while held');
+    return;
+  }
   assert.equal(next.status, 'settled_verified', JSON.stringify(next));
   assert.notEqual(next.purchaseId, id);
   const ended = answerOf(await call('dacs_buy', { purchaseId: id }));
