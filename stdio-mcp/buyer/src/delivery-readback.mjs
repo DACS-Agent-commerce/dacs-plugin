@@ -27,11 +27,11 @@ export function deliveryRefused(operation) {
   return last?.answer?.result?.answer?.status === 'rejected';
 }
 
-/** Only a delivery in the buyer's record or a final answer ends the wait at a payment stage. */
+/** Only a complete delivery in the buyer's record or a final answer ends the wait at a payment stage. */
 export function deliveryPending(operation) {
   const protocol = operation?.state?.protocol;
   return operation?.status === 'settled_verified' && DELIVERY_STAGES.includes(protocol?.stage)
-    && !protocol.delivery && !deliveryRefused(operation);
+    && (!protocol.delivery || Boolean(protocol.delivery.evidenceHold)) && !deliveryRefused(operation);
 }
 
 /** A signed payment request refusal that the client returns from its saved answer. Delivery is still unknown. */
