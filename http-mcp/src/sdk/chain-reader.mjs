@@ -118,7 +118,8 @@ function delegatedReads(chainReads, assertCurrent, confirmedCopy, transactionSta
     // A session that ended or an abort throws here as it does in the first read, whether the second read answered or failed.
     assertCurrent();
     options?.signal?.throwIfAborted?.();
-    return confirmedCopyMatchesChain({ seen, body, copy, hash }) ? { ...seen, sourceDisposition: 'included' } : UNVERIFIED_COPY;
+    // The client keeps the transaction it verified with this very object, so a copy of `seen` would settle nothing.
+    return confirmedCopyMatchesChain({ seen, body, copy, hash }) ? seen : UNVERIFIED_COPY;
   };
   return reads;
 }
