@@ -135,15 +135,6 @@
       "count": 1,
       "cause": "The scanner sees JSON.stringify and sort inside createRestartCheck. The module imports canonicalize from @kynesyslabs/dacs; JSON.stringify encodes schedule metadata, checks saved reason records and searches journal entries, and sort orders wallet keys so the active wallet is checked last.",
       "removal": "Retire the entry when the checker distinguishes unrelated JSON.stringify and sort calls inside one function from a canonical JSON serializer."
-    },
-    {
-      "plugin": "stdio-mcp",
-      "rule": "local-protocol-primitive",
-      "file": "buyer/src/reconcile.mjs",
-      "detail": "canonical-json:createReconciliation",
-      "count": 1,
-      "cause": "The scanner sees JSON.stringify and sort inside createReconciliation. The receipt check hashes the original transaction content. Separate sorts order delivery and payment reads.",
-      "removal": "Retire the entry when the checker distinguishes the separate receipt check and scheduling functions."
     }
   ],
   "unverifiable": [

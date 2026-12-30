@@ -123,6 +123,13 @@ test('the inventory keeps all six primitive families', () => {
   assert.deepEqual(config.primitives.find(p => p.id === 'execution-readback').references, ['getTxByHash']);
 });
 
+test('the qualification suite names this file and two of its tests', () => {
+  const file = 'test/thin-plugin-inventory.test.mjs', own = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+  const required = ['the inventory keeps the forbidden-directory fence', 'the inventory keeps all six primitive families'].map(test => ({file, test}));
+  assert.deepEqual(JSON.parse(fs.readFileSync(new URL('../qualification-suite.json', import.meta.url), 'utf8')), {kind: 'plugin-regression:stdio', runner: 'node-test', files: [file], required});
+  for (const {test: title} of required) assert.equal(own.split(`\ntest('${title}', `).length, 2, title);
+});
+
 test('The offline demo is gone and its terminal launcher stays in the tests', () => {
   const root = new URL('../', import.meta.url), at = name => new URL(name, root);
   const launcher = 'buyer/test/helpers/pty-launcher.py';
@@ -277,23 +284,16 @@ test('the source-tree assertion rejects every src/dacs/ path; a forbidden module
 
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url))], {encoding: 'utf8'});
   const report = JSON.parse(r.stdout);
-  assert.equal(r.status, 1, 'real-tree check exits 1 only for the known canonical-json:createReconciliation false positive');
-  assert.equal(report.exitCode, 1);
-  assert.deepEqual(report.violations.filter(v => v.rule === 'local-dacs-module'), []);
-  assert.deepEqual(
-    report.violations.map(v => [v.rule, v.file, v.detail]),
-    [['local-protocol-primitive', 'buyer/src/reconcile.mjs', 'canonical-json:createReconciliation']],
-  );
+  // No violation is left. The reads that the checker cannot follow are in the reviewed list of the import check, so the answer is still 2.
+  assert.deepEqual(report.violations, []);
+  assert.deepEqual([r.status, report.exitCode, report.status], [2, 2, 'unverifiable']);
   assert.equal(report.modules.includes('src/canonical.ts'), false, 'src/server.ts is no longer a scanOnlyRoot');
   const legacyCfg = path.join(tmpCopy, 'legacy-scan.json');
   fs.writeFileSync(legacyCfg, JSON.stringify({...config, scanOnlyRoots: ['src/server.ts']}));
   const lr = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url)), '--config', legacyCfg], {encoding: 'utf8'});
   const legacyReport = JSON.parse(lr.stdout);
   assert.deepEqual(legacyReport.waivers.filter(w => w.file === 'src/canonical.ts').map(w => w.primitive), ['canonical-json']);
-  assert.deepEqual(
-    legacyReport.violations.filter(v => v.rule === 'local-protocol-primitive').map(v => [v.rule, v.file, v.detail]),
-    [['local-protocol-primitive', 'buyer/src/reconcile.mjs', 'canonical-json:createReconciliation']],
-  );
+  assert.deepEqual(legacyReport.violations.filter(v => v.rule === 'local-protocol-primitive'), []);
 });
 
 test('src/server.ts registers none of the four purchase tools yet', () => {
@@ -752,10 +752,7 @@ test('real tree cases 9-12: all five entries pass callback proofs, and mutations
   // Case 9: present tree passes every entry's runtime reach and callback proof with zero inventory violations.
   const real = runOn(pkgRoot);
   assert.equal(real.report.summary.inventory.violations, 0, JSON.stringify(real.report.violations));
-  assert.deepEqual(
-    real.report.violations.map(v => [v.rule, v.file, v.detail]),
-    [['local-protocol-primitive', 'buyer/src/reconcile.mjs', 'canonical-json:createReconciliation']],
-  );
+  assert.deepEqual(real.report.violations, []);
   for (const row of real.report.entries) {
     assert.equal(row.reachesClient, true, row.name);
     assert.equal(row.callbackReachesClient, true, row.name);
@@ -818,6 +815,16 @@ test('real tree cases 9-12: all five entries pass callback proofs, and mutations
       assert.ok(r.report.violations.some(v => v.rule === 'local-protocol-primitive' && v.file === target), target);
     });
   }
+
+  // A canonical JSON copy planted beside the hash check and the two orderings of the real reconciliation is found.
+  withMutated('buyer/src/reconcile.mjs', s => {
+    const from = '  function isSameOrder(operation, receipt, slot, history, rows) {';
+    assert.ok(s.includes(from));
+    return s.replace(from, `  const keysOf = v => Object.keys(v).sort();\n  const encode = v => keysOf(v).map(k => JSON.stringify(k) + JSON.stringify(v[k])).join();\n${from}`);
+  }, r => {
+    assert.equal(r.status, 1);
+    assert.deepEqual(r.report.violations.map(v => [v.rule, v.file, v.detail]), [['local-protocol-primitive', 'buyer/src/reconcile.mjs', 'canonical-json:createReconciliation']]);
+  });
 
   // Case 11: stubbing discovery or purchase delegates on the real copy fails callback proof.
   for (const [label, file, from, to, expected] of [

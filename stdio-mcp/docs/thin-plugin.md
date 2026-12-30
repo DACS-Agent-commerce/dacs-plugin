@@ -127,6 +127,11 @@ kinds of local code are separate from the report's families above:
 | `payment-state` | Tracking the state of a payment. |
 | `execution-readback` | Reading whether a transaction executed. |
 
+A function that calls both `JSON.stringify` and `sort` counts as canonical JSON.
+It does not count when it only compares lists of keys, or when its parts that
+serialize and its parts that sort never use each other and each sort only puts
+records in order by their named fields or by a map lookup.
+
 ### Pinned SDK tarballs
 
 By default, an `@kynesyslabs/*` dependency has to come from the npm registry.
@@ -213,10 +218,10 @@ this boundary: they still open a wallet, sign and broadcast themselves.
 ## In CI
 
 The `stdio-mcp` workflow runs the checker's own tests with
-`npm run test:thin-plugin`. One of those tests expects the checker to exit `1`
-because of the known `canonical-json:createReconciliation` false positive in
-`buyer/src/reconcile.mjs`, with no `local-dacs-module` copies remaining. A
-green step means the checker works as tested, not that this package passes it.
+`npm run test:thin-plugin`. One of those tests expects the checker to find no
+violation in this package and to exit `2`, because of code that it cannot
+follow. A green step means the checker works as tested, not that this package
+passes it.
 CI does not run `npm run check:thin-plugin`.
 
 The `import-check.yml` workflow runs on every pull request and push. Its one job
@@ -237,16 +242,15 @@ checks nothing.
 
 ## Current result
 
-Over this package the checker exits `1` (`violation`). All five configured
-entries pass their runtime reach and callback proofs (`reachesClient: true` and
-`callbackReachesClient: true`), `src/dacs/` is gone, and there are zero
-inventory violations. Run it for the full list. A pass needs at least these to
+Over this package the checker exits `2` (`unverifiable`). There are no
+violations: all five configured entries pass their runtime reach and callback
+proofs (`reachesClient: true` and `callbackReachesClient: true`), and
+`src/dacs/` is gone. Run it for the full list. A pass needs at least these to
 be resolved:
 
-- `local-protocol-primitive`: one known false positive remains in
-  `buyer/src/reconcile.mjs` (`canonical-json:createReconciliation`), along with
-  the tracked `unverifiable` findings listed in
-  `scripts/ci/import-check-known-findings.json`.
+- The tracked `unverifiable` findings listed in
+  `scripts/ci/import-check-known-findings.json`, almost all of them reads of a
+  computed member.
 - For non-discovery entries, every module of a tool must reach
   `@kynesyslabs/dacs-client` through imports that run (for `dacs_search` and
   `dacs_get_listing`, the callback proof replaces the module rule on
