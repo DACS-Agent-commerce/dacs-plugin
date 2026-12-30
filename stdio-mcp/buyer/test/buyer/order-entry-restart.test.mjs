@@ -10,7 +10,7 @@ import { answerOf, entryOf, journalOf, nothingMore, openKilled, purchasesOf, row
 const { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs'), { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
 const STOP = 'STOP in the state folder', stateOf = (w, id) => journalOf(w).useIntents[id]['1:anchor-create'].writeState;
 
-for (const moment of ['receipt', 'entry', 'row']) test(`after an end at the save of the ${moment} a start has the entry of the order, and a later purchase pays once`, async t => {
+for (const moment of ['receipt', 'entry', 'row']) test(`after an end at the save of the ${moment} a start has the entry of the order, and ${moment === 'receipt' ? 'the wallet stays held' : 'a later purchase pays once'}`, async t => {
   const { w, id, pass } = await openKilled(t, moment);
   assert.deepEqual([Object.keys(journalOf(w).entries), stateOf(w, id)], [moment === 'row' ? [id] : [], 'issued']);
 

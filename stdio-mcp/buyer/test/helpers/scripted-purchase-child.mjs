@@ -147,32 +147,33 @@ network.sellers.set(cfg.sellerOrigin, { routes: sellerRoutes });
 let sigHooked = false;
 let msgSigs = 0;
 let txSigs = 0;
-const reportSig = async (kind) => {
+const sigReports = [];
+const reportSig = (kind) => {
   if (kind === 'message') msgSigs++; else txSigs++;
-  await postBridge('/sig', { kind }).catch(() => {});
+  sigReports.push(postBridge('/sig', { kind }).catch(() => {}));
 };
 async function hookSigsIfLoaded() {
   if (sigHooked) return;
-  try {
-    const { Demos } = await import('@kynesyslabs/demosdk/websdk');
-    const { Cryptography } = await import('@kynesyslabs/demosdk/encryption');
-    const origSign = Demos.prototype.sign;
-    Demos.prototype.sign = function sign(...args) {
-      reportSig('transaction');
-      return origSign.apply(this, args);
-    };
-    const origMsg = Demos.prototype.signMessage;
-    Demos.prototype.signMessage = function signMessage(...args) {
-      reportSig('message');
-      return origMsg.apply(this, args);
-    };
-    const origCrypto = Cryptography.prototype.sign;
-    Cryptography.prototype.sign = function sign(...args) {
-      reportSig('message');
-      return origCrypto.apply(this, args);
-    };
-    sigHooked = true;
-  } catch { /* loaded on demand when wallet opens */ }
+  const { loadNodeDemos } = await import(new URL('./wallet/node-demos-loading.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
+  await loadNodeDemos();
+  const { Demos } = await import('@kynesyslabs/demosdk/websdk');
+  const { Cryptography } = await import('@kynesyslabs/demosdk/encryption');
+  const origSign = Demos.prototype.sign;
+  Demos.prototype.sign = function sign(...args) {
+    reportSig('transaction');
+    return origSign.apply(this, args);
+  };
+  const origMsg = Demos.prototype.signMessage;
+  Demos.prototype.signMessage = function signMessage(...args) {
+    reportSig('message');
+    return origMsg.apply(this, args);
+  };
+  const origCrypto = Cryptography.prototype.sign;
+  Cryptography.prototype.sign = function sign(...args) {
+    reportSig('message');
+    return origCrypto.apply(this, args);
+  };
+  sigHooked = true;
 }
 
 let verifyDealCalls = 0;
@@ -245,6 +246,7 @@ const runtimeDeps = {
   purchaseConfig: { trustedNode, approvalOrigin: 'https://buyer.example.invalid' },
 };
 
+await hookSigsIfLoaded();
 const server = await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps });
 const client = new Client({ name: 'scripted-purchase-child', version: '1' });
 const [host, peer] = InMemoryTransport.createLinkedPair();
@@ -289,6 +291,7 @@ try {
 } finally {
   await client.close();
   await server.close();
+  await Promise.allSettled(sigReports);
 }
 
 process.stdout.write(JSON.stringify({

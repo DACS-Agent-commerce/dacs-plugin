@@ -18,7 +18,7 @@ async function openBeside(t, moment, minutes) {
   return { w, id, pass, buyNew: () => settle(adapter.buy({ ...w.request, newPurchase: true })) };
 }
 
-test('a server that was open all the time enters the order of an ended process before it starts another purchase, and not while a stop is there', async t => {
+test('a server that was open all the time enters the order of an ended process and keeps the wallet held, and not while a stop is there', async t => {
   const { w, id, pass, buyNew } = await openBeside(t, 'receipt', 3), none = nothingMore(w);
   w.raise('STOP in the state folder');
   assert.equal((await buyNew()).code, 'writes_stopped');

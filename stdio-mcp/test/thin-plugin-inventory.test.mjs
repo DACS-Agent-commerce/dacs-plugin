@@ -290,6 +290,10 @@ test('the source-tree assertion rejects every src/dacs/ path; a forbidden module
   const lr = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url)), '--config', legacyCfg], {encoding: 'utf8'});
   const legacyReport = JSON.parse(lr.stdout);
   assert.deepEqual(legacyReport.waivers.filter(w => w.file === 'src/canonical.ts').map(w => w.primitive), ['canonical-json']);
+  assert.deepEqual(
+    legacyReport.violations.filter(v => v.rule === 'local-protocol-primitive').map(v => [v.rule, v.file, v.detail]),
+    [['local-protocol-primitive', 'buyer/src/reconcile.mjs', 'canonical-json:createReconciliation']],
+  );
 });
 
 test('src/server.ts registers none of the four purchase tools yet', () => {
@@ -447,7 +451,7 @@ test('the signing and transmission seam keeps the purchase boundary', () => {
   assert.deepEqual(guards, ['start', 'purchase']);
   // Buy and the pay driver refuse right after reading their inputs. Only the local claim check precedes the driver.
   assert.match(buyer, /asyncbuy\(args,\{isJustOpened=false\}=\{\}\)\{const\{[^{}]+\}=purchaseInput\(args,'newPurchase'\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);/);
-  assert.match(buyer, /asyncresume\(input,\{isJustOpened=false\}=\{\}\)\{demand\(isObject\(input\)&&Reflect\.ownKeys\(input\)\.length===1&&Object\.hasOwn\(input,'purchaseId'\),'purchase_id_invalid'\);const\{purchaseId:askedId\}=input;demand\(isPurchaseId\(askedId\),'purchase_id_invalid'\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);if\(journal\.claimMark\)awaitjournal\.claimMark\.check\(\);/);
+  assert.match(buyer, /asyncresume\(input,\{isJustOpened=false\}=\{\}\)\{demand\(isObject\(input\)&&Reflect\.ownKeys\(input\)\.length===1&&Object\.hasOwn\(input,'purchaseId'\),'purchase_id_invalid'\);const\{purchaseId:askedId\}=input;demand\(isPurchaseId\(askedId\),'purchase_id_invalid'\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);if\(journal\.claimMark\)awaitjournal\.claimMark\.check\(\);letview=awaitpayDriver\.resume\(\{purchaseId:askedId\},\{isJustOpened\}\);/);
   assert.match(driver, /asyncfunctionresume\(input,\{isJustOpened=false\}=\{\}\)\{constpurchaseId=resumedId\(input\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);/);
   assert.ok(seamProblems('The plugin opens the wallet, calls `preparePay` and broadcasts.', refusal).length > names.length);
 });

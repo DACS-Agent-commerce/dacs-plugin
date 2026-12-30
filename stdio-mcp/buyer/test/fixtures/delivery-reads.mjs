@@ -14,6 +14,10 @@ export function nativePaymentEvidenceConfig(value) {
 
 export function readDemDeliveryReady({answer}) {
   if (evidence.rejectDelivery) return {disposition: 'rejected', reason: 'delivery does not match the agreement'};
-  return {disposition: 'present', delivery: {...answer.delivery, fulfilmentId: '1'.repeat(64), payloadHash: '2'.repeat(64),
+  // Real dem-delivery-consumer.mjs sets evidenceHold client-side when delivery evidence is not yet read back.
+  const hold = answer.delivery?.evidencePublication === 'held-readback-only' && !answer.delivery?.evidenceHold
+    ? {evidenceHold: {status: 'pending', logicalAddress: 'report-evidence', reason: answer.delivery.reason ?? 'waiting'}}
+    : {};
+  return {disposition: 'present', delivery: {...answer.delivery, ...hold, fulfilmentId: '1'.repeat(64), payloadHash: '2'.repeat(64),
     deliverableRef: {anchor: {kind: 'test', locator: 'report'}}, report: {title: 'Test report'}}};
 }
