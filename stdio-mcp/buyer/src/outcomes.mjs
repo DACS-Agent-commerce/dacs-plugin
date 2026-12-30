@@ -220,7 +220,7 @@ const NOT_FINISHED = 'has not finished its start', RECORD_SLOT = '1:anchor-creat
 const slotsOf = (useIntents, id) => useIntents[id] ?? {};
 const freeFrom = endsAt => `From ${endsAt} (UTC) on, it does not block a new purchase.`;
 /** The answers that carry a text about one Start, each with exactly that text, and the refusals of the client that name an open Start. */
-const startTexts = new WeakMap(), openStarts = new WeakMap();
+const startTexts = new WeakMap(), openStarts = new WeakMap(), openDecisions = new WeakSet();
 /** A refusal about the local purchase which must be resolved first. */
 export function orderOnHold(id) {
   const refusal = new OperationError('unresolved_payment', 'unresolved_payment', { operationId: id });
@@ -237,7 +237,9 @@ export function sayOpenDecision(view, { id, expiresAt }, declined, now) {
   const decision = declined ? `You declined purchase ${id}.` : `Purchase ${id} did not start.`;
   const window = now < end ? `It stays open until ${expiresAt} (UTC).` : `Its saved end of ${expiresAt} (UTC) has passed.`;
   const message = `${decision} ${window} You will not be asked again for this purchase.`;
-  return telling(Object.freeze({ ...view, message }), message);
+  const decisionView = telling(Object.freeze({ ...view, message }), message);
+  openDecisions.add(decisionView);
+  return decisionView;
 }
 const wholeTime = value => { const end = Date.parse(value); return !Number.isNaN(end) && new Date(end).toISOString() === value ? end : null; };
 /** Recorded-order views after restart whose own message was assigned here, while their payment remains held. */
@@ -313,6 +315,8 @@ const UNKNOWN_DISPATCH = `It is not known whether its order record was sent to t
  * has compared the purchase with the wallet's own history yet: then the answer leaves dispatch unknown.
  */
 export async function sayStart(view, read) {
+  // A stopped decision before the first approval has no reservation to report.
+  if (openDecisions.has(view)) return view;
   const { purchaseId, message, status, outcome } = view, isPageEnded = message === `${PAGE_ENDED} ${KEPT}`;
   const unknown = endingTexts(purchaseId)[2], isEndedKept = message === `${unknown} ${KEPT}`;
   const isEndedUnknown = outcome.code === 'ended_record_unknown' && (message === unknown || isEndedKept);
