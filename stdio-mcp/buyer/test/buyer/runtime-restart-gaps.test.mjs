@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { atWalletRecord, createPayBarrierTemplate, createPayBarrierWorld, MARKERS, openPayBarrierFromTemplate, settle } from '../helpers/pay-barrier-world.mjs';
-import { createAnchoredTemplate, createPayWorld, DAY, openFromTemplate, START } from '../helpers/pay-world.mjs';
+import { createAnchoredTemplate, createPayWorld, DAY, DEM, openFromTemplate, START } from '../helpers/pay-world.mjs';
 
 let barrierTpl = null;
 let anchoredTpl = null;
@@ -116,36 +116,73 @@ test('P49c1ac row 21: a purchase ended and freed before payment handoff is never
   assert.deepEqual((await next.saved(id)).entry, savedAfterEnd.entry);
 });
 
-test('P49c1ac row 22(b): midnight between recorded Approval 2 and coverage check refuses purchase_reservation_day_changed with zero signatures, then resume closes and cancels once', async t => {
-  const world = await createPayWorld(t, { startAt: MIDNIGHT - 60_000 });
-  const anchored = await world.startAnchored();
-  const id = anchored.id;
-  let moved = false;
-  world.on('guard.recordApproval2', async run => {
-    const out = await run();
-    if (!moved) {
-      moved = true;
-      world.advance(120_000);
-    }
-    return out;
+test('P49c1ac row 22(b): midnight between recorded Approval 2 and coverage check lets one resume pay on the new day if it fits, or refuses without signing if it has no room', async t => {
+  const oldDay = new Date(MIDNIGHT - 60_000).toISOString().slice(0, 10);
+  const newDay = new Date(MIDNIGHT + 60_000).toISOString().slice(0, 10);
+
+  await t.test('new day has room: resume pays once and counts on the new day', async t => {
+    const world = await createPayWorld(t, { startAt: MIDNIGHT - 60_000 });
+    const anchored = await world.startAnchored();
+    const id = anchored.id;
+    let moved = false;
+    world.on('guard.recordApproval2', async run => {
+      const out = await run();
+      if (!moved) {
+        moved = true;
+        world.advance(120_000);
+      }
+      return out;
+    });
+
+    const sigsBefore = world.effects().signatures;
+    const broadcastsBefore = world.node.broadcasts;
+    const first = await world.pay(anchored);
+    assert.equal(moved, true, 'clock crossed midnight right after Approval 2 was recorded');
+    assert.equal(first.code, null, first.message);
+    assert.equal(first.value.outcome?.cause ?? first.value.outcome?.code, 'purchase_reservation_day_changed', JSON.stringify(first.value));
+    assert.equal(world.effects().signatures - sigsBefore, 0);
+    assert.equal(world.node.broadcasts - broadcastsBefore, 0);
+
+    // DECIDED: the saved approval stands for the exact payment; one resume goes on and counts on the new day.
+    const resumed = await settle(world.payDriver.resume({ purchaseId: id }));
+    assert.equal(resumed.code, null, resumed.message);
+    assert.equal(resumed.value.status, 'settled_verified', JSON.stringify(resumed.value));
+    assert.equal(world.effects().signatures - sigsBefore, 1);
+    assert.equal(world.node.broadcasts - broadcastsBefore, 1);
+    const { active } = ledgerSummary(world);
+    assert.equal(active[oldDay], undefined, `old day must have no active debit: ${JSON.stringify(active)}`);
+    assert.equal(active[newDay]?.count, 1, `new day must count the one purchase: ${JSON.stringify(active)}`);
   });
 
-  const sigsBefore = world.effects().signatures;
-  const broadcastsBefore = world.node.broadcasts;
-  const first = await world.pay(anchored);
-  assert.equal(moved, true, 'clock crossed midnight right after Approval 2 was recorded');
-  assert.equal(first.code, null, first.message);
-  assert.equal(first.value.outcome?.cause ?? first.value.outcome?.code, 'purchase_reservation_day_changed', JSON.stringify(first.value));
-  assert.equal(world.effects().signatures - sigsBefore, 0);
-  assert.equal(world.node.broadcasts - broadcastsBefore, 0);
+  await t.test('new day has no room: resume refuses without a signature or payment', async t => {
+    const world = await createPayWorld(t, { startAt: MIDNIGHT - 60_000 });
+    const anchored = await world.startAnchored();
+    const id = anchored.id;
+    let moved = false;
+    world.on('guard.recordApproval2', async run => {
+      const out = await run();
+      if (!moved) {
+        moved = true;
+        world.advance(120_000);
+      }
+      return out;
+    });
 
-  // One resume in the same process should close and cancel once and send nothing.
-  const cancelsBefore = world.count('service.cancel');
-  const resumed = await settle(world.payDriver.resume({ purchaseId: id }));
-  assert.equal(resumed.code, null, resumed.message);
-  assert.equal(world.node.broadcasts - broadcastsBefore, 0);
-  assert.equal(world.effects().signatures - sigsBefore, 0);
-  assert.equal(world.count('service.cancel') - cancelsBefore, 1, JSON.stringify(resumed.value));
-  const saved = await world.saved(id);
-  assert.equal(saved.approval2.closed, true, 'recorded Approval 2 must be closed after resume');
+    const sigsBefore = world.effects().signatures;
+    const broadcastsBefore = world.node.broadcasts;
+    const first = await world.pay(anchored);
+    assert.equal(moved, true, 'clock crossed midnight right after Approval 2 was recorded');
+    assert.equal(first.code, null, first.message);
+    assert.equal(first.value.outcome?.cause ?? first.value.outcome?.code, 'purchase_reservation_day_changed', JSON.stringify(first.value));
+    assert.equal(world.effects().signatures - sigsBefore, 0);
+    assert.equal(world.node.broadcasts - broadcastsBefore, 0);
+
+    world.ledger.reserve({ priceOs: 1000n * DEM, networkFeeOs: 0n, storageFeeOs: 0n }, 'other');
+    const resumed = await settle(world.payDriver.resume({ purchaseId: id }));
+    assert.equal(resumed.code, null, resumed.message);
+    assert.notEqual(resumed.value.status, 'settled_verified', JSON.stringify(resumed.value));
+    assert.equal(resumed.value.outcome?.cause ?? resumed.value.outcome?.code, 'purchase_budget_cap_exceeded', JSON.stringify(resumed.value));
+    assert.equal(world.effects().signatures - sigsBefore, 0);
+    assert.equal(world.node.broadcasts - broadcastsBefore, 0);
+  });
 });
