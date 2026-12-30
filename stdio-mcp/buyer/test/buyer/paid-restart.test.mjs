@@ -51,7 +51,7 @@ const deliveredAnswer = () => ({
   evidenceHash: null,
 });
 const heldPaymentAnswer = () => ({ status: 'held', evidenceAddress: null, evidenceHash: null });
-const deliveryReadyAnswer = (evidenceHold) => ({
+const deliveryReadyAnswer = (isHeld) => ({
   status: 'payment-evidenced',
   evidenceAddress: null,
   evidenceHash: null,
@@ -59,8 +59,8 @@ const deliveryReadyAnswer = (evidenceHold) => ({
     status: 'delivery-ready',
     substrate: 'source-native-one-node-delivery',
     evidenceHash: '3'.repeat(64),
-    evidencePublication: 'deferred-to-explicit-sdk-finaliser',
-    ...(evidenceHold ? { evidenceHold } : {}),
+    evidencePublication: isHeld ? 'held-readback-only' : 'deferred-to-explicit-sdk-finaliser',
+    ...(isHeld ? { reason: 'delivery evidence readback is unavailable' } : {}),
   },
 });
 
@@ -532,8 +532,8 @@ for (const row of [
   { name: 'payment-observed with claim sent and unanswered', stopStep: 'payment-observed-claimed', hidePayment: false, paymentAnswer: () => ({ hold: true }), end: 'delivered' },
   { name: 'native-payment-evidence-held', stopStep: 'native-payment-evidence-held', hidePayment: false, paymentAnswer: heldPaymentAnswer, evidenceVisible: false, end: 'delivered' },
   { name: 'payment-evidenced', stopStep: 'payment-evidenced', hidePayment: false, paymentAnswer: heldPaymentAnswer, evidenceVisible: true, end: 'delivered' },
-  { name: 'delivery-ready with evidenceHold', stopStep: 'delivery-ready-held', hidePayment: false, paymentAnswer: () => deliveryReadyAnswer({ status: 'pending' }), evidenceVisible: true, end: 'delivered' },
-  { name: 'delivery-ready without evidenceHold', stopStep: 'delivery-ready', hidePayment: false, paymentAnswer: () => deliveryReadyAnswer(null), evidenceVisible: true, end: 'unchanged' },
+  { name: 'delivery-ready with evidenceHold', stopStep: 'delivery-ready-held', hidePayment: false, paymentAnswer: () => deliveryReadyAnswer(true), evidenceVisible: true, end: 'delivered' },
+  { name: 'delivery-ready without evidenceHold', stopStep: 'delivery-ready', hidePayment: false, paymentAnswer: () => deliveryReadyAnswer(false), evidenceVisible: true, end: 'unchanged' },
   { name: 'delivered', stopStep: 'delivered', hidePayment: false, paymentAnswer: deliveredAnswer, evidenceVisible: true, end: 'unchanged' },
   { name: 'payment_handoff before payment claimed', stopStep: 'payment_handoff', hidePayment: true, end: 'held-handoff' },
   { name: 'payment_handoff-claimed before payment signature', stopStep: 'payment_handoff-claimed', hidePayment: true, end: 'held' },
