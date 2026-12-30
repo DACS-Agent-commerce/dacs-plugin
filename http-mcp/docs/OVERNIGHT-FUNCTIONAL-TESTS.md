@@ -22,7 +22,7 @@ These test files exist only in a source checkout. The installed package does not
 | `test/helpers/overnight-acceptance-dashboard.mjs` | dashboard/portal driver; synthetic wallet-extension stand-in (labelled) | — |
 | `test/overnight-acceptance-core.test.mjs` | wallet profiles via the portal profile endpoint and config loader, source harness | `npm test` |
 | `test/browser/overnight-acceptance.browser.test.mjs` | real Chromium, offline launcher, dashboard, portal and embedded wallet | `npm run test:browser` |
-| `test/browser/overnight-acceptance-widget-click.browser.test.mjs` | real Chromium, fixture MCP Apps host (not ChatGPT) | `npm run test:browser` |
+| `test/browser/overnight-acceptance-widget-click.browser.test.mjs` | real Chromium, in-process MCP Apps UI host and recorded-capture enabled fixture (not ChatGPT or live testnet) | `npm run test:browser` |
 | `test/helpers/overnight-acceptance-flows.mjs` | API drivers and independent oracles | — |
 | `test/helpers/overnight-acceptance-browser.mjs` | browser drivers (roles, labels and visible text only) | — |
 | `test/browser/overnight-ui-recovery.browser.test.mjs` | real Chromium, guided dashboard: recovery after a pre-sign identity refusal | `npm run test:browser` |
@@ -135,4 +135,4 @@ The F1 page rendering (`#purchase-history`) is not checked here; this test check
 
 ### Widget (`overnight-acceptance-widget-click.browser.test.mjs`)
 
-**OA-W1** is one bounded run of 20 ordinary mouse clicks on "Open wallet approval": 12 in one frame and 8 in freshly mounted frames. Each click has the existing 5 s limit and the same passive counters. Clicks are never retried and the limit is never extended. A pass does not resolve the open observation in `TESTING.md`, and its cause stays unknown.
+This retained acceptance runs against the in-process MCP Apps UI host (`test/helpers/mcp-ui-host.mjs`) and the recorded-capture enabled RPC fixture (`test/helpers/enabled-rpc.mjs`, over simulated chain/directory fixtures). After the `get_listing` leg, negative probe and enabled positive probe, it executes 20 ordinary mouse clicks on "Open wallet approval" (12 in one reused frame and 8 in freshly mounted frames), waiting through one monotonic 5,000 ms deadline per click to catch late duplicates, checking zero served-frame wallet-provider requests and only `ui/open-link` bridge messages per click, and runs a separate two-frame isolation test. Clicks are never retried and the deadline is never extended. Failure diagnostics report counts and a URL-match boolean only, never approval URLs or handoff tokens.

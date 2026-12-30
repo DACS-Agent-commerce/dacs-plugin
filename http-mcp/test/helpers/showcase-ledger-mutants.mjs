@@ -105,8 +105,8 @@ export const mutations = [
   ['MCP renderer hook', 'src/mcp/ui.mjs', "+'</div>'+showcaseProgressHtmlForModel(d.showcaseProgress);purchaseAmount(", "+'</div>';purchaseAmount(", renderingTests],
   // DACS_SHOWCASE_LEDGER is src/switches/DACS_SHOWCASE_LEDGER.switch, parsed by config.mjs's shared flag code.
   ['Config default-off gate', 'src/config.mjs', "out[s.configKey] = env[s.env] === '1';", 'out[s.configKey] = true;', integrationTests],
-  ['MCP projection hook', 'src/mcp/server.mjs', '      ...(config.showcaseLedger ? { showcaseProgress: showcaseProgressForModel(showcaseProgress({ operation: { ...operation, status }, history: services.ops.history(operation.id), protocol: services.purchases.portalEvidence(operation).protocol, evidence: services.purchases.portalEvidence(operation) })) } : {}),', '', integrationTests],
-  ['Portal projection hook', 'src/portal/routes.mjs', '    ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),', '', integrationTests],
+  ['MCP projection hook', 'src/mcp/server.mjs', '      ...(config.showcaseLedger ? { showcaseProgress: showcaseProgressForModel(showcaseProgress({ operation: { ...operation, status }, history: services.ops.history(operation.id), protocol: evidence.protocol, evidence })) } : {}),', '', integrationTests],
+  ['Portal projection hook', 'src/portal/routes.mjs', '    ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: evidence.protocol, evidence })) } : {}),', '', integrationTests],
   // The Agreement read after payment, and handoff refusals matched on reason.
   ['Handoff refusals: only the same reason supersedes', projection, "const GATE_REFUSALS = ['commitment_recheck_refused', 'handoff_refused'];", "const GATE_REFUSALS = ['commitment_recheck_refused'];", projectionTests],
   ...[projectionTests, nativeTests].flatMap((tests) => [
@@ -120,7 +120,7 @@ export const mutations = [
   ['Native Agreement read: recorder records seller-chosen codes', 'src/dacs/protocol-purchases.mjs', ': sellerFailureCause(error.causeCode) ? sellerFailureAttempt(error) : undefined', ': sellerFailureCause(error.causeCode) ? sellerFailureAttempt(error) : { code: error.code }', nativeTests],
   // The deadline-aware MCP protocol view and both switches' contract entries.
   // The entries now come from the switch files; a broken one is refused by validate-package.
-  ['Merge keeps main\'s deadline-aware MCP protocol view', 'src/mcp/server.mjs', '{ protocol: services.purchases.portalEvidence(operation).protocol } : {}),', '{ protocol: protocolView(operation) } : {}),', 'test/delivery-deadline-watch.test.mjs'],
+  ['Merge keeps main\'s deadline-aware MCP protocol view', 'src/mcp/server.mjs', '{ protocol: evidence.protocol && { ...evidence.protocol, ...told } } : {}),', '{ protocol: protocolView(operation) } : {}),', 'test/delivery-deadline-watch.test.mjs'],
   ['Merge keeps DACS_DELIVERY_DEADLINE_WATCH in the env contract', 'src/switches/DACS_DELIVERY_DEADLINE_WATCH.switch', '"env": "DACS_DELIVERY_DEADLINE_WATCH"', '"env": "DACS_DELIVERY_DEADLINE_WATCH_DROPPED"', 'deploy/test/validate-package.test.mjs'],
   ['Merge keeps DACS_SHOWCASE_LEDGER in the env contract', 'src/switches/DACS_SHOWCASE_LEDGER.switch', '"env": "DACS_SHOWCASE_LEDGER"', '"env": "DACS_SHOWCASE_LEDGER_DROPPED"', 'deploy/test/validate-package.test.mjs'],
 ];
