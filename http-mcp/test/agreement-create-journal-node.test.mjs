@@ -635,7 +635,8 @@ test('two tabs that both approved the CREATE on the bound journal give one signa
 });
 
 test('the largest queued CREATE passes the mounted saveKey checks before the wallet signs', async t => {
-  const d = await createDirectDriver(t);
+  // Use the fixture node for confirmation and broadcast only. The server must issue the key record itself.
+  const d = await createDirectDriver(t, { relayAnswer: largeRequestRelay() });
   const request = await buildLargeCreateRequest(d, 'TEST-');
   const room = 64 * 1024 - utf8Length(canonicalize(request));
   request.transaction.content.data[1].metadata.networkBinding.settlementPublication.authority += '"'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
@@ -667,8 +668,8 @@ test('the largest queued CREATE passes the mounted saveKey checks before the wal
 
 // The app queues a request of at most 64 KiB, and its relay confirms and sends only the queued one. For a larger request the
 // node answers the confirmation and the broadcast, and the broadcast claim gets the lease's own answer again. Every read, the
-// binding and the lease stay the app's. The key save answers like the app's: it returns the content it was given.
-function largeRequestRelay() {
+// binding and the lease stay the app's. Only the wallet-only case above the app's cap needs a simulated key save.
+function largeRequestRelay({ oversized = false } = {}) {
   let lease = null;
   return async ({ text, node }, forward) => {
     const body = text && JSON.parse(text);
@@ -676,7 +677,7 @@ function largeRequestRelay() {
       const answer = await node.fetch('https://node.chain.invalid/', { method: 'POST', body: text });
       return { status: answer.status, headers: { 'content-type': 'application/json' }, body: await answer.text() };
     }
-    if (body.method === 'saveKey') {
+    if (oversized && body.method === 'saveKey') {
       const { lane, leaseId, referenceBlock, content } = body, hash = sha256Hex(JSON.stringify(content));
       return { status: 200, headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ saved: true, hash, content, referenceBlock, lane, leaseHash: sha256Hex(leaseId), validForMs: 60_000 }) };
@@ -723,7 +724,7 @@ test('the largest record whose accepted form fits the journal is sent, and one b
     const answer = await session.request({ method: 'sendTransaction', params: [request], effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs });
     return { answer, bodies, signed: d.innerSignCalls.length - signed, sent: d.node.broadcasts.length - sent };
   };
-  const fits = await run('"'.repeat(19_436) + 'x', { relay: { relayAnswer: largeRequestRelay() }, lineBreaks: 2 });
+  const fits = await run('"'.repeat(19_436) + 'x', { relay: { relayAnswer: largeRequestRelay({ oversized: true }) }, lineBreaks: 2 });
   assert.equal(fits.answer.success, true, JSON.stringify(fits.answer.error));
   assert.deepEqual(fits.bodies, [AGREEMENT_CREATE_JOURNAL_MAX_BYTES - 1, AGREEMENT_CREATE_JOURNAL_MAX_BYTES]);
   assert.deepEqual([fits.signed, fits.sent], [1, 1]);
