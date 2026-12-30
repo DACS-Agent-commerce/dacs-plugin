@@ -230,9 +230,16 @@ test('the store has one finish rule, and the client gets one narrowed adapter on
   // The recorded-order proof checks the event hash and the matching final event separately.
   const hashCheck = "!(['payment_failed', 'cancelled'].includes(type) && data?.txHash)";
   const endCheck = "['cancelled', 'expired'].includes(operation.status) && history.at(-1)?.type === operation.status";
-  assert.equal(text.split(hashCheck).length, 2);
-  assert.equal(text.split(endCheck).length, 2);
-  const rest = text.replace(/PURCHASE_FINISHED_STATUSES = [^;]*;/, '').replace(hashCheck, '').replace(endCheck, '');
+  // Reconciliation and withdrawal helpers also inspect saved proof events; narrowHandoff still uses operationIsOver alone.
+  const guardCheck = "'payment_uncertain', 'payment_failed', 'wallet_error'].includes(type) || data?.hashNamed || (type === 'cancelled' && data?.txHash)";
+  const termsCheck = "return operation.status === 'terms_changed' && history.at(-1)?.type === 'terms_changed'";
+  const withdrawalCheck = "if (operation.status !== 'cancelled' || !recordedGuard(operation, history)) return false;";
+  const withdrawalLastCheck = "return last?.type === 'cancelled' && /^[a-f0-9]{64}$/.test(handoff.data.payloadHash)";
+  for (const snippet of [hashCheck, endCheck, guardCheck, termsCheck, withdrawalCheck, withdrawalLastCheck]) {
+    assert.equal(text.split(snippet).length, 2, snippet);
+  }
+  const rest = [hashCheck, endCheck, guardCheck, termsCheck, withdrawalCheck, withdrawalLastCheck]
+    .reduce((acc, snippet) => acc.replace(snippet, ''), text.replace(/PURCHASE_FINISHED_STATUSES = [^;]*;/, ''));
   assert.deepEqual([...PURCHASE_TERMINAL_STATUSES].filter(status => rest.includes(`'${status}'`)), ['settled_verified']);
 
   const world = await createWorld(t);

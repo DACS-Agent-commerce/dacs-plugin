@@ -429,6 +429,7 @@ export async function sayStart(view, read) {
       return isFreedUnsent(operation, snapshot) || write === 'unsent'
         ? say(`Purchase ${purchaseId} has ended. Its order record was not sent to the network. The seller was not paid.${kept}`) : view;
     }
+    if (outcome.code === STOPPED) return view;
     const start = unfinishedStart(operation, history, snapshot);
     if (!start || (isPageEnded && !start.endsAt)) return view;
     // A stop can leave the first decision open before any amount was reserved.

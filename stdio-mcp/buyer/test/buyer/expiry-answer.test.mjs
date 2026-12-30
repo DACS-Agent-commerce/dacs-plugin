@@ -36,8 +36,14 @@ for (const route of ['ended', 'cancel', 'close']) {
     if (route === 'close') assert.equal(statusAtClose, 'cancelled');
     if (ended) assert.deepEqual(world.history(op.id).slice(-2), ['payment_close_checked', 'cancelled']);
     assert.deepEqual([world.node.broadcasts, world.rig.counts().signatures], [1, 1]);
-    assert.equal(view.status, ended ? 'order_recorded_never_paid' : 'payment_handoff');
-    assert.equal(view.message, `${PAYMENT_EXPIRED_TEXT} ${ended ? endingTexts(op.id)[1] : UNSIGNED_PAYMENT_TEXT} ${KEPT}`);
-    assert.equal(view.outcome.cause, 'approval_expired');
+    if (route === 'close') {
+      assert.equal(view.status, 'cancelled');
+      assert.deepEqual([view.outcome.class, view.outcome.code], ['unknown', 'purchase_release_unproven']);
+      assert.equal(view.message, 'This call paid nothing. The purchase has already ended, but closing it is not finished yet. Try again with its purchase ID.');
+    } else {
+      assert.equal(view.status, ended ? 'order_recorded_never_paid' : 'payment_handoff');
+      assert.equal(view.message, `${PAYMENT_EXPIRED_TEXT} ${ended ? endingTexts(op.id)[1] : UNSIGNED_PAYMENT_TEXT} ${KEPT}`);
+      assert.equal(view.outcome.cause, 'approval_expired');
+    }
   });
 }
