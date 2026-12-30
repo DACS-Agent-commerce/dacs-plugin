@@ -474,6 +474,8 @@ test('R1: a paid purchase delivers after one restart with zero extra signatures,
   const dayFile = join(`${w.keystorePath}.purchase-budget`, 'spend-ledger.json');
   const days1 = readJson(dayFile).days;
   const beforeRestart = { broadcasts: w.node.broadcasts, confirms: w.node.confirms, msg: w.sigs.message, tx: w.sigs.transaction, pages: w.pages.length };
+  assert.equal(p1.output.txSigs, 2, 'first process must count one order and one payment signature');
+  assert.equal(beforeRestart.tx, 2, 'parent bridge must count one order and one payment signature');
 
   w.includePending();
   w.seller.answer(PAYMENTS, deliveredAnswer);
@@ -487,6 +489,7 @@ test('R1: a paid purchase delivers after one restart with zero extra signatures,
   assert.equal(p2.output.verifyDealCalls, 0);
   assert.equal(w.node.broadcasts, beforeRestart.broadcasts);
   assert.equal(w.node.confirms, beforeRestart.confirms);
+  assert.equal(w.sigs.transaction, beforeRestart.tx);
   assert.equal(p2.output.countersignError?.code, 'native_completion_held');
   const journal2 = readJson(`${w.keystorePath}.purchases.json`);
   assert.equal(journal2.entries[id].payment, 'done');
@@ -502,6 +505,9 @@ test('R3: a paid purchase delivers after the 30-minute deadline with zero extra 
   const id = view1.purchaseId;
   assert.equal(readJson(`${w.keystorePath}.purchases.json`).entries[id].payment, 'issued');
   const beforeBroadcasts = w.node.broadcasts;
+  const beforeTx = w.sigs.transaction;
+  assert.equal(p1.output.txSigs, 2, 'first process must count one order and one payment signature');
+  assert.equal(beforeTx, 2, 'parent bridge must count one order and one payment signature');
 
   w.clockOffsetMs = 31 * 60_000;
   w.includePending();
@@ -515,6 +521,7 @@ test('R3: a paid purchase delivers after the 30-minute deadline with zero extra 
   assert.equal(p2.output.pages, 0);
   assert.equal(p2.output.verifyDealCalls, 0);
   assert.equal(w.node.broadcasts, beforeBroadcasts);
+  assert.equal(w.sigs.transaction, beforeTx);
   assert.equal(readJson(`${w.keystorePath}.purchases.json`).entries[id].payment, 'done');
 });
 
@@ -529,8 +536,9 @@ for (const row of [
   { name: 'delivery-ready without evidenceHold', stopStep: 'delivery-ready', hidePayment: false, paymentAnswer: () => deliveryReadyAnswer(null), evidenceVisible: true, end: 'unchanged' },
   { name: 'delivered', stopStep: 'delivered', hidePayment: false, paymentAnswer: deliveredAnswer, evidenceVisible: true, end: 'unchanged' },
   { name: 'payment_handoff before payment claimed', stopStep: 'payment_handoff', hidePayment: true, end: 'held-handoff' },
+  { name: 'payment_handoff-claimed before payment signature', stopStep: 'payment_handoff-claimed', hidePayment: true, end: 'held' },
   { name: 'payment_uncertain without saved hash and not included', stopStep: 'payment_uncertain', isLost: true, end: 'held' },
-  { name: 'payment_handoff-claimed without saved hash and included', stopStep: 'payment_uncertain', isLost: true, includeAfterStop: true, end: 'delivered' },
+  { name: 'payment_uncertain without saved hash and included', stopStep: 'payment_uncertain', isLost: true, includeAfterStop: true, end: 'delivered' },
 ]) {
   test(`R2: restart at ${row.name}`, async t => {
     const w = await createBridgeWorld(t, { paymentAnswer: row.paymentAnswer ?? deliveredAnswer });
@@ -569,6 +577,7 @@ for (const row of [
       assert.equal(last.outcome?.class, 'unknown', JSON.stringify(last));
       assert.equal(w.seller.requests.length, sellerAskedAfterStop);
       assert.equal(w.node.broadcasts, broadcastsAfterStop);
+      assert.equal(p2.output.txSigs, 0);
       const totals = dayTotals(w.keystorePath, w.stateDir, w.clock.now());
       assert.equal(totals.find(r => r.purchaseId === id && r.stage === 'payment').released, false, showJson(totals));
       assert.equal(isWholeCharged(totals.find(r => r.purchaseId === id && r.stage === 'anchor')), true, showJson(totals));
@@ -579,6 +588,7 @@ for (const row of [
       assert.equal(last.status, 'cancelled', JSON.stringify(last));
       assert.equal(w.seller.requests.length, sellerAskedAfterStop);
       assert.equal(w.node.broadcasts, broadcastsAfterStop);
+      assert.equal(p2.output.txSigs, 0);
       const totals = dayTotals(w.keystorePath, w.stateDir, w.clock.now());
       const pay = totals.find(r => r.purchaseId === id && r.stage === 'payment');
       const anchor = totals.find(r => r.purchaseId === id && r.stage === 'anchor');
@@ -590,6 +600,7 @@ for (const row of [
       assert.equal(last.outcome?.class, 'unknown', JSON.stringify(last));
       assert.equal(w.seller.requests.length, sellerAskedAfterStop);
       assert.equal(w.node.broadcasts, broadcastsAfterStop);
+      assert.equal(p2.output.txSigs, 0);
       const totals = dayTotals(w.keystorePath, w.stateDir, w.clock.now());
       assert.equal(totals.find(r => r.purchaseId === id && r.stage === 'payment').released, false, showJson(totals));
       assert.equal(isWholeCharged(totals.find(r => r.purchaseId === id && r.stage === 'anchor')), true, showJson(totals));
@@ -649,6 +660,7 @@ test('R5: two purchases of one wallet — first delivers while second with unava
   const pA = await w.runChild({ mode: 'buy', evidenceVisible: false });
   const idA = pA.output.results[0].structuredContent.purchaseId;
   assert.ok(idA);
+  assert.equal(pA.output.txSigs, 2, 'first process must count one order and one payment signature');
   assert.equal(readJson(`${w.keystorePath}.purchases.json`).entries[idA].payment, 'issued');
 
   // Seed a second F32-held purchase B on the same wallet with an issued anchor whose chain read returns 404.
