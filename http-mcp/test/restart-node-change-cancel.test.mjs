@@ -54,7 +54,7 @@ async function changedNode(t, p, serverChain) {
   copy.state.binding = HASH;
   const parts = { chain: { network, pinnedIdentity: pins.chainIdentity },
     openSource: async () => ({ pins, observeBinding: async () => node.answer, close() {} }) };
-  const check = createRestartCheck({ parts, db, held, paused: () => false, stopped: () => false });
+  const check = createRestartCheck({ parts, db, held, now: Date.now, paused: () => false, stopped: () => false });
   t.after(() => check.close());
   const cancel = (inputs) => p.cancel(copy, { held, ...inputs });
   async function refused(message, inputs) {

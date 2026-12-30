@@ -582,7 +582,7 @@ test('grant and auth rows hold only hashes and bounded metadata', async t => {
 test('construction reads the installed ceiling and refuses a missing or different one', t => {
   const { ports } = setup(t);
   assert.equal(feeCeilingOs, '18000000000');
-  assert.deepEqual(Object.keys(createSignedRelayAdmission(ports)), ['preparePaymentGrant', 'grantPayment', 'grantCreate', 'admitBinding', 'admitExecute', 'recordLease', 'giveBackLease', 'resumeLeaseReturns', 'currentAuthorization']);
+  assert.deepEqual(Object.keys(createSignedRelayAdmission(ports)), ['preparePaymentGrant', 'grantPayment', 'grantCreate', 'admitBinding', 'admitExecute', 'saveKey', 'recordLease', 'giveBackLease', 'resumeLeaseReturns', 'currentAuthorization']);
   const db = { prepare: () => assert.fail('database touched') };
   const invalid = (patch, message = 'fee_ceiling_unavailable') =>
     assert.throws(() => createSignedRelayAdmission({ ...ports, db, ...patch }), { name: 'TypeError', message });

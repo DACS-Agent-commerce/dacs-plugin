@@ -22,15 +22,18 @@ const { nativePayloadDigest } = await clientFile('./wallet/payload-helpers.mjs')
 
 const BALANCE_OS = '1000000000000';
 const LATE_LEASE = 'a'.repeat(32);
+const ACTIVE = { activated: true, activationHeight: 0 }, INACTIVE = { activated: false, activationHeight: null };
+export const NETWORK_INFO = { chainId: 1, nodeVersion: { version: '1.0.0-rc.33' },
+  forks: { osDenomination: ACTIVE, signatureDomain: INACTIVE, referenceBlockRoom10: ACTIVE, nonceEnforcement: ACTIVE, nonceIntegrity: INACTIVE } };
 // The number of the last transaction of `address` that this node took. One that failed (`node.failed`, by hash) used no number.
 const nonceOf = (node, address) => Math.max(0, ...[...node.applied.values()].filter(({ hash, content }) => content.from === address && !node.failed.has(hash)).map(({ content }) => content.nonce));
 const answered = (response) => Response.json({ result: 200, response, require_reply: false, extra: null });
 
-// The four edits and the fee the wallet adds to a payment it signs.
+// The four edits and the fee the wallet adds to a payment it signs, in the wallet SDK's order: the reference block comes last.
 function signedContent(content) {
   const { from, to, amount } = content, edit = (type, operation, account, value) => ({ type, operation, isRollback: false, account, txhash: '', amount: value });
-  return { ...content, transaction_fee: fee(), reference_block: 41, from_ed25519_address: from,
-    gcr_edits: [edit('balance', 'remove', from, amount), edit('balance', 'add', to, amount), edit('balance', 'remove', from, 1), edit('nonce', 'add', from, 1)] };
+  return { ...content, transaction_fee: fee(), from_ed25519_address: from,
+    gcr_edits: [edit('balance', 'remove', from, amount), edit('balance', 'add', to, amount), edit('balance', 'remove', from, '1000000000'), edit('nonce', 'add', from, 1)], reference_block: 41 };
 }
 
 /**
@@ -39,7 +42,7 @@ function signedContent(content) {
  * `beside`, a world this function made, links another buyer to that world's app and node instead of starting its own.
  * `settings` overrides keys of the app's configuration, `appOptions` are further options of the app it starts, and `link(world)`
  * resolves the linked buyer in place of `world.linkBuyer()`. `node.failed` holds the hashes of the included transactions that
- * the node shows as failed.
+ * the node shows as failed. `node.networkInfo`, when set, is its answer about the network in place of `NETWORK_INFO`.
  */
 export async function declinedPaymentWorld(t, { beside = null, settings = {}, appOptions = {}, link = (world) => world.linkBuyer() } = {}) {
   const node = beside?.node ?? Object.assign(signedNode(), { reads: [], failed: new Set() }), scripted = node.fetch;
@@ -49,6 +52,9 @@ export async function declinedPaymentWorld(t, { beside = null, settings = {}, ap
     const { message, data } = (init?.body && JSON.parse(init.body).params?.[0]) || {};
     if (message === 'getAddressInfo') return answered({ balance: BALANCE_OS });
     if (message === 'getAddressNonce') { node.calls.push(message); return answered(nonceOf(node, data.address)); }
+    // As version 1.0.0-rc.33 answers before its number fork: a listed transaction never runs again, and one that failed is named so.
+    if (message === 'getNetworkInfo') { node.calls.push(message); return answered(node.networkInfo ?? NETWORK_INFO); }
+    if (message === 'getTransactionStatus' && node.failed.has(data.hash)) { node.calls.push(message); return answered({ state: 'failed', blockNumber: 1 }); }
     if (message === 'getTxByHash' && node.failed.has(data.hash)) { node.calls.push(message); return answered({ ...node.applied.get(data.hash), status: 'failed', blockNumber: 1 }); }
     return scripted(input, init);
   };

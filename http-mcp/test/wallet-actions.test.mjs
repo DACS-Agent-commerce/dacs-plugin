@@ -170,7 +170,13 @@ test('every call of an active method in routes.mjs and start-intent.mjs awaits i
     for (const match of source.matchAll(/(await\s+|return\s+|=>\s*)?\bpurchases\??\.(\w+)\??\.?\(/g)) {
       const [, prefix = '', name] = match;
       if (PASSIVE_READERS.includes(name)) assert.doesNotMatch(prefix, /await/, `${name} is read synchronously`);
-      else assert.match(prefix, /await|return|=>/, `${name} is awaited`);
+      else if (!prefix && name === 'protocolRecheck') {
+        // The review callback returns one of two calls. Check the entire first arm up to this call.
+        const choice = 'callClient(operation.id, token(req), () => review'
+          + '\n        ? purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, attachOnly: true })'
+          + '\n        : ';
+        assert.ok(source.slice(0, match.index).endsWith(choice), 'protocolRecheck is returned to callClient');
+      } else assert.match(prefix, /await|return|=>/, `${name} is awaited`);
     }
   }
   // Actions check the missing binding before consulting the supplied identifiers.

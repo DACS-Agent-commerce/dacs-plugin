@@ -177,9 +177,13 @@ test('a readback link explains payment and delivery checks and offers only a pla
   await page.querySelector('button').fire('click');
   assert.match(page.text, /delivery is paused.*link can only read/i);
   view.writesSuspended = false;
+  // The server repeats the payment report by itself, so the page shows the server's sentence and asks for no click.
+  view.evidence.next = 'Paid. We are still telling the seller. Do not pay again. Keep your order number: TEST.';
+  view.evidence.protocol.stage = 'payment-evidenced';
   await page.querySelector('button').fire('click');
-  assert.match(page.text, /pending delivery/i);
-  assert.doesNotMatch(page.text, /delivery is paused/i);
+  assert.ok(page.text.includes(view.evidence.next), page.text);
+  assert.doesNotMatch(page.text, /delivery is paused|report a payment|to go on/i);
+  assert.deepEqual(page.querySelectorAll('button').map(button => button.text), ['Re-check DACS steps']);
   view = closed;
   await page.querySelector('button').fire('click');
   assert.deepEqual(page.querySelectorAll('button'), []);

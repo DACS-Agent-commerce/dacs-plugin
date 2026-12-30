@@ -107,9 +107,12 @@ export function makePurchaseService(s, chain) {
   }) };
 }
 
-/** Completes the seeded purchase's terms as a prepared purchase saves them, with `extra` over them, and its approval's hash. */
+/** Completes the seeded purchase's terms as a prepared purchase saves them, with `extra` over them, and its approval's hash. Like every purchase of
+ * the page it is an Agreement purchase with the native payment, whose transfer the client reads with observePurchaseTransfer. */
 export function completeTerms(db, extra = {}) {
-  const terms = { ...JSON.parse(db.prepare("SELECT terms FROM operations WHERE id='purchase'").get().terms), rail: 'demos-native:DEM',
+  const saved = JSON.parse(db.prepare("SELECT terms FROM operations WHERE id='purchase'").get().terms), protocol = { ...saved.protocol, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1',
+    nativePayment: 'native-dem-once-after-public-agreement-and-fixture-commitment', sellerAgreementProjection: 'public-signed-create' };
+  const terms = { ...saved, protocol, rail: 'demos-native:DEM',
     listing: { listingId: 'listing-1', version: 1, contentHash: 'a'.repeat(64) },
     domain: { network: NETWORK, rail: 'demos-native:DEM', mode: 'public-chain-read', chainIdentity: CHAIN }, ...extra };
   const termsHash = digest(terms);

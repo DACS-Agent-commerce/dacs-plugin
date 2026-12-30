@@ -24,7 +24,7 @@ test("the installed client frees a wallet after an unsent Agreement and after a 
   await t.test('an Agreement that never reached the wallet is released', cases.releasesUnsent);
   await t.test('an Agreement that was handed over is kept', cases.keepsHandedOver);
   await t.test('control: a client that releases a handed-over Agreement', () => assertCutFails({ name: 'keepsHandedOver', file: 'dacs/demos-sr2-adapter.mjs',
-    from: "reject('agreement_handoff_issued', 'the Agreement handoff has already been issued');", to: ';', message: 'an Agreement that reached the wallet is not released' }));
+    from: "reject('agreement_handoff_issued', hostRecord && row === 'called' ? 'The host signer may choose its own block or number. Check the original transaction and keep the wallet held.' : 'the Agreement handoff has already been issued');", to: ';', message: 'an Agreement that reached the wallet is not released' }));
   await t.test('a payment confirmed and then withheld before its send keeps the wallet', cases.keepsWithheld);
   await t.test('control: a client that reads it as unsent', () => assertCutFails({ name: 'keepsWithheld', file: 'devnet-demo/issued-readback.mjs',
     from: "return { status: 'issued', hash, signedTransaction: intent.signedTransaction, journalStage: intent.stage };", to: "return { status: 'none' };", message: 'the withheld payment is not read as unsent' }));

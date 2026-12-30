@@ -58,8 +58,9 @@ export function endCancelled({ db, ops, closePayment, status }, input) {
   const id = input.operationId;
   return transaction(db, () => {
     assert.equal(closePayment({ ...input, step: 'finish' }), 'checked');
-    ops.record(id, 'payment_close_checked', { payloadHash: input.payloadHash });
-    return ops.transition(id, status(id), 'cancelled', { data: { reason: 'the payment stopped before signing' } });
+    const { payloadHash, nonceFence } = input;
+    ops.record(id, 'payment_close_checked', { payloadHash, nonceFence });
+    return ops.transition(id, status(id), 'cancelled', { data: { reason: 'the payment stopped before signing', nonceFence } });
   });
 }
 

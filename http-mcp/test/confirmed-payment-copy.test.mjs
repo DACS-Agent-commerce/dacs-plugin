@@ -3,6 +3,7 @@
 // saved copy themselves: the readers of the running server and of a restart don't use the copy yet.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import './helpers/lift-purchase-hold.mjs';
 import { failureProof, saveFailureCheck } from './helpers/payment-failure-proof.mjs';
 
@@ -53,7 +54,7 @@ test('a payment that is confirmed and not broadcast keeps its exact copy with th
   s.node.applied.set(p.tx.hash, p.tx);
   const seen = await reader.observePurchaseTransfer(p.tx.hash);
   assert.equal(seen.status, 'included');
-  assert.equal(seen.sourceDisposition, 'included');
+  assert.equal(seen.execution, 'executed');
   assert.equal(seen.txHash, p.tx.hash);
   assert.equal(seen.blockNumber, 1);
 
@@ -78,7 +79,7 @@ test('a chain reader built over the reopened stores matches a confirmed payment 
   t.after(close);
   const seen = await reader.observePurchaseTransfer(p.tx.hash);
   assert.equal(seen.status, 'included');
-  assert.equal(seen.sourceDisposition, 'included');
+  assert.equal(seen.execution, 'executed');
   assert.equal(seen.txHash, p.tx.hash);
 
   // After restart, a broadcast claim or second confirm remains refused.
@@ -123,7 +124,7 @@ test('a save that fails leaves neither a confirmation nor a copy and is named in
   t.after(close);
   const seen = await reader.observePurchaseTransfer(p.tx.hash);
   assert.equal(seen.status, 'included');
-  assert.equal(seen.sourceDisposition, 'included');
+  assert.equal(seen.execution, 'executed');
 });
 
 test('a repeated confirmation of the same bytes leaves the saved copy as it is, and one with another signature or status is refused', async (t) => {
@@ -251,7 +252,7 @@ test('a damaged, missing or second copy event and a transaction with another tim
     assert.equal(seen.status, 'unavailable', label);
   }
   s.node.fetch = baseFetch;
-  assert.equal((await reader.observePurchaseTransfer(p.tx.hash)).sourceDisposition, 'included');
+  assert.equal((await reader.observePurchaseTransfer(p.tx.hash)).status, 'included');
 });
 
 test('a confirmed payment with another reported hash refuses a cancel, and the purchase service settles it by its own transfer', async (t) => {
@@ -299,7 +300,7 @@ test('a confirmed payment with another reported hash refuses a cancel, and the p
   t.after(close);
   const seen = await reader.observePurchaseTransfer(p.tx.hash);
   assert.equal(seen.status, 'included');
-  assert.equal(seen.sourceDisposition, 'included');
+  assert.equal(seen.execution, 'executed');
 
   completeTerms(s.w.db);
 
@@ -310,4 +311,18 @@ test('a confirmed payment with another reported hash refuses a cancel, and the p
   assert.equal(s.w.ops.get(s.state.account, 'purchase').status, 'settled_verified');
   assert.equal(coordinates.get('purchase').reportedTxHash, p.tx.hash);
   assert.equal(s.node.broadcasts.filter((tx) => tx.content.type === 'native').length, 0);
+});
+
+test('a saved copy matches the node form that names the reference block beside the content, and no other block', async () => {
+  const { confirmedCopyMatchesChain } = await import('../src/wallet/confirmed-payment-copy.mjs');
+  const recorded = JSON.parse(readFileSync(new URL('./fixtures/recorded-native-payment.json', import.meta.url), 'utf8'));
+  const body = recorded.reads.getTxByHash, content = JSON.parse(recorded.listRowContent), { hash, blockNumber } = body;
+  for (const edit of content.gcr_edits) edit.txhash = '';
+  assert.ok(!Object.hasOwn(body.content, 'reference_block'));
+  const seen = { status: 'included', execution: 'executed', txHash: hash, blockNumber, includedAt: 1797525044000, nonce: 1, amountOs: content.amount,
+    payer: content.from, payee: content.to };
+  const matches = (answer) => confirmedCopyMatchesChain({ seen, body: answer, copy: { content }, hash });
+  assert.equal(matches(body), true);
+  assert.equal(matches({ ...body, attrs: { ...body.attrs, reference_block: content.reference_block + 1 } }), false);
+  assert.equal(matches({ ...body, attrs: undefined }), false);
 });

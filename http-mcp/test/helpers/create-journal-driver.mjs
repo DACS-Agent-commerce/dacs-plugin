@@ -143,13 +143,15 @@ export function createAnsweringNode(clock, { networkFee = 1, rpcFee = 0 } = {}) 
         }));
       return ok(found);
     }
+    const checkedThroughBlock = node.applied.size ? 42 : 41;
     if (message === 'getTransactionStatus') {
-      return ok(node.applied.has(data.hash) ? { state: 'included', blockNumber: 42 } : { state: 'unknown' });
+      return node.applied.has(data.hash) ? ok({ state: 'included', blockNumber: 42 })
+        : Response.json({ result: 404, response: { state: 'unknown', checkedThroughBlock }, require_reply: false, extra: { reason: 'not_found' } });
     }
     if (message === 'getTxByHash') {
       return node.applied.has(data.hash)
         ? ok({ ...node.applied.get(data.hash), status: 'confirmed', blockNumber: 42 })
-        : Response.json({ result: 400, response: 'not found' });
+        : Response.json({ result: 404, response: null, require_reply: false, extra: { reason: 'not_found', checkedThroughBlock } });
     }
     if (call.extra === 'confirmTx') {
       node.confirms.push(structuredClone(call.data));

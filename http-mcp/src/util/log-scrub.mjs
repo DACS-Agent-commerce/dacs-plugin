@@ -57,6 +57,7 @@ export const LOG_EVENT_FIELDS = Object.freeze({
   stop_suspension_marker_clear_failed: ['path', 'code'],
   stop_suspension_commit_failed: ['code'],
   purchase_recovery_readback: ['operationId', 'state', 'outcome'],
+  purchase_delivery_recheck_failed: ['operationId', 'cause'],
   stop_suspension_general_delete_failed: ['code'],
   purchase_recovery_lane_unreadable: ['operationId', 'code'],
   purchase_recovery_close_failed: ['operationId', 'cause'],

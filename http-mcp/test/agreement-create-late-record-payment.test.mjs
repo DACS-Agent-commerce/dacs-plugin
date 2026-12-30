@@ -18,7 +18,7 @@ const [{ transaction }, { RELAY_PHASES }, { PURPOSES }, { createSignedLaneReader
   import(new URL('./dacs/wallet-transactions.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))),
 ]);
 
-const phaseOf = (body) => { const { phase, params } = JSON.parse(body || '{}'); return phase ?? params?.[0]?.extra ?? 'other'; };
+const phaseOf = (body) => { const { method, phase, params } = JSON.parse(body || '{}'); return phase ?? params?.[0]?.extra ?? (method === 'saveKey' ? method : 'other'); };
 const phases = (d, from = 0) => d.relayRequests.slice(from).map(({ body, status }) => [phaseOf(body), status]);
 const sent = (d, type) => d.node.broadcasts.filter(({ content }) => content.type === type).length;
 
@@ -79,18 +79,19 @@ test('posting the missing Agreement record later and retrying the refused paymen
 
   // The stopped CREATE keeps the node connection until its signature lease ends after 30 seconds. The payment starts then.
   await new Promise(resolve => setTimeout(resolve, 30_100));
-  // Hand out and attempt the payment: refused at confirmTx because the Agreement record is missing, with zero sends.
+  // Hand out and attempt the payment: refused before the wallet key is used because the Agreement record is missing, with zero signatures and sends.
   const pay = handOut(d, p);
-  const signsBeforePay = d.signEvents.length;
+  const beforeSign = d.signEvents.length, signsBeforePay = d.innerSignCalls.length;
   const relayFrom = d.relayRequests.length;
   const firstPay = await pay(w.session);
   assert.deepEqual([firstPay.success, sent(d, 'native')], [false, 0]);
-  const confirms = phases(d, relayFrom).filter(([phase]) => phase === 'confirmTx');
-  assert.deepEqual(confirms, [['confirmTx', 403]]);
-  const confirmReq = d.relayRequests.slice(relayFrom).find(({ body }) => phaseOf(body) === 'confirmTx');
-  assert.equal(JSON.parse(confirmReq.errorBody).error, 'relay_access_denied');
-  const signedCount = d.signEvents.length;
-  assert.equal(signedCount - signsBeforePay, 1);
+  const asked = phases(d, relayFrom).filter(([phase]) => ['saveKey', 'confirmTx', 'broadcastTx'].includes(phase));
+  assert.deepEqual(asked, [['saveKey', 403]]);
+  const keyRequest = d.relayRequests.slice(relayFrom).find(({ body }) => phaseOf(body) === 'saveKey');
+  assert.equal(JSON.parse(keyRequest.errorBody).error, 'relay_access_denied');
+  const attempts = d.signEvents.length, signedCount = d.innerSignCalls.length;
+  assert.equal(attempts - beforeSign, 1);
+  assert.equal(signedCount - signsBeforePay, 0);
   assert.equal(createSignedLaneReader({ db: d.h.app.db })({ operationId: p.id, kind: 'pay' }), 'signed');
   assert.equal(Object.hasOwn(await w.api(`/portal/api/purchase/${p.id}/view`, { token: p.token }), 'paymentNotSent'), false);
 
@@ -125,12 +126,12 @@ test('posting the missing Agreement record later and retrying the refused paymen
   assert.equal(sent(d, 'storageProgram'), 0);
   assert.deepEqual(
     [
-      d.signEvents.length,
+      d.signEvents.length, d.innerSignCalls.length,
       sent(d, 'native'),
       retryPhases.filter(([phase]) => phase === 'confirmTx' || phase === 'broadcastTx').length,
       Object.hasOwn(await w2.api(`/portal/api/purchase/${p.id}/view`, { token: p.token }), 'paymentNotSent'),
     ],
-    [signedCount, 0, 0, false],
+    [attempts, signedCount, 0, 0, false],
     JSON.stringify(retryPhases),
   );
 });

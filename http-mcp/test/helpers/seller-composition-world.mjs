@@ -458,7 +458,11 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
     let signedTransaction;
     if (recoverable) signedTransaction = signedPayment({ wallet: order.buyer.wallet, payee: target, amountOs, nonce });
     else {
-      const content = { ...payload.content, from_ed25519_address: from, reference_block: 6 };
+      // Sign the handed-off payload with the wallet's balance and nonce edits.
+      const edit = (type, operation, account, amount) => ({ type, operation, isRollback: false, account, txhash: '', amount });
+      const content = { ...payload.content, from_ed25519_address: from,
+        gcr_edits: [edit('balance', 'remove', from, amountOs), edit('balance', 'add', target, amountOs),
+          edit('balance', 'remove', from, '1000000000'), edit('nonce', 'add', from, 1)], reference_block: 6 };
       const hash = sha256Hex(JSON.stringify(content)), signature = { type: 'ed25519', data: order.buyer.wallet.signHex(hash).slice(2) };
       signedTransaction = { hash, content, signature };
     }

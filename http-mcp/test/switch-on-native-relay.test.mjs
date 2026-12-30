@@ -29,7 +29,7 @@ const observations = registerHooks({
     }
     if (url.endsWith('/wallet/durable-journal.mjs')) {
       const source = String(loaded.source)
-        .replace(/async function (put|appendUnderLock)\([^)]*\) \{/g, `$& ${observe}.writes++;`)
+        .replace(/async function (put|store|appendUnderLock)\([^)]*\) \{/g, `$& ${observe}.writes++;`)
         .replace('function close() {', `$& ${observe}.journalCloses++;`);
       return { ...loaded, source };
     }

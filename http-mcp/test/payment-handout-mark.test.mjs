@@ -83,10 +83,9 @@ test('a cancel that closed the mark and then failed still lets no grant follow, 
     db.exec('DROP TRIGGER kept');
   } });
   assert.deepEqual(without(await portal.post('handoff')), REFUSED);
-  assert.deepEqual(failed, [{
-    content: [{ type: 'text', text: 'This payment is still unresolved. The wallet remains held.' }],
-    structuredContent: { operationId: order.id, status: 'payment_handoff', cancelled: false },
-  }]);
+  const [{ isError, structuredContent, content: [{ text }] }] = failed, answer = JSON.parse(text);
+  assert.deepEqual([failed.length, isError, structuredContent, answer.error], [1, true, undefined, 'purchase_store_failed']);
+  assert.match(answer.message, /Saving the purchase state failed; the purchase and its wallet remain held\./);
   assert.deepEqual([w.status(order), relayRows(w, order), laneOf(w, order)], ['payment_handoff', NONE, 'unsigned']);
   assert.deepEqual(typesOf(w, order), ['payment_handout_marked', 'payment_handoff', 'payment_handout_closed']);
   assert.deepEqual(w.events(order, 'cancelled'), []);

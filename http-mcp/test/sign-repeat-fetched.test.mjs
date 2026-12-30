@@ -9,7 +9,7 @@ import { recordCreateSigning } from './fixtures/purchase-record.mjs';
 const { readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stored, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
-const { signingNode } = await import('./helpers/create-evidence-world.mjs');
+const { BARE_HASH_FORM, signingNode } = await import('./helpers/create-evidence-world.mjs');
 const { spentProof } = await import('./helpers/spent-proof.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
@@ -55,7 +55,7 @@ test('a request that no wallet fetched, of a purchase with a saved suspension, i
   assert.deepEqual([after, w.saved()[0].state], [{ ...before, status, attempt: 'agreement-anchor: authorization-required' }, 'issued'], 'nothing was signed, sent or paid');
   assert.deepEqual([calls.client, calls.node], [1, []]);
   const next = pending
-    ? "The one request for this Agreement CREATE was made and is never made again: the CREATE is only read back, from your wallet's record and the source-pinned chain. If the seller refuses the Agreement, cancel this purchase and then re-check it: that frees your wallet once the CREATE is found on the chain. Nothing is paid at this step."
+    ? "The one request for this Agreement CREATE was made and is never made again: the CREATE is only read back, from your wallet's record and the source-pinned chain. If the seller refuses the Agreement, cancel this purchase and then re-check it: that frees your wallet once the CREATE is found on the chain and verified or its failure is proven. A CREATE that failed in a block counts as proven only while the node reports the rule that it never applies a hash of a confirmed block again; until then the wallet stays held. A later account number alone proves nothing. If your wallet never signed the CREATE, call retireUnsentAgreementPlan after the purchase ends. Nothing is paid at this step."
     : 'The DACS Agreement was refused or could not be bound to these terms. Nothing was paid.';
   if (action.endsWith('re-check')) assert.deepEqual([answer.http, answer.status, answer.evidence.protocol.next], [200, status, next]);
   else assert.deepEqual([answer.error, answer.message], ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.']);
@@ -277,7 +277,7 @@ test('a report that reached the purchase and not the wallet journal is not taken
 async function signedInOwnOrder(w, claim) {
   const { transaction, ...request } = requestOf(claim), { nonce } = transaction.content, node = new (signingNode(w.buyer, nonce, 7, undefined, '1000000000'))();
   const signedTransaction = await node.sign(structuredClone(transaction));
-  return { lane: laneOf(w, { ...request, transaction }), stage: 'broadcast-started', hash: signedTransaction.hash, nonce, signedTransaction, approved: { ...request, transaction, nonce } };
+  return { lane: laneOf(w, { ...request, transaction }), stage: 'broadcast-started', hash: signedTransaction.hash, nonce, signatureDomain: BARE_HASH_FORM, signedTransaction, approved: { ...request, transaction, nonce } };
 }
 
 test('a signed record is taken in the key order that was signed, and only read back in any other', async t => {

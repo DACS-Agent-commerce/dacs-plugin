@@ -79,9 +79,9 @@ export async function deliveryFlow(t, endpoint = SELLER_ENDPOINT) {
  * commitment. `purchase` submits the signed Agreement through the app's bridge selector over the client's public wallet bridge, and
  * claims its delivery. `agreementBytes` is as for the answering seller.
  */
-export async function payableFlow(t, agreementBytes) {
+export async function payableFlow(t, agreementBytes, buyer = createEphemeralWallet()) {
   const app = await evidenceApp(t, undefined, undefined, presentClock()), { h, clock } = app, world = await sellerWorld(t, clock, agreementBytes), { node, held, seller } = world;
-  const calls = [recordWalletCalls(app.ports.delivery)], buyer = createEphemeralWallet(), payable = payableParts(held), parts = { ...serviceParts({ load: id => h.app.services.ops.get('buyer', id) }, held, SELLER_ENDPOINT), payable };
+  const calls = [recordWalletCalls(app.ports.delivery)], payable = payableParts(held), parts = { ...serviceParts({ load: id => h.app.services.ops.get('buyer', id) }, held, SELLER_ENDPOINT), payable };
   const { refused } = await serveSeller(t, seller.answer);
   const rows = table => h.app.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
   const counts = () => [calls.flat().length, rows('operations'), rows('agreement_create_deliveries')];

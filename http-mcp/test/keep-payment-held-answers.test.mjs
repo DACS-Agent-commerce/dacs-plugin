@@ -77,7 +77,8 @@ test('an unproven cancel refusal on a payment with a recorded signature lease re
   assert.equal(w.events(a, 'cancelled').length, 0);
   db.exec('DROP TRIGGER temp.test_unproven');
   assert.equal(w.status(a), 'payment_uncertain');
-  await assert.rejects(w.prepare('next'), { code: 'unresolved_payment', details: { operationId: a.id, status: 'payment_uncertain' } });
+  await assert.rejects(w.prepare('next'), { code: 'unresolved_payment', details: { operationId: a.id, status: 'payment_uncertain',
+    openPaidOrders: [{ operationId: a.id, listingId: 'fixture-report', version: 1, payment: 'unknown', paidAt: null, txHash: null }] } });
 });
 
 test('a payment that finishes before the hold lock returns a clean answer with the final status', async (t) => {
