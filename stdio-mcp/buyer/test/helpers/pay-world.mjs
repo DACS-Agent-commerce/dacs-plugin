@@ -35,7 +35,7 @@ const { buildPurchaseService, openPurchaseStore, PURCHASE_HANDOFF_TTL_MS } = awa
 const { createReconciliation, createSettlementEvidence } = await import('../../src/reconcile.mjs');
 const { createReservationLane } = await import('../../src/reservation-lane.mjs');
 const { createWalletFor } = await import('../../src/wallet-for.mjs');
-const { createWalletRecords, createWalletRows } = await import('../../src/wallet-journal.mjs');
+const { createKeyCalls, createWalletRecords, createWalletRows } = await import('../../src/wallet-journal.mjs');
 const { party } = await import('../buyer/purchase-world.mjs');
 const { createListingVerifierDouble } = await import('./listing-verifier.mjs');
 const { createStartSeller, signedListing } = await import('./start-seller.mjs');
@@ -352,7 +352,7 @@ export async function createPayWorld(t, {
     journal: readJournal, ledger, lane, readers: reconcilePorts, settlementEvidence, accountId: built.accountId, tokenOf: readers.token, paymentReads, clock,
     // The read of a sent payment is counted as a call of the service. The other calls of a release are not.
     service: Object.freeze({ ...rawService ?? service, protocolRecheck: request => service.protocolRecheck(request) }),
-    walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped: () => stopReason !== null,
+    walletRecords: createWalletRecords({ durableJournal, walletIdentity }), keyCalls: createKeyCalls({ durableJournal, walletIdentity }), stopped: () => stopReason !== null,
   });
   await journal.withLock(owner => rawReconciliation.run(owner));
   const reconciliation = traced('reconciliation', {
