@@ -23,14 +23,21 @@
     }
   ],
   "forbiddenDirs": [
-    "src/dacs/"
+    "src/dacs/",
+    "src/chain.ts",
+    "buyer/src/protocol.mjs",
+    "dist/chain.js",
+    "dist/dacs/",
+    "buyer/dist/chain.js",
+    "buyer/dist/dacs/"
   ],
   "scanOnlyRoots": [
-    "src/server.ts"
+    "buyer/src/purchase-tools.mjs"
   ],
   "entries": [
     {
       "name": "dacs_search",
+      "terminal": "directory-search",
       "modules": [
         {
           "file": "buyer/src/tools-discovery.mjs",
@@ -40,6 +47,7 @@
     },
     {
       "name": "dacs_get_listing",
+      "terminal": "listing-verifier",
       "modules": [
         {
           "file": "buyer/src/tools-discovery.mjs",
@@ -53,19 +61,29 @@
     },
     {
       "name": "dacs_buy",
+      "terminal": "purchase-buy",
       "modules": [
         {
           "file": "buyer/src/server.mjs",
           "registration": "dacs_buy"
+        },
+        {
+          "file": "buyer/src/runtime.mjs",
+          "composition": true
         }
       ]
     },
     {
       "name": "dacs_purchase_status",
+      "terminal": "purchase-status",
       "modules": [
         {
           "file": "buyer/src/server.mjs",
           "registration": "dacs_purchase_status"
+        },
+        {
+          "file": "buyer/src/runtime.mjs",
+          "composition": true
         }
       ]
     }

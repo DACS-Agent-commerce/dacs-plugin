@@ -425,7 +425,7 @@ test('sameAs gives an entry its own row with its target\'s result, and refuses i
 test('absent registration-call and scan-only keys behave as empty lists, and present null or non-array values are refused', t => {
   const shipped = JSON.parse(fs.readFileSync(new URL('../scripts/thin-plugin.config.json', import.meta.url), 'utf8'));
   assert.deepEqual(['registrationCalls', 'scanOnlyRoots'].filter(key => Object.hasOwn(shipped, key)), ['scanOnlyRoots']);
-  assert.deepEqual(shipped.scanOnlyRoots, ['src/server.ts']);
+  assert.deepEqual(shipped.scanOnlyRoots, ['buyer/src/purchase-tools.mjs']);
   assert.deepEqual(['registrationCalls', 'scanOnlyRoots'].filter(key => Object.hasOwn(fixture(t).config, key)), []);
   const run = keys => { const f = fixture(t); f.put('src/app.mjs', 'export const start = () => 1;'); Object.assign(f.config, keys); return f.run(); };
   for (const [keys, modules] of [
