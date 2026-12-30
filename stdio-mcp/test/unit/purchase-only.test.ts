@@ -4,17 +4,19 @@
  */
 import { test, type TestContext } from 'node:test';
 import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { request as httpRequest } from 'node:http';
 import { createHash } from 'node:crypto';
-import { harness, ADDR_B, MNEMONIC } from '../helpers.js';
+import { Demos } from '@kynesyslabs/demosdk/websdk';
+import { guardedWallet } from '../guarded-wallet.js';
+import { harness, readLedgerFile, ADDR_B, MNEMONIC } from '../helpers.js';
 import { loadConfig, writeBlocker } from '../../src/config.js';
 import { createLegacyEffectGuard, createLegacyWalletOpener } from '../../src/wallet-policy.js';
-import { WriteAttemptRefusedError } from '@kynesyslabs/dacs/write-attempt-guard';
+import { installWriteAttemptGuard, WriteAttemptRefusedError } from '@kynesyslabs/dacs/write-attempt-guard';
 import { SecretGuard } from '../../src/secrets.js';
 
 const FENCED = /purchase-only wallet: legacy signing is disabled/;
@@ -788,6 +790,114 @@ test('each legacy effect guard uses its own opener configuration', async (t) => 
   writeFileSync(`${a.keystorePath}.purchase-only`, '');
   assert.throws(() => seenSecond!(), FENCED);
   assert.throws(() => seenThird!(), (e: unknown) => e instanceof WriteAttemptRefusedError && e.code === 'write_attempt_refused');
+});
+
+test('kept generic writers honor persisted and late wallet fences', async (t) => {
+  const node = await guardedWallet(t);
+  // control: a wallet that is held and let go without a marker signs, sends and is included
+  const free = await node.start();
+  const submitFree = await free.prepare();
+  const pause = node.hold('confirmTx');
+  const included = submitFree();
+  await pause.reached;
+  pause.release();
+  const done = await included;
+  assert.equal(done.json?.status, 'included', done.text);
+  assert.deepEqual([node.sent.splice(0), node.signatures()], [['confirmTx', 'broadcastTx'], 3]);
+
+  for (const [cut, sent, signed, status] of [
+    ['signature', [], 0, undefined],
+    ['confirmTx', [], 2, 'unknown'],
+    ['retry', ['confirmTx'], 2, 'unknown'],
+    ['broadcastTx', ['confirmTx'], 3, 'pending'],
+  ] as const) {
+    const h = await node.start();
+    const submit = await h.prepare();
+    const signedBefore = node.signatures();
+    const held = node.hold(cut);
+    const first = submit();
+    await held.reached;
+    // Meanwhile neither the same approval nor a new one gets a second write started.
+    assert.match((await submit()).text, /already-used prepared_id/, cut);
+    await assert.rejects(h.prepare(), /this wallet is in use/, cut);
+    h.fence();
+    held.release();
+    const r = await first;
+    // Nothing but the guard looks at the marker after the hold. The answer names the guard's reason.
+    assert.match(r.text, FENCED, cut);
+    assert.equal(r.json?.status, status, cut);
+    assert.deepEqual([node.sent.splice(0), node.signatures() - signedBefore], [sent, signed], cut);
+    // Before the first signature nothing can settle, so the amount is free again. After it the whole maximum stays reserved.
+    assert.equal(readLedgerFile(h.config.stateDir).reservations?.length ?? 0, status ? 1 : 0, cut);
+
+    // The marker is still there after a restart on the same folder: the old approval is refused and no new one is prepared.
+    const next = await node.start(h.config.stateDir);
+    next.config.keystorePath = h.config.keystorePath;
+    assert.equal((await submit(next)).isError, true, cut);
+    await assert.rejects(next.prepare(), FENCED, cut);
+    await assert.rejects(next.open(), FENCED, cut);
+    assert.deepEqual([node.sent, node.signatures() - signedBefore, next.opened()], [[], signed, null], cut);
+  }
+});
+
+test('a late first confirm refusal keeps the full reservation and an unknown or pending receipt', async (t) => {
+  const node = await guardedWallet(t);
+  const h = await node.start();
+  const submit = await h.prepare();
+  const { reached, release } = node.hold('confirmTx');
+  const first = submit();
+  await reached;
+  const reserved = readLedgerFile(h.config.stateDir).reservations;
+  assert.equal(reserved?.length, 1);
+  const left = h.ledger.remainingToday();
+  h.fence();
+  release();
+  const { json, text } = await first;
+  assert.equal(json.status, 'unknown', text);
+  assert.deepEqual([json.receipt.chain.state, json.receipt.chain.to], ['unknown', ADDR_B]);
+  assert.match(json.receipt.chain.tx_hash, /^[0-9a-f]{64}$/);
+  assert.match(json.warning, /do not resubmit/);
+  assert.deepEqual([readLedgerFile(h.config.stateDir).reservations, h.ledger.remainingToday()], [reserved, left]);
+
+  // Only reads are left: a second submit is refused, and looking the transaction up signs and sends nothing.
+  const signed = node.signatures();
+  assert.equal((await submit()).isError, true);
+  assert.equal((await h.call('demos_tx_get', { hash: json.receipt.chain.tx_hash })).isError, false);
+  assert.deepEqual([node.sent, node.signatures()], [[], signed]);
+});
+
+test('the plugin installs the packed write-attempt guard on its connected ed25519 wallet', async (t) => {
+  const guardEntry = import.meta.resolve('@kynesyslabs/dacs/write-attempt-guard');
+  assert.equal(typeof installWriteAttemptGuard, 'function');
+  const lock = JSON.parse(readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf8')).packages;
+  assert.deepEqual(['@kynesyslabs/demosdk', 'axios'].map((name) => lock[`node_modules/${name}`].version), ['4.0.35', '1.22.0']);
+  // This package, the guard and the SDK itself find one SDK file and one Axios file.
+  const sdkEntries = [import.meta.url, guardEntry].map((from) => createRequire(from).resolve('@kynesyslabs/demosdk/websdk'));
+  assert.equal(sdkEntries[0], sdkEntries[1]);
+  const axiosFiles = [import.meta.url, guardEntry, sdkEntries[0]!].map((from) => createRequire(from).resolve('axios/package.json'));
+  assert.equal(new Set(axiosFiles).size, 1, axiosFiles.join(', '));
+  assert.equal(JSON.parse(readFileSync(axiosFiles[0]!, 'utf8')).version, '1.22.0');
+
+  const node = await guardedWallet(t);
+  const h = await node.start();
+  const submit = await h.prepare();
+  const wallet = h.opened();
+  // The opener returned a wallet that has the guard already.
+  assert.throws(() => installWriteAttemptGuard(wallet.d, () => undefined), { code: 'write_attempt_already_installed' });
+  assert.deepEqual([node.sent, node.signatures()], [[], 0]);
+  assert.equal((await wallet.signUtf8('one guarded message')).length, 64);
+  assert.equal(node.signatures(), 1);
+  assert.equal((await submit()).json?.status, 'included');
+  assert.deepEqual([node.sent.splice(0), node.signatures()], [['confirmTx', 'broadcastTx'], 4]);
+  h.fence();
+  await assert.rejects(wallet.signUtf8('one refused message'), /write attempt was refused by the installed guard/);
+  assert.deepEqual([node.sent, node.signatures()], [[], 4]);
+
+  // Another key type is refused when the guard is installed, before it changes the wallet.
+  const other = new Demos();
+  await other.connectWallet(MNEMONIC, { algorithm: 'falcon' });
+  assert.throws(() => installWriteAttemptGuard(other, () => undefined), { code: 'write_attempt_install_invalid' });
+  assert.equal(Object.hasOwn(other, 'confirm'), false);
 });
 
 test('the legacy prefix skip is removed on both surfaces', async () => {
