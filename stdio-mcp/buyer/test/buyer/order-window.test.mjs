@@ -81,15 +81,16 @@ for (const reason of ['commitment_unverified', 'agreement_unverified']) {
 }
 
 for (const [stage, service, proofs] of [['pre-approval', 'service.issueApprovalChallenge', 0], ['handoff', 'service.approve', 1]]) {
-  test(`the saved unpaid ending at ${stage} stands after a later order check`, async t => {
+  test(`the saved unpaid ending at ${stage} remains saved but a later order check prevents proof`, async t => {
     const { world, anchored } = await open(t), { id } = anchored, { debits } = await world.saved(id);
     remaining(world, anchored, 8);
     world.on(service, run => { remaining(world, anchored, 6.9); return run(); });
     const { value } = await world.pay(anchored);
     assert.deepEqual([value.outcome.code, value.outcome.cause], ['order_recorded_never_paid', 'approval_expired']);
     assert.deepEqual(world.readers.history(id).findLast(row => row.type === CHECK).data, { stage, reason: SHORT });
+    assert.equal((await world.buyer.resume({ purchaseId: id })).outcome.code, 'order_recorded_never_paid');
     world.ops.record(id, CHECK, { stage, reason: 'agreement_unverified' });
-    await repeat(t, world, id, debits, proofs, 1, 'cancelled', 'order_recorded_never_paid');
+    await repeat(t, world, id, debits, proofs, 1, 'cancelled', 'purchase_release_unproven');
   });
 }
 
