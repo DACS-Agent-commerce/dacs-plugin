@@ -5,30 +5,30 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { contentHash, paymentEvidenceAddress, sellerFulfilmentId } from '@kynesyslabs/dacs';
-import { createMcpServerFactory } from '../src/mcp/server.mjs';
-import { sellerContentForModel } from '../src/mcp/seller-content.mjs';
+const { createMcpServerFactory } = await import('../src/mcp/server.mjs');
 // Read as a namespace, so each test below fails on its own assertion where an export is absent.
-import * as sellerContent from '../src/mcp/seller-content.mjs';
+const sellerContent = await import('../src/mcp/seller-content.mjs');
+const { sellerContentForModel } = sellerContent;
 const client = await import('@kynesyslabs/dacs-client');
 const { deliveryEvidenceAddress, DEM_DECIMAL, OperationError, protocolView, PURCHASE_STATUS_HELP, sellerFailureCause } = client;
 const { createKeylessEvidenceSource } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
 const { buildUnsignedIdentityBundle } = await import(new URL('./dacs/listing.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
-import { createAccountService } from '../src/accounts.mjs';
-import { createOperationStore } from '../src/operations.mjs';
-import { openDatabase } from '../src/store/database.mjs';
-import { createChallengeService, PURPOSES } from '../src/wallet/challenges.mjs';
-import { sellerIdentityText, SELLER_IDENTITY_NOTE } from '../src/seller-identities.mjs';
-import { GITHUB_DISPLAY_ONLY_PREFIX, GITHUB_VET_STATUS } from '../src/identity-signals/github.mjs';
-import { IDENTITY_READ_LIMITS } from '../src/identities.mjs';
-import { sellerValue, decodeSellerData, outsideEnvelopes, modelReport } from './helpers/model-report.mjs';
-import { cases, config, ctx, hostileText, injection, logger, report, setup as sellerFixture } from './fixtures/mcp-seller-content.mjs';
-import { fixtureListing, fixtureLocator } from './fixtures/listings.mjs';
-import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { openHeldTransport, testClock, PUBLIC_ORIGIN } from './helpers/relay-world.mjs';
-import { createAnsweringSeller, payableParts } from './helpers/answering-seller.mjs';
-import { createStorageNode } from './helpers/storage-node.mjs';
-import { limitKeepingWallet } from './helpers/limit-keeping-wallet.mjs';
+const { createAccountService } = await import('../src/accounts.mjs');
+const { createOperationStore } = await import('../src/operations.mjs');
+const { openDatabase } = await import('../src/store/database.mjs');
+const { createChallengeService, PURPOSES } = await import('../src/wallet/challenges.mjs');
+const { sellerIdentityText, SELLER_IDENTITY_NOTE } = await import('../src/seller-identities.mjs');
+const { GITHUB_DISPLAY_ONLY_PREFIX, GITHUB_VET_STATUS } = await import('../src/identity-signals/github.mjs');
+const { IDENTITY_READ_LIMITS } = await import('../src/identities.mjs');
+const { sellerValue, decodeSellerData, outsideEnvelopes, modelReport } = await import('./helpers/model-report.mjs');
+const { cases, config, ctx, hostileText, injection, logger, report, setup: sellerFixture } = await import('./fixtures/mcp-seller-content.mjs');
+const { fixtureListing, fixtureLocator } = await import('./fixtures/listings.mjs');
+const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
+const { openHeldTransport, testClock, PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
+const { createAnsweringSeller, payableParts } = await import('./helpers/answering-seller.mjs');
+const { createStorageNode } = await import('./helpers/storage-node.mjs');
+const { limitKeepingWallet } = await import('./helpers/limit-keeping-wallet.mjs');
 
 // Read the installed client's own records and amount rules in the same way as the payment fixtures.
 const clientModule = file => import(new URL(file, import.meta.resolve('@kynesyslabs/dacs-client')));
@@ -613,7 +613,7 @@ for (const on of views) test(titled(on, 'after an upgrade, get_account_status sh
   const base = setup().services;
   const server = serverFor({ ...base, accounts, ops, agents: { list: () => [] } }, on);
   t.after(() => server.close());
-  const accountCtx = { http: { authInfo: { scopes: ctx.http.authInfo.scopes, extra: { issuer: account.issuer, subject: account.subject } } } };
+  const accountCtx = { http: { authInfo: { scopes: ctx.http.authInfo.scopes, extra: { issuer: account.auth_issuer, subject: account.auth_subject } } } };
   const results = new Set();
   // 10,000 digits, one OS digit over the bound, and the same with a fraction.
   for (const [amount, amountOs] of [['9'.repeat(10_000), `${'9'.repeat(10_000)}000000000`], ['9'.repeat(OS_MAX - 8), `${'9'.repeat(OS_MAX - 8)}000000000`],
@@ -958,7 +958,7 @@ for (const on of views) for (const funding of fundings) test(titled(on, fundingT
   const server = createMcpServerFactory({ config: toolConfig, services: { ops: app.ops, purchases: app.service, accounts: app.accounts, agents: { list: () => [] },
     verifier: { verify: async () => verification }, directory: { search: async () => ({ listings: [] }) } }, logger })();
   t.after(() => server.close());
-  const accountCtx = { http: { authInfo: { scopes: ctx.http.authInfo.scopes, extra: { issuer: account.issuer, subject: account.subject } } } };
+  const accountCtx = { http: { authInfo: { scopes: ctx.http.authInfo.scopes, extra: { issuer: account.auth_issuer, subject: account.auth_subject } } } };
   const results = {
     prepare_purchase: await server._registeredTools.prepare_purchase.handler(args, accountCtx),
     get_purchase_status: await server._registeredTools.get_purchase_status.handler({ operationId: id }, accountCtx),
