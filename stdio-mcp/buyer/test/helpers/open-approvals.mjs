@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createPayWorld, START } from './pay-world.mjs';
+import { createPayWorld } from './pay-world.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const { sha256Hex } = await import('@kynesyslabs/dacs');
@@ -28,6 +28,6 @@ export async function createOpenTemplate() {
       const { sessionPublicKey } = operation.state.protocol.sessionDelegation.payload;
       return replaceReapprovalRound(section, { purchaseId: id, binding: { round: 1, operationId, sessionPublicKey, messageSha256: sha256Hex('renewal'), listingPin, seller, jobId, expiresAt } });
     }));
-    return { dir, id, priceOs, deadlineAt, startAt: START };
+    return { dir, id, priceOs, deadlineAt, startAt: world.clock.now() };
   } finally { await world.close(); }
 }
