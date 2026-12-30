@@ -743,7 +743,7 @@ function packFixtures() {
       scripts: { postinstall: 'node -e "require(\'fs\').writeFileSync(\'marker\', \'ran\')"' },
     }),
     'index.js': clientSource,
-    'index.d.ts': 'export declare function register(name: string): string;\n',
+    'index.d.ts': 'export declare function register(name: string, description?: string, schema?: object, handler?: () => unknown): string;\n',
   }));
   return { compiler, client };
 }
@@ -785,7 +785,7 @@ function realOptions(plugin, parser = true) {
 function realFixture(parser) {
   packages ??= packFixtures();
   const { client, compiler } = packages;
-  const entry = `import { register } from '${CLIENT}';\nregister('example');\n`;
+  const entry = `import { register } from '${CLIENT}';\nregister('example', '', {}, () => register);\n`;
   const scan = 'stdio-mcp/scripts/thin-plugin-scan.mjs';
   const files = {
     ...sourceFiles(), ...packageFiles('', parser ? { compiler } : { client }),

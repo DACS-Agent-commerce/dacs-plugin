@@ -617,7 +617,7 @@ export function checkThinPlugin(root, config) {
     if (!starts.length) issue(unverifiable, 'missing-purchase-entry', root, 0, entry.name);
     if (lacking.length) issue(unverifiable.length ? unverifiable : violations, unverifiable.length ? 'entry-client-unverifiable' : 'entry-does-not-reach-client', root, 0, `${entry.name}:${lacking.map(rel).join(',')}`);
     const missingComp = unverifiable.some(u => u.rule === 'missing-entry-module' && u.file === COMPOSITION_FILE);
-    const cbFailed = !missingReg && !untraceable && !lacking.length && !cbOk && !(missingComp && terminal !== 'directory-search' && terminal !== 'client');
+    const cbFailed = starts.length > 0 && !missingReg && !untraceable && !lacking.length && !cbOk && !(missingComp && terminal !== 'directory-search' && terminal !== 'client');
     if (cbFailed) issue(violations, 'handler-does-not-reach-client', root, 0, entry.name);
     const client = isDiscovery ? (starts.length > 0 && !lacking.length && cbOk) : (starts.length > 0 && !lacking.length);
     const row = {name: entry.name, modules: starts.map(rel), reachesClient: client, callbackReachesClient: starts.length > 0 && !missingReg && !untraceable && cbOk, terminal};
