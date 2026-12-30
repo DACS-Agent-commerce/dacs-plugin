@@ -332,7 +332,8 @@ test('a payment without its saved Agreement record is refused and nothing is sen
   const requests = p.requests.length;
   for (const reopened of [false, true]) {
     if (reopened) await p.reopen();
-    assert.equal((await p.again()).error.code, 'outcome_unknown');
+    // The failed save withheld the signature. The recorded attempt still blocks another one.
+    assert.equal((await p.again()).error.code, 'eb_lane_not_empty');
     assert.equal((await p.resume('pay')).error.code, 'signed_relay_recovery_unavailable');
   }
   assert.deepEqual([p.requests.length, p.effects().slice(1)], [requests, [confirms, broadcasts]]);

@@ -8,8 +8,9 @@ import { BINDING_DIGEST, closeInput, closeParts, otherBuyer, payGrant } from './
 import { leaseHash, leaseId, returning } from './lease-return.mjs';
 
 export async function savedPayment(t) {
-  const { opened, buyer, held, clock, second } = await openInstalledPurchases(t);
-  const { db, world } = opened, now = clock.now, { network, chainIdentity } = held.transport.pins;
+  const { opened, buyer, held, second } = await openInstalledPurchases(t);
+  // The cancellation trigger compares the relay admissions to SQLite wall time.
+  const { db, world } = opened, now = Date.now, { network, chainIdentity } = held.transport.pins;
   const accountId = second.read().accountId, id = 'web-payment';
   const parts = closeParts(db, { now });
   const ends = [];

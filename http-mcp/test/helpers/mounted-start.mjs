@@ -75,8 +75,12 @@ export async function mountedStart(t) {
   const dataDir = enroll(t, [buyer, seller.claim]);
   const stages = [], dialogs = [], messages = [], signingSteps = [], transactions = [], results = [], auth = [];
   const proxy = await startLoopbackHttpsProxy(() => h.origin, {
-    async exchange({ path, headers }, forward) {
-      if (headers.identity?.startsWith('ed25519:')) auth.push({ identity: headers.identity, timestamp: headers.timestamp });
+    async exchange({ path, headers, body }, forward) {
+      if (headers.identity?.startsWith('ed25519:')) {
+        // saveKey identifies the wallet by its relay capability before it calls the key.
+        if (JSON.parse(body).method === 'saveKey') assert.equal(headers.timestamp, undefined);
+        else auth.push({ identity: headers.identity, timestamp: headers.timestamp });
+      }
       const reply = await forward();
       if (path.includes('/intent/')) stages.push(path.split('/').at(-1));
       if (path.endsWith('/intent/start') && reply.status === 200) {

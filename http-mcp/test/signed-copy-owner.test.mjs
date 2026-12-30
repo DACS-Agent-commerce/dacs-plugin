@@ -44,7 +44,9 @@ for (const { name, transport = true, reported = true, ask } of ways) {
     assert.equal(verification.outcome === 'verified', own, JSON.stringify(verification));
     const { status, hash, verified } = await p.state();
     assert.deepEqual([status === 'settled_verified', hash, verified], [own, p.signed.hash, own]);
-    // The client closes the other one when its nonce is spent by the settled payment.
-    assert.deepEqual([ops.get(p.accountId, other).status, coordinates.get(other).verifiedAt, p.node.sent], [own ? 'superseded' : 'broadcast_reported', null, []]);
+    // Reporting the owner's hash proves no separate payment of the other purchase ended.
+    const pending = coordinates.get(other);
+    assert.deepEqual([ops.get(p.accountId, other).status, pending.reportedTxHash, pending.verifiedAt, p.node.sent],
+      ['broadcast_reported', p.signed.hash, null, []]);
   });
 }

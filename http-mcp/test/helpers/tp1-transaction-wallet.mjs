@@ -120,7 +120,7 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
         const { hash, referenceBlock, lane, leaseId, content } = body;
         assert.equal(hash, digest(JSON.stringify(content)));
         assert.equal(referenceBlock, content.reference_block);
-        return Response.json({ saved: true, hash, referenceBlock, lane, leaseHash: digest(leaseId), validForMs: 30_000 });
+        return Response.json({ saved: true, hash, content, referenceBlock, lane, leaseHash: digest(leaseId), validForMs: 30_000 });
       }
       return w.receive?.(init) ?? relayRpc(body, init);
     }
