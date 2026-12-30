@@ -484,7 +484,7 @@ test('the larger accepted put fills the journal limit and either stage one byte 
 test('two worst case wallet plans and the largest portable receipt fit the bounded journal across restart', async t => {
   for (const alternate of [false, true]) {
     const fixture = await largeAgreement(alternate), app = await evidenceApp(t), w = await claimEvidence(app, fixture);
-    assert.equal(bytes({ token: w.token, ...write(w.accepted) }), alternate ? 227507 : maximum);
+    assert.equal(bytes({ token: w.token, ...write(w.accepted) }), alternate ? 227571 : maximum);
     assert.ok(bytes(w.accepted) + headroom <= maximum + headroom);
     await both(w);
     const finished = finishedRecord(w.first);

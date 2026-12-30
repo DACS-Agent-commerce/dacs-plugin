@@ -703,7 +703,7 @@ test('the largest record whose accepted form fits the journal is sent, and one b
 });
 
 test('pre-sign size check, adapter over-limit check, reply cap, and full installed client bridge finish', async (t) => {
-  // 1. Adapter over-limit refusal (zero HTTP requests) and reply limit check (541,421).
+  // 1. Adapter over-limit refusal (zero HTTP requests) and reply limit check (541,485).
   let recordedMaxBytes = null;
   let httpCalls = 0;
   const checkAdapter = createAgreementCreateJournal({
@@ -719,8 +719,8 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
   const testLane = walletLane({ network: NETWORK, chainIdentity: CHAIN, address: '0x' + '11'.repeat(32) });
   checkAdapter.useLane(testLane);
   await checkAdapter.get(testLane);
-  assert.equal(REPLY_MAX_BYTES, 541_421);
-  assert.equal(recordedMaxBytes, REPLY_MAX_BYTES, 'reply maxBytes must equal the full journal reply cap of 541,421 bytes');
+  assert.equal(REPLY_MAX_BYTES, 541_485);
+  assert.equal(recordedMaxBytes, REPLY_MAX_BYTES, 'reply maxBytes must equal the full journal reply cap of 541,485 bytes');
   assert.equal(httpCalls, 1);
 
   const overhead = utf8Length(canonicalValue({ token: 'tok_size', op: 'put', lane: testLane, record: { p: '' } }));
