@@ -36,7 +36,8 @@ function failOnce(name, match) {
 
 test('a payment still settles after the handoff of its purchase has ended', async t => {
   assert.equal(PURCHASE_HANDOFF_TTL_MS, 86_400_000);
-  assert.equal(TOKEN_ACTIONS.length, 16);
+  assert.equal(TOKEN_ACTIONS.length, 17);
+  assert.ok(TOKEN_ACTIONS.includes('acknowledgePaidOrders'));
   // The client never saw the wallet guard released, so it ends the handoff at 24 hours. The journal knows that the payment was issued.
   const w = await world(t), id = await w.buy('one');
   await w.pay(id, {guard: false});

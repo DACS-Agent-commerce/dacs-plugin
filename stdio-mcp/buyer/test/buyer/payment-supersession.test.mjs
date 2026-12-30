@@ -22,7 +22,7 @@ async function competingPayments(t) {
 }
 
 test('a restart between the supersession and the resolution asks the client to finish that payment', async t => {
-  const {w, id, proof, snapshot, save} = await competingPayments(t);
+  const {w, id, snapshot, save} = await competingPayments(t);
   save({...snapshot, nativeLaneResolved: false});
   assert.equal(w.readers.history(id).at(-1).type, 'superseded');
   const before = w.bytes(), sent = {...w.transport}, calls = [];
@@ -37,11 +37,14 @@ test('a restart between the supersession and the resolution asks the client to f
   await w.locked(owner => reconciliation.recheckPayments(owner));
   assert.deepEqual(calls, [{accountId: w.accountId, operationId: id}]);
   const last = w.readers.history(id).at(-1);
-  assert.equal(last.type, 'native_supersession_resolved');
-  assert.deepEqual(last.data, proof);
-  assert.equal(w.store.coordinates.get(id).observation.nativeLaneResolved, true);
+  // The fixture records dispatch stages without transaction bytes. The SDK cannot
+  // prove that this wallet's own transfer failed from another settlement alone.
+  assert.equal(last.type, 'native_supersession_pending');
+  assert.deepEqual(last.data, {reason: "the wallet's payment cannot be recovered from the journal: a signed record on the payer lane is not a transaction; this step wrote and sent nothing, and the payment may have been sent: do not pay again"});
+  assert.equal(w.store.coordinates.get(id).observation.nativeLaneResolved, false);
   await w.locked(owner => reconciliation.recheckPayments(owner, id));
-  assert.deepEqual(calls, [{accountId: w.accountId, operationId: id}]);
+  assert.deepEqual(calls, Array(2).fill({accountId: w.accountId, operationId: id}));
+  assert.deepEqual(w.readers.history(id).at(-1), last);
   assert.deepEqual([w.bytes(), w.transport, w.entry(id).payment], [before, sent, 'issued']);
 });
 
