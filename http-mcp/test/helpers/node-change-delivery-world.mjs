@@ -52,7 +52,7 @@ async function deliveryOf({ seller, listing, row }, order) {
 }
 
 /**
- * Resolves `{ world, w, h, moved, purchase, txHash, report, shows, protocol, wallets }`: a purchase with a verified payment, the enabled
+ * Resolves `{ world, w, h, moved, buyer, purchase, txHash, report, shows, protocol, wallets }`: a purchase with a verified payment, the enabled
  * app over the seller's files, `moved` (node-change-world.mjs) and `shows()`, after which the chain shows the delivery that the seller
  * names. With `verified: false` the payment `txHash` is on the chain, the
  * relay kept its signed copy, and it is not reported yet. While `client.transportRefusal` is set, a
@@ -92,7 +92,7 @@ export async function paidDeliveryWorld(t, { client = {}, verified = true, late 
   const { paid, report, evidence, answer: ready } = await deliveryOf(world, order);
   Object.assign(world, { answer: () => ({ status: 200, answer: ready }), readDeliverable: NOT_SHOWN, readDeliveryEvidence: NOT_SHOWN,
     readEvidence: async () => ({ disposition: 'present', ref: paid.ref, receipt: paid.receipt, signedProjection: paid.signedProjection }) });
-  return { world, w, h: w.h, moved, purchase: { accountId, operationId: order.id, wallet: wallet.address }, txHash, report: report.artifact,
+  return { world, w, h: w.h, moved, buyer: order.buyer, purchase: { accountId, operationId: order.id, wallet: wallet.address }, txHash, report: report.artifact,
     shows: () => Object.assign(world, { readDeliverable: async () => report, readDeliveryEvidence: async () => evidence }),
     protocol: () => world.row(order).state.protocol,
     /** What was asked of a wallet and written to the node. */

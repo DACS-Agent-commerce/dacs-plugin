@@ -446,8 +446,8 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
     return job;
   };
   /** Takes the order past its commitment and the wallet's approval to a payment handoff with saved coordinates. */
-  world.handedOff = async (order) => {
-    const job = await world.committed(order), { wallet } = order.buyer;
+  world.handedOff = async (order, options) => {
+    const job = await world.committed(order, options), { wallet } = order.buyer;
     const { challengeId, message } = await facade.issueApprovalChallenge({ ...order.args, address: wallet.address });
     await facade.approve({ ...order.args, challengeId, signature: wallet.signHex(message) });
     return job;
