@@ -30,7 +30,9 @@ function configureNode(s, outcome = 'failed', onBroadcast) {
       signatureDomain: { activated: false },
       osDenomination: { activated: true },
       referenceBlockRoom10: { activated: true },
-      nonceIntegrity: { activated: true, activationHeight: 0 },
+      // Before the number fork: a failed payment leaves its number unused, as this node counts it.
+      nonceIntegrity: { activated: false, activationHeight: null },
+      nonceEnforcement: { activated: true, activationHeight: 0 },
     },
   };
   s.node.reads = [];
@@ -42,7 +44,7 @@ function configureNode(s, outcome = 'failed', onBroadcast) {
       if (afterSend && paymentHash && data?.hash === paymentHash) {
         const tx = s.node.applied.get(paymentHash);
         if (message === 'getTransactionStatus') {
-          if (outcome === 'failed') return ok({ state: 'included', blockNumber: 1, checkedThroughBlock: 2, resultCommittedInBlock: 2 });
+          if (outcome === 'failed') return ok({ state: 'failed', blockNumber: 1, checkedThroughBlock: 2, resultCommittedInBlock: 2 });
           if (outcome === 'succeeded') return ok({ state: 'included', blockNumber: 1, checkedThroughBlock: 2, resultCommittedInBlock: 2 });
           if (outcome === 'waiting') return ok({ state: 'pending' });
           if (outcome === 'gap') return ok({ state: 'failed', blockNumber: 1, checkedThroughBlock: 1, resultCommittedInBlock: null });

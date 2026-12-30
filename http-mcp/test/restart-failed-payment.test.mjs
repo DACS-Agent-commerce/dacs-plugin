@@ -47,7 +47,8 @@ async function payment(t, { restart = true, reported = true, invalidSignature = 
     body: { ...structuredClone(tx), status: 'failed', blockNumber: 1 },
     block: { number: 1, status: 'confirmed', hash: 'b'.repeat(64), content: { previousHash: profile.chainIdentity, timestamp: Date.now(), ordered_transactions: [hash] } },
     info: { nodeVersion: { version: '1.0.0-rc.33' }, chainId: 1, forks: { signatureDomain: { activated: false }, osDenomination: { activated: true },
-      referenceBlockRoom10: { activated: true }, nonceIntegrity: { activated: true, activationHeight: 0 } } },
+      referenceBlockRoom10: { activated: true }, nonceIntegrity: { activated: true, activationHeight: 0 },
+      nonceEnforcement: { activated: true, activationHeight: 0 } } },
     chain: profile.chainIdentity, reads: [],
   };
   const after = fn => t.after(fn), reads = await reader(node, after);
@@ -199,8 +200,9 @@ test('incomplete or conflicting payment evidence keeps the purchase and wallet h
   assert.equal(w.events('cancelled').length, 0, 'a previous higher nonce stays on record');
 });
 
+// The node before its number fork: the failed payment left its number unused.
 function atFence(w) {
-  w.node.status.state = 'included';
+  w.node.info.forks.nonceIntegrity = { activated: false, activationHeight: null };
   w.node.nonce--;
 }
 
