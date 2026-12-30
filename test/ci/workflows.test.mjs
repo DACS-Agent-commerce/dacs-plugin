@@ -1022,7 +1022,7 @@ test('the buyer jobs check the record structure and compare approved packages wi
     cpSync(path.join(REPO_ROOT, VERIFIER), path.join(checkout, VERIFIER));
     assertStopped(await runBuyerJob('buyer', checkout, approvalRecord(checkout)), 2, ['approval record: the owner lines are not the approved ones']);
     const source = readFileSync(path.join(REPO_ROOT, VERIFIER), 'utf8');
-    assert.equal(source.match(/'[0-9a-f]{64}'/g)?.length, 3);
+    assert.equal(source.match(/'[0-9a-f]{64}'/g)?.length, 4);
     assert.doesNotMatch(source, /\| ?(?:Question|Answer):/);
   });
 
@@ -1630,7 +1630,7 @@ function registerBuyerArchiveTests() {
     }
   });
   test('the committed approved owner entry covers only the three pinned archives, refuses any changed version, digest or fourth package before fetch, and leaves demosdk on its own lock rule', async () => {
-    const COMMITTED_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19', '88e134e90a7ac64bb2c68e68156c01e01fbb590ea812b20c67f2193b34a18fdb'];
+    const COMMITTED_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19', '88e134e90a7ac64bb2c68e68156c01e01fbb590ea812b20c67f2193b34a18fdb', 'f99242bd2147ae119e2899e5a88779c03fb7d79d0adfe361f2fc4ff5ab32f5cf'];
     const makeCommittedCheckout = (plant) => {
       const dir = makeBuyerCheckout(plant);
       cpSync(path.join(REPO_ROOT, VERIFIER), path.join(dir, VERIFIER));

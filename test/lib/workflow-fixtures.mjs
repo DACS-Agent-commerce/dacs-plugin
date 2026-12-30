@@ -286,7 +286,7 @@ export function makeBuyerCheckout(plant, { approvedPackages = [] } = {}) {
   cpSync(path.join(REPO_ROOT, 'public-gate.config.json'), path.join(checkout, 'public-gate.config.json'));
   git(checkout, ['init', '-q']);
   const expected = readFileSync(path.join(checkout, VERIFIER), 'utf8').match(/'[0-9a-f]{64}'/g);
-  if (expected?.length !== 3) throw new Error('the verifier holds exactly three expected hashes');
+  if (expected?.length !== 4) throw new Error('the verifier holds exactly four expected hashes');
   setApprovedPackages(checkout, approvedPackages);
   return checkout;
 }
