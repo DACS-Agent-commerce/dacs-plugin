@@ -39,8 +39,8 @@ async function killed(job) {
   await unlockKilled(job.home);
 }
 const openStart = (t, home, minutes = 1) => createStartWorld(t, { ...withState(home), ...REAL, startAt: START + minutes * HOUR / 60 });
-const openPay = async (t, home) => {
-  const world = await createPayWorld(t, { ...withState(home), allowAnchorHold: true });
+const openPay = async (t, home, startAt) => {
+  const world = await createPayWorld(t, { ...withState(home), allowAnchorHold: true, ...(startAt !== undefined && { startAt }) });
   await world.journal.withLock(owner => recordWalletJournalIdentity(world.journal, owner, world.durableJournal.journalId));
   return world;
 };
@@ -55,10 +55,12 @@ async function stoppedOrder(t, cut) {
 async function stoppedWithdrawal(t, cut) {
   const home = newHome(t), first = await openPay(t, home), { id, startRes } = await first.startAnchored();
   assert.equal(startRes.code, null, startRes.message);
+  // Keep the child's and reopened world's clocks at or after commitment.verifiedAt.
+  const startAt = first.clock.now();
   await first.close();
   const before = copyHome(t, home);
-  await killed({ home, side: 'payment', name: WITHDRAW, ...cut });
-  return { home, id, before };
+  await killed({ home, side: 'payment', name: WITHDRAW, ...cut, startAt });
+  return { home, id, before, startAt };
 }
 
 const WITHHELD = ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld'];
@@ -172,12 +174,12 @@ test('a stopped order needs its exited Agreement holder and a complete unsigned 
 });
 
 test('a stop between a withdrawal and its mark is finished by the next start, and the next purchase goes on', async t => {
-  const { home, id, before } = await stoppedWithdrawal(t, { when: 'after', refuseInWallet: true });
+  const { home, id, before, startAt } = await stoppedWithdrawal(t, { when: 'after', refuseInWallet: true });
   assert.equal(markOf(home).stage, 'payment');
   assert.equal(steps(home).length, 1);
   const { entries, useIntents, active } = documentOf(home);
   assert.deepEqual([entries[id].payment, useIntents[id]['2:payment'].writeState, active], ['approved', 'approved', null]);
-  const stopped = copyHome(t, home), world = await openPay(t, home), broadcasts = world.node.included.length;
+  const stopped = copyHome(t, home), world = await openPay(t, home, startAt + 60_000), broadcasts = world.node.included.length;
   const keys = (await world.durableJournal.entries()).filter(([key, row]) => key.startsWith('devnet/payment-key/') && row.operationId === id);
   assert.equal(keys.length, 1);
   const [, refusal] = keys[0];

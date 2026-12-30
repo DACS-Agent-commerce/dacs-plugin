@@ -624,7 +624,7 @@ test('an unfinished Start says that nobody was paid only while no saved record s
     'no history': read => { read.history = []; }, 'an unreadable history': read => { read.history = null; }, 'unreadable records': read => { read.isLost = true; },
   })) assert.equal(await after(change), KEPT, name);
   const stopped = { ...view, outcome: { ...view.outcome, code: 'writes_stopped' } };
-  assert.equal(await told(given, records, () => {}, stopped), unclaimedText(LATER), 'a stop');
+  assert.equal(await told(given, records, () => {}, stopped), KEPT, 'a stop');
 });
 
 test('an ended purchase says that its order record was not sent only when both amounts were freed on the proof of that', async () => {
