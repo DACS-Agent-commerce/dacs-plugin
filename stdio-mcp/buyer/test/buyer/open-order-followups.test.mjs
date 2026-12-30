@@ -4,7 +4,7 @@ import { issuance, snapshot } from '../helpers/issuance-client.mjs';
 import { createAnchoredTemplate, createPayWorld, LISTING_ID, openFromTemplate } from '../helpers/pay-world.mjs';
 
 const { OperationError } = await import('@kynesyslabs/dacs-client');
-const { KEPT, plainRefusal, sayStart, UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
+const { HEIGHT_REFUSED_TEXT, KEPT, plainRefusal, sayStart, UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
 const order = { operationId: 'pur_0000000000000001', listingId: LISTING_ID, version: 1, payment: 'unknown' };
 const changed = (extra = {}) => { throw new OperationError('open_paid_order', 'open_paid_order', { openPaidOrders: [order], ...extra }); };
 const unmatchedText = plainRefusal('purchase_held_unmatched');
@@ -320,7 +320,8 @@ for (const reason of ['paid_approval_stale', 'purchase_charge_cap']) {
   });
 }
 
-test('A payment claim withdrawn after the client issued its guard stays held with a client that reads issuance', async t => {
+test('A payment claim withdrawn after the client issued its guard ends once by the cancel of the client, and only the payment amount is freed', async t => {
+  // The wallet took back each claim before its key was used. The client then reads the chain and its own journal before it cancels.
   let heights = 0;
   const { world, anchored } = await openFromTemplate(t, await (template ??= createAnchoredTemplate(t))), { id, operation } = anchored;
   issuance.read = () => snapshot(operation);
@@ -332,10 +333,14 @@ test('A payment claim withdrawn after the client issued its guard stays held wit
   });
   const { value } = await world.pay(anchored), saved = await world.saved(id);
   assert.equal(heights, 3);
-  assert.deepEqual([value.outcome.class, value.outcome.code, world.readers.operation(id).status], ['unknown', 'purchase_release_unproven', 'payment_handoff']);
-  assert.deepEqual([saved.held, world.count('service.cancel'), world.node.broadcasts], [['anchor', 'payment'], 0, 0]);
+  assert.equal(world.count('guard.withdrawPreparedWrite'), 3);
+  assert.deepEqual([value.outcome.class, value.outcome.code, value.outcome.cause, world.readers.operation(id).status], ['readback-only', 'cancelled', 'paid_approval_height', 'cancelled']);
+  assert.deepEqual([saved.held, world.count('service.cancel'), world.node.broadcasts, world.effects().signatures], [['anchor'], 1, 0, 0]);
+  assert.deepEqual([saved.entry.payment, saved.slots['2:payment'].writeState, saved.slots['2:payment'].closed], ['failed', 'approved', true]);
+  const [checked, cancelled] = world.readers.history(id).slice(-2);
+  assert.deepEqual([checked.type, cancelled.type, cancelled.data.txHash, cancelled.data.nonceFence], ['payment_close_checked', 'cancelled', undefined, checked.data.nonceFence]);
   const shown = await sayStart(value, readContext(world, id));
-  assert.equal(shown.message, 'The payment status is unknown. All reserved amounts stay held.');
+  assert.equal(shown.message, HEIGHT_REFUSED_TEXT);
 });
 
 test('Start submit attaches a refusal code when the prepared write is claimed before review', async t => {
