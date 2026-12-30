@@ -274,6 +274,9 @@ export function createPayDriver({
       const saved = savedState(owner, purchaseId);
       if (saved.isOut && !before.isOut && asked.has(purchaseId)) asked.set(purchaseId, previous);
       if (saved.isOut || result.view.message === HELD_HANDOFF_TEXT || ['writes_stopped', 'purchase_held_unmatched'].includes(result.view.outcome.code)) return result;
+      if (reason === 'approval_expired' && result.confirmedCancellation && result.view.status === 'order_recorded_never_paid') {
+        return { ...result, view: withCause(result.view, reason, `${PAYMENT_EXPIRED_TEXT} ${result.view.message}`) };
+      }
       const message = reason === 'paid_approval_stale' && threeFees ? (result.confirmedCancellation ? FEE_CHANGED_TEXT : FEE_CHANGED_OPEN_TEXT)
         : reason === 'paid_approval_height' && threeHeights ? (result.confirmedCancellation ? HEIGHT_REFUSED_TEXT : HEIGHT_REFUSED_OPEN_TEXT)
         : reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : UNSIGNED_PAYMENT_TEXT;
@@ -866,8 +869,14 @@ export function createPayDriver({
       && [null, 'anchor-readback-unavailable'].includes(reconciliation.heldStep(purchaseId));
     if (!['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(operation.status)
       || !eligible(saved) || !await mayCancelRecorded(protocol, operation, saved.history) || !eligible(savedState(owner, purchaseId))) return held();
-    try { await service.cancel({ accountId: operation.accountId, operationId: purchaseId }); } catch { /* Expiry can be saved before a refusal. */ }
-    if (!await closeRecorded(owner, purchaseId, operation)) return held();
+    const { cancelErr } = await cancelAndReread(purchaseId, purchaseId, () => saved.history.length);
+    if (!await closeRecorded(owner, purchaseId, operation)) {
+      // A lost answer may follow a saved cancellation. Only report the refusal on the unchanged open handoff.
+      if (cancelErr && operation.status === 'payment_handoff' && eligible(savedState(owner, purchaseId))) {
+        return { view: mapPurchaseView(operation, { historyMark: saved.history.length, clientResult: cancelErr }) };
+      }
+      return held();
+    }
     const view = mapPurchaseView(readers.operation(purchaseId));
     return { confirmedCancellation: true, view: reason ? withCause(view, reason) : view };
   }
