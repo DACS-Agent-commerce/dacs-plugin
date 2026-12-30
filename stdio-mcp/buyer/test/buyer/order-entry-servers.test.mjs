@@ -30,9 +30,10 @@ test('a server that was open all the time enters the order of an ended process b
   assert.deepEqual([journalOf(w).entries, rowOf(w, id), w.effects(), w.links], [{ [id]: entry }, entry, none, []]);
   pass(45);
   const { code, value } = await buyNew();
-  assert.deepEqual([code, value?.status], [null, 'settled_verified'], JSON.stringify(value));
-  assert.deepEqual([purchasesOf(w)[0].status, journalOf(w).entries[id]], ['expired', { ...entry, payment: 'failed' }]);
-  assert.deepEqual([w.sigs.transactions, sentOf(w)], [2, ['order', 'order', 'native']]);
+  // DECIDED (on the later list): a stop right after the receipt was saved stays held for now.
+  assert.deepEqual([code, value?.status, value?.outcome?.class, value?.outcome?.code], [null, 'agreement_pending', 'unknown', 'buyer_operation_refused'], JSON.stringify(value));
+  assert.deepEqual([purchasesOf(w)[0].status, journalOf(w).entries[id]], ['agreement_pending', entry]);
+  assert.deepEqual([w.sigs.transactions, sentOf(w)], [0, ['order']]);
 });
 
 test('a server that was open all the time ends an order whose time is over, enters it, and starts another purchase in the same call', async t => {

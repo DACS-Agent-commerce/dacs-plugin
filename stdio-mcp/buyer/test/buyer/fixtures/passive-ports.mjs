@@ -34,4 +34,5 @@ export {
   fail as ADMISSION_REFUSED, fail as createTestnetAdmission, fail as createTestnetReader,
   fail as PURCHASE_CLOSE_DRAIN_MS, fail as PURCHASE_CLOSE_PART_MS, fail as scheduleStuckExit,
   fail as createDirectoryClient, fail as exactListingPin, fail as parseDirectoryOrigin, fail as markRefusalProof,
+  fail as checkedUnissued, fail as recordedWithdrawal,
 };

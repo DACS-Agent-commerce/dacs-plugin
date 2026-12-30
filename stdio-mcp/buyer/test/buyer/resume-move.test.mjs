@@ -86,7 +86,20 @@ for (const offset of [null, 0, 1]) {
     const saved = files(world);
     await resume(world, id);
     assert.equal(world.count(move), 1);
-    assert.deepEqual([untouched(world), files(world)], [kept, saved]);
+    if (offset === null) {
+      assert.deepEqual([untouched(world), files(world)], [kept, saved]);
+    } else {
+      // With canReadIssuance enabled, a second resume at or after expiry ends the unclaimed recorded order
+      // (engine-pay.mjs endRecorded) without releasing any reserved amount or signing/sending anything.
+      assert.deepEqual(untouched(world), [kept[0], ['service.cancel'], kept[2]]);
+      const [beforeJournal, beforeLedger] = saved.map(text => JSON.parse(text));
+      const [afterJournal, afterLedger] = files(world).map(text => JSON.parse(text));
+      assert.deepEqual(afterLedger, beforeLedger);
+      assert.equal(afterJournal.revision, beforeJournal.revision + 1);
+      beforeJournal.revision = afterJournal.revision;
+      beforeJournal.entries[id].payment = 'failed';
+      assert.deepEqual(afterJournal, beforeJournal);
+    }
   });
 }
 
