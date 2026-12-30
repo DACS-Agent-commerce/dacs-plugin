@@ -317,7 +317,8 @@ export async function sayStart(view, read) {
   const unknown = endingTexts(purchaseId)[2], isEndedKept = message === `${unknown} ${KEPT}`;
   const isEndedUnknown = outcome.code === 'ended_record_unknown' && (message === unknown || isEndedKept);
   const isRecorded = canReadIssuance && status === 'order_recorded_never_paid';
-  const isPending = canReadIssuance && (outcome.code === STOPPED || (outcome.class === 'unknown' && outcome.code === 'purchase_release_unproven'));
+  // A stop while requesting delivery does not undo a payment already verified by the client.
+  const isPending = canReadIssuance && ((outcome.code === STOPPED && status !== 'settled_verified') || (outcome.class === 'unknown' && outcome.code === 'purchase_release_unproven'));
   const isUnfinished = status === 'agreement_pending' && outcome.code !== STOPPED && (message === KEPT || isPageEnded);
   const checkOrder = isRecheckStage(status) && outcome.class === 'unknown' && view.labels?.status !== ORDER_HOLD_LABEL;
   const isRejected = status === 'agreement_rejected' && outcome.code !== STOPPED && (message === null || message === KEPT);
