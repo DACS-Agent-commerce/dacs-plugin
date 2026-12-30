@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { entropyToMnemonic } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
-import { sha256Hex } from '@kynesyslabs/dacs';
-import { EXECUTION_WINDOW_BLOCKS } from '@kynesyslabs/dacs/substrate';
-import { agreementRequestHash } from '@kynesyslabs/dacs-client';
-import { walletLaneKey } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { NODE_VERSION } from '../helpers/node-version.mjs';
 import { START } from '../helpers/start-world.mjs';
 import { assertClientClaim, fileRecords, RECORD } from '../helpers/unsent-anchor.mjs';
 
+// Resolve the SDK after start-world has installed its seller and chain doubles.
+const { sha256Hex } = await import('@kynesyslabs/dacs');
+const { EXECUTION_WINDOW_BLOCKS } = await import('@kynesyslabs/dacs/substrate');
+const { agreementRequestHash } = await import('@kynesyslabs/dacs-client');
+const { walletLaneKey } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
 const { SDK_GAS_OS, storageFeeOs } = await import(new URL('./wallet/signed-write-fees.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href);
 
 export async function fileWithheldOrder(world, id) {
