@@ -75,6 +75,7 @@ async function payment(t, { restart = true, reported = true, invalidSignature = 
   terms.domain = { network: terms.network, chainIdentity: profile.chainIdentity, mode: 'public-chain-read', rail: 'demos-native:DEM' };
   terms.rail = terms.domain.rail;
   terms.listing = { listingId: 'listing', version: 1, contentHash: sha256Hex('listing') };
+  terms.seller.claim ??= 'did:demos:agent:' + 'c2'.repeat(32);
   Object.assign(terms.protocol, payableParts({}).terms, { profile: AGREEMENT_PROFILE, transportBinding: source.transportBinding });
   seeded.run('UPDATE operations SET terms=?, terms_hash=? WHERE id=?', JSON.stringify(terms), contentHash(terms), id);
   seeded.run('UPDATE approvals SET terms_hash=? WHERE operation_id=?', contentHash(terms), id);
@@ -150,6 +151,29 @@ test('restart cancellation records one failed payment and repeats the saved answ
   assert.equal(w.grant(w.id).lease_hash, sha256Hex('lease'));
   assert.ok(w.one('SELECT withdrawn_at FROM operations').withdrawn_at);
   assert.equal((await w.journal.get('devnet/native-transfer/' + w.hash)).stage, 'failed');
+});
+
+test('a failed payment cancelled after a restart leaves no order to review, and a record without its proof still does', { skip: pinned }, async t => {
+  const { createPaidOrderCheck } = await import(new URL('./dacs/open-paid-orders.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
+  const w = await payment(t), terms = JSON.parse(w.one('SELECT terms FROM operations WHERE id=?', w.id).terms);
+  const orders = () => createPaidOrderCheck({ db: w.db, ops: w.ops, chain: {} }).list({ accountId: w.request.accountId, terms }).map(order => order.operationId);
+  assert.deepEqual(orders(), [w.id]);
+  assert.equal((await w.recovered()()).cancelled, true);
+  assert.deepEqual(orders(), []);
+  const [{ data }] = w.events('cancelled'), { nonceFence } = w.coordinates.get(w.id);
+  assert.deepEqual([data.txHash, data.nonceFence], [w.hash, nonceFence]);
+
+  // An earlier version saved the reason alone. A repeated cancel still knows that record, and the client still asks for the review.
+  const save = saved => w.run("UPDATE operation_events SET data=? WHERE type='cancelled'", JSON.stringify(saved));
+  save({ reason: data.reason });
+  assert.equal((await w.recovered()()).cancelled, true);
+  assert.deepEqual(orders(), [w.id]);
+  // A record that names another transaction or another number is not this cancel's own.
+  for (const changed of [{ txHash: other }, { nonceFence: nonceFence + 1 }]) {
+    save({ ...data, ...changed });
+    await assert.rejects(w.recovered()(), { code: 'recovery_held' });
+    assert.deepEqual(orders(), [w.id]);
+  }
 });
 
 test('a repeated failure cancel lifts the hold only while no other hash is reported', async t => {

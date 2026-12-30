@@ -64,7 +64,16 @@ test('while the server goes on, a cancel frees the wallet of a payment whose han
   assert.equal(read.view.evidence.outcomeUnknown, undefined);
   assert.equal(read.buttons.some((text) => /pay|approve/i.test(text)), false, read.buttons.join());
   assert.deepEqual(await w.cancel(order), FREED);
-  assert.deepEqual([typesOf(w, order), relayRows(w, order), laneOf(w, order)], [['payment_handout_marked', 'payment_handoff', 'payment_handout_closed'], NONE, 'unsigned']);
+  assert.deepEqual([typesOf(w, order), relayRows(w, order), laneOf(w, order)], [['payment_handout_marked', 'payment_handoff', 'payment_handout_closed', 'payment_close_checked'], NONE, 'unsigned']);
+  // A close check that is not this payment's own says nothing about the lane.
+  const { db } = w.h.app, [check] = w.events(order, 'payment_close_checked');
+  const save = (data) => db.prepare("UPDATE operation_events SET data=? WHERE operation_id=? AND type='payment_close_checked'").run(JSON.stringify(data), order.id);
+  for (const changed of [{ nonceFence: check.nonceFence + 1 }, { nonceFence: undefined }, { payloadHash: 'f'.repeat(64) }]) {
+    save({ ...check, ...changed });
+    assert.equal(laneOf(w, order), 'unknown', JSON.stringify(changed));
+  }
+  save(check);
+  assert.equal(laneOf(w, order), 'unsigned');
   assert.notEqual((await w.prepare('next')).operation.id, order.id);
 });
 

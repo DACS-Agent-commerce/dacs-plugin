@@ -45,6 +45,17 @@ export function markedHandout(events) {
     && !events.some(event => event.type === 'payment_handout_ungranted');
 }
 
+/**
+ * Whether the history's one close check is the client's own end of this saved payment: written with the cancellation that follows
+ * it, both for this payment's fence. The client saves it also for a payment that no wallet request signed.
+ */
+function checkedEnd(operation, row, events) {
+  const checks = events.filter(event => event.type === 'payment_close_checked'), [check] = checks;
+  const end = events.find(event => event.seq === check?.seq + 1);
+  return operation.status === 'cancelled' && checks.length === 1 && check.data.payloadHash === row.payload_hash
+    && check.data.nonceFence === row.nonce_fence && end?.type === 'cancelled' && end.data.nonceFence === row.nonce_fence;
+}
+
 /** A missing purchase or a broken history cannot establish a state before handoff. */
 export function beforeHandoff(operation, events) {
   return BEFORE_HANDOFF.includes(operation?.status) && Boolean(events) && !events.some(event => event.type === 'payment_handoff');
@@ -162,8 +173,9 @@ function checkPayment(db, operation, terms, wallet, events, grant, close, return
     && handoff.data.payloadHash === row.payload_hash, 'history_broken');
   if (close || returning || grant?.lane_stage !== 'signed') {
     need(!db.prepare('SELECT 1 FROM returned_payment_reviews WHERE operation_id=?').get(id), 'payment_evidence');
+    const ended = !close && !returning && checkedEnd(operation, row, events);
     need([row.reported_tx_hash, row.reported_at, row.observation, row.verified_at].every(value => value === null)
-      && report?.tx_hash == null && !used && !events.some(({ type, seq, data }) => type === 'payment_close_checked'
+      && report?.tx_hash == null && !used && !events.some(({ type, seq, data }) => (type === 'payment_close_checked' && !ended)
         || (seq > handoff.seq && (data.txHash != null || data.hashNamed === true || data.nonce > row.nonce_fence))), 'payment_evidence');
   }
   if (copy && !close) need(grant?.lane_stage === 'signed' && hash(grant.confirmed_hash), 'payment_evidence');

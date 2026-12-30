@@ -291,7 +291,7 @@ export function createRestartPaymentCancel({ db, ops, closePayment, payerNonce, 
           done(transaction(db, () => {
             recheck(observed);
             ops.record(operationId, 'payment_failure_checked', proof);
-            return end(initial.row.status, FAILED_PAYMENT_REASON, failedPaymentText(operationId));
+            return end(initial.row.status, FAILED_PAYMENT_REASON, failedPaymentText(operationId), { proof: { txHash: hash, nonceFence: fence } });
           }));
         } catch (error) {
           if (['writes_stopped', 'recovery_held', 'not_found'].includes(error?.code)) throw error;
@@ -317,8 +317,10 @@ export function createRestartPaymentCancel({ db, ops, closePayment, payerNonce, 
       done(transaction(db, () => {
         const { row } = read();
         ask('finish', 'checked');
-        ops.record(operationId, 'payment_close_checked', { payloadHash: saved.payload_hash });
-        return end(row.status, PAYMENT_CANCEL_REASON, `Cancelled ${operationId}. Its payment was never released for signing, and it can no longer be signed or sent here.`);
+        // The client reads the fence in both events before it lets this buyer order the Listing again without a review.
+        const nonceFence = saved.nonce_fence;
+        ops.record(operationId, 'payment_close_checked', { payloadHash: saved.payload_hash, nonceFence });
+        return end(row.status, PAYMENT_CANCEL_REASON, `Cancelled ${operationId}. Its payment was never released for signing, and it can no longer be signed or sent here.`, { proof: { nonceFence } });
       }));
     });
   };

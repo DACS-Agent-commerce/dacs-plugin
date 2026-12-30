@@ -697,6 +697,15 @@ test('the passive database copy of a restart leaves nothing on disk and keeps th
   });
   t.after(() => rc.close());
 
+  // From here on this process has a temporary folder of its own: other test files that run at the same time fill the shared one.
+  const sharedTmp = process.env.TMPDIR, ownTmp = mkdtempSync(join(tmpdir(), 'copy-answers-'));
+  process.env.TMPDIR = ownTmp;
+  t.after(() => {
+    if (sharedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = sharedTmp;
+    rmSync(ownTmp, { recursive: true, force: true });
+  });
+  assert.equal(tmpdir(), ownTmp);
+
   const dirBefore = new Set(readdirSync(s.dir));
   const tmpBefore = new Set(readdirSync(tmpdir()));
   const op = s.w.ops.get(s.state.account, 'purchase');

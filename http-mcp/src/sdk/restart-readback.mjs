@@ -1052,7 +1052,7 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
   } };
   const blockingRows = BLOCKING_ROWS.map(([sql, detail]) => [db.prepare(`${sql} LIMIT 1`), detail]);
   const opEvents = db.prepare('SELECT type, data FROM operation_events WHERE operation_id = ? ORDER BY seq');
-  const failedPayment = db.prepare("SELECT reported_tx_hash, observation, verified_at FROM write_coordinates WHERE operation_id = ?");
+  const failedPayment = db.prepare("SELECT reported_tx_hash, observation, verified_at, nonce_fence FROM write_coordinates WHERE operation_id = ?");
   const withdraw = db.prepare('UPDATE operations SET withdrawn_at = COALESCE(withdrawn_at, ?) WHERE id = ?');
   const revokeRelay = db.prepare('DELETE FROM relay_capabilities WHERE operation_id = ?');
   const finishRecovery = db.prepare("UPDATE purchase_session_recovery SET state = 'terminal', revision = revision + 1, updated_at = ? WHERE operation_id = ? AND state <> 'terminal'");
@@ -1140,14 +1140,15 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       return { row, events, terms, state, rec };
     }
     // Ends the purchase, kills any saved approval and ends the recovery row, in the caller's transaction.
-    function end(status, reason, message, { closeMarks = false, dropRelay = false } = {}) {
+    // `proof` names the saved payment that the cancel is about.
+    function end(status, reason, message, { closeMarks = false, dropRelay = false, proof = {} } = {}) {
       const at = now();
       if (!Number.isSafeInteger(at)) refuse('the server clock is unreadable');
       const iso = new Date(at).toISOString();
       withdraw.run(iso, operationId);
       if (closeMarks) handoutMarks.close(operationId);
       if (dropRelay) revokeRelay.run(operationId);
-      ops.transition(operationId, status, 'cancelled', { data: { reason } });
+      ops.transition(operationId, status, 'cancelled', { data: { reason, ...proof } });
       finishRecovery.run(iso, operationId);
       return { operation: ops.get(accountId, operationId), cancelled: true, message };
     }
@@ -1168,8 +1169,11 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       if (row.status === 'cancelled') {
         // Only the record this function wrote: one of its reasons, the withdrawn approval and the ended recovery row, with no reported
         // hash other than the one whose failure is saved.
-        const { type, data } = events.at(-1) ?? {}, failed = data === JSON.stringify({ reason: FAILED_PAYMENT_REASON });
-        const own = failed ? savedFailure(events.at(-2)) : [CANCEL_REASON, PAYMENT_CANCEL_REASON, RECORDED_ORDER_CANCEL_REASON].some((reason) => data === JSON.stringify({ reason }));
+        // An earlier version saved the reason of a payment's cancel alone, without its proof.
+        const { type, data } = events.at(-1) ?? {}, payment = failedPayment.get(operationId), nonceFence = payment?.nonce_fence;
+        const saved = (reason, proof = {}) => [{ reason }, { reason, ...proof }].some((written) => data === JSON.stringify(written));
+        const failed = saved(FAILED_PAYMENT_REASON, { txHash: payment?.reported_tx_hash, nonceFence });
+        const own = failed ? savedFailure(events.at(-2)) : saved(CANCEL_REASON) || saved(PAYMENT_CANCEL_REASON, { nonceFence }) || saved(RECORDED_ORDER_CANCEL_REASON);
         if (type !== 'cancelled' || !own || !row.withdrawn_at || rec.state !== 'terminal') {
           throw new OperationError('recovery_held', 'this purchase is already cancelled, but not by this cancel, so its hold stays', { cause });
         }
