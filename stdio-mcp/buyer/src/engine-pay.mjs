@@ -781,7 +781,7 @@ export function createPayDriver({
   function paymentEndShown(operation, history, snapshot) {
     if (!recordedWithdrawal(operation, history)) return walletEndShown(operation, history, snapshot);
     const { id } = operation, payment = snapshot.useIntents?.[id]?.[PAY_SLOT];
-    const intents = snapshot.settlementIntents.filter(row => row.purchaseId === id && row.stage === 'payment' && row.state !== 'closed-refused');
+    const intents = (snapshot.settlementIntents ?? []).filter(row => row.purchaseId === id && row.stage === 'payment' && row.state !== 'closed-refused');
     const [intent] = intents;
     return snapshot.entries[id]?.payment === 'failed' && snapshot.approvals?.[id]?.[2]?.closed === true
       && payment?.writeState === 'approved' && payment.closed && intents.length === 1 && intent.state === 'done'
