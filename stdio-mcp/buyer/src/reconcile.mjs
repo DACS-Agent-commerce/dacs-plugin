@@ -15,7 +15,7 @@ import {isArchivedEntry, withheldOrder} from './journal.mjs';
 import {recheckReason} from './outcomes.mjs';
 import {registerClosureCheck, retiredOrder} from './purchase-gates.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
-import {canReadIssuance, recordedEnd, recordedGuard, HOST_STOPS, PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
+import {canReadIssuance, recordedEnd, recordedGuard, recordedWithdrawal, HOST_STOPS, PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
 import {needsWalletProof, unsignedOrder, walletEndShown} from './wallet-ending.mjs';
 import {noneGivenOut, UNSENT} from './reservation-lane.mjs';
 
@@ -168,7 +168,8 @@ function paymentTraced(operation, history, readers, journal, owner, records) {
     || handoff < 0 || guards[0].seq <= handoff + 1 || !Number.isSafeInteger(last.data?.nonceFence)
     || last.data.nonceFence + 1 !== history[handoff].data?.expectedNonce
     || last.type !== 'cancelled' || !history.every(({seq}, i) => seq === i + 1)
-    || history.slice(guards[0].seq, -1).some(({type, data}) => type !== 'seller_suspended' || !HOST_STOPS.includes(data?.cause))
+    || history.slice(guards[0].seq, recordedWithdrawal(operation, history) ? -2 : -1)
+      .some(({type, data}) => type !== 'seller_suspended' || !HOST_STOPS.includes(data?.cause))
     || ofStage(records, 'payment').length) return true;
   const {approvals, useIntents} = journal.approvalView(owner), slot = useIntents[operation.id]?.['2:payment'];
   return approvals[operation.id]?.[2]?.closed !== true || slot?.closed !== true || slot.writeState !== 'approved'
@@ -343,7 +344,14 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
           if (clearPaymentNonce(await parts.walletRecords(), binding)) read.clearWrite = binding.reservedWriteId;
         } catch { /* Without readable wallet history the withdrawal remains unproven. */ }
       }
-      if (operation?.status === 'cancelled' && needsWalletProof(operation, readers.history(purchaseId))) {
+      const history = operation?.status === 'cancelled' && readers.history(purchaseId);
+      if (history && recordedWithdrawal(operation, history)) {
+        // The pre-guard verifier excludes issued guards. Keep checking the same
+        // operation, history and clear nonce across the settlement intent write.
+        read.current = () => !!read.clearWrite && read.clearWrite === effect.read.clearWrite
+          && isDeepStrictEqual(records, effect.read.records) && isDeepStrictEqual(operation, readers.operation(purchaseId))
+          && isDeepStrictEqual(history, readers.history(purchaseId));
+      } else if (history && needsWalletProof(operation, history)) {
         const unproven = () => refusal('wallet_close_unproven');
         try {
           const current = await readers.walletEnding.verify({owner: open.owner, journal, ledger, id: purchaseId}, records);
@@ -1052,7 +1060,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   async function readPayment(owner, purchaseId, debits, matched, pending) {
     const current = readers.operation(purchaseId);
     const history = current?.status === 'cancelled' && readers.history(purchaseId);
-    if (history && needsWalletProof(current, history)) {
+    if (history && needsWalletProof(current, history) && !recordedWithdrawal(current, history)) {
       try {
         if (!matched) return UNMATCHED;
         if (!completedWalletEnd(owner, current, history, debits) || !agrees(purchaseId)) {

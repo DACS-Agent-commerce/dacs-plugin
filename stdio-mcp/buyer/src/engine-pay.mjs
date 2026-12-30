@@ -11,7 +11,7 @@ import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, has
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { deliveryDue, deliveryPending } from './delivery-readback.mjs';
-import { canReadIssuance, mayCancelRecorded, recordedEnd, recordedGuard, recordedTermsChange, readPaymentNetworkFeeOs } from './purchase-store.mjs';
+import { canReadIssuance, mayCancelRecorded, recordedEnd, recordedGuard, recordedTermsChange, recordedWithdrawal, readPaymentNetworkFeeOs } from './purchase-store.mjs';
 import { needsWalletProof, walletEndShown } from './wallet-ending.mjs';
 import { isSellerAnswer, markPaymentHold } from './seller-output.mjs';
 
@@ -302,7 +302,8 @@ export function createPayDriver({
     const events = readers.history(id), end = events.at(-1), handoff = history.findLast(row => row.type === 'payment_handoff');
     if (isStopped() || after.status !== 'cancelled' || after.termsHash !== operation.termsHash || after.accountId !== operation.accountId
       || after.state.protocol.nativePaymentRequestHash !== state.protocol.nativePaymentRequestHash
-      || events.length !== history.length + 1 || !isDeepStrictEqual(events.slice(0, -1), history)
+      || events.length !== history.length + (recordedWithdrawal(after, events) ? 2 : 1)
+      || !isDeepStrictEqual(events.slice(0, history.length), history)
       || end.type !== 'cancelled' || end.data.txHash || end.data.hashNamed || end.data.nonceFence !== handoff?.data.nonceFence
       || !Number.isSafeInteger(end.data.nonceFence) || reconciliation.heldStep(id) === 'unmatched-reservation') return held();
     await markPaymentFailed(owner, id);
@@ -777,13 +778,25 @@ export function createPayDriver({
 
   const wholeHistory = history => history?.length && history.every((row, i) => row.seq === i + 1);
 
+  function paymentEndShown(operation, history, snapshot) {
+    if (!recordedWithdrawal(operation, history)) return walletEndShown(operation, history, snapshot);
+    const { id } = operation, payment = snapshot.useIntents?.[id]?.[PAY_SLOT];
+    const intents = snapshot.settlementIntents.filter(row => row.purchaseId === id && row.stage === 'payment' && row.state !== 'closed-refused');
+    const [intent] = intents;
+    return snapshot.entries[id]?.payment === 'failed' && snapshot.approvals?.[id]?.[2]?.closed === true
+      && payment?.writeState === 'approved' && payment.closed && intents.length === 1 && intent.state === 'done'
+      && intent.key === JSON.stringify([id, 'payment']) && intent.historySeq === history.length && intent.release === true
+      && intent.settlementId === `${id}:payment:${history.length}:revoked`
+      && isDeepStrictEqual(intent.retained, { priceOs: '0', networkFeeOs: '0', storageFeeOs: '0' });
+  }
+
   async function finishWalletEnd(owner, id) {
     requireRunning();
     if (!needsWalletProof(readers.operation(id), readers.history(id))) throw orderOnHold(id);
     await reconciliation.run(owner, { purchaseId: id });
     const snapshot = await journal.read();
     requireOwner(owner);
-    if (reconciliation.heldStep(id) === 'unmatched-reservation' || !walletEndShown(readers.operation(id), readers.history(id), snapshot)) throw orderOnHold(id);
+    if (reconciliation.heldStep(id) === 'unmatched-reservation' || !paymentEndShown(readers.operation(id), readers.history(id), snapshot)) throw orderOnHold(id);
     renewed.delete(id);
     return true;
   }
@@ -846,7 +859,7 @@ export function createPayDriver({
         const operation = readers.operation(id);
         if (operation.status === 'cancelled') {
           const history = readers.history(id);
-          if (needsWalletProof(operation, history) && !walletEndShown(operation, history, snapshot)) {
+          if (needsWalletProof(operation, history) && !paymentEndShown(operation, history, snapshot)) {
             if (unavailable) throw orderOnHold(id);
             await journal.withLock(owner => finishWalletEnd(owner, id));
           }

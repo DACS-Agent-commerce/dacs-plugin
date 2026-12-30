@@ -446,6 +446,19 @@ export function recordedGuard(operation, history) {
       'payment_uncertain', 'payment_failed', 'wallet_error'].includes(type) || data?.hashNamed || (type === 'cancelled' && data?.txHash));
 }
 
+/** The client's atomic close of a transfer after the guard. Local withdrawal and wallet evidence are checked separately. */
+export function recordedWithdrawal(operation, history) {
+  if (!canReadIssuance || operation?.status !== 'cancelled' || !operation.state?.protocol?.nativePaymentLaneIssued
+    || !recordedGuard(operation, history)) return false;
+  const [guard, checked, end] = history.slice(-3);
+  const {payloadHash, nonceFence} = history.find(row => row.type === 'payment_handoff').data;
+  return guard?.type === 'protocol_native_wallet_guard_issued' && checked.type === 'payment_close_checked'
+    && isDeepStrictEqual(checked.data, {payloadHash, nonceFence}) && end.type === 'cancelled'
+    && isDeepStrictEqual(end.data, {reason: 'native payment cancelled before issue; chain nonce and source journal show nothing sent, and the source refuses this transfer', nonceFence})
+    && !history.slice(0, -2).some(({type, data}) => type === 'payment_close_checked' || type === 'payment_nonce_used'
+      || type === 'handoff_nonce_consumed' || (type === 'commitment_recheck_refused' && data?.stage === 'wallet-native-lane-read'));
+}
+
 /** A terminal Listing change before any handoff cannot use either approval again. */
 export function recordedTermsChange(operation, history) {
   return operation.status === 'terms_changed' && history.at(-1)?.type === 'terms_changed'
