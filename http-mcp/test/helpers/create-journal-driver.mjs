@@ -150,7 +150,7 @@ export function createAnsweringNode(clock, { networkFee = 1, rpcFee = 0 } = {}) 
     if (message === 'getTxByHash') {
       return node.applied.has(data.hash)
         ? ok({ ...node.applied.get(data.hash), status: 'confirmed', blockNumber: 42 })
-        : Response.json({ result: 404, response: null, extra: { reason: 'not_found', checkedThroughBlock } });
+        : Response.json({ result: 404, response: null, require_reply: false, extra: { reason: 'not_found', checkedThroughBlock } });
     }
     if (call.extra === 'confirmTx') {
       node.confirms.push(structuredClone(call.data));

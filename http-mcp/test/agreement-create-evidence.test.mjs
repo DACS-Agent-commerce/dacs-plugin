@@ -520,7 +520,7 @@ function readCreate(signed, url, call, missing) {
   const noTransaction = missing === 'program' || missing === 'transaction';
   if (!signed || noTransaction || call.data?.hash !== signed.hash) {
     const checkedThroughBlock = signed ? 8 : 7;
-    if (call.message === 'getTxByHash') return { result: 404, response: null, extra: { reason: 'not_found', checkedThroughBlock } };
+    if (call.message === 'getTxByHash') return { result: 404, response: null, require_reply: false, extra: { reason: 'not_found', checkedThroughBlock } };
     if (call.message === 'getTransactionStatus') return { result: 200, response: { state: 'unknown', checkedThroughBlock } };
   }
   if (!signed) return;

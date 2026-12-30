@@ -37,7 +37,7 @@ export function createStorageNode(clock) {
     const checkedThroughBlock = FIRST_BLOCK + blocks.length - 1;
     if (message === 'getTransactionStatus') return ok(found ? { state: 'included', blockNumber: found.number } : { state: 'unknown', checkedThroughBlock });
     if (message === 'getTxByHash') return found ? ok({ ...found.signed, blockNumber: found.number, status: 'confirmed' })
-      : { result: 404, response: null, extra: { reason: 'not_found', checkedThroughBlock } };
+      : { result: 404, response: null, require_reply: false, extra: { reason: 'not_found', checkedThroughBlock } };
     if (message === 'getBlockByNumber') return readBlock(data.blockNumber);
   }
   return { readNode, include, nonceOf, holds: ({ hash, signature }) => isDeepStrictEqual(byHash(hash)?.signed.signature, signature) };
