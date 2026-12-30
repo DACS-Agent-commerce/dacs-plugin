@@ -1342,6 +1342,14 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/approval-records.mjs",
       "kind": "computed-member-read",
+      "detail": "document[name]",
+      "count": 1,
+      "reason": "saved list of the payment lane, read by a name of the fixed list laneLists; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
       "detail": "FRESH_CONNECTION[kind]",
       "count": 2,
       "reason": "shape, member list or size from a fixed table of this module"
@@ -1685,10 +1693,34 @@
     {
       "plugin": "stdio-mcp",
       "file": "buyer/src/journal.mjs",
+      "kind": "computed-member",
+      "detail": "[id]: record[name]",
+      "count": 1,
+      "reason": "Rebuild the approvals or intent map of one purchase from its sealed archive record."
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
       "kind": "computed-member-call",
       "detail": "LEAVES[node.kind](value)",
       "count": 1,
       "reason": "calls the check of the fixed table LEAVES for the kind of a journal field"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-call",
+      "detail": "LEAVING[over](source, id)",
+      "count": 1,
+      "reason": "calls the check of the fixed table LEAVING for the way a purchase ended; an own name of the table is required first"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "account[name]",
+      "count": 1,
+      "reason": "member of a journal record, by its own names or a fixed list"
     },
     {
       "plugin": "stdio-mcp",
@@ -1750,9 +1782,25 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/journal.mjs",
       "kind": "computed-member-read",
+      "detail": "record[name]",
+      "count": 1,
+      "reason": "member of a journal record, by its own names or a fixed list"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
       "detail": "sealed[purchaseId]",
       "count": 1,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "detail": "snapshot[name]",
+      "count": 2,
+      "reason": "member of a journal record, by its own names or a fixed list"
     },
     {
       "plugin": "stdio-mcp",
@@ -1910,7 +1958,7 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/page.mjs",
       "kind": "unresolved-import",
-      "detail": "../dist/approval.js",
+      "detail": "../dist/amount.js",
       "count": 1,
       "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
     },
@@ -1918,7 +1966,7 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/page.mjs",
       "kind": "unresolved-import",
-      "detail": "../dist/amount.js",
+      "detail": "../dist/approval.js",
       "count": 1,
       "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
     },
@@ -2430,14 +2478,6 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/wallet-seam.mjs",
       "kind": "unresolved-import",
-      "detail": "../dist/spend.js",
-      "count": 1,
-      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
-    },
-    {
-      "plugin": "stdio-mcp",
-      "file": "buyer/src/wallet-seam.mjs",
-      "kind": "unresolved-import",
       "detail": "../dist/amount.js",
       "count": 1,
       "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
@@ -2447,6 +2487,14 @@
       "file": "buyer/src/wallet-seam.mjs",
       "kind": "unresolved-import",
       "detail": "../dist/config.js",
+      "count": 1,
+      "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/spend.js",
       "count": 1,
       "reason": "built file: the import check builds stdio-mcp/dist and does not copy it to buyer/dist, so the import has no file there; the buyer tests load it"
     }

@@ -41,6 +41,7 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_files_older: 'These purchase files are older than the last ones used here or cannot be verified. The payment outcome is unknown. The wallet and amounts stay held. Put back the latest copy of the purchase files and their matching state.',
   purchase_claim_mark_failed: 'The purchase claim could not be saved and checked. This write was not signed or sent.',
   approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Nothing was lost. Finish your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
+  approval_archive_full: 'The file with the finished purchases of this wallet is full, so no new purchase can start. Nothing was prepared, approved or paid. Nothing was lost, and running purchases go on. Keep all purchase files and use another wallet for new purchases. Do not delete the file.',
   purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
   seller_not_admitted: `This seller is not admitted on the test network yet, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
   seller_check_unavailable: `The seller could not be checked, so no purchase was started. You can try again. You were not asked to approve anything. ${NOTHING}`,
@@ -63,7 +64,7 @@ export const OUTWARD_REFUSALS = Object.freeze({
 const STEP_SAFE = words('journal_locked keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_store_busy purchase_wallet_blocked open_paid_order open_paid_order_unknown');
 const CLAIM_REFUSALS = words('purchase_files_older purchase_claim_mark_failed');
 // The fixed texts that claim the buyer was not asked to approve anything (or nothing was prepared/approved).
-const BEFORE_APPROVAL = words('approval_record_full payment_clock_unavailable purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid seller_not_admitted seller_check_unavailable');
+const BEFORE_APPROVAL = words('approval_record_full approval_archive_full payment_clock_unavailable purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid seller_not_admitted seller_check_unavailable');
 const PROOFS = new WeakMap(), PROOF_LEVELS = new Set(['before-approval', 'before-signing']);
 const DIR_CODES = words('directory_unavailable directory_response_invalid directory_response_too_large directory_not_found directory_origin_refused directory_listing_ambiguous directory_origin_required directory_list_oversize');
 const DIR_CAUSES = words('directory_origin_required directory_origin_invalid directory_origin_mismatch directory_timeout directory_network_failed directory_http_status directory_redirect_refused directory_content_type_invalid directory_encoding_invalid directory_json_invalid directory_response_too_large directory_list_oversize directory_listing_not_found directory_listing_ambiguous directory_response_invalid');

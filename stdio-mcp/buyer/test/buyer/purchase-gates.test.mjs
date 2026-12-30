@@ -17,7 +17,7 @@ import { archivableStages, createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES, pu
 import { approvalRecordHasRoom, createPurchaseGates, gateRefusalText, purchaseInput, walletBlockedText } from '../../src/purchase-gates.mjs';
 import { assertPurchaseRpcEndpoint } from '../../src/rpc-binding.mjs';
 import * as sellerClient from '../../src/seller-client.mjs';
-import { approvalsOf, filesOf, fillTo, finish, idOf, leaveRoom, openWorld, paidRequest } from './approval-archive-child.mjs';
+import { approvalsOf, filesOf, fillTo, finish, idOf, leaveRoom, leftAfterMove, openWorld, paidRequest } from './approval-archive-child.mjs';
 
 const seller = 'did:demos:agent:' + 'a'.repeat(64), request = Object.freeze({ listingId: 'fixture-report', version: 1, seller });
 const ANCHOR = '1:anchor-create', PAYMENT = '2:payment', bytesOf = value => Buffer.byteLength(JSON.stringify(value));
@@ -435,6 +435,7 @@ test('a full approval record refuses before a new purchase and a blocked wallet 
     await fillTo(m.journal, bytesOf(nextRev) + growBy);
     assert.equal(approvalRecordHasRoom(await m.journal.read()), false);
     assert.equal((await rejected(gatesOver(m.journal).beforeNew())).code, 'approval_record_full');
+    assert.equal((await rejected(m.journal.withLock(owner => m.guard.recordApproval1(owner, approvalsOf(idOf(1), { now: m.now }).approval1)))).code, 'purchase_history_full');
   });
 
   await t.test('open, active, issued and open-amount purchases are always counted, and the archive seal is counted', async t => {
@@ -531,22 +532,30 @@ test('a full approval record refuses before a new purchase and a blocked wallet 
     });
 
     // Archive seal (85 bytes) is counted when a movable purchase leaves a journal that had no seal yet.
-    for (const over of [0, 1]) await t.test(`archive seal counted, ${over} byte over file bound`, async st => {
+    // A cancelled purchase leaves whole. The saved purchase of the other fixture has no ID, so only its approvals leave.
+    for (const isWhole of [false, true]) for (const over of [0, 1]) await t.test(`archive seal counted, ${isWhole ? 'whole' : 'approvals only'}, ${over} byte over file bound`, async st => {
       const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-seal-'));
       st.after(() => rmSync(dir, { recursive: true, force: true }));
-      const w = await openWorld(dir);
-      await w.journal.withLock(owner => finish(w, owner, idOf(10), { settle: w.settle }));
+      const w = await openWorld(dir), id = idOf(10), next = idOf(0), gates = gatesOver(w.journal, { lane: w.lane, readOperation: each => w.operations.get(each) });
+      await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle, ...(isWhole && { operation: { id, status: 'cancelled' } }) }));
       const saved = await w.journal.read(), nextRev = { ...saved, revision: saved.revision + 1 };
       assert.equal('approvalArchive' in saved, false);
-      const afterMove = { ...nextRev, approvals: {}, useIntents: {}, approvalArchive: '0'.repeat(64) };
-      const rest = largestRest(afterMove, idOf(0));
-      const growBy = PURCHASE_JOURNAL_MAX_BYTES - rest.section - rest.other - bytesOf(afterMove) + over;
+      const afterMove = isWhole ? leftAfterMove(nextRev, id) : { ...nextRev, approvals: {}, useIntents: {}, approvalArchive: '0'.repeat(64) };
+      const rest = largestRest(afterMove, next);
+      // The first filling row has a comma only while the rows of the moved purchase are before it.
+      const growBy = PURCHASE_JOURNAL_MAX_BYTES - rest.section - rest.other - bytesOf(afterMove) + Number(isWhole) + over;
       await fillTo(w.journal, bytesOf(nextRev) + growBy);
       const before = dirBytes(dir), snapshot = await w.journal.read();
-      assert.equal(approvalRecordHasRoom(snapshot), !over);
-      if (!over) await gatesOver(w.journal).beforeNew();
-      else assert.equal((await rejected(gatesOver(w.journal).beforeNew())).code, 'approval_record_full');
+      // Without the check of the move itself no accounting counts as leaving.
+      assert.equal(approvalRecordHasRoom(snapshot), !over && !isWhole);
+      if (!over) await gates.beforeNew();
+      else assert.equal((await rejected(gates.beforeNew())).code, 'approval_record_full');
       assert.deepEqual(dirBytes(dir), before);
+      const first = w.journal.withLock(owner => w.guard.recordApproval1(owner, approvalsOf(next, { now: w.now }).approval1));
+      if (over) assert.equal((await rejected(first)).code, 'purchase_history_full');
+      else await first;
+      const after = await w.journal.read();
+      assert.deepEqual([id in after.approvals, next in after.approvals, after.reservations.some(row => row.purchaseId === id)], [false, !over, !isWhole]);
     });
   });
 

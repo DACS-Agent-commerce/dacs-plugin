@@ -321,7 +321,7 @@ export async function isPaidContinuation(config, asked) {
   const { purchaseId = null, ...listing } = asked;
   let saved;
   try {
-    const [{ createPurchaseJournal }, { readKeystoreAddress }, { firstPurchaseKey, isPurchaseId }, { openSavedPurchases, PAYMENT_OUT }] = await Promise.all([
+    const [{ createPurchaseJournal, withMoved }, { readKeystoreAddress }, { firstPurchaseKey, isPurchaseId }, { openSavedPurchases, PAYMENT_OUT }] = await Promise.all([
       import('./journal.mjs'), import('./keystore-address.mjs'), import('./purchase-id.mjs'), import('./purchase-store.mjs')]);
     if (purchaseId !== null && !isPurchaseId(purchaseId)) return false;
     const keystoreRealPath = realpathSync(keystorePath);
@@ -334,7 +334,7 @@ export async function isPaidContinuation(config, asked) {
     if (!id) return false;
     const operation = saved.operation(accountId, id), history = saved.history(id);
     if (!operation || !Array.isArray(history) || !history.length) return false;
-    const snapshot = await journal.read();
+    const snapshot = withMoved(await journal.read(), id);
     const entry = snapshot.entries?.[id] ?? null, slots = snapshot.useIntents?.[id] ?? {};
     return PAYMENT_OUT.includes(operation.status) || operation.status === 'settled_verified'
       || operation.state?.protocol?.nativePaymentLaneIssued === true

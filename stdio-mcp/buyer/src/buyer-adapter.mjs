@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { canonicalize, CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS, readAnchorReservedWriteId } from '@kynesyslabs/dacs-client';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { operationIsOver, purchaseRecords } from './approval-records.mjs';
+import { savedApprovalSection, withMoved } from './journal.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
@@ -823,7 +824,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
   demand(isObject(binding) && isObject(journal), 'buyer_operation_refused');
   if (stateDir !== undefined) journal = withClaimMark(journal, stateDir, accountId.slice('local:'.length));
   if (journal.claimMark) guard = journal.claimMark.protect(guard);
-  const gates = createPurchaseGates({ service, journal, assertPayeeAllowed, lane });
+  const gates = createPurchaseGates({ service, journal, assertPayeeAllowed, lane, readOperation: id => readers.operation(id) });
   const hasPaymentBindingOf = purchaseId => { try { return hasPaymentBinding(journal.liveView(), purchaseId); } catch { return undefined; } };
   const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: id => reconciliation.heldStep(id), hasPaymentBinding: hasPaymentBindingOf });
   const mapWithBinding = async (operation, options) => {
@@ -831,7 +832,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     if (operation.status === 'cancelled' && !operation.state?.protocol?.nativePaymentLaneIssued
       && historyOf(readers, operation.id)?.some(row => row?.type === 'payment_handoff')) {
       // null: the records could not be read.
-      try { paymentBound = hasPaymentBindingOf(operation.id) ?? hasPaymentBinding(await journal.read(), operation.id) ?? null; } catch { paymentBound = null; }
+      try { paymentBound = hasPaymentBindingOf(operation.id) ?? hasPaymentBinding(withMoved(await journal.read()), operation.id) ?? null; } catch { paymentBound = null; }
     }
     return mapPurchaseView(operation, paymentBound === undefined ? options : { ...options, paymentBound });
   };
@@ -1001,12 +1002,12 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     }
     return ENDED.includes(view.status) ? view : nameKept(view, isKept(purchaseId));
   };
-  /** Whether an amount of this purchase can have been reserved: its first approval is saved before that, in the journal. What cannot be read counts as saved. */
+  /** Whether an amount of this purchase can have been reserved: its first approval is saved before that, in the journal, and may have moved to the archive since. What cannot be read counts as saved. */
   async function mayBeReserved({ id, state }) {
     if (state.protocol.sessionBegin?.body) return true;
     try {
-      const { approvals = {}, reservations = [] } = await journal.read();
-      return Object.hasOwn(approvals, id) || reservations.some(({ purchaseId }) => purchaseId === id);
+      const snapshot = withMoved(await journal.read()), { approvals = {} } = savedApprovalSection(snapshot, id);
+      return Object.hasOwn(approvals, id) || (snapshot.reservations ?? []).some(({ purchaseId }) => purchaseId === id);
     } catch { return true; }
   }
   /** The view after `error` once something of this purchase may have left, or null while nothing can have. */
@@ -1164,7 +1165,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     if (ENDED.includes(status) && !protocol.agreement?.anchorReceipt && !protocol.nativePaymentLaneIssued && !isUnmatched(id)) {
       // An issued order has its own check under the wallet lock. A closed unsent order keeps both amounts too.
       let saved, kept = { records: {}, slots: {} };
-      try { saved = await journal.read(); kept = purchaseRecords(saved, id); } catch { /* Cleanup checks the records under the lock. */ }
+      try { saved = withMoved(await journal.read(), id); kept = purchaseRecords(saved, id); } catch { /* Cleanup checks the records under the lock. */ }
       resuming.requireRunning();
       const { records, slots } = kept, order = slots['1:anchor-create'];
       if (order?.writeState === 'issued' || (UNSENT_CLAIM.includes(order?.writeState) && !order.closed)) return;
@@ -1241,7 +1242,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     || (kept.status === 'awaiting_approval' && payDriver.holdsApproval(kept, historyOf(readers, kept.id)));
 
   /** What is saved of a purchase, and after that the wallet's purchase journal, which has each claim before anything can leave. */
-  const savedOf = async purchaseId => ({ operation: readers.operation(purchaseId), history: historyOf(readers, purchaseId), snapshot: await journal.read(),
+  const savedOf = async purchaseId => ({ operation: readers.operation(purchaseId), history: historyOf(readers, purchaseId), snapshot: withMoved(await journal.read(), purchaseId),
     heldStep: reconciliation.heldStep(purchaseId), unsentRequest: reconciliation.unsentRequest?.(purchaseId) });
   /** The client starts no purchase while another one is open. When that one is a Start without a payment, its refusal says which one it is. */
   async function withOpenStart(refusal) {

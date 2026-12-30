@@ -191,7 +191,17 @@ function killBefore(step) {
   return impl;
 }
 
-async function child(mode, dir, step) {
+/** `document` as the move of the whole purchase `id` leaves it, with a seal of the same length. */
+export function leftAfterMove(document, id) {
+  const drop = map => Object.fromEntries(Object.entries(map ?? {}).filter(([key]) => key !== id));
+  const lists = ['reservations', 'moves', 'settlementIntents', 'resolutionAudit'].filter(name => document[name]);
+  return {...document, approvals: drop(document.approvals), useIntents: drop(document.useIntents), entries: drop(document.entries),
+    ...Object.fromEntries(lists.map(name => [name, document[name].filter(row => !row.key.startsWith(`["${id}"`))])),
+    approvalArchive: '0'.repeat(64), archivedAccounting: true};
+}
+
+/** `answer` is what the move hears about every purchase. Without one only approvals leave. */
+async function child(mode, dir, step, answer = true) {
   const journal = createPurchaseJournal({keystorePath: filesOf(dir).keystore, fsImpl: mode === 'kill' ? killBefore(Number(step)) : fs});
   try {
     const moved = await journal.withLock(async owner => {
@@ -199,7 +209,7 @@ async function child(mode, dir, step) {
         process.send('locked');
         await once(process, 'message');
       }
-      return journal.archiveApprovals(owner, () => true);
+      return journal.archiveApprovals(owner, () => answer);
     });
     process.send({moved});
   } catch (error) { process.send({code: error.code}); }

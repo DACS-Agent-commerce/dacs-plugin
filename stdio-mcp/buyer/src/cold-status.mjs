@@ -5,7 +5,7 @@ import {realpathSync} from 'node:fs';
 import {OperationError} from '@kynesyslabs/dacs-client';
 import {createPurchaseViewMapper} from './buyer-adapter.mjs';
 import {withClaimMark} from './claim-mark.mjs';
-import {createPurchaseJournal, isReserved} from './journal.mjs';
+import {createPurchaseJournal, isReserved, withMoved} from './journal.mjs';
 import {readKeystoreAddress} from './keystore-address.mjs';
 import {hasPaymentBinding, nameKept, outcomeOf, sayStart} from './outcomes.mjs';
 import {firstPurchaseKey, isPurchaseId} from './purchase-id.mjs';
@@ -38,8 +38,9 @@ export function createColdStatus(config, heldStep) {
       // Read here, because the mapper takes an unreadable history for earlier work. The client writes the first entry with the purchase itself.
       const history = saved.history(purchaseId);
       if (!history.length) refuse('purchase_store_unavailable');
-      const snapshot = await journal.read();
-      if (config.stateDir !== undefined) await withClaimMark(journal, config.stateDir, accountId.slice('local:'.length)).claimMark.check(snapshot);
+      const file = await journal.read();
+      if (config.stateDir !== undefined) await withClaimMark(journal, config.stateDir, accountId.slice('local:'.length)).claimMark.check(file);
+      const snapshot = withMoved(file, purchaseId);
       const mapPurchaseView = createPurchaseViewMapper({readers: {operation: id => saved.operation(accountId, id), history: () => history}, guard: {},
         guards: {effectsStoppedReason: () => null}, clock: {now: () => Date.now()}, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep,
         hasPaymentBinding: id => hasPaymentBinding(snapshot, id)});

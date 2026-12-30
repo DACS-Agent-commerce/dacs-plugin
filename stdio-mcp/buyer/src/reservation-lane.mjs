@@ -226,12 +226,12 @@ export function createReservationLane(options) {
     return compare(journal.liveView(), ledger.keyedAll(), purchaseId, recovery);
   }
   function write(owner, edit, additions = []) {
-    const {revision} = journal.liveView();
+    const {revision, reservations} = journal.liveView();
     return journal.updateUnderOwner(owner, doc => {
       doc.reservations ??= [];
       doc.moves ??= [];
-      // Another call under this owner may have queued the same intent first.
-      if (additions.some(a => doc.reservations.some(r => active(r) && r.key === a.key))) refuse(CONFLICT);
+      // Another call under this owner may have queued the same intent first. The live view also has those of moved purchases.
+      if (additions.some(a => [...doc.reservations, ...reservations].some(r => active(r) && r.key === a.key))) refuse(CONFLICT);
       if (doc.revision !== revision) refuse('purchase_journal_conflict');
       edit(doc);
     });
@@ -893,12 +893,12 @@ export function createReservationLane(options) {
   /**
    * Reads the ledger once and returns purchaseId → the frozen list of its released stages, or null while any debit,
    * reservation, move, settlement or operator decision of that purchase is unfinished. With `isUnsent`, for a purchase that sent nothing, a
-   * debit of an earlier day is finished too: it stays charged to that day.
+   * debit of an earlier day is finished too: it stays charged to that day. `matched` also asks that its rows and the ledger agree in full.
    */
   function releasedStages() {
     const view = journal.liveView(), {reservations, moves, settlementIntents, resolutionAudit = []} = view, all = ledger.keyedAll();
     if (!Array.isArray(resolutionAudit) || resolutionAudit.some(row => !row?.purchaseId || !row.state)) return () => null;
-    return (purchaseId, isUnsent = false, paid = false) => {
+    return (purchaseId, isUnsent = false, paid = false, matched = paid) => {
       const today = isUnsent && options.clock().toISOString().slice(0, 10);
       const own = row => row.purchaseId === purchaseId, records = all.filter(own), keys = STAGES.map(stage => stageKey(purchaseId, stage));
       const unfinished = records.some(record => record.released !== true && !(isUnsent && record.day < today)) ||
@@ -907,10 +907,8 @@ export function createReservationLane(options) {
         settlementIntents.some(intent => own(intent) && intent.state === 'open') ||
         resolutionAudit.some(row => own(row) && row.state === 'pending');
       if (unfinished) return null;
-      if (paid) {
-        if (isUnsent || records.length !== STAGES.length || records.some(row => row.settlements.length !== 1)) return null;
-        try { compare(view, all, purchaseId); } catch { return null; }
-      }
+      if (paid && (isUnsent || records.length !== STAGES.length || records.some(row => row.settlements.length !== 1))) return null;
+      if (matched) try { compare(view, all, purchaseId); } catch { return null; }
       return Object.freeze(records.map(record => record.stage));
     };
   }

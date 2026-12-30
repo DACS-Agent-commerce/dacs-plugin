@@ -10,7 +10,7 @@ import {addBinding, largestRest, MAX_APPROVAL_SECTION_BYTES, NEW_TEXT_BYTES, req
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 import {laneView, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom} from '../../src/journal.mjs';
 import {approvalRecordHasRoom, createPurchaseGates} from '../../src/purchase-gates.mjs';
-import {approvalsOf, DAY, filesOf, fillTo, finish, idOf, leaveRoom} from './approval-archive-child.mjs';
+import {approvalsOf, DAY, filesOf, fillTo, finish, idOf, leaveRoom, leftAfterMove} from './approval-archive-child.mjs';
 import {
   CREATE_COST, createWorld, makePurchase, MESSAGE_KINDS, NOW, paidStep, refuses, sendsOnce, serveRows, signedCreate, START_KINDS, startRows,
 } from './signer-world.mjs';
@@ -776,13 +776,15 @@ row('payment reservation unreleased is counted, and movable and unmovable bounds
     }
   }
 
-  for (const bound of BOUNDS) for (const over of [0, 1]) {
-    const label = `movable ${bound} +${over}`;
+  // The saved purchase of the first fixture has no ID, so only its approvals leave. The cancelled one leaves whole.
+  for (const isWhole of [false, true]) for (const bound of BOUNDS) for (const over of [0, 1]) {
+    const label = `movable ${isWhole ? 'whole' : 'approvals'} ${bound} +${over}`;
     const w = await createWorld(t), purchase = w.add(makePurchase({id: idOf(7002)})), {id} = purchase, movedId = idOf(7001);
-    const gates = createPurchaseGates({service: {prepare() {}}, journal: w.journal, assertPayeeAllowed() {}});
+    const gates = createPurchaseGates({service: {prepare() {}}, journal: w.journal, assertPayeeAllowed() {}, lane: w.lane, readOperation: each => w.operations.get(each)});
     await w.journal.withLock(async owner => {
-      await finish(w, owner, movedId);
+      await finish(w, owner, movedId, isWhole ? {operation: {id: movedId, status: 'cancelled'}} : {});
       const afterMove = doc => {
+        if (isWhole) return leftAfterMove(doc, movedId);
         const drop = map => Object.fromEntries(Object.entries(map ?? {}).filter(([k]) => k !== movedId));
         return {...doc, approvals: drop(doc.approvals), useIntents: drop(doc.useIntents), approvalArchive: '0'.repeat(64)};
       };
@@ -798,18 +800,21 @@ row('payment reservation unreleased is counted, and movable and unmovable bounds
         const saved = document(w), nextRev = {...saved, revision: saved.revision + 1};
         const projected = afterMove({...nextRev, revision: nextRev.revision + 1});
         const rest = largestRest(projected, id);
-        const growBy = PURCHASE_JOURNAL_MAX_BYTES - bytesOf(projected) - rest.section - rest.other + over;
+        // The first filling row has a comma only while the rows of the moved purchase are before it.
+        const growBy = PURCHASE_JOURNAL_MAX_BYTES - bytesOf(projected) - rest.section - rest.other + Number(isWhole) + over;
         await fillTo(w.journal, bytesOf(nextRev) + growBy, change => w.journal.updateUnderOwner(owner, change));
       }
     });
     const saved = document(w), startEffects = w.effects(), startArtifacts = w.artifacts(), startPermits = w.permits;
     assert.equal(purchaseRoom(saved, id).room, false, label);
-    assert.equal(approvalRecordHasRoom(saved), !over, label);
+    // Without the check of the move itself no accounting counts as leaving. The section bound holds approvals only.
+    assert.equal(approvalRecordHasRoom(saved), !over && !(isWhole && bound === 'file'), label);
     if (!over) {
       await gates.beforeNew();
       assert.deepEqual(w.effects(), startEffects, label);
       await w.journal.withLock(owner => w.guard.recordApproval1(owner, purchase.approval1));
       assert.ok(id in document(w).approvals && !(movedId in document(w).approvals), label);
+      assert.equal(document(w).reservations.some(row => row.purchaseId === movedId), !isWhole, label);
       assert.ok(movedId in JSON.parse(fs.readFileSync(filesOf(w.dir + '/keys').archive, 'utf8')).moved, label);
     } else {
       await assert.rejects(gates.beforeNew(), {code: 'approval_record_full'}, label);
