@@ -18,7 +18,7 @@ These test files exist only in a source checkout. The installed package does not
 | File | Level | Runs in |
 | --- | --- | --- |
 | `test/overnight-acceptance.test.mjs` | MCP tools + portal API, source harness | `npm test` |
-| `test/overnight-acceptance-ui.test.mjs` | guided dashboard public HTTP interface + portal API + fixture chain RPC, offline launcher | `npm test` |
+| `test/overnight-acceptance-ui.test.mjs` | the launcher's fixture chain through its public RPC | `npm test` |
 | `test/helpers/overnight-acceptance-dashboard.mjs` | dashboard/portal driver; synthetic wallet-extension stand-in (labelled) | — |
 | `test/overnight-acceptance-core.test.mjs` | wallet profiles via the portal profile endpoint and config loader, source harness | `npm test` |
 | `test/browser/overnight-acceptance.browser.test.mjs` | real Chromium, offline launcher, dashboard, portal and embedded wallet | `npm run test:browser` |
@@ -29,7 +29,6 @@ These test files exist only in a source checkout. The installed package does not
 | `test/browser/closure-acceptance-identity-recovery.browser.test.mjs` | real Chromium, offline launcher, portal and embedded wallet: R1 recovery, the retained ambiguous-outcome rule, portal cancel | `npm run test:browser` |
 | `test/closure-acceptance-identity.test.mjs` | identity report classification, cancel route and proof-step rule via the portal API and MCP tools, source harness | `npm test` |
 | `test/helpers/closure-acceptance-identity.mjs` | identity-status oracle from the public contract; proof publisher driver; mistyped-post trigger | — |
-| `test/closure-acceptance-dashboard-purchases.test.mjs` | guided dashboard public HTTP interface + purchase portal API + fixture chain RPC, offline launcher: finished purchases kept (state, evidence, Start over) | `npm test` |
 
 ## Running
 
@@ -62,15 +61,10 @@ The clause IDs C1–C7 are the behaviour-contract clauses. Each test pairs its r
 | OA-N4b | C5, C6 | Wallet rejects the transfer, then cancel, then restart. A mistyped tx hash. | Never settled. `cancelled` survives restart. No payload. Nonce 0. The typo is refused and the status is unchanged. |
 | OA-N5 (seller.test.mjs) / N5b | C6 | Malformed price, title, listing id, endpoint and validity are refused. Purchase errors: short key, unknown listing, wrong version, self-purchase, reused key. | Nothing is created by refused input. Boundary controls are accepted: a 9-decimal price and a 3-character id. A key replay returns the same operation. |
 
-### Dashboard level (`overnight-acceptance-ui.test.mjs`): offline launcher
-
-Expectations come from the tester guides `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` and from the behaviour contract, not from the dashboard's own tests. The seller and buyer "wallets" here are synthetic extension-wallet stand-ins. They sign portal messages and SDK-shaped transactions, so they are not evidence for the built-in wallet.
+### Fixture chain level (`overnight-acceptance-ui.test.mjs`)
 
 | ID | Clause | What is checked |
 | --- | --- | --- |
-| OA-U1 | C3, C4, C7 | Two new listings with different titles and prices, and one separate buyer. Publication stages: `prepared` → `signed` (chain not done) → after the reported write, `chain` is done but `directory` and `discoverable` are not → after the owner-signed registration, both are done. A title search finds nothing before that registration. The stored listing is read back through the public storage read. Buyer search, verify, prepare and pay: the receipt appears only after Refresh, and an independent `getTxByHash` readback confirms the transfer. The 1.5 DEM baseline still buys in the same run. The evidence file reflects these actions and contains no portal link, token or idempotency key. |
-| OA-U2 | C6 | Every seller-form error documented in the guide is refused with its message and prepares nothing: empty or blank title, 2 or 121 characters, price 0, 0.000, negative, 10 decimals, comma, non-numeric, with a unit. Accepting controls: `abc` at 0.000000001, a 120-character title, and cancel (no later stage done). Empty search. Empty GitHub and Twitter remove handles. |
-| OA-U3 | C4 | Buyer and seller with the same wallet: the purchase is refused with the documented explanation. |
 | OA-U4 | fixture chain | A correct storage-program CREATE is accepted and readable. A CREATE at an already-used address is refused, leaving the data and nonce unchanged. A later correct write still succeeds. |
 
 Stage-table coverage remains in `overnight-core-seller.test.mjs`; publication
@@ -88,8 +82,8 @@ Expectations come from the published publication-stage table, the profile endpoi
 
 | ID | Clause | What is checked |
 | --- | --- | --- |
-| OA-B1 | C1, C6 | Banner labels and no password field on the dashboard. Tab order, with sign-in-gated steps unreachable before sign-in. The wallet page opens from the keyboard. Wallet create errors: empty, weak, mismatch, then the valid control. Portal unlock errors: empty, wrong, then the valid control. Escape declines the sign-in: nothing linked, the reason is logged, and the unlock is kept. Keyboard approval: focus starts on Reject, Tab moves to Approve, Enter activates it. Find and Prepare by keyboard. Waiting is not shown as completion. |
-| OA-B2 | C4, C5, C7 | The portal reloads while the transfer approval is open: nothing is sent, the state is `payment_handoff`, and the dashboard reload keeps the same operation. Resuming produces exactly one broadcast and the receipt. The settled page offers no further approval. A rejected signature leaves the purchase awaiting approval. A rejected transfer means no broadcast and no receipt. Dashboard cancel leaves the portal with no approval and no receipt. The export file is non-empty JSON in the task-owned download dir, reflects these actions, and carries no address, password or link. |
+| OA-B1 | C1, C6 | Banner labels and no password field on the dashboard. No purchase or receipt button. Tab order, with sign-in-gated steps unreachable before sign-in. The wallet page opens from the keyboard. Wallet create errors: empty, weak, mismatch, then the valid control. Portal unlock errors: empty, wrong, then the valid control. Escape declines the sign-in: nothing linked, the reason is logged, and the unlock is kept. Keyboard approval: focus starts on Reject, Tab moves to Approve, Enter activates it. |
+| OA-B2 | C7 | After a sign-in, the feedback export is non-empty JSON in the task-owned download dir, reflects the actions taken, and carries no address, password, link or token. |
 | OA-B3 ×2 | C2 | GitHub and Twitter through the portal, with the embedded wallet and the local proof publisher. An empty proof URL is refused. Add is approved and observed. The first remove is rejected and the handle stays. The second remove is approved and observed. Readback goes through `get_identities`. Every request stays on the loopback origins. |
 | OA-B3b | C6 | A GitHub handle that cannot be a GitHub username (contains `_`): the proof publisher publishes it. The portal must refuse it visibly at the proof step within 30 s, and the refusal must name the problem. The wallet is not asked: no dialog and no wallet answer. The action stays `awaiting_public_proof` in the portal and in `get_identities`. Accepting control in the same action: a corrected GitHub-valid URL reaches the wallet approval and is observed. Readback then shows only the corrected handle, and the wallet can start another identity action. |
 | OA-B5 | C2 | The guide's dashboard identity steps, for Twitter and then GitHub: Add, the portal review, the local proof publisher, and wallet approval. After Refresh the handle row shows the handle. Then Remove, wallet approval and Refresh show `none observed`. Exactly four identity writes are made. |
@@ -119,19 +113,9 @@ A wallet that signed and sent nothing has not changed the chain, so its truthful
 | CA-R1a | C2, C5, C6 | Browser, mistyped post URL. The built-in wallet refuses before any dialog opens; a passive page observer counts zero. The answer has code `upstream_unavailable` and "Nothing was signed or sent.". The portal and `get_identities` show `failed_before_send`. No "Check chain again" button and no `identity_operation_in_progress` claim; the text says the action is closed and a new identity action can be started. After a reload: same status, and the wallet is not asked again. Then in the same run, with no restart (the refused action is still listed), a new add for the same wallet completes with the correct post URL. Independent readback shows the handle once, and every request stayed on loopback. |
 | CA-R1b | C5 | Ambiguous outcome kept. The wallet is asked, the person rejects, and the portal's report never reaches the server (the page's own `/report` request is aborted). The action stays `wallet_requested` and blocks. The reopened portal does not ask the wallet again and offers no cancel. Readback shows nothing linked. Closing the tab is not used: on `pagehide` the embedded wallet locks and answers `locked`, a documented pre-send code. |
 | CA-R1c | C5, C6 | An open action blocks a new one (accepting control). **Cancel this identity action** on the portal page then gives `cancelled`, which survives a reload and offers no further step. The wallet starts a new action, and nothing is linked. |
-| Dashboard recovery | C2, C5 | Same trigger, from the dashboard. After **Refresh identities** the Twitter add shows `failed_before_send`, the handle is not listed, and after a reload the add is not under Unfinished steps. Then in the same run, **Add test Twitter identity** must start a NEW action: status `prepared`/`awaiting_wallet` and a different portal link. That action completes (`association_observed`, handle listed), with no identity error and no restart notice. Purchases are not blocked. **Sign in** stays disabled while signed in. |
+| Dashboard recovery | C2, C5 | Same trigger, from the dashboard. After **Refresh identities** the Twitter add shows `failed_before_send`, the handle is not listed, and after a reload the add is not under Unfinished steps. Then in the same run, **Add test Twitter identity** must start a NEW action: status `prepared`/`awaiting_wallet` and a different portal link. That action completes (`association_observed`, handle listed), with no identity error and no restart notice. **Sign in** stays disabled while signed in. |
 
 The wrong-implementation witness is the frozen input candidate itself. Its pre-sign refusal stays `readback_pending` and blocks the wallet, so CA-R1a and the dashboard trigger fail at the closed-status or next-step-text assertion. CA-R1b passes on it.
-
-### Finished purchases (closure F1): `closure-acceptance-dashboard-purchases.test.mjs`
-
-Expected results come from behaviour-contract clauses C5 and C7, and from `OVERNIGHT-UI.md` (C5 step 3 and C7) and `TESTER-DASHBOARD.md` (Start over, `earlier`). They do not come from the dashboard code. The buyer "wallet" is a synthetic extension-wallet stand-in (labelled).
-
-| ID | Clause | What is checked |
-| --- | --- | --- |
-| CA-F1 | C5, C7 | Accepting controls first. A pending Prepare repeated returns the same operation. A settled purchase shows its receipt after **Refresh receipt**: payer is the buyer, the transaction is named, and independent chain readback confirms it. Then:<br>• **Prepare** after the settled purchase gives a new operation id with no receipt. The settled purchase stays in the dashboard state's `completedPurchases` with the same receipt, listed once. A pending purchase is not listed there.<br>• **Cancel** stays `cancelled` with no receipt, also after **Refresh receipt**. The next **Prepare** keeps it as `cancelled` with no receipt. Kept entries carry no idempotency key and no `#t=`.<br>• Evidence: `buyer.purchase` is the newest purchase. `buyer.completedPurchases` has the settled one with `receipt.observed: true` and its transaction hash, and the cancelled one never with an observed receipt. The file contains no `#t=`, OAuth token, `Bearer`, `idempotencyKey`, `/portal/` or any of the three idempotency keys.<br>• **Start over as a new buyer** signs out. The earlier session under `earlier.buyer` keeps both finished purchases in state and in the evidence, with the same secret checks. |
-
-The F1 page rendering (`#purchase-history`) is not checked here; this test checks state and evidence.
 
 ### Widget (`overnight-acceptance-widget-click.browser.test.mjs`)
 

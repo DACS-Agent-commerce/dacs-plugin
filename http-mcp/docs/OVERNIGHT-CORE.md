@@ -178,7 +178,7 @@ repair (full rules in `IDENTITY-RECOVERY.md`):
 
 The guided tester dashboard treats `failed_before_send` and `cancelled` as
 finished. **Add test … identity** then starts a new action, even if the
-dashboard had not been refreshed. The step 5 note no longer advises a
+dashboard had not been refreshed. The step 4 note no longer advises a
 launcher restart.
 
 Residual: an action stranded before this repair carries no wallet marker and

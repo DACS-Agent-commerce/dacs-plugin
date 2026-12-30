@@ -39,8 +39,8 @@ tarball and image it ran against.
 | `node --test test/overnight-package.test.mjs` | Node floor consistency; `npm pack` twice gives identical bytes; clean install of the tarball; documented `npx dacs-chatgpt-plugin` cold start answers `/health` and MCP `tools/list` (14 tools); Ctrl-C shuts it down gracefully; restart through `node_modules/.bin/dacs-chatgpt-plugin` on the same data directory exits 0 on SIGTERM. |
 | `npm run check:package` | Release file list (no tests, working-notes or state files), installed server boot, MCP tool list, Dockerfile install replay. |
 | `node scripts/check-embedded-wallet-package.mjs` | Embedded-wallet assets and runtime graph byte-equal in tarball, install and HTTP. |
-| `DACS_TEST_CHROME=<chromium> node scripts/check-offline-tester-package.mjs` | Installed offline launcher in real Chromium (SIMULATED fixtures). |
-| `DACS_TEST_CHROME=<chromium> node scripts/check-tester-dashboard-package.mjs` | Installed guided dashboard in real Chromium (SIMULATED fixtures). |
+| `DACS_TEST_CHROME=<chromium> node scripts/check-offline-tester-package.mjs` | Installed offline launcher in real Chromium: sign-in, identities, backup restore; no purchase (SIMULATED fixtures). |
+| `DACS_TEST_CHROME=<chromium> node scripts/check-tester-dashboard-package.mjs` | Installed guided dashboard in real Chromium, and that it offers no purchase (SIMULATED fixtures). |
 | `DACS_TEST_CHROME=<chromium> node --test "deploy/test/*.test.mjs"` | Image staging and validation rules, including this source passing `validate-package --profile source`, and the MCP Apps widget suite in real Chromium. |
 | `node scripts/check-embedded-wallet-container.mjs --origin http://127.0.0.1:<port> --package-root .` | HTTP-only checks of a running image, labelled `[cold-start]` or `[restart]`. |
 

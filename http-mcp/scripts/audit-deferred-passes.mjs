@@ -91,6 +91,12 @@ function replay(fixturePath, revisionsPath) {
       requireValid(entry.old === null && (entry.stage === 'h5' || E_STAGES.includes(entry.stage)) &&
         ['file', 'test', 'card'].every(k => entry.new?.[k] === entry[k]), 'Invalid addition: ' + entry.test);
       add(entry.new, entry.stage === 'h5' ? 'h5' : 'e:' + entry.file);
+    } else if (entry.kind === 'retired-row') {
+      // The feature and its test were removed: the row may be neither listed nor run again.
+      const item = rows.get(key(entry));
+      requireValid(item?.group === 'browser' && !item.retired && item.row.card === entry.card && item.row.expect === entry.old &&
+        entry.new === null, 'Invalid retirement: ' + entry.test);
+      item.retired = true;
     } else {
       const row = rows.get(key(entry))?.row;
       requireValid(entry.kind === 'expect-revision' && row && row.card === entry.card && row.expect === entry.old &&
@@ -164,6 +170,13 @@ export function auditDeferredPasses({ resultsPath, fixturePath, revisionsPath, r
     for (const [id, item] of rows) {
       const { group, row } = item;
       const live = registry.has(id);
+      if (item.retired) {
+        absent.push(identity(row));
+        if (live) problems.push('Retired row is still listed: ' + row.file + ': ' + row.test);
+        const events = results.get(row.file)?.events;
+        if (events && Object.hasOwn(events, row.test)) problems.push('Retired test still runs: ' + row.file + ': ' + row.test);
+        continue;
+      }
       if (!groups.has(group)) groups.set(group, { total: 0, absent: 0 });
       groups.get(group).total++;
       if (!live) {

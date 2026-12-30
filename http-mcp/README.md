@@ -40,9 +40,9 @@ Every result recorded for this build is from simulated local fixtures. Testnet o
 
 Trying the package? Start with `docs/TESTER-QUICKSTART.md`. For extension-free
 offline testing, `docs/OFFLINE-TESTER.md` describes the shipped fixture operator:
-browser-held wallet creation/import, linking, native fixed-price purchases and
-GitHub/Twitter add/remove. All writes are explicitly simulated; normal server
-writes remain held/default-off. Listing publication is unavailable in this plugin.
+browser-held wallet creation/import, sign-in and GitHub/Twitter identity
+add/remove. It offers no purchase. All writes are explicitly simulated; normal
+server writes remain held/default-off. Listing publication is unavailable in this plugin.
 
 ## Architecture
 

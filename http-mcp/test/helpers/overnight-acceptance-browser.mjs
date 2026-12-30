@@ -239,9 +239,8 @@ export function dashboard(page) {
 }
 
 // Dashboard sign-in through the normal OAuth portal with the embedded wallet.
-// role 'seller' uses step S1 ("Sign in as seller"), as the tester guide says.
-export async function dashboardSignIn(d, pw, address, { role = 'buyer' } = {}) {
-  await d.click(role === 'seller' ? 'Sign in as seller' : 'Sign in');
+export async function dashboardSignIn(d, pw, address) {
+  await d.click('Sign in');
   await d.page.getByText('Link your DACS account').waitFor({ timeout: 20000 });
   await useEmbedded(d.page);
   if ((await unlock(d.page, pw)) !== address) throw new Error('unlock showed a different address');
@@ -249,8 +248,7 @@ export async function dashboardSignIn(d, pw, address, { role = 'buyer' } = {}) {
   await d.page.getByRole('button', { name: 'Sign in and allow' }).click();
   await approve(d.page, ['account-login', address]);
   await d.page.waitForURL(/\/tester\//, { timeout: 20000 });
-  if (role === 'seller') await d.waitText('seller-sign-in-status', new RegExp(`^Seller signed in\\. Linked wallet: ${address}$`));
-  else await d.waitText('sign-in-status', new RegExp(`^Signed in\\. Linked wallet: ${address}$`));
+  await d.waitText('sign-in-status', new RegExp(`^Signed in\\. Linked wallet: ${address}$`));
 }
 
 // Opens a dashboard link that targets a new tab and returns that page.

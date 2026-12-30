@@ -118,16 +118,15 @@ export class Profile {
     await dialog.waitFor({ state: 'detached', timeout: 20000 });
   }
 
-  // Dashboard sign-in for 'buyer' or 'seller' through the real OAuth portal.
-  async signIn(role) {
-    await this.click(role === 'seller' ? 'Sign in as seller' : 'Sign in');
+  // Dashboard sign-in through the real OAuth portal.
+  async signIn() {
+    await this.click('Sign in');
     await this.dash.getByText('Link your DACS account').waitFor({ timeout: 20000 });
     await this.portalReady(this.dash);
     await this.dash.getByRole('button', { name: 'Sign in and allow' }).click();
     await this.decide(this.dash, true, ['purpose: account-login', this.address]);
     await this.dash.waitForURL(`${this.h.dashboardUrl}**`, { timeout: 20000 });
-    const id = role === 'seller' ? 'seller-sign-in-status' : 'sign-in-status';
-    await this.waitText(id, new RegExp(`^${role === 'seller' ? 'Seller signed in' : 'Signed in'}\\. Linked wallet: ${this.address}$`));
+    await this.waitText('sign-in-status', new RegExp(`^Signed in\\. Linked wallet: ${this.address}$`));
   }
 
   // Twitter or GitHub identity add through the portal and the proof publisher.

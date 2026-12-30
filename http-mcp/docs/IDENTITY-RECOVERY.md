@@ -102,5 +102,4 @@ publications are never affected.
 * `test/closure-dashboard-recovery.test.mjs` and
   `test/closure-dashboard-witness.test.mjs`: the tester dashboard's handling
   of closed actions (new action on Add, also from a stale copy; a corrected
-  action completes in the same run) and of finished purchases (kept with
-  their receipts on the dashboard and in evidence).
+  action completes in the same run), also after Start over.

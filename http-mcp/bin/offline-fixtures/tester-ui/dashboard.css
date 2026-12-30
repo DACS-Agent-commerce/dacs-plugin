@@ -29,11 +29,9 @@ a { color: var(--accent); }
 .tag { font-size: .75rem; font-weight: normal; padding: .1rem .4rem; border-radius: 4px; background: var(--bg); border: 1px solid var(--line); color: var(--muted); }
 .tag.warn { background: var(--warn-bg); color: var(--warn); border-color: #d4a72c; }
 .empty, .note { color: var(--muted); }
-.waiting { color: var(--warn); }
 .status { font-weight: 600; }
 .status.ok { color: var(--ok); }
 .error { color: var(--err); font-weight: 600; }
-.receipt { border: 2px dashed #d4a72c; border-radius: 6px; padding: .5rem 1rem; background: #fffdf3; }
 fieldset { border: 1px solid var(--line); border-radius: 6px; }
 fieldset label { display: block; margin: .35rem 0; }
 textarea, select { font: inherit; width: 100%; max-width: 40rem; padding: .4rem; border: 1px solid var(--line); border-radius: 6px; }

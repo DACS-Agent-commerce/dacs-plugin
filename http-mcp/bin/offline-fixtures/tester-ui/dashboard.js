@@ -73,8 +73,8 @@ async function act(action, args = {}) {
   try {
     const out = await post('/tester/api/action', { action, args });
     if (out.state) state = out.state;
-    // A problem the state has no slot for (for example Prepare before any
-    // purchase exists) stays visible until that section's next action.
+    // A problem the state has no slot for (for example an action
+    // this launcher does not know) stays visible until that section's next action.
     const target = ERROR_TARGET[action];
     if (target) transient[target] = out.ok ? null : out.error ?? 'request failed';
     show('offline-notice', false);
@@ -95,7 +95,6 @@ const ERROR_TARGET = {
   'sign-in': 'sign-in-error', 'restart-sign-in': 'sign-in-error', 'refresh-account': 'sign-in-error',
   'buyer-start-over': 'sign-in-error',
   'find-listing': 'listing-error', 'search-listings': 'listing-error', 'verify-listing': 'listing-error',
-  'prepare-purchase': 'purchase-error', 'refresh-receipt': 'purchase-error', 'cancel-purchase': 'purchase-error',
   'identity-add': 'identity-error', 'identity-remove': 'identity-error', 'refresh-identities': 'identity-error',
 };
 function afterAction(name, out) {
@@ -103,14 +102,11 @@ function afterAction(name, out) {
 }
 
 const signedIn = (s = state?.signIn) => s?.status === 'signed_in' && s.wallets.length > 0;
-const PURCHASE_PENDING = ['awaiting_approval', 'approved', 'payment_handoff'];
 // Closed identity actions (same set as the operator): no portal link, and Add
 // or Remove starts a new action.
 const IDENTITY_DONE = ['association_observed', 'removal_observed', 'rejected_before_send', 'failed_before_send', 'cancelled', 'expired'];
 
 function renderButtons() {
-  const verified = state?.listing.verification?.transactable === true;
-  const p = state?.purchase;
   const enabled = {
     'sign-in': state && state.signIn.status !== 'signed_in',
     'restart-sign-in': true,
@@ -118,9 +114,6 @@ function renderButtons() {
     'buyer-start-over': true,
     'find-listing': true,
     'search-listings': true,
-    'prepare-purchase': signedIn() && verified,
-    'refresh-receipt': signedIn() && Boolean(p?.operationId),
-    'cancel-purchase': signedIn() && Boolean(p?.operationId),
     'identity-add': signedIn(),
     'identity-add-twitter': signedIn(),
     'refresh-identities': signedIn(),
@@ -141,28 +134,15 @@ function renderButtons() {
   }
 }
 
-function signInLabels(s, who) {
+function signInLabels(s) {
   return {
-    signed_out: who === 'seller' ? 'Seller not signed in.' : 'Not signed in.',
+    signed_out: 'Not signed in.',
     redirected: 'Sign-in started: finish it in the portal (it opens in this tab).',
-    signed_in: who === 'seller' ? `Seller signed in. Linked wallet: ${s.wallets[0] ?? ''}` : `Signed in. Linked wallet: ${s.wallets[0] ?? ''}`,
+    signed_in: `Signed in. Linked wallet: ${s.wallets[0] ?? ''}`,
     no_wallet: 'Signed in, but no wallet is linked yet.',
     declined: 'Sign-in was declined or cancelled. Nothing was linked.',
     error: 'Sign-in did not complete.',
   };
-}
-
-function renderSignInFor(s, who, ids) {
-  const labels = signInLabels(s, who);
-  text(ids.status, labels[s.status] ?? s.status);
-  $(ids.status).classList.toggle('ok', s.status === 'signed_in');
-  const hasLink = s.status === 'redirected' && s.authorizationUrl && link(ids.link, s.authorizationUrl);
-  show(ids.fallback, Boolean(hasLink));
-  document.querySelector(`[data-action="${ids.restart}"]`).hidden = !['redirected', 'declined', 'error'].includes(s.status);
-  document.querySelector(`[data-action="${ids.refresh}"]`).hidden = s.status !== 'signed_in' && s.status !== 'no_wallet';
-  // Offered whenever this role has a sign-in (or one in progress) to leave.
-  document.querySelector(`[data-action="${ids.startOver}"]`).hidden = s.status === 'signed_out';
-  error(ids.error, s.error);
 }
 
 const short = (a) => (typeof a === 'string' && a.length > 14 ? `${a.slice(0, 10)}…${a.slice(-4)}` : a ?? 'no wallet');
@@ -171,14 +151,21 @@ function renderEarlier() {
   show('buyer-earlier', buyers.length > 0);
   $('buyer-earlier-list').replaceChildren(...buyers.map((e) => el('li', {},
     `Wallet ${short(e.wallet)} (left ${new Date(e.leftAt).toLocaleTimeString()}): `,
-    e.purchase ? `purchase ${e.purchase.operationId} for ${e.purchase.listingId} was ${e.purchase.status}${e.purchase.receiptObserved ? ' (simulated receipt observed)' : ''}` : 'no purchase',
-    e.completedPurchases?.length ? `; earlier finished purchases: ${e.completedPurchases.map((c) => `${c.operationId} for ${c.listingId} ${c.status}${c.receiptObserved ? ' (simulated receipt observed)' : ''}`).join(', ')}` : '',
-    e.identities.length ? `; identity ${e.identities.map((i) => `${i.kind} ${i.action} ${i.status}`).join(', ')}` : '',
+    e.identities.length ? `identity ${e.identities.map((i) => `${i.kind} ${i.action} ${i.status}`).join(', ')}` : 'no identity action',
     '. Last observed status, not refreshed; only that wallet can approve anything still pending.')));
 }
 
 function renderSignIn() {
-  renderSignInFor(state.signIn, 'buyer', { status: 'sign-in-status', link: 'sign-in-link', fallback: 'sign-in-fallback', restart: 'restart-sign-in', refresh: 'refresh-account', startOver: 'buyer-start-over', error: 'sign-in-error' });
+  const s = state.signIn;
+  text('sign-in-status', signInLabels(s)[s.status] ?? s.status);
+  $('sign-in-status').classList.toggle('ok', s.status === 'signed_in');
+  const hasLink = s.status === 'redirected' && s.authorizationUrl && link('sign-in-link', s.authorizationUrl);
+  show('sign-in-fallback', Boolean(hasLink));
+  document.querySelector('[data-action="restart-sign-in"]').hidden = !['redirected', 'declined', 'error'].includes(s.status);
+  document.querySelector('[data-action="refresh-account"]').hidden = s.status !== 'signed_in' && s.status !== 'no_wallet';
+  // Offered whenever there is a sign-in (or one in progress) to leave.
+  document.querySelector('[data-action="buyer-start-over"]').hidden = s.status === 'signed_out';
+  error('sign-in-error', s.error);
   renderEarlier();
 }
 
@@ -212,7 +199,7 @@ function renderListing() {
   if (search) {
     text('search-summary', search.results.length
       ? `${search.results.length} result(s) for "${search.query}" (unverified directory hints). Choose one to verify it.`
-      : `No listing matched "${search.query}". Check the spelling, or wait until the seller's publication shows "Discoverable".`);
+      : `No listing matched "${search.query}". Check the spelling.`);
   }
   const results = search?.results ?? [];
   $('search-results').replaceChildren(...results.map((r, i) => {
@@ -220,62 +207,11 @@ function renderListing() {
     return el('li', { class: chosen ? 'chosen' : '' },
       el('span', { class: 'result-title' }, r.title),
       ` — ${r.priceHint ?? '?'} ${r.currency ?? ''} · ${r.sellerName ?? 'seller'} `,
-      r.baseline ? el('span', { class: 'tag' }, 'baseline fixture') : el('span', { class: 'tag' }, 'seller-published'),
+      r.baseline ? el('span', { class: 'tag' }, 'baseline fixture') : null,
       ' ',
       el('button', { type: 'button', class: 'secondary', 'aria-label': `Verify and choose "${r.title}"`, dataset: { verify: String(i) } }, chosen ? 'Chosen (verify again)' : 'Verify and choose'));
   }));
   error('listing-error', e);
-}
-
-function renderPurchase() {
-  const p = state.purchase;
-  const v = state.listing.verification;
-  text('p-target', v?.transactable ? `Buying: "${v.title ?? v.listingId}" for ${v.amount} ${v.currency ?? 'DEM'} (fixture DEM), verified.` : 'Buying: nothing verified yet (step 3).');
-  show('purchase-empty', !p?.operationId);
-  show('purchase-body', Boolean(p?.operationId));
-  if (p?.operationId) {
-    const pendingReview = PURCHASE_PENDING.includes(p.status);
-    show('purchase-review', pendingReview && Boolean(p.approvalUrl) && link('purchase-review', p.approvalUrl));
-    text('p-status', p.replayed ? `${p.status} (same pending purchase returned, not a new one)` : p.status);
-    text('p-next', p.next);
-    text('p-listing', p.terms ? `${p.terms.listingId} v${p.terms.version}` : null);
-    text('p-amount', p.terms ? `${p.terms.amount} (${p.terms.amountOs} OS)` : null);
-    text('p-network', p.terms?.network);
-    text('p-payee', p.terms?.payee);
-    text('p-op', p.operationId);
-    text('p-key', p.idempotencyKey);
-    const r = p.receipt;
-    show('receipt', Boolean(r));
-    show('receipt-waiting', !r);
-    if (r) {
-      text('r-amount', `${p.terms?.amount ?? ''} (${r.amountOs} OS)`);
-      text('r-network', p.terms?.network);
-      text('r-payer', r.payer);
-      text('r-payee', r.payee);
-      text('r-tx', r.txHash);
-      text('r-mode', `${r.chainMode} (SIMULATED receipt from the fixture chain; not settlement)`);
-    }
-    document.querySelector('[data-action="cancel-purchase"]').hidden = !pendingReview;
-  } else {
-    document.querySelector('[data-action="cancel-purchase"]').hidden = true;
-  }
-  renderCompletedPurchases();
-  error('purchase-error', p?.error ?? null);
-}
-
-// Finished purchases kept from this sign-in, newest first, with the receipt
-// the dashboard read for each (a cancelled or failed one has none).
-function renderCompletedPurchases() {
-  const kept = [...(state.completedPurchases ?? [])].reverse();
-  show('purchase-history', kept.length > 0);
-  $('purchase-history-list').replaceChildren(...kept.map((c) => {
-    const t = c.terms;
-    const r = c.receipt;
-    return el('li', { dataset: { operation: c.operationId, status: c.status } },
-      `${t ? `${t.listingId} v${t.version}, ${t.amount} (${t.amountOs} OS)` : c.operationId}: ${c.status}. `,
-      r ? `Receipt: payer ${r.payer}, payee ${r.payee}, transaction ${r.txHash}, ${r.chainMode} (SIMULATED receipt from the fixture chain; not settlement).` : 'No receipt.',
-      ` Operation ${c.operationId}.`);
-  }));
 }
 
 function renderHandles(selectId, handles) {
@@ -328,9 +264,9 @@ function renderChecklist() {
   }
 }
 
-const RESUME_TARGET = { 'buyer-sign-in': 'sign-in', purchase: 'purchase' };
+const RESUME_TARGET = { 'buyer-sign-in': 'sign-in' };
 const RESUME_LABEL = {
-  'buyer-sign-in': 'Buyer sign-in', purchase: 'Simulated purchase',
+  'buyer-sign-in': 'Buyer sign-in',
   'identity-add': 'GitHub identity add', 'identity-remove': 'GitHub identity remove', 'identity-twitter-add': 'Twitter identity add', 'identity-twitter-remove': 'Twitter identity remove',
 };
 function renderResume() {
@@ -349,13 +285,11 @@ function renderActivity() {
 
 // The next step a tester would usually take, from the public state only.
 function nextStep() {
-  const p = state.purchase;
   if (state.unfinished?.length) return ['resume', 'Unfinished steps'];
   if (!signedIn()) return ['sign-in', '2 Buyer sign-in'];
-  if (!state.listing.verification?.transactable) return ['listing', '3 Find and verify a service'];
-  if (!p?.receipt) return ['purchase', '4 Simulated purchase'];
-  if (!state.identity.observed) return ['identity', '5 GitHub and Twitter identities'];
-  return ['evidence', '8 Evidence download'];
+  if (!state.listing.discovery && !state.listing.search) return ['listing', '3 Find the test service'];
+  if (!state.identity.observed) return ['identity', '4 GitHub and Twitter identities'];
+  return ['evidence', '7 Evidence download'];
 }
 
 function renderNav() {
@@ -375,7 +309,6 @@ function render() {
   text('run-id', state.runId);
   renderSignIn();
   renderListing();
-  renderPurchase();
   renderIdentity();
   renderChecklist();
   renderResume();
@@ -454,11 +387,10 @@ function wire() {
       const [action, args] = ALIASES[name] ?? [name, {}];
       const out = await act(action, args);
       afterAction(action, out);
-      // After Start over, the next step is that role's sign-in button.
-      if (out?.ok && name.endsWith('-start-over')) document.querySelector('[data-action="sign-in"]')?.focus();
-      const role = state?.signIn;
-      const url = role?.authorizationUrl;
-      if (out?.ok && ['sign-in', 'restart-sign-in'].includes(name) && role.status === 'redirected' && url) {
+      // After Start over, the next step is the sign-in button.
+      if (out?.ok && name === 'buyer-start-over') document.querySelector('[data-action="sign-in"]')?.focus();
+      const url = state?.signIn.authorizationUrl;
+      if (out?.ok && ['sign-in', 'restart-sign-in'].includes(name) && state.signIn.status === 'redirected' && url) {
         try {
           const u = new URL(url);
           if (u.hostname === location.hostname) location.assign(url);

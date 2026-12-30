@@ -10,8 +10,8 @@
 //     import made from installed files resolves inside the install project.
 //  4. Real Chromium (DACS_TEST_CHROME; a missing browser FAILS) walks the
 //     dashboard with ordinary UI only (test/helpers/tester-dashboard-driver.mjs):
-//     throwaway wallet, OAuth sign-in, discovery vs verification, purchase with
-//     portal approval and receipt, GitHub add/remove, cancel, checklist, export.
+//     throwaway wallet, OAuth sign-in, directory hint, GitHub add/remove,
+//     checklist, export. The dashboard offers no purchase.
 //  5. stop() closes every advertised listener.
 //  6. Installed CLI prints "Tester dashboard: <url>" and serves it; --no-dashboard
 //     does not; the installed production binary answers 404 for /tester/.
@@ -188,20 +188,15 @@ export async function runCheck({ keep = false, screenshotDir = null, onResult } 
     cleanups.push(() => browser.close());
     add('real Chromium launched', true, browser.version());
     if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
-    // The installed dashboard renders the seller wizard and the evidence
-    // download control (separate fresh context; presence only, the flow
-    // below drives the buyer path).
+    // The installed dashboard renders the evidence download control and offers
+    // no purchase (separate fresh context; presence only).
     const first = await browser.newContext();
     cleanups.push(() => first.close());
     const firstPage = await first.newPage();
     await firstPage.goto(handle.dashboardUrl);
-    const seller = firstPage.locator('section#seller');
-    await seller.getByRole('heading', { name: /seller wizard/i }).waitFor({ timeout: 15000 }).catch(() => {});
-    add('installed dashboard renders the seller wizard (title, fixed DEM price and description fields)',
-      await seller.getByRole('heading', { name: /seller wizard/i }).isVisible()
-      && await seller.locator('form#seller-form input#seller-title').count() === 1
-      && await seller.locator('form#seller-form input#seller-price').count() === 1
-      && await seller.locator('form#seller-form textarea#seller-description').count() === 1);
+    await firstPage.locator('section#evidence').waitFor({ timeout: 15000 }).catch(() => {});
+    add('installed dashboard offers no purchase', await firstPage.getByRole('button', { name: /purchase|receipt|\b(buy|pay)\b/i }).count() === 0
+      && await firstPage.getByText('This launcher offers no purchase').count() > 0);
     add('installed dashboard renders the evidence download control',
       await firstPage.locator('section#evidence').getByRole('button', { name: 'Download evidence file' }).isVisible());
     await first.close();

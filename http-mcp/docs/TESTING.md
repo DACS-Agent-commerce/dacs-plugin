@@ -42,7 +42,8 @@ DACS_TEST_CHROME=/path/to/chrome node scripts/check-offline-tester-package.mjs [
 
 - **What it does:** packs this source with scripts off and cold-installs the
   tarball. It then starts the *installed* offline tester launcher and drives
-  real Chromium through the simulated-loopback workflows. See OFFLINE-TESTER.md.
+  real Chromium through sign-in, GitHub add/remove and backup restore. The
+  launcher offers no purchase. See OFFLINE-TESTER.md.
 - **Node floor:** this source checker needs **Node >= 22.15**, because it
   records installed imports with `node:module.registerHooks`. It was tested on
   22.22.0 (a historical run below the current supported range).

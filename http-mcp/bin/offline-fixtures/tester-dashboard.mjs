@@ -5,11 +5,9 @@
 // the plugin's own loopback origin under /tester/; the production binary never
 // loads this module. It is an ordinary OAuth client of the plugin: it signs in
 // through the normal authorization-code + PKCE portal and calls the normal MCP
-// tools with the pinned official @modelcontextprotocol/client. Buyer sign-in
-// uses its own OAuth client registration and token set:
-//   - buyer  (redirect URI <origin>/tester/oauth/callback): purchases and
-//     identity changes;
-// The seller OAuth role and publication actions are retired in v2.
+// tools with the pinned official @modelcontextprotocol/client. Its one OAuth
+// client (redirect URI <origin>/tester/oauth/callback) reads the account and
+// prepares identity changes. It offers no purchase and no Listing publication.
 // It never touches the app's stores or services, never signs, approves or
 // publishes anything, and never sees a wallet password, recovery phrase,
 // backup or vault: those stay in the existing embedded-wallet and portal
@@ -18,7 +16,6 @@
 import { readFileSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { Client, StreamableHTTPClientTransport, auth } from '@modelcontextprotocol/client';
-import { canonicalizeDecimal } from '@kynesyslabs/dacs';
 
 const LISTING_TOOLS = new Set(['search_agents', 'get_listing']);
 // Listing text arrives as seller-data envelopes ({label, text, truncated}); this
@@ -45,42 +42,19 @@ export function toolErrorMessage(result) {
 
 export const DASHBOARD_PATH = '/tester/';
 export const CALLBACK_PATH = '/tester/oauth/callback';
-export const SELLER_CALLBACK_PATH = '/tester/oauth/seller-callback';
-export const DASHBOARD_SCOPE = 'dacs.account.read dacs.purchases.write dacs.identities.write';
+export const DASHBOARD_SCOPE = 'dacs.account.read dacs.identities.write';
 export const DASHBOARD_NOTICE = 'SIMULATED ONLY: no real funds, not Demos testnet, not ChatGPT, not security reviewed.';
 export const CHECKLIST_ITEMS = Object.freeze(['lock', 'unlock', 'backup', 'restore', 'decline']);
-// Fixed, public parts of a seller-wizard listing. The seller types the title,
-// price and (optionally) the description; everything else is fixed here.
-export const SELLER_LISTING_DEFAULTS = Object.freeze({
-  displayName: 'Offline tester seller (SIMULATED)',
-  endpointBase: 'https://seller.invalid/offline-tester/',
-  category: 'services.offline-tester',
-  tags: Object.freeze(['offline', 'simulated', 'tester']),
-  validDays: 7,
-});
 const HANDLE = /^[A-Za-z0-9_-]{1,39}$/;
 const ADDRESS = /^0x[0-9a-f]{64}$/i;
-const PRICE = /^\d{1,12}(\.\d{1,9})?$/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const MAX_BODY = 16 * 1024;
 const MAX_FEEDBACK = 2000;
 const MAX_ACTIVITY = 40;
 const MAX_RESULTS = 10;
-// Finished purchases kept (with their receipts) when the next one is prepared.
-const MAX_COMPLETED = 10;
-// Purchase statuses that leave nothing pending, so a new attempt (new key) is allowed.
-const PURCHASE_FINISHED = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'superseded', 'cancelled']);
-const PURCHASE_CANCELLABLE = new Set(['awaiting_approval', 'approved', 'payment_handoff']);
 // Closed identity actions: nothing more can happen to them, so Add/Remove
 // start a new action (src/identities.mjs; docs/IDENTITY-RECOVERY.md).
 const IDENTITY_FINISHED = new Set(['association_observed', 'removal_observed', 'rejected_before_send', 'failed_before_send', 'cancelled', 'expired']);
-// Publication statuses after which the seller wizard may start another listing.
-const PUBLICATION_FINISHED = new Set(['directory_visible', 'publication_mismatch', 'cancelled']);
-const PUBLICATION_CANCELLABLE = new Set(['awaiting_identity_signature', 'awaiting_listing_signature', 'listing_signed', 'publication_handoff']);
-// Statuses where verify_agent_publication re-reads chain (and directory).
-const PUBLICATION_VERIFIABLE = new Set(['publication_handoff', 'broadcast_reported', 'publication_uncertain', 'chain_verified', 'directory_submitted', 'directory_visible']);
-const PUBLICATION_SIGNED = new Set(['listing_signed', 'publication_handoff', 'broadcast_reported', 'publication_uncertain', 'chain_verified', 'directory_submitted', 'directory_visible', 'publication_mismatch']);
-const PUBLICATION_REPORTED = new Set(['broadcast_reported', 'publication_uncertain', 'chain_verified', 'directory_submitted', 'directory_visible', 'publication_mismatch']);
 
 const UI_FILES = {
   '/tester/': { file: 'index.html', type: 'text/html; charset=utf-8' },
@@ -108,7 +82,6 @@ export function safeMessage(value) {
 }
 
 const newKey = (prefix) => `tester-${prefix}-${randomBytes(9).toString('base64url')}`;
-const claimFor = (address) => (ADDRESS.test(address ?? '') ? `did:demos:agent:${address.toLowerCase().slice(2)}` : null);
 
 // In-memory OAuth client state for the official SDK auth() flow.
 class DashboardOAuthProvider {
@@ -155,66 +128,10 @@ export function web2Handles(wallet, context) {
 }
 export const githubHandles = (wallet) => web2Handles(wallet, 'github');
 
-// Ordinary input checks for the seller wizard form, with one plain-language
-// message per field. The plugin's register_agent stays authoritative.
-export function validateListingInput({ title, priceDem, description } = {}) {
-  const errors = {};
-  const t = typeof title === 'string' ? title.trim() : '';
-  if (!t) errors.title = 'Enter a service title (3 to 120 characters).';
-  else if (CONTROL.test(t)) errors.title = 'The title cannot contain line breaks or control characters.';
-  else if (t.length < 3) errors.title = 'The title needs at least 3 characters.';
-  else if (t.length > 120) errors.title = 'The title can be at most 120 characters.';
-  const p = typeof priceDem === 'string' ? priceDem.trim() : '';
-  if (!p) errors.priceDem = 'Enter a fixed price in DEM, for example 2.75.';
-  else if (!PRICE.test(p)) errors.priceDem = 'Use digits with an optional dot and at most 9 decimals, for example 2.75 (no commas, spaces, units or signs).';
-  else if (/^0*(\.0*)?$/.test(p)) errors.priceDem = 'The price must be greater than zero.';
-  const d = typeof description === 'string' ? description.trim() : '';
-  if (d.length > 500) errors.description = 'The description can be at most 500 characters.';
-  else if (/[\u0000-\u0008\u000b-\u001f\u007f]/.test(d)) errors.description = 'The description cannot contain control characters.';
-  return { ok: Object.keys(errors).length === 0, errors, value: { title: t, priceDem: p, description: d } };
-}
-
-// A fresh, valid register_agent listingId derived from the title.
-export function listingIdFor(title) {
-  const slug = String(title ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40).replace(/-+$/, '');
-  return `${slug.length >= 2 ? slug : 'listing'}-${randomBytes(4).toString('hex')}`;
-}
-
-// Publication progress as plain stages. Each stage is done only on the
-// status the plugin reported or on the dashboard's own independent read.
-export function publicationStages(listing) {
-  const status = listing?.publicationStatus ?? null;
-  const failed = status === 'publication_mismatch';
-  const cancelled = status === 'cancelled';
-  const stages = [
-    { id: 'prepared', label: 'Listing prepared by the plugin (nothing published yet)', done: Boolean(listing?.operationId) },
-    { id: 'signed', label: 'Identity and exact listing signed in the seller wallet (portal)', done: PUBLICATION_SIGNED.has(status) },
-    { id: 'submitted', label: 'Storage write sent from the seller wallet and reported (submitted, not yet verified)', done: PUBLICATION_REPORTED.has(status) },
-    { id: 'chain', label: 'Verified by independent fixture-chain readback (exact signed bytes, seller-owned)', done: listing?.onChainVerified === true && !failed },
-    { id: 'directory', label: 'Registered with the fixture directory (owner-signed)', done: ['directory_submitted', 'directory_visible'].includes(status) },
-    { id: 'discoverable', label: 'Discoverable: the directory serves the verified listing and a search finds it', done: status === 'directory_visible' && listing?.discoverable?.found === true },
-  ];
-  const current = stages.findIndex((s) => !s.done);
-  return stages.map((s, i) => ({
-    id: s.id,
-    label: s.label,
-    state: s.done ? 'done' : i === current ? (failed ? 'failed' : cancelled ? 'cancelled' : 'current') : 'pending',
-  }));
-}
-
 // Unfinished work a reload or reopened tab can resume. Public text only.
 export function unfinishedSteps(state) {
   const out = [];
   if (state.signIn.status === 'redirected') out.push({ step: 'buyer-sign-in', status: 'redirected', next: 'Buyer sign-in was started but not finished. Press "Start sign-in again" to get a fresh portal link (the old one is not reused).' });
-  if (state.seller.signIn.status === 'redirected') out.push({ step: 'seller-sign-in', status: 'redirected', next: 'Seller sign-in was started but not finished. Press "Start seller sign-in again" for a fresh portal link.' });
-  const l = state.seller.listing;
-  if (l?.operationId && !PUBLICATION_FINISHED.has(l.publicationStatus)) {
-    out.push({ step: 'seller-publication', status: l.publicationStatus, next: PUBLICATION_CANCELLABLE.has(l.publicationStatus) ? 'Reopen the publication approval in the portal to continue, or cancel it. Pressing "Prepare listing" again with the same fields returns the same pending listing.' : 'Press "Refresh publication status" to re-check the fixture chain and directory. Nothing is re-sent.' });
-  }
-  const p = state.purchase;
-  if (p?.operationId && !PURCHASE_FINISHED.has(p.status)) {
-    out.push({ step: 'purchase', status: p.status, next: PURCHASE_CANCELLABLE.has(p.status) ? 'Reopen the review in the portal to approve, or cancel it. Pressing "Prepare simulated purchase" again returns this same pending purchase.' : 'Press "Refresh receipt": the plugin re-checks the fixture chain. Nothing is re-sent.' });
-  }
   for (const [kind, slots] of [['github', state.identity], ['twitter', state.identity.twitter ?? {}]]) {
     for (const slot of ['add', 'remove']) {
       const op = slots[slot];
@@ -238,8 +155,6 @@ export function buildFeedbackExport(state, { feedback = '', app = {} } = {}) {
       signIn: state.signIn.status,
       listingDiscovery: state.listing.discovery ? (state.listing.discovery.found ? 'found' : 'not_found') : 'not_checked',
       listingVerification: state.listing.verification ? (state.listing.verification.transactable ? 'transactable' : 'not_transactable') : 'not_checked',
-      purchase: state.purchase ? state.purchase.status : 'not_started',
-      receipt: state.purchase?.receipt ? 'simulated_receipt_observed' : 'not_observed',
       identityAdd: state.identity.add ? state.identity.add.status : 'not_started',
       identityRemove: state.identity.remove ? state.identity.remove.status : 'not_started',
       identityReadback: state.identity.observed ? state.identity.observed.status : 'not_checked',
@@ -249,23 +164,14 @@ export function buildFeedbackExport(state, { feedback = '', app = {} } = {}) {
   };
 }
 
-// One purchase as the evidence file shows it (the current one and the
-// finished ones kept from this sign-in): public terms and receipt only.
-const purchaseEvidence = (p) => ({
-  operationId: p.operationId, status: p.status, listingId: p.terms?.listingId ?? null, amount: p.terms?.amount ?? null, amountOs: p.terms?.amountOs ?? null, network: p.terms?.network ?? null, payee: p.terms?.payee ?? null,
-  receipt: p.receipt ? { observed: true, chainMode: p.receipt.chainMode, txHash: p.receipt.txHash, payer: p.receipt.payer, payee: p.receipt.payee, amountOs: p.receipt.amountOs } : { observed: false },
-});
-
 // The evidence download: public workflow states as the dashboard observed
 // them through the plugin's MCP tools. Public chain values (wallet addresses,
-// transaction hashes, prices) are included; portal links (they carry a
+// prices) are included; portal links (they carry a
 // one-time capability), OAuth values, idempotency keys, passwords, recovery
 // phrases, backups and keys are never part of the dashboard state at all, or
 // are dropped here.
 export function buildEvidenceExport(state, { app = {}, runId = null, fixture = null, chain = null, directory = null } = {}) {
-  const l = state.seller.listing;
   const v = state.listing.verification;
-  const p = state.purchase;
   return {
     kind: 'dacs-offline-tester-evidence',
     format: 1,
@@ -275,24 +181,11 @@ export function buildEvidenceExport(state, { app = {}, runId = null, fixture = n
     app: { name: String(app.name ?? 'dacs-chatgpt-plugin'), version: String(app.version ?? 'unknown'), runtime: 'offline launcher tester dashboard' },
     run: { id: runId, note: 'Every launcher start is a fresh run; state from an earlier run is gone.' },
     baselineFixture: fixture ? { listingId: fixture.listingId, version: fixture.version, seller: fixture.seller, amount: fixture.amount, currency: fixture.currency } : null,
-    seller: {
-      signIn: state.seller.signIn.status,
-      wallet: state.seller.signIn.wallets[0] ?? null,
-      listing: l ? {
-        listingId: l.listingId, title: l.title, priceDem: l.priceDem, agentId: l.agentId ?? null, operationId: l.operationId ?? null,
-        publicationStatus: l.publicationStatus ?? null, storageAddress: l.storageAddress ?? null, onChainVerified: l.onChainVerified === true,
-        chainMode: l.chainMode ?? null, directoryVisible: l.directoryVisible === true, discoverable: l.discoverable ?? null, checkedAt: l.checkedAt ?? null,
-        stages: publicationStages(l).map(({ id, state: s }) => ({ id, state: s })),
-      } : null,
-    },
     buyer: {
       signIn: state.signIn.status,
       wallet: state.signIn.wallets[0] ?? null,
       search: state.listing.search ? { query: state.listing.search.query, count: state.listing.search.results.length, evidenceMode: state.listing.search.evidenceMode } : null,
       target: v ? { listingId: v.listingId, version: v.version, seller: v.seller, title: v.title, amount: v.amount, currency: v.currency, amountOs: v.amountOs, transactable: v.transactable, chainMode: v.chainMode, baseline: Boolean(fixture && v.listingId === fixture.listingId && v.seller === fixture.seller) } : null,
-      purchase: p?.operationId ? purchaseEvidence(p) : null,
-      // Finished purchases kept when a later one was prepared, oldest first.
-      completedPurchases: (state.completedPurchases ?? []).map(purchaseEvidence),
     },
     identity: {
       add: state.identity.add ? { status: state.identity.add.status, username: state.identity.add.username ?? null } : null,
@@ -303,7 +196,7 @@ export function buildEvidenceExport(state, { app = {}, runId = null, fixture = n
     },
     unfinished: unfinishedSteps(state),
     // Sessions left with "Start over", as last observed (not refreshed since).
-    earlier: structuredClone(state.earlier ?? { buyer: [], seller: [] }),
+    earlier: structuredClone(state.earlier ?? { buyer: [] }),
     testerMarked: Object.fromEntries(CHECKLIST_ITEMS.map((k) => [k, state.checklist[k] === true])),
     fixtureCounts: { chain, directory },
     activity: state.activity.map((a) => ({ at: a.at, action: a.action, ok: a.ok, ...(a.error ? { error: a.error } : {}) })),
@@ -313,42 +206,28 @@ export function buildEvidenceExport(state, { app = {}, runId = null, fixture = n
 export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proofsUrl, listing, app = {}, stats = null }) {
   const ui = Object.fromEntries(Object.entries(UI_FILES).map(([path, { file, type }]) => [path, { type, body: readFileSync(new URL(file, UI_DIR)) }]));
   const callbackUrl = `${origin}${CALLBACK_PATH}`;
-  const sellerCallbackUrl = `${origin}${SELLER_CALLBACK_PATH}`;
   const runId = randomBytes(6).toString('hex');
-  const roles = {
-    buyer: { redirect: callbackUrl, scope: DASHBOARD_SCOPE, clientName: 'DACS offline tester dashboard (SIMULATED)', label: 'buyer', returnTo: `${DASHBOARD_PATH}#sign-in` },
-  };
-  const providers = { buyer: new DashboardOAuthProvider(callbackUrl, roles.buyer) };
+  let provider = new DashboardOAuthProvider(callbackUrl);
   const inFlight = new Map();
   const freshSignIn = () => ({ status: 'signed_out', wallets: [], authorizationUrl: null, error: null });
 
   const state = {
     signIn: freshSignIn(),
     listing: { discovery: null, verification: null, search: null, error: null },
-    purchase: null,
-    // Finished purchases of this sign-in, kept with their receipts when the
-    // next purchase is prepared (no idempotency key, no portal link).
-    completedPurchases: [],
     // add/remove: GitHub (the original dashboard slots); twitter.add/remove: Twitter.
     identity: { add: null, remove: null, twitter: { add: null, remove: null }, observed: null, error: null },
     checklist: Object.fromEntries(CHECKLIST_ITEMS.map((k) => [k, false])),
-    seller: { signIn: freshSignIn(), listing: null, fieldErrors: {}, error: null },
     // Sessions a tester left with "Start over": the dashboard's last
     // observation of each, unchanged. The plugin keeps those operations on
     // the old account; only the old wallet can approve them.
-    earlier: { buyer: [], seller: [] },
+    earlier: { buyer: [] },
     activity: [],
   };
-  const signInOf = (role) => (role === 'seller' ? state.seller.signIn : state.signIn);
-  const setSignIn = (role, value) => {
-    if (role === 'seller') state.seller.signIn = value;
-    else state.signIn = value;
-  };
 
-  // role: 'buyer' | 'seller' | null (anonymous public discovery).
-  async function tool(name, args = {}, { authenticated = true, role = 'buyer' } = {}) {
+  // authenticated: false is anonymous public discovery.
+  async function tool(name, args = {}, { authenticated = true } = {}) {
     const client = new Client({ name: 'dacs-offline-tester-dashboard', version: '1' });
-    await client.connect(new StreamableHTTPClientTransport(new URL(mcpUrl), authenticated && role ? { authProvider: providers[role] } : {}));
+    await client.connect(new StreamableHTTPClientTransport(new URL(mcpUrl), authenticated ? { authProvider: provider } : {}));
     try {
       const result = await client.callTool({ name, arguments: args });
       if (result.isError) throw new Error(`${name}: ${toolErrorMessage(result)}`);
@@ -358,13 +237,10 @@ export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proof
     }
   }
 
-  const signedIn = (role = 'buyer') => signInOf(role).status === 'signed_in' && signInOf(role).wallets.length > 0;
-  const wallet = (role = 'buyer') => signInOf(role).wallets[0];
+  const signedIn = () => state.signIn.status === 'signed_in' && state.signIn.wallets.length > 0;
+  const wallet = () => state.signIn.wallets[0];
   function requireSignIn() {
-    if (!signedIn('buyer')) throw new Error('Sign in first (step 2).');
-  }
-  function requireSeller() {
-    if (!signedIn('seller')) throw new Error('Sign in as the seller first (seller step S1).');
+    if (!signedIn()) throw new Error('Sign in first (step 2).');
   }
   // GitHub keeps the original identity.add/remove slots; Twitter has its own.
   function identitySlots(kind) {
@@ -373,71 +249,26 @@ export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proof
     throw new Error('Choose GitHub or Twitter.');
   }
 
-  async function refreshAccount(role = 'buyer') {
-    const account = await tool('get_account_status', {}, { role });
-    const s = signInOf(role);
+  async function refreshAccount() {
+    const account = await tool('get_account_status');
+    const s = state.signIn;
     s.wallets = (account.wallets ?? []).map((w) => w.address).filter((a) => ADDRESS.test(a));
     s.status = s.wallets.length ? 'signed_in' : 'no_wallet';
   }
 
-  async function startSignIn(role) {
-    const s = signInOf(role);
-    if (s.status === 'redirected' && s.authorizationUrl) return;
-    providers[role] = new DashboardOAuthProvider(roles[role].redirect, roles[role]);
-    setSignIn(role, freshSignIn());
-    const outcome = await auth(providers[role], { serverUrl: mcpUrl, scope: roles[role].scope });
-    if (outcome === 'REDIRECT' && providers[role].authorizationUrl) {
-      signInOf(role).status = 'redirected';
-      signInOf(role).authorizationUrl = providers[role].authorizationUrl.href;
+  async function startSignIn() {
+    if (state.signIn.status === 'redirected' && state.signIn.authorizationUrl) return;
+    provider = new DashboardOAuthProvider(callbackUrl);
+    state.signIn = freshSignIn();
+    const outcome = await auth(provider, { serverUrl: mcpUrl, scope: DASHBOARD_SCOPE });
+    if (outcome === 'REDIRECT' && provider.authorizationUrl) {
+      state.signIn.status = 'redirected';
+      state.signIn.authorizationUrl = provider.authorizationUrl.href;
     } else if (outcome === 'AUTHORIZED') {
-      await refreshAccount(role);
+      await refreshAccount();
     } else {
       throw new Error(`unexpected sign-in outcome ${outcome}`);
     }
-  }
-
-  function purchaseView(out, prev) {
-    const s = out.settlement ?? null;
-    const o = s?.observation ?? {};
-    // Addresses in the same 0x-prefixed form as the rest of the dashboard.
-    const addr = (v) => {
-      const t = String(v ?? '');
-      return /^[0-9a-fA-F]{64}$/.test(t) ? `0x${t}` : t;
-    };
-    const receipt = out.status === 'settled_verified' && s && s.chainMode === 'simulated-fixture'
-      ? { chainMode: s.chainMode, txHash: String(s.txHash ?? ''), txNonce: s.txNonce ?? null, payer: addr(o.payer), payee: addr(o.payee), amountOs: String(o.amountOs ?? ''), observation: String(o.status ?? '') }
-      : null;
-    return {
-      idempotencyKey: prev.idempotencyKey,
-      operationId: out.operationId,
-      status: out.status,
-      next: out.next ?? null,
-      approvalUrl: out.approvalUrl ?? prev.approvalUrl ?? null,
-      // Only the prepare_purchase answer just received can say it was a replay,
-      // and only a still-pending one is labelled "same pending purchase". A
-      // replay that is already finished shows its plain status; its receipt
-      // comes only from get_purchase_status (Refresh receipt).
-      replayed: out.created === false && !PURCHASE_FINISHED.has(out.status),
-      terms: out.terms ? { network: out.terms.network, amount: out.terms.amount, amountOs: out.terms.amountOs, payee: out.terms.payee, buyerWallet: out.terms.buyerWallet, seller: out.terms.seller, listingId: out.terms.listingId, version: out.terms.version } : prev.terms ?? null,
-      receipt,
-      error: null,
-    };
-  }
-
-  // Moves a finished purchase into completedPurchases before the next one
-  // replaces it. A settled purchase whose receipt was not read yet is read
-  // once first; if that read fails it is kept without a receipt.
-  async function keepFinished(p) {
-    let kept = p;
-    if (p.status === 'settled_verified' && !p.receipt) {
-      try {
-        kept = purchaseView(await tool('get_purchase_status', { operationId: p.operationId }), p);
-      } catch {
-        kept = p;
-      }
-    }
-    state.completedPurchases.push({ operationId: kept.operationId, status: kept.status, terms: kept.terms ?? null, receipt: kept.receipt ?? null, keptAt: new Date().toISOString() });
-    if (state.completedPurchases.length > MAX_COMPLETED) state.completedPurchases.splice(0, state.completedPurchases.length - MAX_COMPLETED);
   }
 
   function identityView(out, prev) {
@@ -480,37 +311,33 @@ export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proof
 
   const actions = {
     async 'sign-in'() {
-      return startSignIn('buyer');
+      return startSignIn();
     },
     async 'restart-sign-in'() {
-      setSignIn('buyer', freshSignIn());
-      return startSignIn('buyer');
+      state.signIn = freshSignIn();
+      return startSignIn();
     },
     async 'refresh-account'() {
-      if (!providers.buyer.tokens()) throw new Error('Sign in first (step 2).');
-      await refreshAccount('buyer');
+      if (!provider.tokens()) throw new Error('Sign in first (step 2).');
+      await refreshAccount();
     },
-    // "Start over": leave this role's sign-in (for example after losing the
+    // "Start over": leave this sign-in (for example after losing the
     // built-in wallet) and sign in again with another wallet in the same run.
     // Nothing on the plugin, chain or directory is changed or cancelled; the
     // dashboard keeps its last observation of the old session, labelled as
     // such, under "Earlier sign-ins".
     async 'buyer-start-over'() {
-      if (state.signIn.status === 'signed_out' && !state.purchase && !state.identity.add && !state.identity.remove && !state.identity.twitter.add && !state.identity.twitter.remove) {
+      if (state.signIn.status === 'signed_out' && !state.identity.add && !state.identity.remove && !state.identity.twitter.add && !state.identity.twitter.remove) {
         throw new Error('There is no buyer sign-in to start over from.');
       }
       state.earlier.buyer.push({
         leftAt: new Date().toISOString(),
         wallet: state.signIn.wallets[0] ?? null,
         signIn: state.signIn.status,
-        purchase: state.purchase?.operationId ? { operationId: state.purchase.operationId, status: state.purchase.status, listingId: state.purchase.terms?.listingId ?? null, amount: state.purchase.terms?.amount ?? null, receiptObserved: Boolean(state.purchase.receipt) } : null,
-        completedPurchases: state.completedPurchases.map((p) => ({ operationId: p.operationId, status: p.status, listingId: p.terms?.listingId ?? null, amount: p.terms?.amount ?? null, receiptObserved: Boolean(p.receipt) })),
         identities: ['add', 'remove'].flatMap((slot) => [['github', state.identity[slot]], ['twitter', state.identity.twitter[slot]]].filter(([, op]) => op?.operationId).map(([kind, op]) => ({ kind, action: slot, status: op.status, username: op.username ?? null }))),
       });
-      providers.buyer = new DashboardOAuthProvider(roles.buyer.redirect, roles.buyer);
+      provider = new DashboardOAuthProvider(callbackUrl);
       state.signIn = freshSignIn();
-      state.purchase = null;
-      state.completedPurchases = [];
       state.identity = { add: null, remove: null, twitter: { add: null, remove: null }, observed: null, error: null };
     },
     async 'find-listing'() {
@@ -525,7 +352,7 @@ export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proof
     },
     async 'search-listings'({ query } = {}) {
       const q = typeof query === 'string' ? query.trim() : '';
-      if (!q) throw new Error('Type part of a service title to search for (for example the title the seller published).');
+      if (!q) throw new Error('Type part of a service title to search for (for example the title of the fixture listing).');
       if (q.length > 200 || CONTROL.test(q)) throw new Error('The search text must be one line of at most 200 characters.');
       const found = await tool('search_agents', { query: q, limit: 25 }, { authenticated: false });
       const results = (found.results ?? []).slice(0, MAX_RESULTS).map((r) => ({
@@ -540,38 +367,6 @@ export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proof
       state.listing.discovery = null;
       state.listing.verification = null;
       await verifyHit(hit, { evidenceMode: state.listing.search.evidenceMode, count: state.listing.search.results.length });
-    },
-    async 'prepare-purchase'() {
-      requireSignIn();
-      const v = state.listing.verification;
-      if (!v?.transactable) throw new Error('Find and verify the test service first (step 3).');
-      if (signedIn('seller') && wallet('seller')?.toLowerCase() === wallet('buyer')?.toLowerCase()) {
-        throw new Error('The buyer wallet is the seller wallet. Sign in as the buyer with a second throwaway wallet (another browser profile or a private window).');
-      }
-      // A retained key makes an accidental repeat return the same operation.
-      const pending = state.purchase && !PURCHASE_FINISHED.has(state.purchase.status) ? state.purchase : null;
-      if (pending?.terms && (pending.terms.listingId !== v.listingId || pending.terms.seller !== v.seller || pending.terms.version !== v.version)) {
-        throw new Error(`A simulated purchase of "${pending.terms.listingId}" is still ${pending.status}. Approve or cancel it before buying a different listing.`);
-      }
-      // A finished purchase (and its receipt) stays listed; the next one is new.
-      if (!pending && state.purchase?.operationId) await keepFinished(state.purchase);
-      const prev = pending ?? { idempotencyKey: newKey('buy') };
-      state.purchase = { ...prev, error: null };
-      const out = await tool('prepare_purchase', { listingId: v.listingId, version: v.version, seller: v.seller, idempotencyKey: prev.idempotencyKey, walletAddress: wallet() });
-      state.purchase = purchaseView(out, prev);
-    },
-    async 'refresh-receipt'() {
-      requireSignIn();
-      if (!state.purchase?.operationId) throw new Error('Prepare a simulated purchase first.');
-      const out = await tool('get_purchase_status', { operationId: state.purchase.operationId });
-      state.purchase = purchaseView(out, state.purchase);
-    },
-    async 'cancel-purchase'() {
-      requireSignIn();
-      if (!state.purchase?.operationId || !PURCHASE_CANCELLABLE.has(state.purchase.status)) throw new Error('There is no pending purchase to cancel.');
-      await tool('cancel_wallet_handoff', { operationId: state.purchase.operationId });
-      const out = await tool('get_purchase_status', { operationId: state.purchase.operationId });
-      state.purchase = purchaseView(out, state.purchase);
     },
     async 'identity-add'({ kind = 'github' } = {}) {
       requireSignIn();
@@ -647,16 +442,14 @@ export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proof
           await actions[name](args);
           const section = SECTION[name]?.();
           if (section) section.error = null;
-          if (name === 'seller-register') state.seller.fieldErrors = {};
           record(name, true);
           return { ok: true };
         } catch (error) {
           const message = safeMessage(error);
           const section = SECTION[name]?.();
           if (section) section.error = message;
-          else if (state.purchase && /purchase|receipt/.test(name)) state.purchase.error = message;
           record(name, false, message);
-          return { ok: false, error: message, ...(error.fields ? { fields: error.fields } : {}) };
+          return { ok: false, error: message };
         } finally {
           inFlight.delete(name);
         }
@@ -666,30 +459,29 @@ export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proof
     return inFlight.get(name);
   }
 
-  async function oauthCallback(role, url) {
-    const provider = providers[role];
+  async function oauthCallback(url) {
     const error = url.searchParams.get('error');
     if (error) {
       provider.invalidateCredentials('verifier');
-      setSignIn(role, { status: error === 'access_denied' ? 'declined' : 'error', wallets: [], authorizationUrl: null, error: error === 'access_denied' ? 'Sign-in was declined or cancelled in the portal. Nothing was linked.' : `Sign-in failed (${safeMessage(error).slice(0, 60)}).` });
-      record(`${role === 'seller' ? 'seller-' : ''}sign-in-callback`, false, error === 'access_denied' ? 'declined' : 'error');
+      state.signIn = { status: error === 'access_denied' ? 'declined' : 'error', wallets: [], authorizationUrl: null, error: error === 'access_denied' ? 'Sign-in was declined or cancelled in the portal. Nothing was linked.' : `Sign-in failed (${safeMessage(error).slice(0, 60)}).` };
+      record('sign-in-callback', false, error === 'access_denied' ? 'declined' : 'error');
       return;
     }
     const code = url.searchParams.get('code');
-    if (!code || signInOf(role).status !== 'redirected') {
-      signInOf(role).error = 'This sign-in link is not the one the dashboard started. Start sign-in again.';
+    if (!code || state.signIn.status !== 'redirected') {
+      state.signIn.error = 'This sign-in link is not the one the dashboard started. Start sign-in again.';
       return;
     }
     try {
-      const outcome = await auth(provider, { serverUrl: mcpUrl, authorizationCode: code, iss: url.searchParams.get('iss') ?? undefined, scope: roles[role].scope });
+      const outcome = await auth(provider, { serverUrl: mcpUrl, authorizationCode: code, iss: url.searchParams.get('iss') ?? undefined, scope: DASHBOARD_SCOPE });
       if (outcome !== 'AUTHORIZED') throw new Error(`token exchange outcome ${outcome}`);
-      signInOf(role).authorizationUrl = null;
-      await refreshAccount(role);
-      signInOf(role).error = null;
-      record(`${role === 'seller' ? 'seller-' : ''}sign-in-callback`, true);
+      state.signIn.authorizationUrl = null;
+      await refreshAccount();
+      state.signIn.error = null;
+      record('sign-in-callback', true);
     } catch (err) {
-      setSignIn(role, { status: 'error', wallets: [], authorizationUrl: null, error: `Sign-in did not complete: ${safeMessage(err)}` });
-      record(`${role === 'seller' ? 'seller-' : ''}sign-in-callback`, false, 'did not complete');
+      state.signIn = { status: 'error', wallets: [], authorizationUrl: null, error: `Sign-in did not complete: ${safeMessage(err)}` };
+      record('sign-in-callback', false, 'did not complete');
     }
   }
 
@@ -742,9 +534,8 @@ export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proof
       if (req.method === 'GET' && Object.hasOwn(ui, url.pathname)) return send(res, 200, ui[url.pathname].type, ui[url.pathname].body);
       if (req.method === 'GET' && url.pathname === '/tester/api/state') return json(res, 200, publicState());
       if (req.method === 'GET' && url.pathname === CALLBACK_PATH) {
-        const role = 'buyer';
-        await oauthCallback(role, url);
-        return send(res, 303, 'text/plain; charset=utf-8', 'see /tester/', { location: roles[role].returnTo });
+        await oauthCallback(url);
+        return send(res, 303, 'text/plain; charset=utf-8', 'see /tester/', { location: `${DASHBOARD_PATH}#sign-in` });
       }
       if (url.pathname === '/tester/api/action') {
         if (!sameOriginPost(req)) return json(res, 403, { ok: false, error: 'dashboard requests must come from the dashboard page' });
@@ -772,7 +563,6 @@ export function createTesterDashboard({ origin, mcpUrl, embeddedWalletUrl, proof
   return {
     url: `${origin}${DASHBOARD_PATH}`,
     callbackUrl,
-    sellerCallbackUrl,
     runId,
     handles,
     handle,

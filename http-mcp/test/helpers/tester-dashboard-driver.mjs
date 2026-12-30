@@ -127,70 +127,17 @@ export async function runDashboardFlow({ browser, h, check, screenshotPath = nul
     });
     if (!signedIn) return { ok: false, pages, password, phrase };
 
-    // 3. Discovery vs verification.
-    await step('step 3: Find test service shows the directory hint and, separately, the verified simulated listing', async () => {
+    // 3. Directory hint only: this launcher has no listing verifier.
+    await step('step 3: Find test service shows the directory hint, says it is not verified and shows why verification is unavailable', async () => {
       await click('Find test service');
-      await waitText('v-result', /^Verified: transactable$/);
+      await waitText('listing-error', /get_listing: not_configured/);
       if (!/not verified/.test(await textOf('d-evidence'))) throw new Error('discovery is not labelled unverified');
       if ((await textOf('d-seller')).indexOf(h.listing.seller) === -1) throw new Error('discovery does not show the seller');
-      const price = await textOf('v-price');
-      if (!price.includes('1.5') || !price.includes('1500000000')) throw new Error(`price ${price}`);
-      if ((await textOf('v-seller')) !== h.listing.seller) throw new Error('verified seller differs');
-      if (!/simulated-fixture/.test(await textOf('v-evidence'))) throw new Error('verification not labelled simulated-fixture');
+      if (await dash.locator('#verification').isVisible()) throw new Error('an unverified listing is shown as verified');
     });
 
-    // 4. Purchase: prepare, repeat (same operation), waiting is not completion, portal approval, receipt.
-    let operationId = null;
-    let key = null;
-    const prepared = await step('step 4: Prepare simulated purchase awaits approval; a repeat returns the same operation and key', async () => {
-      await click('Prepare simulated purchase');
-      await waitText('p-status', /^awaiting_approval/);
-      operationId = await textOf('p-op');
-      key = await textOf('p-key');
-      await click('Prepare simulated purchase');
-      await waitText('p-status', /same pending purchase returned/);
-      if ((await textOf('p-op')) !== operationId || (await textOf('p-key')) !== key) throw new Error('repeat created a different operation or key');
-      await click('Refresh receipt');
-      await waitText('p-status', /^awaiting_approval/);
-      if (!(await dash.locator('#receipt-waiting').isVisible()) || (await dash.locator('#receipt').isVisible())) throw new Error('waiting state is not shown as not complete');
-    });
-    const before = h.chainStats();
-    const paid = prepared && await step('step 4: the explicit portal review link is approved in the wallet; Refresh receipt shows the exact simulated receipt', async () => {
-      const p = await popup('Open review in the portal');
-      await useEmbedded(p);
-      await unlock(p);
-      await connect(p);
-      await p.getByRole('button', { name: 'Approve exact terms' }).click();
-      await approve(p, ['approve-purchase', h.listing.sellerAddress]);
-      await approve(p, [h.listing.sellerAddress, '1500000000', address, 'SIMULATED']);
-      await p.getByRole('heading', { name: 'Simulated purchase receipt' }).waitFor({ timeout: 30000 });
-      await p.close();
-      // Prepare (not Refresh) while the dashboard still shows the stale
-      // pending status: the same operation comes back already settled, shown
-      // plainly, with no review link and no receipt until Refresh reads it.
-      await waitText('p-status', /^awaiting_approval/);
-      await click('Prepare simulated purchase');
-      await waitText('p-status', /^settled_verified$/);
-      if ((await textOf('p-op')) !== operationId || (await textOf('p-key')) !== key) throw new Error('Prepare after approval returned a different operation or key');
-      if (await dash.locator('#purchase-review').isVisible()) throw new Error('a settled replay still offers the portal review link');
-      if (await dash.locator('#receipt').isVisible()) throw new Error('Prepare produced a receipt without get_purchase_status');
-      await click('Refresh receipt');
-      await waitText('p-status', /^settled_verified$/);
-      await dash.locator('#receipt').waitFor({ state: 'visible', timeout: 5000 });
-      if (strip0x(await textOf('r-payer')) !== strip0x(address)) throw new Error('receipt payer');
-      if (strip0x(await textOf('r-payee')) !== strip0x(h.listing.sellerAddress)) throw new Error('receipt payee');
-      if (!(await textOf('r-amount')).includes('1500000000')) throw new Error('receipt amount');
-      if (!/^(0x)?[0-9a-f]{64}$/.test(await textOf('r-tx'))) throw new Error('receipt tx hash');
-      if (!/^offline-fixture$|fixture/.test(await textOf('r-network'))) throw new Error('receipt network');
-      if (!/simulated-fixture.*not settlement/.test(await textOf('r-mode'))) throw new Error('receipt label');
-    });
-    if (paid) {
-      const after = h.chainStats();
-      check('step 4: exactly one accepted broadcast for the dashboard purchase', after.broadcastAccepted - before.broadcastAccepted === 1);
-    }
-
-    // 5. GitHub identity add and remove.
-    const added = await step('step 5: Add test GitHub identity -> portal review -> local proof publisher -> wallet approval -> readback observed', async () => {
+    // 4. GitHub identity add and remove.
+    const added = await step('step 4: Add test GitHub identity -> portal review -> local proof publisher -> wallet approval -> readback observed', async () => {
       await click('Add test GitHub identity');
       await waitText('add-status', /^(prepared|awaiting_wallet)/);
       const p = await popup('Open add review in the portal');
@@ -220,7 +167,7 @@ export async function runDashboardFlow({ browser, h, check, screenshotPath = nul
       if (!/simulated-fixture; fixture chain observation, not KYC/.test(await textOf('o-status'))) throw new Error('readback label');
     });
     if (added) {
-      await step('step 5: Remove test GitHub identity -> portal review -> wallet approval -> readback shows none', async () => {
+      await step('step 4: Remove test GitHub identity -> portal review -> wallet approval -> readback shows none', async () => {
         await dash.locator('#remove-handle').selectOption(GITHUB_HANDLE);
         await click('Remove test GitHub identity');
         await waitText('remove-status', /^(prepared|awaiting_wallet)/);
@@ -239,29 +186,17 @@ export async function runDashboardFlow({ browser, h, check, screenshotPath = nul
       });
     }
 
-    // Cancellation path through ordinary controls: a new attempt, then cancel.
-    await step('cancellation: a new prepared purchase gets a new key and is cancelled from the dashboard before approval', async () => {
-      if (!paid) throw new Error('previous purchase did not settle; a new attempt is not allowed');
-      await click('Prepare simulated purchase');
-      await waitText('p-status', /^awaiting_approval/);
-      if ((await textOf('p-key')) === key) throw new Error('a finished purchase key was reused');
-      await click('Cancel pending purchase');
-      await waitText('p-status', /^cancelled$/);
-      if (await dash.locator('#receipt').isVisible()) throw new Error('a cancelled purchase shows a receipt');
-      if (await dash.locator('#purchase-review').isVisible()) throw new Error('a cancelled purchase still offers the portal review link');
-    });
-
-    // 6. Tester-marked checklist persists in the dashboard (not "observed").
-    await step('step 6: tester-marked checklist ticks persist across a reload', async () => {
+    // 5. Tester-marked checklist persists in the dashboard (not "observed").
+    await step('step 5: tester-marked checklist ticks persist across a reload', async () => {
       await dash.getByLabel(/Tried declining/).check();
       await dash.waitForFunction(() => !document.querySelector('input[data-item="decline"]').disabled);
       await dash.reload();
       await dash.waitForFunction(() => document.querySelector('input[data-item="decline"]')?.checked === true, null, { timeout: 10000 });
     });
 
-    // 7. Feedback export: allowlisted keys, the typed note, nothing sensitive.
-    await step('step 7: feedback export downloads only allowlisted statuses, ticks and the typed note', async () => {
-      const note = 'Dashboard steps were clear; receipt matched the portal.';
+    // 6. Feedback export: allowlisted keys, the typed note, nothing sensitive.
+    await step('step 6: feedback export downloads only allowlisted statuses, ticks and the typed note', async () => {
+      const note = 'Dashboard steps were clear; the identity readback matched the portal.';
       await dash.getByLabel(/Your note/).fill(note);
       const [download] = await Promise.all([dash.waitForEvent('download', { timeout: 10000 }), click('Download feedback file')]);
       // path() is unavailable on a remotely connected browser; saveAs() copies it.
@@ -279,7 +214,7 @@ export async function runDashboardFlow({ browser, h, check, screenshotPath = nul
       if (!body) throw new Error(`downloaded file "${download.suggestedFilename()}" is empty`);
       const data = JSON.parse(body);
       if (JSON.stringify(Object.keys(data).sort()) !== JSON.stringify(EXPORT_KEYS)) throw new Error(`export keys ${Object.keys(data).join(',')}`);
-      if (data.feedback !== note || data.testerMarked.decline !== true || data.observed.purchase !== 'cancelled' || data.observed.receipt !== 'simulated_receipt_observed' && data.observed.receipt !== 'not_observed') throw new Error('export content');
+      if (data.feedback !== note || data.testerMarked.decline !== true || data.observed.identityAdd !== 'association_observed' || data.observed.identityRemove !== 'removal_observed') throw new Error('export content');
       const forbidden = [strip0x(address), password, phrase, 'http', '#t=', 'access_token', 'Bearer'].filter((s) => s && body.toLowerCase().includes(String(s).toLowerCase()));
       if (forbidden.length) throw new Error(`export carries ${forbidden.length} forbidden value(s)`);
     });

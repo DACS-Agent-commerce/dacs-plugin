@@ -23,9 +23,13 @@ const encode = (lines) => lines.map((line) => JSON.stringify(line)).join('\n') +
 const E_STAGES = new Set(['r', 't27w', 'held']);
 const EVIDENCE_FILE = 'test/agreement-create-evidence.test.mjs';
 
+// The test of a retired row was removed, so no results file names it.
+const retired = readJson(join(fixturesDir, revisionsFile)).revisions.filter((entry) => entry.kind === 'retired-row');
+
 function buildResults(fixtureRows, liveRegistry) {
   const lines = new Map();
   for (const row of fixtureRows) {
+    if (has(retired, row)) continue;
     if (!lines.has(row.file)) lines.set(row.file, { file: row.file, exit: 0, events: Object.create(null) });
     const line = lines.get(row.file);
     const live = has(liveRegistry, row);
@@ -143,6 +147,7 @@ test('registered replay rows leave the registry only on an exact pass of their o
     const priorAbsent = w.fixture.rows.filter((row) => !has(w.registry, row));
     const cumulative = buildResults(priorAbsent, []);
     for (const row of w.fixture.rows) {
+      if (has(retired, row)) continue;
       if (!cumulative.has(row.file)) cumulative.set(row.file, { file: row.file, exit: 0, events: Object.create(null) });
       const line = cumulative.get(row.file);
       const live = has(candidate, row);

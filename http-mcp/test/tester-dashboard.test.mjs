@@ -128,7 +128,7 @@ test('dashboard API: public state only, same-origin JSON required, real MCP disc
   const state = await (await fetch(`${h.origin}/tester/api/state`)).json();
   assert.equal(state.signIn.status, 'signed_out');
   assert.equal(state.evidence, 'simulated-fixture');
-  assert.equal(state.purchase, null);
+  for (const key of ['purchase', 'completedPurchases', 'seller']) assert.equal(Object.hasOwn(state, key), false, `the launcher keeps no ${key}`);
   assert.doesNotMatch(JSON.stringify(state), /access_token|refresh_token|code_verifier|cookie|privateKey|mnemonic/i);
 
   assert.equal((await post('/tester/api/action', { action: 'find-listing' }, { 'content-type': 'application/json' })).status, 403);
@@ -154,10 +154,24 @@ test('dashboard API: public state only, same-origin JSON required, real MCP disc
   assert.equal(verification.seller, h.listing.seller);
   assert.equal(verification.chainMode, 'simulated-fixture');
 
-  const early = await action('prepare-purchase');
+  const early = await action('identity-add');
   assert.equal(early.ok, false);
   assert.match(early.error, /Sign in first/);
   assert.equal((await action('no-such-action')).ok, false);
+});
+
+test('the dashboard offers no purchase: no page step, no action and no call of a purchase tool', async () => {
+  const before = h.chainStats();
+  for (const name of ['prepare-purchase', 'refresh-receipt', 'cancel-purchase']) {
+    const response = await post('/tester/api/action', { action: name });
+    assert.equal(response.status, 400, name);
+    assert.match((await response.json()).error, /unknown action/);
+  }
+  assert.deepEqual(h.chainStats(), before, 'nothing reached the fixture chain');
+  assert.doesNotMatch(await (await fetch(h.dashboardUrl)).text(), /id="purchase|data-action="(prepare-purchase|refresh-receipt|cancel-purchase)"|href="#purchase"/);
+  for (const file of ['dashboard.js', '../tester-dashboard.mjs']) {
+    assert.doesNotMatch(readFileSync(join(UI, file), 'utf8'), /prepare_purchase|get_purchase_status|cancel_wallet_handoff|state\.purchase|completedPurchases/, file);
+  }
 });
 
 test('dashboard sign-in starts the normal OAuth authorization-code + PKCE flow on the same origin', async () => {
@@ -169,6 +183,7 @@ test('dashboard sign-in starts the normal OAuth authorization-code + PKCE flow o
   assert.equal(url.searchParams.get('redirect_uri'), `${h.origin}/tester/oauth/callback`);
   assert.equal(url.searchParams.get('code_challenge_method'), 'S256');
   assert.ok(url.searchParams.get('code_challenge'));
+  assert.deepEqual(url.searchParams.get('scope').split(' ').sort(), ['dacs.account.read', 'dacs.identities.write', 'offline_access'], 'no permission to prepare purchases is asked for');
   const again = await action('sign-in');
   assert.equal(again.state.signIn.authorizationUrl, out.state.signIn.authorizationUrl, 'a repeat keeps the pending sign-in');
   // A declined portal returns an error to the callback: nothing is linked.
@@ -188,18 +203,16 @@ test('feedback export carries only allowlisted statuses, ticks and the typed not
   const state = {
     signIn: { status: 'signed_in', wallets: [`0x${'a'.repeat(64)}`], authorizationUrl: 'http://127.0.0.1:1/oauth?code=SECRETCODE' },
     listing: { discovery: { found: true }, verification: { transactable: true } },
-    purchase: { status: 'settled_verified', approvalUrl: 'http://127.0.0.1:1/portal/p#t=HANDOFF', idempotencyKey: 'tester-buy-KEY', receipt: { txHash: 'f'.repeat(64), payer: `0x${'a'.repeat(64)}` } },
-    identity: { add: { status: 'association_observed', portalUrl: 'http://x/#t=ID' }, remove: null, observed: { status: 'observed', githubHandles: ['someone'] } },
+    identity: { add: { status: 'association_observed', portalUrl: 'http://x/#t=HANDOFF', idempotencyKey: 'tester-add-KEY' }, remove: null, observed: { status: 'observed', githubHandles: ['someone'] } },
     checklist: Object.fromEntries(CHECKLIST_ITEMS.map((k) => [k, k === 'lock'])),
   };
   const out = buildFeedbackExport(state, { feedback: 'x'.repeat(3000), app: { name: 'pkg', version: '0.1.0' } });
   assert.deepEqual(Object.keys(out).sort(), ['app', 'createdAt', 'feedback', 'format', 'kind', 'notice', 'observed', 'testerMarked']);
   assert.equal(out.feedback.length, 2000);
-  assert.equal(out.observed.purchase, 'settled_verified');
-  assert.equal(out.observed.receipt, 'simulated_receipt_observed');
+  assert.deepEqual(out.observed, { signIn: 'signed_in', listingDiscovery: 'found', listingVerification: 'transactable', identityAdd: 'association_observed', identityRemove: 'not_started', identityReadback: 'observed' });
   assert.equal(out.testerMarked.lock, true);
   assert.equal(out.app.evidence, 'simulated-fixture');
-  assert.doesNotMatch(JSON.stringify(out), /SECRETCODE|HANDOFF|tester-buy-KEY|aaaaaaaa|ffffffff|someone|http/);
+  assert.doesNotMatch(JSON.stringify(out), /SECRETCODE|HANDOFF|tester-add-KEY|aaaaaaaa|someone|http/);
 });
 
 test('error text is bounded and elides portal capabilities, codes and bearer values', () => {
@@ -273,7 +286,7 @@ test('retired seller actions and callback cannot start an OAuth flow', async () 
   }
   assert.equal((await fetch(`${h.origin}/tester/oauth/seller-callback?code=TEST`, { redirect: 'manual' })).status, 404);
   const after = await (await fetch(`${h.origin}/tester/api/state`)).json();
-  assert.deepEqual(after.seller, before.seller);
+  assert.deepEqual(after.signIn, before.signIn);
   const html = await (await fetch(h.dashboardUrl)).text();
   assert.doesNotMatch(html, /id="seller"|data-action="seller-/);
 });
