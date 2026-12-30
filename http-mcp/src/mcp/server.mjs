@@ -22,7 +22,7 @@ import { AGREEMENT_SIGNATURE_UNKNOWN, agreementProgress } from '../portal/start-
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, CURRENT_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
-import { MODEL_COPY_ENTRIES_MAX, sellerContentForModel, sellerData, escapeJson, SELLER_DATA_INSTRUCTIONS, VERIFY_OUTCOMES, modelErrorMessage, modelBuyerFunding, modelSellerIdentity, priceForSummary, priceForAccount } from './seller-content.mjs';
+import { MODEL_COPY_ENTRIES_MAX, isUnconfirmedPayment, sellerContentForModel, sellerData, escapeJson, SELLER_DATA_INSTRUCTIONS, VERIFY_OUTCOMES, modelErrorMessage, modelBuyerFunding, modelSellerIdentity, priceForSummary, priceForAccount } from './seller-content.mjs';
 import { purchasedReportNarration, purchasedReportView } from '../../public/portal/purchased-report.mjs';
 import { modelPurchaseView } from './purchase-model-view.mjs';
 
@@ -431,6 +431,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         listingId: z.string(), version: z.number(), listingContentHash: z.string(), amount: z.union([z.string(), sellerText]), amountOs: z.union([z.string(), sellerText]), approvalExpiresAt: z.string(),
       }),
       termsHash: z.string(), linkExpiresAt: z.string().nullable(), sellerIdentity,
+      unconfirmedPayment: z.union([z.object({ code: z.union([z.string(), sellerText]), message: z.union([z.string(), sellerText]), txHash: z.union([z.string(), sellerText]) }), sellerText]).optional(),
       ...(config.showcaseLedger ? { showcaseProgress: z.record(z.string(), z.unknown()) } : {}),
       protocol: z.record(z.string(), z.unknown()).optional().describe('DACS protocol purchases only: stage and separately reported layers (transfer, dacsPurchase, service, completedCopies, humanAcceptance) with limits'),
     });
@@ -462,21 +463,27 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     const nodeNotice = (shown, { outcome, observation } = {}) => shown.nodeChanged ? ` ${NODE_CHANGED_TEXT}${shown.chainUnproven && outcome !== 'chain_unproven'
       ? ` ${(observation?.status ?? 'unavailable') === 'unavailable' ? CHAIN_UNPROVEN_TEXT : CHAIN_UNPROVEN_READ_TEXT}` : ''}` : '';
     const summarize = (operation, approvalUrl, chainMode, { status, told, paymentReview } = shownAs(operation),
-      evidence = operation.terms.protocol || config.showcaseLedger ? services.purchases.portalEvidence(operation) : null) => ({
-      operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl: paymentReview ? null : approvalUrl,
-      linkExpiresAt: operation.handoffExpiresAt ?? null,
-      terms: {
-        network: operation.terms.network, rail: operation.terms.rail, buyerWallet: operation.terms.buyer.wallet, seller: operation.terms.seller.claim,
-        payee: operation.terms.seller.payee, listingId: operation.terms.listing.listingId, version: operation.terms.listing.version,
-        listingContentHash: operation.terms.listing.contentHash, amount: `${operation.terms.price.amount} DEM`, amountOs: operation.terms.price.amountOs,
-        approvalExpiresAt: operation.terms.approvalExpiresAt,
-      },
-      termsHash: operation.termsHash,
-      ...(evidence?.linkClosed ? { linkClosed: true, evidence: { receipt: evidence.receipt, reportedTxHash: evidence.reportedTxHash,
-        blockNumber: evidence.blockNumber, includedAt: evidence.includedAt, paymentMode: evidence.paymentMode, networkIdentity: evidence.networkIdentity, commitment: evidence.commitment } } : {}),
-      ...(operation.terms.protocol ? { protocol: evidence.protocol && { ...evidence.protocol, ...told } } : {}),
-      ...(config.showcaseLedger ? { showcaseProgress: showcaseProgressForModel(showcaseProgress({ operation: { ...operation, status }, history: services.ops.history(operation.id), protocol: evidence.protocol, evidence })) } : {}),
-    });
+      evidence = operation.terms.protocol || config.showcaseLedger ? services.purchases.portalEvidence(operation) : null,
+      unconfirmedPayment = null) => {
+      const unconfirmed = isUnconfirmedPayment(unconfirmedPayment)
+        ? { code: unconfirmedPayment.code, message: unconfirmedPayment.message, txHash: unconfirmedPayment.txHash } : null;
+      return {
+        operationId: operation.id, status, next: told?.next ?? unconfirmed?.message ?? purchaseNext(operation, chainMode), approvalUrl: paymentReview ? null : approvalUrl,
+        ...(unconfirmedPayment != null ? { unconfirmedPayment: unconfirmed ?? unconfirmedPayment } : {}),
+        linkExpiresAt: operation.handoffExpiresAt ?? null,
+        terms: {
+          network: operation.terms.network, rail: operation.terms.rail, buyerWallet: operation.terms.buyer.wallet, seller: operation.terms.seller.claim,
+          payee: operation.terms.seller.payee, listingId: operation.terms.listing.listingId, version: operation.terms.listing.version,
+          listingContentHash: operation.terms.listing.contentHash, amount: `${operation.terms.price.amount} DEM`, amountOs: operation.terms.price.amountOs,
+          approvalExpiresAt: operation.terms.approvalExpiresAt,
+        },
+        termsHash: operation.termsHash,
+        ...(evidence?.linkClosed ? { linkClosed: true, evidence: { receipt: evidence.receipt, reportedTxHash: evidence.reportedTxHash,
+          blockNumber: evidence.blockNumber, includedAt: evidence.includedAt, paymentMode: evidence.paymentMode, networkIdentity: evidence.networkIdentity, commitment: evidence.commitment } } : {}),
+        ...(operation.terms.protocol ? { protocol: evidence.protocol && { ...evidence.protocol, ...told } } : {}),
+        ...(config.showcaseLedger ? { showcaseProgress: showcaseProgressForModel(showcaseProgress({ operation: { ...operation, status }, history: services.ops.history(operation.id), protocol: evidence.protocol, evidence })) } : {}),
+      };
+    };
     // One line per layer, so a DACS purchase is never summarized as one "done".
     const layerText = (protocol) => (protocol ? ` DACS ${protocol.stage}: transfer ${protocol.layers.transfer}; DACS purchase ${protocol.layers.dacsPurchase}; service ${protocol.layers.service}; completed copies ${protocol.layers.completedCopies}; human acceptance ${protocol.layers.humanAcceptance}.${protocol.deliveryDeadline ? ` Delivery deadline: ${protocol.deliveryDeadline.deadlineIso}; ${protocol.deliveryDeadline.pastDueMs > 0 ? `passed ${Math.floor(protocol.deliveryDeadline.pastDueMs / 1000)} seconds ago` : 'has not passed'}. ${protocol.deliveryDeadline.message ?? ''} ${protocol.deliveryDeadline.deliveryMessage ?? ''}` : ''}` : '');
     // Report view: the model and the App get main's purchase-tool copy (the
@@ -502,7 +509,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const wrapper = view.protocol?.delivery?.report;
       return modelResult(view, summary + purchasedReportNarration(out.protocol, Boolean(wrapper), shown, wrapper), closing);
     };
-    const statusResult = (out, shown) => purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out, shown));
+    const unconfirmedHashText = (value) => isUnconfirmedPayment(value) ? ` Transaction hash: ${value.txHash}.` : '';
+    const statusResult = (out, shown) => purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${unconfirmedHashText(out.unconfirmedPayment)}${layerText(out.protocol)}`, linkReminder(out, shown));
 
     // The client saves only that the wallet was locked, so the purchase that may hold it is named from the app's own records.
     const lockedText = ({ id, accountId, status, terms }) => {
@@ -593,7 +601,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       }
       const history = cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history;
       const out = {
-        ...summarize(r.operation, canAct ? r.approvalUrl : null, r.coordinates?.observation?.chainMode, shown), approval: r.approval, expectedNonce: r.coordinates?.expectedNonce ?? null,
+        ...summarize(r.operation, canAct ? r.approvalUrl : null, r.coordinates?.observation?.chainMode, shown, undefined, r.unconfirmedPayment), approval: r.approval, expectedNonce: r.coordinates?.expectedNonce ?? null,
         reportedTxHash: r.coordinates?.reportedTxHash ?? null, settlement: r.coordinates?.verifiedAt ? r.coordinates.observation : null,
         history: shown.outcomeUnknown ? history.map((entry) => (entry.type === 'expired' ? { ...entry, type: shown.status } : entry)) : history,
         ...(cut ? { historyTruncated: true } : {}),
@@ -659,7 +667,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const r = await services.purchases.verifyDeal({ accountId: account.id, operationId: id, txHash }).catch((error) => unprovenPayment(error, account.id, id));
       const evidence = r.linkClosed || r.operation.terms.protocol || config.showcaseLedger ? services.purchases.portalEvidence(r.operation) : null;
       const shown = shownAs(r.operation, undefined, evidence);
-      const out = { ...summarize(r.operation, null, r.verification?.chainMode, shown, evidence), verification: r.verification ?? {} };
+      const out = { ...summarize(r.operation, null, r.verification?.chainMode, shown, evidence, r.verification?.unconfirmedPayment), verification: r.verification ?? {} };
       const stage = r.operation.state?.protocol?.stage;
       if (!shown.told && (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage)))) {
         out.next = HELD_PAYMENT_TEXT;
@@ -672,7 +680,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const unsaved = !shown.clientHeld && verification.outcome === 'readback_only' && verification.observation?.status === 'included'
         && verification.termsMatch === true && services.ops.get(account.id, id).status !== 'settled_verified';
       const advice = unsaved ? ' This payment matches your purchase, but it is not saved on it yet. Open your own purchase page to save it.' : '';
-      return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}${payment ? `. ${payment}` : ` (${outcome}).`} ${out.next}${layerText(out.protocol)}`, advice + linkReminder(out, shown));
+      return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}${payment ? `. ${payment}` : ` (${outcome}).`} ${out.next}${unconfirmedHashText(out.unconfirmedPayment)}${layerText(out.protocol)}`, advice + linkReminder(out, shown));
     }));
 
 
