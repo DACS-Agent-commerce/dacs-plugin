@@ -11,14 +11,16 @@ The checker starts from five tools: `dacs_search`, `dacs_get_listing`,
 configured for each tool and follows their imports:
 
 - `buyer/src/tools-discovery.mjs` has to register `dacs_search` and
-  `dacs_get_listing`;
-- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`;
+  `dacs_get_listing` (`terminal`: `directory-search` and `listing-verifier`);
+- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`
+  (`terminal`: `purchase-buy` and `purchase-status`), each paired with
+  `buyer/src/runtime.mjs` as a required `composition: true` root;
 - `dacs_buy_prepare` uses `sameAs` pointing to `dacs_buy`, because purchase
   begins in `dacs_buy` rather than a separate tool.
 
-`src/server.ts` is listed under `scanOnlyRoots` so its full import graph is
-still scanned even though it does not register the purchase tools yet. The
-checker reports:
+`buyer/src/purchase-tools.mjs` is listed under `scanOnlyRoots` so the plugin
+entry wrapper and its full import graph are still scanned even though it
+delegates tool registration to `buyer/src/server.mjs`. The checker reports:
 
 - a module that does not register its tool, or does not reach the
   `@kynesyslabs/dacs-client` package (a type-only import does not count);
@@ -234,13 +236,18 @@ checks nothing.
 
 ## Current result
 
-Over this package the checker exits `1` (`violation`). Run it for the full list.
-A pass needs at least these to be resolved:
+Over this package the checker exits `1` (`violation`). All five configured
+entries pass their runtime reach and callback proofs (`reachesClient: true` and
+`callbackReachesClient: true`), `src/dacs/` is gone, and there are zero
+inventory violations. Run it for the full list. A pass needs at least these to
+be resolved:
 
-- `local-dacs-module` and `local-protocol-primitive`: local copies remain under
-  `src/dacs/`.
-- `entry-does-not-reach-client`: every module of a tool must reach
-  `@kynesyslabs/dacs-client` through imports that run. The core,
-  `@kynesyslabs/dacs`, is a different package and does not count. If something
-  was already unverifiable when a tool is checked, that tool gets
-  `entry-client-unverifiable` instead. One report can hold both.
+- `local-protocol-primitive`: one known false positive remains in
+  `buyer/src/reconcile.mjs` (`canonical-json:createReconciliation`), along with
+  the tracked `unverifiable` findings listed in
+  `scripts/ci/import-check-known-findings.json`.
+- For non-discovery entries, every module of a tool must reach
+  `@kynesyslabs/dacs-client` through imports that run (for `dacs_search` and
+  `dacs_get_listing`, the callback proof replaces the module rule on
+  `buyer/src/tools-discovery.mjs`). The core, `@kynesyslabs/dacs`, is a
+  different package and does not count.

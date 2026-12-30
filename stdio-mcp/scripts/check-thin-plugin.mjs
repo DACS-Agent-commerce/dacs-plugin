@@ -340,17 +340,23 @@ export function checkThinPlugin(root, config) {
     };
     walk(rootNode); return out;
   };
-  const findSingleCaller = (declFile, fnName) => {
+  const findCallers = (declFile, fnName) => {
     const hits = [];
     for (const [f, mod] of modules) for (const c of mod.calls ?? []) {
       const ce = unparen(c.node.expression);
       if (c.name !== fnName || !ts.isIdentifier(ce)) continue;
-      const b = bindingOf(ce); if (!b || !ts.isImportSpecifier(b.parent)) continue;
+      const b = bindingOf(ce); if (!b) continue;
+      if (f === declFile && ts.isFunctionDeclaration(b.parent) && b.parent.name?.text === fnName) { hits.push({file: f, node: c.node}); continue; }
+      if (!ts.isImportSpecifier(b.parent)) continue;
       const decl = b.parent.parent.parent.parent;
       if (!ts.isImportDeclaration(decl) || decl.importClause?.isTypeOnly || !ts.isStringLiteralLike(decl.moduleSpecifier)) continue;
       const res = resolve(decl.moduleSpecifier.text, f);
       if (res?.kind === 'local' && res.file === declFile && (b.parent.propertyName ?? b.parent.name).text === fnName) hits.push({file: f, node: c.node});
     }
+    return hits;
+  };
+  const findSingleCaller = (declFile, fnName) => {
+    const hits = findCallers(declFile, fnName);
     return hits.length === 1 ? hits[0] : null;
   };
   const objProp = (obj, key) => {
@@ -374,7 +380,7 @@ export function checkThinPlugin(root, config) {
   const isLiteralExpr = e => { const u = unparen(e); return ts.isObjectLiteralExpression(u) || ts.isArrayLiteralExpression(u) || ts.isStringLiteralLike(u) || ts.isNumericLiteral(u) || u.kind === ts.SyntaxKind.NullKeyword || (ts.isIdentifier(u) && u.text === 'undefined'); };
   const traceHandler = (file, handlerNode, terminal) => {
     const trace = {clientHit: false, dirSearch: false, listGotRaw: false, listVerifier: false, runtimeVerifier: false, runtimeOwner: false, factoryGet: false, adapterMethods: new Set(), buyerCalls: new Set()};
-    const seen = new Set(), memo = new Map(); let activeDirCaller = null, activeBuyRole = null;
+    const seen = new Set(), factoryResults = new Map(), memo = new Map(); let activeDirCaller = null, activeBuyRole = null;
     const isStubFn = fn => fn.kind === 'fn' && fn.node && activeExprs(fn.node.body).every(isLiteralExpr);
     const fnNameOf = cv => cv.node?.name?.text ?? (ts.isVariableDeclaration(cv.node?.parent) && ts.isIdentifier(cv.node.parent.name) ? cv.node.parent.name.text : '');
     const evalMember = (vals, key, f, env) => {
@@ -436,6 +442,10 @@ export function checkThinPlugin(root, config) {
       if (ts.isBindingElement(p) && ts.isObjectBindingPattern(p.parent)) {
         const key = patternKey(p), owner = p.parent.parent;
         if (key && ts.isVariableDeclaration(owner) && owner.initializer) return save(evalMember(evalExpr(f, owner.initializer, env), key, f, env));
+        if (key && ts.isBindingElement(owner) && ts.isArrayBindingPattern(owner.parent)) {
+          const idx = owner.parent.elements.indexOf(owner), arrOwner = owner.parent.parent;
+          if (idx >= 0 && ts.isVariableDeclaration(arrOwner) && arrOwner.initializer) for (const a of evalExpr(f, arrOwner.initializer, env)) if (a.kind === 'array' && a.items[idx]) return save(evalMember(a.items[idx], key, f, env));
+        }
         if (key && ts.isParameter(owner)) {
           if (ts.isFunctionDeclaration(owner.parent) && owner.parent.name?.text === 'registerDiscoveryTools' && owner.parent.parameters[1] === owner) {
             activeDirCaller ??= findSingleCaller(f, 'registerDiscoveryTools');
@@ -443,6 +453,23 @@ export function checkThinPlugin(root, config) {
             return save(arg1 ? evalMember(evalExpr(activeDirCaller.file, arg1, null), key, activeDirCaller.file, null).map(v => ({...v, injectedProp: key})) : []);
           }
           if (env?.has(owner.name)) return save(evalMember(env.get(owner.name), key, f, env));
+          if (ts.isFunctionDeclaration(owner.parent) && owner.parent.name?.text) {
+            const pIdx = owner.parent.parameters.indexOf(owner);
+            const callers = findCallers(f, owner.parent.name.text);
+            const active = callers.filter(c => c.node.arguments[pIdx] && !c.node.arguments.some(a => ts.isCallExpression(unparen(a)) && ts.isIdentifier(unparen(a).expression) && unparen(a).expression.text === 'noModeHandler'));
+            if (active.length === 1) return save(evalMember(evalExpr(active[0].file, active[0].node.arguments[pIdx], null), key, active[0].file, null));
+          }
+        }
+        return [];
+      }
+      if (ts.isParameter(p) && !env?.has(p.name) && ts.isFunctionDeclaration(p.parent) && p.parent.name?.text) {
+        const pIdx = p.parent.parameters.indexOf(p);
+        const callers = findCallers(f, p.parent.name.text);
+        const active = callers.filter(c => c.node.arguments[pIdx] && !c.node.arguments.some(a => ts.isCallExpression(unparen(a)) && ts.isIdentifier(unparen(a).expression) && unparen(a).expression.text === 'noModeHandler'));
+        if (active.length === 1) return save(evalExpr(active[0].file, active[0].node.arguments[pIdx], null));
+        if (active.length > 1 && p.parent.name.text === 'registerBuyerTools') {
+          const entryCall = active.find(c => c.file !== f);
+          if (entryCall) return save(evalExpr(entryCall.file, entryCall.node.arguments[pIdx], null));
         }
         return [];
       }
@@ -504,8 +531,13 @@ export function checkThinPlugin(root, config) {
             if (name === 'createListingVerifier' && rel(cv.file) === 'buyer/src/listing.mjs') { out.push({kind: 'raw-listing-factory'}); continue; }
             if (name === 'createPurchaseTools') { out.push(...invokeFn(cv, [[{kind: 'buyer-proxy', target: args[0] ?? []}], ...args.slice(1)])); continue; }
             const ret = invokeFn(cv, args);
-            if (name === 'listingPortFor' && rel(cv.file) === COMPOSITION_FILE) { out.push(...ret, {kind: 'verifier-port'}); continue; }
-            if (name === 'createPurchaseFactory' && rel(cv.file) === COMPOSITION_FILE) { out.push(...ret, {kind: 'factory'}); continue; }
+            if (['listingPortFor', 'createDisplayListingVerifier'].includes(name) && rel(cv.file) === COMPOSITION_FILE) { out.push(...ret, {kind: 'verifier-port'}); continue; }
+            if (name === 'createPurchaseFactory' && rel(cv.file) === COMPOSITION_FILE) {
+              const fk = `${cv.file}:${cv.node.pos}:${activeBuyRole ?? ''}`;
+              const kept = ret.length ? ret : (factoryResults.get(fk) ?? []);
+              if (ret.length) factoryResults.set(fk, ret);
+              out.push(...kept, {kind: 'factory'}); continue;
+            }
             out.push(...ret);
           }
         }

@@ -38,18 +38,16 @@ function coreFixture(t, integrity) {
 }
 const coreScanned = r => r.modules.includes(`node_modules/${CORE}/index.js`);
 
-test('the inventory keeps all five entries on their registration modules and keeps src/server.ts in scanOnlyRoots', () => {
+test('the inventory keeps all five entries on their registration modules, required runtime roots, terminals, and purchase-tools.mjs in scanOnlyRoots', () => {
   assert.deepEqual(config.entries.map(e => e.name), names);
-  assert.deepEqual(config.scanOnlyRoots, ['src/server.ts']);
+  assert.deepEqual(config.scanOnlyRoots, ['buyer/src/purchase-tools.mjs']);
   const byName = Object.fromEntries(config.entries.map(e => [e.name, e]));
-  for (const name of ['dacs_search', 'dacs_get_listing']) {
-    assert.deepEqual(byName[name], {name, modules: [{file: 'buyer/src/tools-discovery.mjs', registration: name}]});
-  }
-  for (const name of ['dacs_buy', 'dacs_purchase_status']) {
-    assert.deepEqual(byName[name], {name, modules: [{file: 'buyer/src/server.mjs', registration: name}]});
-  }
+  assert.deepEqual(byName.dacs_search, {name: 'dacs_search', terminal: 'directory-search', modules: [{file: 'buyer/src/tools-discovery.mjs', registration: 'dacs_search'}]});
+  assert.deepEqual(byName.dacs_get_listing, {name: 'dacs_get_listing', terminal: 'listing-verifier', modules: [{file: 'buyer/src/tools-discovery.mjs', registration: 'dacs_get_listing'}]});
+  assert.deepEqual(byName.dacs_buy, {name: 'dacs_buy', terminal: 'purchase-buy', modules: [{file: 'buyer/src/server.mjs', registration: 'dacs_buy'}, {file: 'buyer/src/runtime.mjs', composition: true}]});
+  assert.deepEqual(byName.dacs_purchase_status, {name: 'dacs_purchase_status', terminal: 'purchase-status', modules: [{file: 'buyer/src/server.mjs', registration: 'dacs_purchase_status'}, {file: 'buyer/src/runtime.mjs', composition: true}]});
   assert.deepEqual(byName.dacs_buy_prepare, {name: 'dacs_buy_prepare', sameAs: 'dacs_buy'});
-  const pairs = config.entries.flatMap(e => (e.modules ?? []).map(m => `${m.file}:${m.registration}`));
+  const pairs = config.entries.flatMap(e => (e.modules ?? []).filter(m => !m.composition).map(m => `${m.file}:${m.registration}`));
   assert.equal(new Set(pairs).size, pairs.length);
   // Only a person at a terminal repairs a purchase, so no tool is listed on that command.
   assert.doesNotMatch(JSON.stringify(config), /resolve.?purchase/i);
@@ -114,7 +112,9 @@ test('the core candidate is a package boundary only under its pinned integrity',
 });
 
 test('the inventory keeps the forbidden-directory fence', () => {
-  assert.ok(config.forbiddenDirs.includes('src/dacs/'));
+  for (const entry of ['src/dacs/', 'src/chain.ts', 'buyer/src/protocol.mjs', 'dist/chain.js', 'dist/dacs/', 'buyer/dist/chain.js', 'buyer/dist/dacs/']) {
+    assert.ok(config.forbiddenDirs.includes(entry), entry);
+  }
 });
 
 test('the inventory keeps all six primitive families', () => {
@@ -278,7 +278,12 @@ test('the source-tree assertion rejects every src/dacs/ path; a forbidden module
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url))], {encoding: 'utf8'});
   const report = JSON.parse(r.stdout);
   assert.deepEqual(report.violations.filter(v => v.rule === 'local-dacs-module'), []);
-  assert.deepEqual(report.waivers.filter(w => w.file === 'src/canonical.ts').map(w => w.primitive), ['canonical-json']);
+  assert.equal(report.modules.includes('src/canonical.ts'), false, 'src/server.ts is no longer a scanOnlyRoot');
+  const legacyCfg = path.join(tmpCopy, 'legacy-scan.json');
+  fs.writeFileSync(legacyCfg, JSON.stringify({...config, scanOnlyRoots: ['src/server.ts']}));
+  const lr = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url)), '--config', legacyCfg], {encoding: 'utf8'});
+  const legacyReport = JSON.parse(lr.stdout);
+  assert.deepEqual(legacyReport.waivers.filter(w => w.file === 'src/canonical.ts').map(w => w.primitive), ['canonical-json']);
 });
 
 test('src/server.ts registers none of the four purchase tools yet', () => {
@@ -436,7 +441,7 @@ test('the signing and transmission seam keeps the purchase boundary', () => {
   assert.deepEqual(guards, ['start', 'purchase']);
   // Buy and the pay driver refuse right after reading their inputs. Only the local claim check precedes the driver.
   assert.match(buyer, /asyncbuy\(args,\{isJustOpened=false\}=\{\}\)\{const\{[^{}]+\}=purchaseInput\(args,'newPurchase'\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);/);
-  assert.match(buyer, /asyncresume\(input,\{isJustOpened=false\}=\{\}\)\{if\(journal\.claimMark\)awaitjournal\.claimMark\.check\(\);letview=awaitpayDriver\.resume\(input,\{isJustOpened\}\);/);
+  assert.match(buyer, /asyncresume\(input,\{isJustOpened=false\}=\{\}\)\{demand\(isObject\(input\)&&Reflect\.ownKeys\(input\)\.length===1&&Object\.hasOwn\(input,'purchaseId'\),'purchase_id_invalid'\);const\{purchaseId:askedId\}=input;demand\(isPurchaseId\(askedId\),'purchase_id_invalid'\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);if\(journal\.claimMark\)awaitjournal\.claimMark\.check\(\);/);
   assert.match(driver, /asyncfunctionresume\(input,\{isJustOpened=false\}=\{\}\)\{constpurchaseId=resumedId\(input\);if\(STDIO_PURCHASE_ACTIVATION!=='testnet-tp1'\)refuse\('funded_purchase_unavailable'\);/);
   assert.ok(seamProblems('The plugin opens the wallet, calls `preparePay` and broadcasts.', refusal).length > names.length);
 });
@@ -723,4 +728,153 @@ test('23: a sameAs entry copies its target, malformed sameAs is invalid-entry, a
   const dr = cliRun(dup);
   assert.equal(dr.status, 2);
   assert.ok(dr.report.unverifiable.some(u => u.rule === 'duplicate-entry-registration'));
+});
+
+test('real tree cases 9-12: all five entries pass callback proofs, and mutations on a real copy fail by exact rule and file', t => {
+  const pkgRoot = fileURLToPath(new URL('../', import.meta.url));
+  const checker = fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url));
+  const runOn = (root, cfgPath) => {
+    const args = [checker, '--root', root, ...(cfgPath ? ['--config', cfgPath] : [])];
+    const r = spawnSync(process.execPath, args, {encoding: 'utf8'});
+    return {status: r.status, report: JSON.parse(r.stdout)};
+  };
+
+  // Case 9: present tree passes every entry's runtime reach and callback proof with zero inventory violations.
+  const real = runOn(pkgRoot);
+  assert.equal(real.report.summary.inventory.violations, 0, JSON.stringify(real.report.violations));
+  assert.deepEqual(
+    real.report.violations.map(v => [v.rule, v.file, v.detail]),
+    [['local-protocol-primitive', 'buyer/src/reconcile.mjs', 'canonical-json:createReconciliation']],
+  );
+  for (const row of real.report.entries) {
+    assert.equal(row.reachesClient, true, row.name);
+    assert.equal(row.callbackReachesClient, true, row.name);
+  }
+  assert.deepEqual(real.report.entries.map(e => [e.name, e.terminal]), [
+    ['dacs_search', 'directory-search'],
+    ['dacs_get_listing', 'listing-verifier'],
+    ['dacs_buy_prepare', 'purchase-buy'],
+    ['dacs_buy', 'purchase-buy'],
+    ['dacs_purchase_status', 'purchase-status'],
+  ]);
+
+  // Single copy of the real tree (excluding node_modules, copying referenced package folders directly).
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'p49e3-real-'));
+  t.after(() => fs.rmSync(copy, {recursive: true, force: true}));
+  fs.cpSync(pkgRoot, copy, {
+    recursive: true,
+    filter: src => !/(?:^|[\\/])node_modules(?:[\\/]|$)/.test(path.relative(pkgRoot, src)),
+  });
+  const pkgDirs = new Set(real.report.edges.filter(e => e.kind === 'package').map(e => {
+    const marker = 'node_modules/';
+    const idx = e.to.lastIndexOf(marker);
+    if (idx < 0) return null;
+    const prefix = e.to.slice(0, idx + marker.length);
+    const rest = e.to.slice(idx + marker.length);
+    const pkg = rest.startsWith('@') ? rest.split('/').slice(0, 2).join('/') : rest.split('/')[0];
+    return prefix + pkg;
+  }).filter(Boolean));
+  for (const relPkg of pkgDirs) {
+    const srcDir = path.join(pkgRoot, relPkg);
+    if (fs.existsSync(srcDir)) fs.cpSync(srcDir, path.join(copy, relPkg), {recursive: true});
+  }
+  const withMutated = (relFile, transform, check) => {
+    const full = path.join(copy, relFile);
+    const existed = fs.existsSync(full);
+    const orig = existed ? fs.readFileSync(full, 'utf8') : null;
+    fs.mkdirSync(path.dirname(full), {recursive: true});
+    fs.writeFileSync(full, transform(orig ?? ''));
+    try { check(runOn(copy)); }
+    finally { if (existed) fs.writeFileSync(full, orig); else fs.rmSync(full, {force: true}); }
+  };
+
+  // Baseline copy matches real tree entry rows.
+  const base = runOn(copy);
+  assert.deepEqual(base.report.entries, real.report.entries);
+  assert.equal(base.report.summary.inventory.violations, 0, JSON.stringify(base.report.violations));
+
+  // Case 10: forbidden import/primitive in buyer/src/runtime.mjs and buyer/src/purchase-tools.mjs.
+  for (const target of ['buyer/src/runtime.mjs', 'buyer/src/purchase-tools.mjs']) {
+    withMutated('src/dacs/planted.ts', () => 'export const bad = 1;\n', () => {
+      const relRaw = path.posix.relative(path.posix.dirname(target), 'src/dacs/planted.ts');
+      const spec = relRaw.startsWith('.') ? relRaw : `./${relRaw}`;
+      withMutated(target, s => `import '${spec}';\n${s}`, r => {
+        assert.equal(r.status, 1, target);
+        assert.ok(r.report.violations.some(v => v.rule === 'local-dacs-module' && v.file === 'src/dacs/planted.ts'), target);
+      });
+    });
+    withMutated(target, s => `${s}\nexport function deriveJobId(x) { return x; }\n`, r => {
+      assert.equal(r.status, 1, target);
+      assert.ok(r.report.violations.some(v => v.rule === 'local-protocol-primitive' && v.file === target), target);
+    });
+  }
+
+  // Case 11: stubbing discovery or purchase delegates on the real copy fails callback proof.
+  for (const [label, file, from, to, expected] of [
+    ['stub directoryClient', 'buyer/src/purchase-tools.mjs',
+      'const directoryClient = createDirectoryClient({ origin: purchaseConfig.directoryOrigin, fetchImpl });',
+      'const directoryClient = { search: async () => ({}) };', ['dacs_search']],
+    ['stub getListing', 'buyer/src/purchase-tools.mjs',
+      'const getListing = lazyListingReader(purchaseConfig, directoryClient, fetchImpl, clock);',
+      'const getListing = async () => ({});', ['dacs_get_listing']],
+    ['stub projectListing', 'buyer/src/server.mjs',
+      'return projectBuyerListing(result, { request, activation: STDIO_PURCHASE_ACTIVATION, mode: \'keystore\', verifier: { async verify(asked) {',
+      'return result; /* ', ['dacs_get_listing']],
+    ['stub buy delegate', 'buyer/src/server.mjs',
+      'buy: coords => whileRunning(() => runPurchase((a, isJustOpened) => a.buy(coords, { isJustOpened }), coords)),',
+      'buy: async () => ({ ok: true }),', ['dacs_buy', 'dacs_buy_prepare']],
+    ['stub resume delegate', 'buyer/src/server.mjs',
+      'resume: input => whileRunning(() => runPurchase((a, isJustOpened) => a.resume(input, { isJustOpened }), input)),',
+      'resume: async () => ({ ok: true }),', ['dacs_buy', 'dacs_buy_prepare']],
+    ['stub status delegate', 'buyer/src/server.mjs',
+      'return view.verified === true ? view : await coldStatus(id);',
+      'return saved;', ['dacs_purchase_status']],
+  ]) {
+    if (label === 'stub projectListing') {
+      withMutated(file, s => s.replace(/const projectListing = async \(result, request\) => \{[\s\S]*?\n  \};/, 'const projectListing = async result => result;'), r => {
+        assert.equal(r.status, 1, label);
+        for (const name of expected) {
+          assert.ok(r.report.violations.some(v => v.rule === 'handler-does-not-reach-client' && v.detail === name), `${label}: ${name}`);
+          assert.equal(r.report.entries.find(e => e.name === name).callbackReachesClient, false, `${label}: ${name}`);
+        }
+      });
+      continue;
+    }
+    if (label === 'stub status delegate') {
+      withMutated(file, s => s.replace(/const status = async id => \{[\s\S]*?\n  \};/, 'const status = async () => ({ ok: true });'), r => {
+        assert.equal(r.status, 1, label);
+        for (const name of expected) {
+          assert.ok(r.report.violations.some(v => v.rule === 'handler-does-not-reach-client' && v.detail === name), `${label}: ${name}`);
+          assert.equal(r.report.entries.find(e => e.name === name).callbackReachesClient, false, `${label}: ${name}`);
+        }
+      });
+      continue;
+    }
+    withMutated(file, s => {
+      assert.ok(s.includes(from), `pattern missing for ${label}`);
+      return s.replace(from, to);
+    }, r => {
+      assert.equal(r.status, 1, label);
+      for (const name of expected) {
+        assert.ok(r.report.violations.some(v => v.rule === 'handler-does-not-reach-client' && v.detail === name), `${label}: ${name}`);
+        assert.equal(r.report.entries.find(e => e.name === name).callbackReachesClient, false, `${label}: ${name}`);
+      }
+    });
+  }
+
+  // Case 12: excluded buyer/src/protocol.mjs is absent and every forbidden path fails local-dacs-module.
+  assert.ok(!fs.existsSync(path.join(pkgRoot, 'buyer/src/protocol.mjs')));
+  for (const forbidden of ['src/chain.ts', 'buyer/src/protocol.mjs', 'dist/chain.js', 'dist/dacs/x.js', 'buyer/dist/chain.js', 'buyer/dist/dacs/x.js']) {
+    const runCheck = () => {
+      const relRaw = path.posix.relative('buyer/src', forbidden);
+      const spec = relRaw.startsWith('.') ? relRaw : `./${relRaw}`;
+      withMutated('buyer/src/runtime.mjs', s => `import '${spec}';\n${s}`, r => {
+        assert.equal(r.status, 1, forbidden);
+        assert.ok(r.report.violations.some(v => v.rule === 'local-dacs-module' && v.file === forbidden), forbidden);
+      });
+    };
+    if (fs.existsSync(path.join(copy, forbidden))) runCheck();
+    else withMutated(forbidden, () => 'export const bad = 1;\n', runCheck);
+  }
+  assert.deepEqual(runOn(copy).report.entries, real.report.entries);
 });

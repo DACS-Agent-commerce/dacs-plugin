@@ -9,7 +9,7 @@ import { writeDiagnostic, writeImportCheckFile } from '../public-gate/redact.mjs
 import { readCheckerReport } from './checker-report.mjs';
 
 /** SHA-256 of the committed fixture manifest, which holds the SHA-256 of every probe file and the checker configuration. */
-const MANIFEST_SHA256 = '9783ab54140a619a273c9d34e102c66960f0703855cba1e0b72643f65171665d';
+const MANIFEST_SHA256 = '3ddb4a98b555ced5be25409fe68737fdc3d90a547b019c282707064f19e57c8c';
 const FLAGS = ['--http-root', '--stdio-root', '--fixtures'];
 const [TOOL, APP, FORBIDDEN_APP, BLOCKED] = ['src/tool.mjs', 'src/app.mjs', 'src/app-forbidden.mjs', 'src/dacs/blocked.mjs'];
 

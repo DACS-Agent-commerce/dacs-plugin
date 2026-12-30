@@ -22,9 +22,11 @@ const caught = row({
   rule: (name) => name === FAILURE, file: (file) => file === '.', line: (number) => number === 0,
   detail: (detail) => ['arguments-failure', 'configuration-failure', 'check-failure'].includes(detail),
 });
+const entryRow = (value) => row({ name: text, modules: list(text), reachesClient: boolean })(value)
+  || row({ name: text, modules: list(text), reachesClient: boolean, callbackReachesClient: boolean, terminal: text })(value);
 const validReport = row({
   schemaVersion: (version) => version === 1, status: text, exitCode: line, summary: (value) => value !== null,
-  entries: list(row({ name: text, modules: list(text), reachesClient: boolean })), modules: list(text),
+  entries: list(entryRow), modules: list(text),
   edges: list(row({ from: text, to: text, kind: text, typeOnly: boolean })),
   waivers: list(row({ file: text, line, primitive: text, reason: text })),
   skipped: list(row({ entry: text, file: text, reason: text })),

@@ -87,7 +87,8 @@ test('the replaced purchase engine cannot be loaded or packed', async () => {
   }
   for (const manifest of ['../package.json', '../../package.json']) assert.doesNotMatch(JSON.stringify(JSON.parse(read(source(manifest))).files), /(?:engine|adapters)\.mjs/, manifest);
   const {files: packed} = JSON.parse(read(source('../package.json')));
-  assert.deepEqual(packed.filter(name => name.startsWith('src/')).sort(), shipped.map(name => 'src/' + name).sort());
+  assert.deepEqual(packed.filter(name => name.startsWith('src/') && name.endsWith('.mjs')).sort(), shipped.map(name => 'src/' + name).sort());
+  assert.deepEqual(packed.filter(name => name.startsWith('src/') && !name.endsWith('.mjs')).sort(), readdirSync(source('')).filter(name => !name.endsWith('.mjs')).map(name => 'src/' + name).sort());
 });
 
 test('no module that the server loads has a fee limit of its own', () => {

@@ -46,8 +46,8 @@ function httpSources() {
   const { entries } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'http-mcp', 'scripts', 'thin-plugin.config.json'), 'utf8'));
   const sources = { 'http-mcp/src/app.mjs': 'export const app = true;\n' };
   for (const { modules: [{ file, registration }] } of entries) {
-    const call = ['search_agents', 'get_listing'].includes(registration) ? `registerAppTool(server, '${registration}', {}, () => {});` : `server.registerTool('${registration}', {}, () => {});`;
-    sources[`http-mcp/${file}`] = `${sources[`http-mcp/${file}`] ?? `import '${CLIENT}';\n`}${call}\n`;
+    const call = ['search_agents', 'get_listing'].includes(registration) ? `registerAppTool(server, '${registration}', {}, () => sdk);` : `server.registerTool('${registration}', {}, () => sdk);`;
+    sources[`http-mcp/${file}`] = `${sources[`http-mcp/${file}`] ?? `import { sdk } from '${CLIENT}';\n`}${call}\n`;
   }
   return sources;
 }
@@ -58,7 +58,7 @@ function pluginFiles() {
   const config = { dependencyRoots: [{ path: '.' }], forbiddenDirs: ['src/dacs/'], entries: [{ name: 'fixture_tool', modules: [{ file: 'src/server.mjs', registration: 'fixture_tool' }] }], primitives };
   return {
     ...manifestAndLock('.'), ...manifestAndLock('http-mcp', { [CLIENT]: CLIENT_VERSION }), ...manifestAndLock('http-mcp/wallet-build'), ...manifestAndLock('stdio-mcp', { [CLIENT]: CLIENT_VERSION }),
-    ...httpSources(), 'stdio-mcp/src/server.mjs': `import '${CLIENT}';\nserver.registerTool('fixture_tool', {}, () => {});\n`, 'stdio-mcp/scripts/thin-plugin.config.json': JSON.stringify(config),
+    ...httpSources(), 'stdio-mcp/src/server.mjs': `import { sdk } from '${CLIENT}';\nserver.registerTool('fixture_tool', {}, () => sdk);\n`, 'stdio-mcp/scripts/thin-plugin.config.json': JSON.stringify(config),
   };
 }
 
