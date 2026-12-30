@@ -517,15 +517,16 @@ test('a signed wallet envelope over 64 KiB with an Agreement under 24 KiB surviv
 });
 
 function readCreate(signed, url, call, missing) {
+  const noTransaction = missing === 'program' || missing === 'transaction';
+  if (!signed || noTransaction || call.data?.hash !== signed.hash) {
+    const checkedThroughBlock = signed ? 8 : 7;
+    if (call.message === 'getTxByHash') return { result: 404, response: null, extra: { reason: 'not_found', checkedThroughBlock } };
+    if (call.message === 'getTransactionStatus') return { result: 200, response: { state: 'unknown', checkedThroughBlock } };
+  }
   if (!signed) return;
   const c = signed.content;
   const { data, metadata, programName, storageAddress } = c.data[1];
   if (missing === 'program' && url.pathname === '/storage-program/' + storageAddress) return { success: false, error: 'not found' };
-  const noTransaction = missing === 'program' || missing === 'transaction';
-  if (noTransaction) {
-    if (call.message === 'getTxByHash' && call.data.hash === signed.hash) return { result: 400, response: 'not found' };
-    if (call.message === 'getTransactionStatus' && call.data.hash === signed.hash) return { result: 200, response: { state: 'unknown' } };
-  }
   if (missing === 'result' && call.message === 'getTransactionStatus' && call.data.hash === signed.hash) return { result: 200, response: {
     state: 'included', blockNumber: 8, checkedThroughBlock: 8, resultCommittedInBlock: null } };
   if (url.pathname === '/storage-program/' + storageAddress) return { success: true, storageAddress, programName, owner: c.from,
