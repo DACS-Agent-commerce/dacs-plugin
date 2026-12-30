@@ -14,6 +14,10 @@ import { fetchBoundedJson, OutboundError } from '../util/http.mjs';
 import { confirmedCopyMatchesChain, resultRecorded } from '../wallet/confirmed-payment-copy.mjs';
 import { normalizeDemosAddress } from '../wallet/demos-signature.mjs';
 
+// The client keeps the authenticated body by observation identity. Use its own
+// copy helper so the signed-copy verdict retains that proof without exposing it.
+const { withDisposition } = await import(new URL('./dacs/transfer-record.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
+
 const DEFAULT_TIMEOUT_MS = 10_000;
 const SIMULATION_HEADER = 'x-dacs-simulation';
 // Only a chain fixture on this machine may mark its answers simulated; a remote node's marker is ignored.
@@ -118,7 +122,7 @@ function delegatedReads(chainReads, assertCurrent, confirmedCopy, transactionSta
     // A session that ended or an abort throws here as it does in the first read, whether the second read answered or failed.
     assertCurrent();
     options?.signal?.throwIfAborted?.();
-    return confirmedCopyMatchesChain({ seen, body, copy, hash }) ? { ...seen, sourceDisposition: 'included' } : UNVERIFIED_COPY;
+    return confirmedCopyMatchesChain({ seen, body, copy, hash }) ? withDisposition(seen, 'included') : UNVERIFIED_COPY;
   };
   return reads;
 }
