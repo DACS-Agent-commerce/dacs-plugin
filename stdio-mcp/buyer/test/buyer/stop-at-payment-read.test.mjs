@@ -64,7 +64,10 @@ for (const [moment, { set, during, asked }] of Object.entries(MOMENTS)) for (con
     delivers();
     if (isRestarted) { await server.close(); server = await world.server(); }
     lift();
-    assert.deepEqual(await shown(server), held, 'reading the status asks nobody');
+    // Since af0efb91, dacs_purchase_status checks the chain when the payment may be out; if the factory is not open yet, opening it also asks the seller once.
+    const isColdOpen = moment === 'before the start';
+    assert.deepEqual(await shown(server), isColdOpen ? { ...ARRIVED, asked } : held,
+      isColdOpen ? 'opening an open payment on status settles it and asks the seller once' : 'reading the status asks nobody');
     for (const args of [...FORMS, ...FORMS]) assert.deepEqual(await repeat(server, args), { ...ARRIVED, asked });
     assert.deepEqual(await shown(server), { ...ARRIVED, asked });
     await server.close();
