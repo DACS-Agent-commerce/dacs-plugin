@@ -1705,26 +1705,28 @@ function pinTexts() {
   return { ...Object.fromEntries(Object.entries(texts).filter(([, text]) => text.includes(CORE))), [HTTP_LOCK]: readFileSync(path.join(REPO_ROOT, HTTP_LOCK), 'utf8') };
 }
 
+const EARLIER_VERSIONS = ['0.1.0-alpha.2', '0.1.0-alpha.3'];
+
 /** Match one verifier row per earlier archive against the complete entry in the SDK digest history. */
 function currentApprovals(texts, problems) {
   const file = 'test/ci/sdk-pin-digests.test.mjs';
   const [history = ''] = EARLIER_ARCHIVES[file].exec(texts[file]) ?? [];
-  const rows = [...history.matchAll(/\{ package: '([^']+)', version: '(0\.1\.0-alpha\.2)', sha512: '(sha512-[A-Za-z0-9+/]{86}==)' \}/g)];
+  const rows = [...history.matchAll(/\{ package: '([^']+)', version: '([^']+)', sha512: '(sha512-[A-Za-z0-9+/]{86}==)' \}/g)];
   const source = texts[VERIFIER] ?? '';
   const [approvals = ''] = source.match(/const OWNER_APPROVALS = \[[\s\S]*?\n\];/) ?? [];
   const current = approvals.split('\n');
-  for (const name of [CORE, CLIENT, NODE]) {
-    const matches = rows.filter(([, pkg]) => pkg === name);
+  for (const [version, name] of EARLIER_VERSIONS.flatMap((earlier) => [CORE, CLIENT, NODE].map((pkg) => [earlier, pkg]))) {
+    const matches = rows.filter(([, pkg, earlier]) => pkg === name && earlier === version);
     if (matches.length !== 1) {
-      problems.push(`${file}: ${quoted(name)}: expected one earlier archive`);
+      problems.push(`${file}: ${quoted(name)} ${version}: expected one earlier archive`);
       continue;
     }
-    const [, , version, digest] = matches[0];
+    const [, , , digest] = matches[0];
     const index = current.indexOf(`      { name: '${name}', version: '${version}', integrity: '${digest}' },`);
     if (index < 0) problems.push(`${VERIFIER}: ${quoted(name)}: missing earlier approval`);
     else current.splice(index, 1);
   }
-  if (current.some((line) => line.includes("version: '0.1.0-alpha.2'"))) problems.push(`${VERIFIER}: unexpected earlier approval`);
+  if (current.some((line) => EARLIER_VERSIONS.some((version) => line.includes(`version: '${version}'`)))) problems.push(`${VERIFIER}: unexpected earlier approval`);
   return source.replace(approvals, current.join('\n'));
 }
 
@@ -1783,8 +1785,8 @@ test('every repeated buyer SDK version and digest equals its lock', async (t) =>
   await t.test('the verifier names each earlier approval exactly once and keeps current digests separate', () => {
     const source = texts[VERIFIER];
     const changed = (text) => pinProblems({ ...texts, [VERIFIER]: text });
-    for (const name of [CORE, CLIENT, NODE]) {
-      const row = source.split('\n').find((line) => line.includes(`{ name: '${name}', version: '0.1.0-alpha.2', integrity: '`));
+    for (const [version, name] of EARLIER_VERSIONS.flatMap((earlier) => [CORE, CLIENT, NODE].map((pkg) => [earlier, pkg]))) {
+      const row = source.split('\n').find((line) => line.includes(`{ name: '${name}', version: '${version}', integrity: '`));
       const [digest] = row.match(FULL_DIGEST);
       const missing = `${VERIFIER}: ${quoted(name)}: missing earlier approval`;
       const extra = `${VERIFIER}: unexpected earlier approval`;
@@ -1796,7 +1798,7 @@ test('every repeated buyer SDK version and digest equals its lock', async (t) =>
       const edited = digest.slice(0, digit) + (digest[digit] === '0' ? '1' : '0') + digest.slice(digit + 1);
       assert.deepEqual(changed(source.replace(digest, edited)), [missing, extra, different]);
       assert.deepEqual(changed(source.replace(committed(name).integrity, digest)), [different]);
-      assert.deepEqual(changed(source.replace(row, row.replace('0.1.0-alpha.2', OTHER_VERSION))), [missing, different]);
+      assert.deepEqual(changed(source.replace(row, row.replace(version, OTHER_VERSION))), [missing, different]);
     }
   });
 
