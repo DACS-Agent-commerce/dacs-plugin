@@ -1356,8 +1356,12 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     },
     /** Continue one saved purchase by its ID, as far as its saved state allows. An amount that stays reserved is named, and `isJustOpened` used, as in `buy`. */
     async resume(input, { isJustOpened = false } = {}) {
+      demand(isObject(input) && Reflect.ownKeys(input).length === 1 && Object.hasOwn(input, 'purchaseId'), 'purchase_id_invalid');
+      const { purchaseId: askedId } = input;
+      demand(isPurchaseId(askedId), 'purchase_id_invalid');
+      if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') refuse('funded_purchase_unavailable');
       if (journal.claimMark) await journal.claimMark.check();
-      let view = await payDriver.resume(input, { isJustOpened });
+      let view = await payDriver.resume({ purchaseId: askedId }, { isJustOpened });
       const { purchaseId } = view;
       if (!paidViews.has(view) && ENDED.includes(view.status)) {
         const rejected = view.status === 'agreement_rejected' && view.outcome.code === 'purchase_reconciliation_incomplete';
