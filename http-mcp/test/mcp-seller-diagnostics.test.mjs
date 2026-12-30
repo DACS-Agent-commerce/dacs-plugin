@@ -955,7 +955,8 @@ for (const on of views) for (const funding of fundings) test(titled(on, fundingT
   );
   assert.equal(calls, 0);
   const toolConfig = { ...config, ...(on ? { showcaseReportView: true } : {}), ...(funding ? { fundingHelpUrl: FUNDING_URL } : {}) };
-  const server = createMcpServerFactory({ config: toolConfig, services: { ops: app.ops, purchases: app.service, accounts: app.accounts, agents: { list: () => [] },
+  const purchases = { ...app.service, portalEvidence: (op) => app.service.portalEvidence(op.id, token) };
+  const server = createMcpServerFactory({ config: toolConfig, services: { ops: app.ops, purchases, accounts: app.accounts, agents: { list: () => [] },
     verifier: { verify: async () => verification }, directory: { search: async () => ({ listings: [] }) } }, logger })();
   t.after(() => server.close());
   const accountCtx = { http: { authInfo: { scopes: ctx.http.authInfo.scopes, extra: { issuer: account.auth_issuer, subject: account.auth_subject } } } };
