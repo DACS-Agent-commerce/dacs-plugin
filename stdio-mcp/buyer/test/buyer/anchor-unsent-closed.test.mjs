@@ -141,8 +141,8 @@ test('two starts at once release one order record once', async t => {
   assert.deepEqual(sentOf(next.effects()), ONE_CREATE);
 });
 
-test('a start that stops at any save of its release is followed by one that finishes it, or holds it before the plan is saved', async t => {
-  const seed = await killedAt(t, { name: 'bridgeWallet.request', when: 'before' }), plan = { name: 'plans.put', stage: 'denied-unsigned' };
+test('a start that stops at any save of a proven release is followed by one that finishes it once', async t => {
+  const seed = await killedAt(t, { name: 'bridgeWallet.request', when: 'before' }), plan = { name: 'plans.put', stage: 'never-included' };
   for (const killAt of [{ name: SAVE, call: 1, when: 'before' }, { name: SAVE, call: 1, when: 'after' }, { name: 'service.cancel', when: 'after' },
     { ...plan, when: 'before' }, { ...plan, when: 'after' }, { name: SAVE, call: 2, when: 'after' }]) await t.test(`${killAt.name} ${killAt.call ?? ''} ${killAt.when}`, async t => {
     const home = copyHome(t, seed);
@@ -151,14 +151,11 @@ test('a start that stops at any save of its release is followed by one that fini
     assert.equal(signal, 'SIGKILL', log);
     await unlockKilled(home);
     const world = await reopen(t, home), { id } = world.newest();
-    // Between closing the key row and saving the refused plan, the client keeps no record that tells its checked signed copy from
-    // one that arrived later. It cannot finish the plan's end, so the ended order keeps its approval open and blocks the next one.
-    const isPlanOpen = killAt.name === plan.name && killAt.when === 'before';
-    const left = isPlanOpen ? { ...released(), isClosed: false, heldStep: 'anchor-readback-unavailable' } : released();
-    assert.deepEqual([await standing(world, id), sentOf(world.effects())], [left, NOTHING]);
-    if (isPlanOpen) {
-      await assertBlocksNext(world, id);
-      assert.deepEqual(sentOf(world.effects()), NOTHING);
+    // The signed bytes and their closing block survive a stop before the plan save.
+    assert.deepEqual([await standing(world, id), sentOf(world.effects())], [released(), NOTHING]);
+    if (killAt.name === plan.name && killAt.when === 'before') {
+      await assertBuysNext(world, id);
+      assert.deepEqual(sentOf(world.effects()), ONE_CREATE);
     }
     await world.close();
   });
