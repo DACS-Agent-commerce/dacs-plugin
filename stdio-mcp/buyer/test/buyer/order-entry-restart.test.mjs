@@ -34,7 +34,7 @@ for (const moment of ['receipt', 'entry', 'row']) test(`after an end at the save
   const ended = answerOf(await call('dacs_buy', { purchaseId: id }));
   assert.deepEqual([ended.status, ended.outcome.code], ['order_recorded_never_paid', 'order_recorded_never_paid']);
   await w.closeServer();
-  assert.deepEqual(journalOf(w).entries[id], entry);
+  assert.deepEqual(journalOf(w).entries[id], { ...entry, payment: 'failed' });
   assert.deepEqual([w.sigs.transactions, sentOf(w)], [2, ['order', 'order', 'native']], 'the later purchase signed one order and one payment');
 });
 

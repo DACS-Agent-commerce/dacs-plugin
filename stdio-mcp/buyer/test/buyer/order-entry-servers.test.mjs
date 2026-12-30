@@ -31,14 +31,14 @@ test('a server that was open all the time enters the order of an ended process b
   pass(45);
   const { code, value } = await buyNew();
   assert.deepEqual([code, value?.status], [null, 'settled_verified'], JSON.stringify(value));
-  assert.deepEqual([purchasesOf(w)[0].status, journalOf(w).entries[id]], ['expired', entry]);
+  assert.deepEqual([purchasesOf(w)[0].status, journalOf(w).entries[id]], ['expired', { ...entry, payment: 'failed' }]);
   assert.deepEqual([w.sigs.transactions, sentOf(w)], [2, ['order', 'order', 'native']]);
 });
 
 test('a server that was open all the time ends an order whose time is over, enters it, and starts another purchase in the same call', async t => {
   const { w, id, buyNew } = await openBeside(t, 'entry', 45), entry = entryOf(purchasesOf(w)[0]), { code, value } = await buyNew();
   assert.deepEqual([code, value?.status], [null, 'settled_verified'], JSON.stringify(value));
-  assert.deepEqual([purchasesOf(w)[0].status, journalOf(w).entries[id], rowOf(w, id)], ['expired', entry, entry]);
+  assert.deepEqual([purchasesOf(w)[0].status, journalOf(w).entries[id], rowOf(w, id)], ['expired', { ...entry, payment: 'failed' }, entry]);
   assert.deepEqual([w.sigs.transactions, sentOf(w)], [2, ['order', 'order', 'native']]);
 });
 
@@ -52,6 +52,6 @@ test('two servers that start on the files of an ended process enter its order on
   assert.equal(next.status, 'settled_verified', JSON.stringify(next));
   for (const { status } of await both({ purchaseId: id })) assert.equal(status, 'order_recorded_never_paid');
   for (const { status } of await both({ purchaseId: next.purchaseId })) assert.equal(status, 'settled_verified');
-  assert.deepEqual([journalOf(w).entries[id], w.sigs.transactions, sentOf(w)], [entry, 2, ['order', 'order', 'native']]);
+  assert.deepEqual([journalOf(w).entries[id], w.sigs.transactions, sentOf(w)], [{ ...entry, payment: 'failed' }, 2, ['order', 'order', 'native']]);
   for (const call of calls) await call.close();
 });
