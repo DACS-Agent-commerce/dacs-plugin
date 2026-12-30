@@ -634,6 +634,37 @@ test('two tabs that both approved the CREATE on the bound journal give one signa
   assert.equal(d.journalRequests.filter((r) => r.op === 'put').length, 2, 'one issued and one accepted put');
 });
 
+test('the largest queued CREATE passes the mounted saveKey checks before the wallet signs', async t => {
+  const d = await createDirectDriver(t);
+  const request = await buildLargeCreateRequest(d, 'TEST-');
+  const room = 64 * 1024 - utf8Length(canonicalize(request));
+  request.transaction.content.data[1].metadata.networkBinding.settlementPublication.authority += '"'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
+  const { id, token, claimed, requestText, feeCeilingOs } = await d.seedAndClaim({ jobId: request.jobId, request });
+  assert.equal(utf8Length(requestText), 64 * 1024);
+  assert.equal(requestText, canonicalize(request));
+  const session = await openTab(t, d);
+  const adapter = createAgreementCreateJournal({ purchaseId: id, token, journalCapability: claimed.journalCapability, boundedJson });
+  adapter.useLane(session.bindCreateJournal(adapter, id).lane);
+  session.setRelayAccess(claimed.relayAccess.capability);
+  const before = d.innerSignCalls.length;
+  const answer = await session.request({ method: 'sendTransaction', params: [JSON.parse(requestText)],
+    effect: createEffect(id, d.ports.delivery) }, { feeCeilingOs });
+  assert.equal(answer.success, true, JSON.stringify(answer.error));
+  const saves = d.relayRequests.filter(({ body }) => body && JSON.parse(body).method === 'saveKey');
+  assert.deepEqual(saves.map(r => r.status), [200]);
+  assert.deepEqual([d.innerSignCalls.length - before, d.node.broadcasts.length], [1, 1]);
+  const { hash, content, referenceBlock, leaseId } = JSON.parse(saves[0].body);
+  assert.equal(hash, d.node.broadcasts[0].hash);
+  assert.deepEqual(content, d.node.broadcasts[0].content);
+  const { db } = d.h.app;
+  const events = db.prepare("SELECT data FROM operation_events WHERE operation_id = ? AND type = 'web_key_issued_create'").all(id);
+  assert.equal(events.length, 1);
+  const mark = JSON.parse(events[0].data);
+  assert.deepEqual([mark.contentHash, mark.referenceBlock, mark.leaseHash], [hash, referenceBlock, sha256Hex(leaseId)]);
+  const key = db.prepare('SELECT tx_hash, reference_block, lease_hash FROM signed_relay_keys WHERE capability_hash = ?').get(mark.capabilityHash);
+  assert.deepEqual([key.tx_hash, key.reference_block, key.lease_hash], [hash, referenceBlock, mark.leaseHash]);
+});
+
 // The app queues a request of at most 64 KiB, and its relay confirms and sends only the queued one. For a larger request the
 // node answers the confirmation and the broadcast, and the broadcast claim gets the lease's own answer again. Every read, the
 // binding and the lease stay the app's. The key save answers like the app's: it returns the content it was given.
