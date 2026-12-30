@@ -194,13 +194,20 @@ for (const reason of ['ended', 'elapsed', 'been superseded']) test(`the final wa
   assert.deepEqual([signatures, confirms, broadcasts], [0, 0, 0]);
   const saved = await world.saved(id);
   assert.deepEqual([saved.slots['2:payment'].writeState, saved.active], ['approved', null]);
-  assert.equal(saved.entry.payment, superseded ? 'approved' : 'failed');
-  assert.equal(world.readers.operation(id).status, superseded ? 'superseded' : 'cancelled');
-  assert.equal(world.count('service.cancel'), 1);
-  assert.deepEqual(saved.held, superseded ? ['anchor', 'payment'] : ['anchor']);
+  assert.equal(saved.entry.payment, 'approved');
+  assert.equal(world.readers.operation(id).state.protocol.nativePaymentLaneIssued, true);
+  assert.equal(world.readers.operation(id).status, superseded ? 'superseded' : 'payment_handoff');
+  assert.equal(world.count('service.cancel'), 0);
+  assert.deepEqual(saved.held, ['anchor', 'payment']);
   const next = await world.startAnchored('second-report', { newPurchase: true });
-  assert.equal(next.startRes.code, null, next.startRes.error?.stack);
-  assert.notEqual(next.id, id);
+  if (superseded) {
+    assert.equal(next.startRes.code, null, next.startRes.error?.stack);
+    assert.notEqual(next.id, id);
+  } else {
+    assert.deepEqual([next.startRes.code, next.startRes.details?.operationId, next.id], ['unresolved_payment', id, id]);
+    const after = world.effects();
+    assert.deepEqual([after.signatures, after.confirms, after.broadcasts], [0, 0, 0]);
+  }
   assert.deepEqual((await world.saved(id)).debits, saved.debits);
 });
 
