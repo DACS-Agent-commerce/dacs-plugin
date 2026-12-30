@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
+const { createBuyerAdapter, unboundPurchasePorts } = await import('../../src/buyer-adapter.mjs');
 const { createPayDriver } = await import('../../src/engine-pay.mjs');
 
 test('resume is refused with the shipped activation before any port is used', async () => {
@@ -13,5 +14,33 @@ test('resume is refused with the shipped activation before any port is used', as
   assert.equal(STDIO_PURCHASE_ACTIVATION, 'held');
   await assert.rejects(driver.resume({ purchaseId: 'pur_0123456789abcdef' }), { code: 'funded_purchase_unavailable' });
   await assert.rejects(driver.resume({ purchaseId: 'x' }), { code: 'purchase_id_invalid' });
+  assert.deepEqual(used, []);
+});
+
+test('adapter resume checks the ID and shipped activation before reading the claim mark or journal', async () => {
+  const used = [], base = unboundPurchasePorts();
+  const journal = {
+    ...base.journal,
+    read() { used.push('journal.read'); throw new Error('journal.read'); },
+    withLock() { used.push('journal.withLock'); throw new Error('journal.withLock'); },
+    claimMark: {
+      check() { used.push('journal.claimMark.check'); throw new Error('journal.claimMark.check'); },
+      protect: guard => guard,
+    },
+  };
+  const buyer = createBuyerAdapter({
+    ...base,
+    journal,
+    async getListing() { used.push('getListing'); },
+    page: { prepare() { used.push('page.prepare'); } },
+    terminal: { acquire() { used.push('terminal.acquire'); } },
+    guards: { effectsStopped: () => false, effectsStoppedReason: () => null },
+    mode: 'keystore',
+    clock: { now: () => 0 },
+  });
+  assert.equal(STDIO_PURCHASE_ACTIVATION, 'held');
+  await assert.rejects(buyer.resume({ purchaseId: 'x' }), { code: 'purchase_id_invalid' });
+  await assert.rejects(buyer.resume({ purchaseId: 'pur_0123456789abcdef' }), { code: 'funded_purchase_unavailable' });
+  await assert.rejects(buyer.resume({ purchaseId: 'pur_0123456789abcdef', extra: true }), { code: 'purchase_id_invalid' });
   assert.deepEqual(used, []);
 });
