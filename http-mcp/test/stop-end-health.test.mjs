@@ -224,6 +224,8 @@ test('a paid purchase without protocol steps counts as finished, and one whose s
   seed(db, 'plain', { status: 'settled_verified', terms: {} });
   guard.commitObservation({ operationId: 'plain' });
   assert.equal(guard.status().suspension.purchases, 0);
+  // The pending delivery index reads state as JSON before the damaged row can be stored.
+  db.exec('DROP INDEX operations_pending_delivery');
   for (const [i, column] of ['state', 'terms'].entries()) {
     seed(db, column, { status: 'settled_verified', state: DONE });
     db.prepare(`UPDATE operations SET ${column} = '{' WHERE id = ?`).run(column);
