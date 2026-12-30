@@ -748,7 +748,7 @@ test("a submitted wallet result after the accepted CREATE makes the purchase eli
 test("a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility",
   t => admittedTransition(t, { report: true, lost: true }));
 
-test("the installed client submits a 24 KiB Agreement, finishes a full-size journal record on recheck and reads back the same record after restart",
+test("the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too",
   t => admittedTransition(t, { large: true }));
 
 const neverSigned = { token: 'purchase', hash: null, history: [] };

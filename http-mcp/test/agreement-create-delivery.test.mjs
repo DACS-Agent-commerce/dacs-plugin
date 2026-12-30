@@ -916,7 +916,7 @@ async function checkFencedOrder(t, { w, journal, calls, broadcasts }, first, sec
   return signatures;
 }
 
-test('a later CREATE on the same wallet after app retirement stays pending with wallet-fenced and the client journal unchanged', async t => {
+test('a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged', async t => {
   const flow = await signedDelivery(t), { w, journal, purchase } = flow;
   // Both Agreements are signed before the first CREATE takes the wallet.
   const first = await purchase(JOB), second = await purchase(SECOND_JOB);

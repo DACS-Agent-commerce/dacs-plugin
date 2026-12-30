@@ -305,7 +305,11 @@ test(`${SAME_FRAME_ATTEMPTS + FRESH_FRAME_ATTEMPTS} mouse clicks on "Open wallet
   const results = [];
   const same = await mount();
   for (let i = 0; i < SAME_FRAME_ATTEMPTS; i += 1) results.push({ frame: 'same', ...(await attempt(same)) });
-  for (let i = 0; i < FRESH_FRAME_ATTEMPTS; i += 1) results.push({ frame: 'fresh', ...(await attempt(await mount())) });
+  for (let i = 0; i < FRESH_FRAME_ATTEMPTS; i += 1) {
+    // Take the earlier frames away: a click after a scroll can still land in the frame that was there before.
+    await page.evaluate(() => document.getElementById('frames').replaceChildren());
+    results.push({ frame: 'fresh', ...(await attempt(await mount())) });
+  }
   const timeouts = results.filter((r) => r.outcome === 'timeout');
   t.diagnostic(`attempts ${results.length}; open-link ${results.length - timeouts.length}; timeouts ${timeouts.length}`);
   for (const [i, r] of results.entries()) {
