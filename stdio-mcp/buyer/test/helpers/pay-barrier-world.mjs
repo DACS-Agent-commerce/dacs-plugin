@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { NODE_VERSION } from './node-version.mjs';
-import { doubles, loadWithTransaction } from './purchase-doubles.mjs';
+import { doubles, loadShareIssuanceReader, loadWithTransaction } from './purchase-doubles.mjs';
 
 process.env.NODE_ENV = 'test';
 process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
@@ -17,7 +17,7 @@ const {
   createPurchaseOperations, createSourceDemoSellerTransport, OperationError, PAID_WRITE_FEE_CEILING_OS,
   verifyDealPassive,
 } = await import('@kynesyslabs/dacs-client');
-const withTransaction = await loadWithTransaction();
+const withTransaction = await loadWithTransaction(), shareIssuanceReader = await loadShareIssuanceReader();
 const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
 const { composeNodeWalletSession, createNodeTransportOwner, demosNetworkBindingId } = await import('@kynesyslabs/dacs-client/node-wallet');
 const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
@@ -679,8 +679,10 @@ export async function createPayBarrierWorld(t, {
   const getListing = async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', authorityBasis: 'pa1-in-code' } });
 
   const beforeIdx = payDriverHook.drivers.length;
+  const tracedProtocol = traced('protocol', protocol);
+  shareIssuanceReader(tracedProtocol, protocol);
   const buyer = adapter.createBuyerAdapter({
-    accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers),
+    accountId: built.accountId, service, protocol: tracedProtocol, readers: traced('readers', readers),
     getListing, walletFor, guard, lane, reconciliation, journal: traced('journal', journal),
     page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, isSellerAdmitted: async () => true,
   });
@@ -789,7 +791,7 @@ export async function createPayBarrierTemplate(opts = {}) {
   } finally {
     await world.close();
   }
-  return { dir, id: anchored.id, priceOs: anchored.priceOs, deadlineAt: anchored.deadlineAt, startAt: opts.startAt ?? START };
+  return { dir, id: anchored.id, priceOs: anchored.priceOs, deadlineAt: anchored.deadlineAt, startAt: Math.max(opts.startAt ?? START, world.clock.now()) };
 }
 
 /** Clone an anchored Start template into a fresh isolated directory and open the Pay barrier world. */

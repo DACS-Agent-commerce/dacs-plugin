@@ -4,13 +4,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { doubles } from './purchase-doubles.mjs';
+import { doubles, loadShareIssuanceReader } from './purchase-doubles.mjs';
 import { adapterClient } from './start-client.mjs';
 
 // The hooks above and below must be in place before anything loads the client or the activation.
 process.env.NODE_ENV = 'test';
 process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
 await import('./activation-hook.mjs');
+const shareIssuanceReader = await loadShareIssuanceReader();
 const { createDemDeliveryContextRouteCaller, createDevnetNativeCommitmentCapability, createNativePaymentEvidenceConsumer, createPurchaseOperations, createSourceDemoSellerTransport, OperationError,
   PAID_WRITE_FEE_CEILING_OS } = await import('@kynesyslabs/dacs-client');
 const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
@@ -278,7 +279,9 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   };
   const gate = { ...reconciliation, requireReconciled(...given) { cutPayEntry(given[0]); return realReconciliation ? reconciliation.requireReconciled(...given) : undefined; }, ...(!realReconciliation && { heldStep: () => null }) };
   if ((home === undefined || realReconciliation) && !skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
-  const options = { accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,
+  const tracedProtocol = traced('protocol', protocol);
+  shareIssuanceReader(tracedProtocol, protocol);
+  const options = { accountId: built.accountId, service, protocol: tracedProtocol, readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,
     reconciliation: traced('reconciliation', gate), journal: traced('journal', journal), page, terminal, guards, verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf: built.purchasesOf, openStarts: built.openStarts, isSellerAdmitted: async () => true };
   Object.assign(options, ports(options));
   adapterClient.onRead = () => { events.push({ name: 'client.readAnchorReservedWriteId', args: [] }); };

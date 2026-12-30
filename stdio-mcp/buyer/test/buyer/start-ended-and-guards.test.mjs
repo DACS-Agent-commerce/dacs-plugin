@@ -8,7 +8,8 @@ import { promisify } from 'node:util';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate, START } from '../helpers/pay-world.mjs';
 import { assertReadOnly, reopenAfterWrite } from './result-save-child.mjs';
 
-const { KEPT, ownStartTexts, recordedOrderHeldView, recordedOrderView } = await import('../../src/outcomes.mjs');
+const { endingTexts, KEPT, ownStartTexts, recordedOrderHeldView, recordedOrderView } = await import('../../src/outcomes.mjs');
+const ORDER_FEE_KEPT = ' The order fee counts toward the daily limit for the day it was reserved. The amount reserved for payment still counts toward the limit for the day it was reserved.';
 const file = fileURLToPath(import.meta.url);
 const MINUTE = 60_000;
 const RECORDED_TEXT = 'The order was recorded. The seller was not paid. After the deadline, a request for the same Listing can end this purchase.';
@@ -87,6 +88,8 @@ test('ended by time with a missing copy closes Approval 1 through both endOverdu
   const { world: w2, id: id2, before: before2 } = await reopenAfterWrite(t, 'start');
   assert.deepEqual([before2.record, before2.approval1.closed], [null, false]);
   w2.db.prepare("UPDATE operations SET status = 'expired' WHERE id = ?").run(id2);
+  const nextSeq = (w2.db.prepare('SELECT MAX(seq) AS n FROM operation_events WHERE operation_id = ?').get(id2)?.n ?? 0) + 1;
+  w2.db.prepare("INSERT INTO operation_events (operation_id, seq, at, type, data) VALUES (?, ?, ?, 'expired', '{}')").run(id2, nextSeq, new Date(w2.clock.now()).toISOString());
   await w2.buyer.resume({ purchaseId: id2 });
   const after2 = await w2.saved(id2);
   assert.deepEqual([after2.record, after2.approval1.closed, after2.held], [null, true, before2.held]);
@@ -127,11 +130,12 @@ test('open purchase with a missing or mismatched copy stays held with Approval 1
   assertReadOnly(world, 1);
 
   world.advance(Date.parse(expiresAt) - world.clock.now() + 1000);
-  const expectedPassed = heldCopyText(expiresAt, true);
   const afterDeadline = await world.buyer.resume({ purchaseId: id });
-  assert.deepEqual([afterDeadline.status, afterDeadline.outcome.class, afterDeadline.message], ['awaiting_approval', 'unknown', `${expectedPassed} ${KEPT}`]);
-  assert.deepEqual(ownStartTexts(afterDeadline), [`${expectedPassed} ${KEPT}`]);
-  assert.equal((await world.saved(id)).approval1.closed, false);
+  const expectedEnded = endingTexts(id)[1] + ORDER_FEE_KEPT;
+  assert.deepEqual([afterDeadline.status, afterDeadline.outcome.class, afterDeadline.message], ['order_recorded_never_paid', 'readback-only', expectedEnded]);
+  assert.deepEqual(ownStartTexts(afterDeadline), [expectedEnded]);
+  const endedAfter = await world.saved(id);
+  assert.deepEqual([endedAfter.approval1.closed, endedAfter.held], [true, before.held]);
 });
 
 test('recordedOrderView keeps the underlying code and says when the deadline has passed', async t => {
@@ -149,12 +153,14 @@ test('recordedOrderView keeps the underlying code and says when the deadline has
   assert.equal(world.count('guard.closeBinding'), 1);
 
   const { expiresAt } = world.readers.operation(id);
+  const beforePast = await world.saved(id);
   world.advance(Date.parse(expiresAt) - world.clock.now() + 1000);
   const past = await world.buyer.resume({ purchaseId: id });
-  const expectedPast = recordedPassedText(expiresAt);
+  const expectedPast = endingTexts(id)[1] + ORDER_FEE_KEPT;
   assert.deepEqual([past.status, past.outcome.class, past.outcome.code, past.message],
-    ['awaiting_approval', 'unknown', 'purchase_reconciliation_incomplete', `${expectedPast} ${KEPT}`]);
-  assert.deepEqual(ownStartTexts(past), [`${expectedPast} ${KEPT}`]);
+    ['order_recorded_never_paid', 'readback-only', 'order_recorded_never_paid', expectedPast]);
+  assert.deepEqual(ownStartTexts(past), [expectedPast]);
+  assert.deepEqual([world.readers.operation(id).status, (await world.saved(id)).held], ['expired', beforePast.held]);
 });
 
 test('endOverdue closes Approval 1 when a second process saves the ended state between entry and lock', async t => {
@@ -321,7 +327,7 @@ test('finishOrder failure from a journal liveView read error gives purchase_jour
       return run();
     });
     world.on('journal.liveView', run => {
-      if (afterReconcile && ++liveCalls === 2) throw new Error('journal live view failed');
+      if (afterReconcile && ++liveCalls === 3) throw new Error('journal live view failed');
       return run();
     });
   });
@@ -472,7 +478,7 @@ test('finishOrder treats an error while canonicalizing a saved copy as a copy mi
       });
       world.on('journal.liveView', run => {
         const view = run();
-        if (afterReconcile && ++liveCalls === 2) {
+        if (afterReconcile && ++liveCalls === 3) {
           const copy = structuredClone(view);
           copy.entries[id].extra = 1n;
           return copy;

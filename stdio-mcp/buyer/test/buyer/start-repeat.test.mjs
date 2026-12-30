@@ -45,7 +45,17 @@ test('a repeat after the saved time ends a purchase that was never approved', as
 test('a repeat after the saved time ends a recorded unpaid order and frees no amount', async t => {
   for (const [name, change] of [
     ['awaiting_approval', () => {}],
-    ['recorded, without the answer of the seller', (world, { id }) => saveStatus(world, id, 'agreement_pending', protocol => { delete protocol.commitment; })],
+    ['recorded, without the answer of the seller', (world, { id }) => {
+      // Roll back to a consistent unconfirmed order (agreement-anchored, no sellerReceipt/commitment, no protocol_commitment event).
+      saveStatus(world, id, 'agreement_pending', protocol => {
+        protocol.stage = 'agreement-anchored';
+        delete protocol.sellerReceipt;
+        delete protocol.commitment;
+      });
+      const events = world.db.prepare('SELECT seq, at, type, data FROM operation_events WHERE operation_id = ? ORDER BY seq').all(id);
+      const cut = events.findIndex(row => row.type === 'protocol_commitment');
+      if (cut >= 0) world.db.prepare('DELETE FROM operation_events WHERE operation_id = ? AND seq >= ?').run(id, events[cut].seq);
+    }],
   ]) await t.test(name, async t => {
     const run = await begun(t, { change }), { world, id, first } = run;
     assert.deepEqual([first.view.status, first.saved.held], ['awaiting_approval', BOTH]);
