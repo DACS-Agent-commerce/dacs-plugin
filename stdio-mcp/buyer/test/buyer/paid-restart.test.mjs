@@ -569,7 +569,7 @@ for (const row of [
     }
 
     if (row.end === 'held-handoff') {
-      // Phase 0: rare stop before payment claim leaves money, wallet, and order held; cancellation deferred to out/LATER.md.
+      // A stop before the payment claim leaves the money, the wallet and the order held. Nothing here cancels them.
       w.clockOffsetMs = 31 * 60_000;
       const p2 = await w.runChild({ mode: 'resume', purchaseId: id, evidenceVisible: false, maxCalls: 2 });
       const last = p2.output.results.at(-1).structuredContent;
@@ -738,7 +738,7 @@ test('R5: two purchases of one wallet — first delivers while second with unava
   w.seller.answer(PAYMENTS, deliveredAnswer);
   const broadcastsBefore = w.node.broadcasts;
   const p2 = await w.runChild({ mode: 'resume', purchaseId: idA, evidenceVisible: true, maxCalls: 8 });
-  // Phase 0: the hand-edited synthetic second purchase B is rejected and leaves both orders held; see out/LATER.md.
+  // The second purchase is written by hand. It is refused, and both orders stay held.
   const viewA = p2.output.results.at(-1).structuredContent;
   assert.equal(p2.output.results.at(-1).isError, true, JSON.stringify(p2.output.results));
   assert.equal(viewA.code, 'buyer_operation_refused', JSON.stringify(p2.output.results));
