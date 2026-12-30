@@ -12,6 +12,7 @@ import { SpendLedger } from '../../dist/spend.js';
 import { assertDailyLimit } from '../../src/daily-limit.mjs';
 import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, paymentReadsFrom, purchaseConfigOf, resolutionPortsOf } from '../../src/runtime.mjs';
 import { stepFeeCeilings } from '../../src/fee-ceilings.mjs';
+import { loadResolutionSettings } from '../../src/purchase-settings.mjs';
 import { ADMISSION_REFUSED, DEC16_TESTNET, NetworkBindingError,
   createTestnetAdmission, createTestnetReader } from '../../src/admission.mjs';
 import { createCloser } from '../../src/composition-close.mjs';
@@ -1609,9 +1610,11 @@ test("the command gets the wallet's own records and cannot open the wallet", asy
   const entryPath = fileURLToPath(new URL('../../src/resolve-purchase.mjs', import.meta.url));
   const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
   const traceFile = join(h.dir, 'trace.json'), hookFile = runtimeChild('settings-hook'), driverFile = runtimeChild('pty-driver');
+  // `DEMOS_RPC_URL` stays set, so leaving out `DACS_CHAIN_RPC_URL` shows that it does not stand in for it.
+  const named = { ...h.env, DACS_CHAIN_RPC_URL: rpcUrl, DACS_TRUSTED_NODE_PUBLIC_KEY: trustedNode.publicKey };
 
   async function runGuardedPty(envOverrides, extra = {}) {
-    const childEnv = { PATH: process.env.PATH, TRACE_FILE: traceFile, ...h.env, ...envOverrides, ...extra };
+    const childEnv = { PATH: process.env.PATH, TRACE_FILE: traceFile, ...named, ...envOverrides, ...extra };
     for (const [k, v] of Object.entries(childEnv)) if (v === undefined) delete childEnv[k];
     const { stdout } = await promisify(execFile)('python3', [launcher, process.execPath, '--disable-warning=ExperimentalWarning', driverFile], {
       env: { PATH: process.env.PATH, HOOK_FILE: hookFile, ENTRY_PATH: entryPath, PURCHASE_ID: id, CHILD_ENV: JSON.stringify(childEnv) }, signal: t.signal, timeout: 60_000,
@@ -1621,7 +1624,7 @@ test("the command gets the wallet's own records and cannot open the wallet", asy
 
   // Omit each required setting alone (and empty / unsubstituted): stops before status and parsing.
   const required = ['DACS_BUYER_WALLET_MODE', 'DEMOS_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_STATE_DIR', 'DEMOS_KEYSTORE',
-    'DEMOS_MCP_ENABLE_WRITES', 'DEMOS_DAILY_CAP_DEM', 'DACS_DIRECTORY_ORIGIN', 'DEMOS_RPC_URL'];
+    'DEMOS_MCP_ENABLE_WRITES', 'DEMOS_DAILY_CAP_DEM', 'DACS_DIRECTORY_ORIGIN', 'DACS_CHAIN_RPC_URL', 'DACS_TRUSTED_NODE_PUBLIC_KEY'];
   for (const name of required) {
     for (const bad of [undefined, '', '  ', '${UNSET}']) {
       const res = await runGuardedPty({ [name]: bad });
@@ -1639,7 +1642,7 @@ test("the command gets the wallet's own records and cannot open the wallet", asy
     const res = await runGuardedPty(override);
     assert.deepEqual([res.code, res.trace.statusCalls.length, res.trace.factoryCalls.length], [1, 0, 0], label);
   }
-  // Valid public settings + passphrase and passphrase-file sentinels: neither sentinel is read or reaches parsing; one parse; same config by identity reaches status and factory; real pre-P49e refusal at factory.
+  // Valid public settings + passphrase and passphrase-file sentinels: neither sentinel is read or reaches parsing; one parse; same config by identity reaches status and factory. Its node name never resolves, so the factory stops at the node's admission, before any wallet file.
   const sentinelPassFile = join(h.dir, 'never-read.passphrase');
   const full = await runGuardedPty({
     DEMOS_KEYSTORE_PASSPHRASE: 'secret-sentinel-value',
@@ -1657,15 +1660,13 @@ test("the command gets the wallet's own records and cannot open the wallet", asy
   assert.equal(full.trace.factoryCalls.length, 1);
   assert.deepEqual(full.trace.factoryCalls[0], { sameAsRuntime: true, writesEnabled: true, hasStepFeeCeilings: true, recordsOnly: true, hasClientSeams: true });
   assert.equal(full.trace.sameConfig, true);
-  assert.ok(full.shown.includes('purchase_composition_invalid'), full.shown);
+  assert.ok(full.shown.includes(ADMISSION_REFUSED), full.shown);
+  assert.deepEqual(readdirSync(h.dir).filter(name => name.startsWith('buyer.keystore.')), []);
   assert.deepEqual(h.requests, []);
 
-  // Admitted factory fixture with only the missing public composition inputs supplied below the settings path.
-  const cleanSnapshot = Object.fromEntries(required.map(k => [k, h.env[k]]));
-  const { purchaseConfig: parsed } = await createPurchaseRuntime(cleanSnapshot, {
-    fetchImpl: h.options.fetchImpl, now: h.options.now, purchaseConfig: { trustedNode, approvalOrigin },
-  });
-  assert.equal(parsed.keystorePassphrase, undefined);
+  // Admitted factory fixture on the settings that the command itself loads. No field is set by hand.
+  const parsed = await loadResolutionSettings(named);
+  assert.deepEqual([parsed.keystorePassphrase, parsed.keystorePassphraseFile], [undefined, undefined]);
   assert.equal(parsed.writesEnabled, true);
   // The same settings without the password open nothing for a purchase.
   await assert.rejects(createPurchaseFactory({ ...parsed }, h.factorySeams({ stepFeeCeilings })).get(), { code: 'keystore_passphrase_unavailable' });

@@ -9,6 +9,7 @@ import { bindPurchases, registerBuyerTools, verifiedInputs } from './server.mjs'
 
 export { wireEntryShutdown } from './entry-events.mjs';
 export { BUYER_APPROVAL_ORIGIN } from './purchase-settings.mjs';
+export { TOOL_NAMES as PURCHASE_TOOL_NAMES } from './server.mjs';
 
 /** The Listing reader over the configured node, made with the first call. A node address that can't be used refuses only that call, so the
  * other three tools still answer. */

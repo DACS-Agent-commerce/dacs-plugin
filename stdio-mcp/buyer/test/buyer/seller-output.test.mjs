@@ -169,10 +169,10 @@ test('the answer for a held purchase names no command while the command cannot o
   assert.deepEqual([OUTWARD_REFUSALS.purchase_held_unmatched, fixedRefusalText('purchase_held_unmatched', Error('any'))], [HELD_TEXT, HELD_TEXT]);
   const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')), lists = read('./fixtures/refusal-codes.json');
   assert.doesNotMatch(JSON.stringify(lists), /purchase_held_unmatched/);
-  // The guide alone names the command, and says that it does not open the wallet yet. It is there: its script, the staging before it and its published file.
+  // The guide alone names the command, and says that it works while buying is held. It is there: its script, the staging before it and its published file.
   assert.doesNotMatch(HELD_TEXT, /npm|resolve:/);
   const guide = readFileSync(new URL('../../../BUYER.md', import.meta.url), 'utf8'), { scripts } = read('../../../package.json');
-  const [, name] = /`npm run ([a-z:]+) -- <purchase id>` .* In this version the command always stops before it opens the wallet, says so and changes nothing; a later version turns it on\. /.exec(guide);
+  const [, name] = /`npm run ([a-z:]+) -- <purchase id>` .* The command also works while buying is held, because it only repairs saved records and never buys\. /.exec(guide);
   assert.deepEqual([scripts[name], scripts[`pre${name}`]], ['node buyer/src/resolve-purchase.mjs', 'node buyer/scripts/stage-config.mjs']);
   assert.ok(read('../../package.json').files.includes('src/resolve-purchase.mjs') && existsSync(new URL('../../src/resolve-purchase.mjs', import.meta.url)));
 });

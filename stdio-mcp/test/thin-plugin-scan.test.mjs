@@ -683,6 +683,40 @@ test('canonical-json structural check exempts only direct sorted Object.keys str
   assert.deepEqual(p.found.unverifiable, []);
 });
 
+test('a function that serializes in one part and orders records in another passes, and a real copy inside it is still found', t => {
+  const canonicalConfig = {primitives: [{id: 'canonical-json', names: ['canonicalize'], calls: ['JSON.stringify', 'sort']}]};
+  // The shape of a module that checks a saved hash and, elsewhere, puts its work in order.
+  const factory = (more = '', result = 'matches, inOrder, byTime') => `export function make(hashOf) {
+    const hash = content => hashOf(JSON.stringify(content));
+    function matches(row) { return hash(row.content) === row.hash; }
+    function inOrder(rows) { rows.sort((a, b) => a.turn - b.turn || a.updated - b.updated); return rows; }
+    function byTime(ids, seen) { ids.sort((a, b) => seen.get(a)[0] - seen.get(b)[0]); }
+    ${more}
+    return {${result}};
+  }\n`;
+  const ordered = 'const ordered = v => { const rows = Object.entries(v).map(([k, x]) => ({k, x})); rows.sort((a, b) => a.k < b.k ? -1 : 1); return rows; };';
+  const encodeWith = source => `const encode = v => typeof v !== 'object' ? JSON.stringify(v) : ${source}(v).map(({k, x}) => JSON.stringify(k) + ':' + encode(x)).join();`;
+  const files = {
+    'unrelated.mjs': factory(),
+    'copy-in-one.mjs': factory('const own = v => JSON.stringify(Object.fromEntries(Object.entries(v).sort()));'),
+    'copy-in-two.mjs': factory(`const keys = v => Object.keys(v).sort(); const encode = v => keys(v).map(k => JSON.stringify(k) + ':' + JSON.stringify(v[k])).join();`),
+    'copy-by-record.mjs': factory(`${ordered} ${encodeWith('ordered')}`),
+    'copy-by-third.mjs': factory(`${ordered} const pass = v => ordered(v); ${encodeWith('pass')}`),
+    'copy-by-alias.mjs': factory(`${ordered} const other = {rows: ordered}; ${encodeWith('other.rows')}`),
+    'copy-by-caller.mjs': factory('const text = rows => JSON.stringify(rows); const own = v => { const rows = Object.entries(v); rows.sort((a, b) => a.turn - b.turn); return text(rows); };'),
+    'replacer.mjs': factory('const own = (v, names) => JSON.stringify(v, names);'),
+    'compares-text.mjs': factory('function names(list) { list.sort((a, b) => a.localeCompare(b)); }'),
+    'sorts-outside.mjs': factory('', 'matches, all: v => Object.keys(v).sort()'),
+    'named.mjs': factory().replace('make', 'canonicalize'),
+  };
+  const p = project(t, files, canonicalConfig);
+  for (const f of Object.keys(files)) p.scan(f);
+  const found = p.found.violation.map(r => `${r.file}:${r.detail}`);
+  assert.deepEqual(found.filter(f => f.startsWith('unrelated.mjs')), []);
+  assert.ok(found.includes('named.mjs:canonical-json:canonicalize'));
+  for (const f of Object.keys(files).filter(f => !['unrelated.mjs', 'named.mjs'].includes(f))) assert.ok(found.includes(`${f}:canonical-json:make`), f);
+});
+
 test('a type-only re-export of a waived dependency namespace is not a runtime namespace escape', t => {
   const p = project(t, {
     'helper.ts': '// thin-plugin-waiver primitive:execution-readback -- status display only\nexport function show(c: any) { return c.getTxByHash("h"); }\n',

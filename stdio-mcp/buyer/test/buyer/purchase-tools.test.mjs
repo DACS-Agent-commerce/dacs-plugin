@@ -1,12 +1,12 @@
 // The four tools on a server that another program made, as the plugin entry adds them. No wallet, no node and no Directory is reached.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { BUYER_APPROVAL_ORIGIN, registerPurchaseTools } from '../../src/purchase-tools.mjs';
+import { BUYER_APPROVAL_ORIGIN, PURCHASE_TOOL_NAMES, registerPurchaseTools } from '../../src/purchase-tools.mjs';
 import { connectTools, expectResult, expectSharedRegistration, watchRegistrations } from '../helpers/tool-client.mjs';
 
 const DIRECTORY = 'https://directory.invalid', refused = { code: 'buyer_operation_refused' };
@@ -39,6 +39,15 @@ test('the four tools join the server of another program, and nothing opens or as
   await closing;
   expectResult(await call('dacs_buy', coords), refused, true);
   assert.deepEqual(files(), before);
+});
+
+test('the exported list and its type name exactly the tools that are registered', async t => {
+  const seen = watchRegistrations(t), { config, server } = setup(t);
+  await registerPurchaseTools(server, config).close();
+  assert.ok(Object.isFrozen(PURCHASE_TOOL_NAMES));
+  assert.deepEqual([...PURCHASE_TOOL_NAMES], seen.map(({ name }) => name));
+  const [, typed] = /export const PURCHASE_TOOL_NAMES: readonly \[([^\]]+)\];/.exec(readFileSync(new URL('../../src/purchase-tools.d.mts', import.meta.url), 'utf8'));
+  assert.deepEqual(typed.split(', ').map(name => name.slice(1, -1)), [...PURCHASE_TOOL_NAMES]);
 });
 
 test('a node address that cannot be used refuses only the Listing check', async t => {

@@ -1034,7 +1034,7 @@ test('no tool and no other module can start the command', async () => {
   // Nothing here can sign, send, open a wallet session, read stdin or read a keystore passphrase.
   assert.deepEqual([...own.matchAll(/from '([^']+)'/g)].map(match => match[1]).sort(), [
     '../dist/amount.js', '../dist/spend.js', './approval-terminal.mjs', './cold-status.mjs', './daily-limit.mjs', './fee-ceilings.mjs',
-    './outcomes.mjs', './purchase-id.mjs', './purchase-store.mjs', './reservation-lane.mjs', './runtime.mjs',
+    './outcomes.mjs', './purchase-id.mjs', './purchase-settings.mjs', './purchase-store.mjs', './reservation-lane.mjs', './runtime.mjs',
     '@kynesyslabs/dacs-client/wallet/effect-history', 'node:fs', 'node:tty', 'node:url', 'node:util',
   ]);
   assert.doesNotMatch(own, /import\(|stdin|DEMOS_KEYSTORE_PASSPHRASE|openKeystoreWalletSession|createStepSessionOpener|step-wallet|wallet-for|\.\.\.process\.env|Object\.(?:keys|entries|values)\(process\.env/i);
@@ -1296,12 +1296,13 @@ test('the command resolves mismatched purchases over the real purchase factory a
   }));
   await seed.close();
 
-  // The shipped command itself, with every setting that the guide names: it stops before the wallet and changes no file.
+  // The shipped command itself, with every setting that the guide names. Its node name never resolves, so it stops before the wallet and changes no file.
   const files = () => Object.fromEntries(readdirSync(dir, {recursive: true}).filter(name => !/-(?:wal|shm)$/.test(name) && statSync(join(dir, name)).isFile()).sort()
     .map(name => [name, createHash('sha256').update(readFileSync(join(dir, name))).digest('hex')]));
   const kept = files(), shipped = await runGuarded([linkedId], {env: {DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1',
-    DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: key, DEMOS_RPC_URL: 'https://rpc.invalid/', DACS_DIRECTORY_ORIGIN: 'https://directory.invalid'}});
-  assert.deepEqual([shipped.code, shipped.shown.trimEnd().split(/\r?\n/), shipped.stdout, shipped.stderr], [1, [NOTICE, NOT_YET], '', '']);
+    DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: key, DACS_CHAIN_RPC_URL: 'https://rpc.invalid/', DACS_TRUSTED_NODE_PUBLIC_KEY: trustedNode.publicKey, DACS_DIRECTORY_ORIGIN: 'https://directory.invalid'}});
+  const stoppedAtNode = 'Opening stopped. Earlier work may have completed. Close the app and check the records again. (testnet_admission_refused)';
+  assert.deepEqual([shipped.code, shipped.shown.trimEnd().split(/\r?\n/), shipped.stdout, shipped.stderr], [1, [NOTICE, stoppedAtNode], '', '']);
   assert.deepEqual(files(), kept);
 
   const runFactoryCommand = async (id, settings = {}) => {

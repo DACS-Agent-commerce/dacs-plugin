@@ -1,0 +1,9 @@
+{
+  "kind": "plugin-regression:stdio",
+  "runner": "node-test",
+  "files": ["test/thin-plugin-inventory.test.mjs"],
+  "required": [
+    {"file": "test/thin-plugin-inventory.test.mjs", "test": "the inventory keeps the forbidden-directory fence"},
+    {"file": "test/thin-plugin-inventory.test.mjs", "test": "the inventory keeps all six primitive families"}
+  ]
+}

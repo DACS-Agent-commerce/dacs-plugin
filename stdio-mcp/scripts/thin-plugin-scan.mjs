@@ -412,6 +412,52 @@ export function createModuleScanner(context) {
       check(root);
       return sawStringify && allKeyComparisons;
     };
+    // Second narrow exemption: a function that holds other functions, where those that serialize and those that sort do
+    // not use each other, directly or through a third one. Every sort must put a list in order in place by named fields or
+    // map lookups of its two records, so it sorts no keys, and every JSON.stringify takes one argument, so no replacer sorts.
+    const isRecordSort = n => {
+      const by = n.arguments?.[0];
+      if (n.arguments?.length !== 1 || !ts.isExpressionStatement(n.parent) || !(ts.isArrowFunction(by) || ts.isFunctionExpression(by))) return false;
+      const params = by.parameters.map(p => ts.isIdentifier(p.name) && !p.initializer && !p.dotDotDotToken ? p.name.text : null);
+      const readsRecord = x => {
+        if (ts.isIdentifier(x) && params.includes(x.text) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x)) {
+          const p = x.parent, isCallee = ts.isCallExpression(p.parent) && p.parent.expression === p;
+          const isField = ts.isPropertyAccessExpression(p) && !isCallee;
+          const isLookup = ts.isCallExpression(p) && p.expression !== x && ts.isPropertyAccessExpression(p.expression) && p.expression.name.text === 'get';
+          if (!isField && !isLookup) return false;
+        }
+        return !ts.forEachChild(x, child => !readsRecord(child));
+      };
+      return params.length === 2 && !params.includes(null) && readsRecord(by.body);
+    };
+    const isUnrelatedRecordOrder = root => {
+      if (!root.body || !ts.isBlock(root.body)) return false;
+      const partOf = (node, names) => {
+        const part = {names, uses: new Set(), texts: [], sorts: []};
+        const collect = n => {
+          if (ts.isIdentifier(n)) part.uses.add(n.text);
+          if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+            const callee = n.expression.getText(ast);
+            if (/(^|\.)JSON\.stringify$/.test(callee)) part.texts.push(n);
+            if (/(^|\.)sort$/.test(callee)) part.sorts.push(n);
+          }
+          ts.forEachChild(n, collect);
+        };
+        collect(node);
+        return part;
+      };
+      const parts = root.body.statements.flatMap(s => ts.isFunctionDeclaration(s) && s.name ? [partOf(s, [s.name.text])]
+        : ts.isVariableStatement(s) ? s.declarationList.declarations.map(d => partOf(d, bindingNames(d.name).map(id => id.text))) : []);
+      const whole = partOf(root, []), sum = kind => parts.reduce((count, part) => count + part[kind].length, 0);
+      // A call outside the named parts could join them, so it ends the exemption.
+      if (sum('texts') !== whole.texts.length || sum('sorts') !== whole.sorts.length) return false;
+      if (!whole.sorts.every(isRecordSort) || !whole.texts.every(n => n.arguments?.length === 1 && !ts.isSpreadElement(n.arguments[0]))) return false;
+      return parts.filter(part => part.texts.length || part.sorts.length).every(part => {
+        const reached = new Set([part]);
+        for (const from of reached) for (const to of parts) if (to.names.some(name => from.uses.has(name))) reached.add(to);
+        return ![...reached].some(({texts, sorts}) => part.texts.length ? sorts.length : texts.length);
+      });
+    };
     const primitive = (node, name, rules = config.primitives) => {
       if (!name || !node) return;
       // Declaration-only signatures (.d.ts, declare, overloads) carry no implementation.
@@ -421,7 +467,7 @@ export function createModuleScanner(context) {
       for (const rule of rules) {
         const named = rule.names?.includes(name);
         const structural = fnLike && (rule.calls?.length || rule.references?.length) && matches(rule, body)
-          && !(rule.id === 'canonical-json' && isKeyListComparisonOnly(target));
+          && !(rule.id === 'canonical-json' && (isKeyListComparisonOnly(target) || isUnrelatedRecordOrder(target)));
         if (!named && !structural) continue;
         const w = commentWaivers.find(w => w.primitive === rule.id && [line - 1, line].includes(w.line));
         if (w && w.reason.length >= 8) { w.used = true; report.waiver({file: rel(file), line, primitive: rule.id, reason: w.reason}); }

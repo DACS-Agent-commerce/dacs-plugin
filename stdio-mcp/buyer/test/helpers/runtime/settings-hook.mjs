@@ -13,7 +13,8 @@ globalThis.__RESOLVE_REFS__ = {};
 registerHooks({
   resolve(specifier, context, next) {
     const resolved = next(specifier, context);
-    if (context.parentURL?.endsWith('/resolve-purchase.mjs')) {
+    // The settings loader builds the config through runtime.mjs, so its import is noted too.
+    if (['/resolve-purchase.mjs', '/purchase-settings.mjs'].some(name => context.parentURL?.endsWith(name))) {
       if (resolved.url === realRuntimeUrl) return { url: rtWrap, shortCircuit: true };
       if (resolved.url === realColdUrl) return { url: coldWrap, shortCircuit: true };
     }

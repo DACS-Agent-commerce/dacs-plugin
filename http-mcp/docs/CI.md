@@ -347,8 +347,8 @@ wrote to stderr or any line it wrote to stdout all stay failures. When the file
 loads again its entry fails the run as a known failure that now passes, and is
 removed.
 
-`test/known-failures.json` holds 202 entries. Of these, 172 are carry-over entries.
-The 30 `main-defect` entries include the seller-disposition payment-path case.
+`test/known-failures.json` holds 200 entries. Of these, 171 are carry-over entries.
+The 29 `main-defect` entries include the seller-disposition payment-path case.
 
 - The seller-disposition case was recorded in the source repository as
   observing 7 CREATEs instead of 5. That entry does not describe this
