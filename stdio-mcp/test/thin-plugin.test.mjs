@@ -13,7 +13,7 @@ test('a minimal synthetic fixture passes all five explicit entries', t => {
   assert.equal(r.exitCode, 0);
   assert.equal(r.status, 'pass');
   assert.deepEqual(r.entries.map(e => e.name), names);
-  assert.ok(r.entries.every(e => e.reachesClient));
+  assert.ok(r.entries.every(e => e.reachesClient && e.callbackReachesClient));
 });
 
 test('a missing configured handler cannot pass', t => {
@@ -90,7 +90,7 @@ test('a type-only client import does not count as reaching the client', t => {
 
 test('a type-only import-equals does not reach the client; an ordinary one does', t => {
   for (const [line, exitCode] of [[`import type sdk = require('${CLIENT}');`, 1], [`import sdk = require('${CLIENT}');`, 0]]) {
-    const f = fixture(t); f.put('src/server.ts', `${line}\n${names.map(n => `server.registerTool('${n}', {}, () => {});`).join('\n')}`);
+    const f = fixture(t); f.put('src/server.ts', `${line}\n${names.map(n => `server.registerTool('${n}', {}, () => ${exitCode ? '{}' : 'sdk'});`).join('\n')}`);
     const r = f.run();
     assert.equal(r.exitCode, exitCode, line);
     assert.ok(r.entries.every(e => e.reachesClient === !exitCode), line);
@@ -99,7 +99,7 @@ test('a type-only import-equals does not reach the client; an ordinary one does'
 
 test('a relative graph with JS-to-TS substitution and a cycle reaches the client', t => {
   const f = fixture(t);
-  f.put('src/server.ts', `${names.map(n => `server.registerTool('${n}', {}, () => {});`).join('\n')}\nexport * from './middle.js';`);
+  f.put('src/server.ts', `import {sdk} from './middle.js';\n${names.map(n => `server.registerTool('${n}', {}, () => sdk);`).join('\n')}\nexport * from './middle.js';`);
   f.put('src/middle.ts', `import './server.js'; export * from '${CLIENT}';`);
   assert.equal(f.run().exitCode, 0);
 });
@@ -339,7 +339,7 @@ test('argument-index and scan-only-root grammar passes positive controls and ref
   // One tool is registered with its name in argument 1, so only an object row can find it.
   const appTool = row => {
     const f = fixture(t), server = fs.readFileSync(path.join(f.root, 'src/server.ts'), 'utf8');
-    f.put('src/server.ts', server.replace(`server.registerTool('dacs_search', {}, () => sdk);`, `registerAppTool(server, 'dacs_search', {});`));
+    f.put('src/server.ts', server.replace(`server.registerTool('dacs_search', {}, () => sdk);`, `registerAppTool(server, 'dacs_search', {}, () => sdk);`));
     f.config.registrationCalls = [row];
     return f.run();
   };
@@ -395,7 +395,7 @@ test('sameAs gives an entry its own row with its target\'s result, and refuses i
   const pass = f.run();
   assert.equal(pass.exitCode, 0);
   assert.deepEqual(pass.entries.map(e => e.name), names);
-  assert.deepEqual(pass.entries[2], {name: 'dacs_buy_prepare', modules: ['src/server.ts'], reachesClient: true});
+  assert.deepEqual(pass.entries[2], {name: 'dacs_buy_prepare', modules: ['src/server.ts'], reachesClient: true, callbackReachesClient: true, terminal: 'client'});
 
   // Target that does not reach client propagates reachesClient: false to the sameAs row
   const g = fixture(t);
@@ -404,8 +404,8 @@ test('sameAs gives an entry its own row with its target\'s result, and refuses i
   g.config.entries[3] = {name: 'dacs_buy', modules: [{file: 'src/no-client.js', registration: 'dacs_buy'}]};
   const noClient = g.run();
   assert.equal(noClient.exitCode, 1);
-  assert.deepEqual(noClient.entries[2], {name: 'dacs_buy_prepare', modules: ['src/no-client.js'], reachesClient: false});
-  assert.deepEqual(noClient.entries[3], {name: 'dacs_buy', modules: ['src/no-client.js'], reachesClient: false});
+  assert.deepEqual(noClient.entries[2], {name: 'dacs_buy_prepare', modules: ['src/no-client.js'], reachesClient: false, callbackReachesClient: false, terminal: 'client'});
+  assert.deepEqual(noClient.entries[3], {name: 'dacs_buy', modules: ['src/no-client.js'], reachesClient: false, callbackReachesClient: false, terminal: 'client'});
 
   // Invalid forms: absent target, target that is itself a sameAs, self-target, both sameAs and modules
   for (const [label, edit] of [

@@ -326,7 +326,7 @@ const STDIO_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare stdio --can
  * The SHA-256 of .github/workflows/stdio-mcp.yml. Provenance: written fresh in this PR from stdio's workflow tests; no carried source.
  * A change to the file must update this value in the same PR.
  */
-const STDIO_WORKFLOW_SHA256 = '59646449e6ace4b53eb89353c496ecee5c68ff81a64def1e7783838495c291bd';
+const STDIO_WORKFLOW_SHA256 = 'ac87346db96ecba6b7203cbd8954e0e53675c1c11e9c85de8b4156c791a451f8';
 
 test('stdio-mcp.yml matches its own recorded SHA-256 (written fresh in this PR from stdio\'s workflow tests, no carried source), runs the validation step after the last setup-node and before npm ci, and has the three shared-input additions in both the push and pull-request filters', async (t) => {
   const text = readWorkflow(STDIO_WORKFLOW);
@@ -539,8 +539,9 @@ function assertBuyerSetup(text) {
   assert.equal(shard.length, 1, 'a shard ends with the buyer tests');
   assert.equal(setting(shard[0], 'TMPDIR'), '${{ runner.temp }}', 'the results file has a folder');
   assert.match(installed[0], /^ {8}run: npm run test:buyer:installed$/m);
-  assert.equal(setting(installed[1], 'node-version'), '"20.19.0"');
-  assert.deepEqual(installed.slice(2).map(commandOf), ['node --test buyer/test/installed/purchase-floor.test.mjs buyer/test/installed/store-floor.test.mjs', 'npm run test:buyer:floor'], 'the floor tests run last, on Node 20.19.0');
+  assert.equal(commandOf(installed[1]), 'npm run test:thin-plugin', 'thin-plugin tests run on Node 22.23.3 after buyer:installed');
+  assert.equal(setting(installed[2], 'node-version'), '"20.19.0"');
+  assert.deepEqual(installed.slice(3).map(commandOf), ['node --test buyer/test/installed/purchase-floor.test.mjs buyer/test/installed/store-floor.test.mjs', 'npm run test:buyer:floor'], 'the floor tests run last, on Node 20.19.0');
   assertBuyerResult(text);
   // The condition of the last job is the one exception; assertBuyerResult fixes its place.
   const conditional = text.replace(jobs.buyer, () => jobs.buyer.replace(LAST_JOB_CONDITION, ''));
@@ -572,6 +573,7 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
   refused('buyer-tests', '/3\n', '/3 || true\n', 'a tolerated failure');
   refused('buyer-installed', '        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true', 'a tolerated failure');
   refused('buyer-installed', '        run: npm run test:buyer:installed', '        if: always()\n        run: npm run test:buyer:installed', 'a conditional step');
+  refused('buyer-installed', '      - run: npm run test:thin-plugin\n', '', 'no thin-plugin tests');
   refused('buyer-installed', '      - run: npm run test:buyer:floor\n', '', 'no floor tests');
   refused('buyer-installed', 'node-version: "20.19.0"', 'node-version: "22.23.3"', 'floor tests on another Node');
   const expectedPaths = [

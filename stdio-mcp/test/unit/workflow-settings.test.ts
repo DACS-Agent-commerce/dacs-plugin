@@ -11,7 +11,7 @@
  *     setup-node installs the leg's own version. The versions are exact, and the 20.19 leg
  *     is the floor in package.json "engines", not whichever 20.19 patch is newest.
  *  5. The steps are checkout, setup, the shared SDK archives, runtime restore, validation, cache seeding, npm ci
- *     --ignore-scripts, typecheck, test, the thin-plugin tests and build in stdio-mcp/, in that
+ *     --ignore-scripts, typecheck, test, build and the thin-plugin tests in stdio-mcp/, in that
  *     order and nothing else.
  *  6. No top-level, job or step key outside the ones it uses, since others could skip a step,
  *     mask a failure or widen access.
@@ -174,8 +174,8 @@ const CHECKS = {
       ['run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"'],
       ['run: npm run typecheck'],
       ['run: npm test'],
-      ['run: npm run test:thin-plugin'],
       ['run: npm run build'],
+      ['run: npm run test:thin-plugin'],
     ]);
   },
 
@@ -239,7 +239,7 @@ test('workflow: the Node legs are exact versions, and the first is the floor in 
   assert.equal(`>=${NODE_VERSIONS[0]}`, pkg.engines.node);
 });
 
-test('workflow: checkout, pack the pinned SDK on Node 22, restore the matrix runtime, validate the candidate, seed the cache, install, typecheck, test and build in order, and nothing else', { skip }, () => {
+test('workflow: checkout, pack the pinned SDK on Node 22, restore the matrix runtime, validate the candidate, seed the cache, install, typecheck, test, build and thin-plugin tests in order, and nothing else', { skip }, () => {
   CHECKS.steps(real());
 });
 
