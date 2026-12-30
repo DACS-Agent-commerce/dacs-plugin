@@ -625,7 +625,7 @@ export function createPayDriver({
               const interrupted = renewed.get(purchaseId)?.voided && (!error?.code || error.code === 'buyer_operation_refused');
               if (!claimDone && !saved?.claimTried && !isSellerAnswer(error) && (interrupted || ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code))
                 && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
-              return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory);
+              return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory, { justWithdrawn: withdrawn });
             }
           } };
 

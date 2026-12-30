@@ -202,8 +202,7 @@ for (const reason of ['ended', 'elapsed', 'been superseded']) test(`the final wa
   assert.deepEqual(saved.held, superseded ? ['anchor', 'payment'] : ['anchor']);
   const next = await world.startAnchored('second-report', { newPurchase: true });
   if (superseded) {
-    assert.equal(next.id, id);
-    assert.notEqual(next.startRes.code, null);
+    assert.deepEqual([next.startRes.code, next.id], ['purchase_wallet_blocked', id]);
     const after = world.effects();
     assert.deepEqual([after.signatures, after.confirms, after.broadcasts], [0, 0, 0]);
     assert.deepEqual((await world.saved(id)).debits, saved.debits);
