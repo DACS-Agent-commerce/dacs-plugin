@@ -41,8 +41,11 @@ async function main({ home, side, name, when, marked, startAt, refuseInWallet })
   world.on('wallet.request', async (run, request) => {
     if (request.method !== 'sendTransaction') return run();
     if (!refuseInWallet) throw new OperationError('paid_approval_height', 'paid_approval_height');
-    // Let the client save its refusal before the process stops in the withdrawal.
-    world.node.onCall = () => { throw new TypeError('fetch failed'); };
+    // Let the domain check pass. A failed signing read after the wallet takes
+    // the request lets the client save its refusal before the withdrawal.
+    world.node.onCall = ({ message }) => {
+      if (message === 'getLastBlockNumber' || message === 'getAddressNonce') throw new TypeError('fetch failed');
+    };
     try { return await run(); } finally { world.node.onCall = null; }
   });
   const { id, terms, expiresAt } = world.newest();
