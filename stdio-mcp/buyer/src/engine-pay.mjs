@@ -567,7 +567,11 @@ export function createPayDriver({
               if (shortWindow(error)) throw error;
               if (isStopped?.() || (!isSellerAnswer(error) && error?.code === 'writes_stopped')) refuse('writes_stopped');
               // Let the next step recheck a saved preview after a temporary refusal before the first claim.
-              if (!claimDone && !saved?.claimTried && !isSellerAnswer(error) && ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code) && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
+              // An interrupted replacement page or save has already voided the previous yes.
+              // Only a matching saved replacement can survive the next step's preview check.
+              const interrupted = renewed.get(purchaseId)?.voided && (!error?.code || error.code === 'buyer_operation_refused');
+              if (!claimDone && !saved?.claimTried && !isSellerAnswer(error) && (interrupted || ['rpc_unavailable', 'wallet_unavailable'].includes(error?.code))
+                && paySlot(owner, purchaseId)?.writeState === 'approved') throw error;
               return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory);
             }
           } };
