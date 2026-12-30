@@ -1,10 +1,10 @@
 // Seller-marked errors never trigger local retry, rethrow, or cancellation branches in the payment step.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { needsWalletProof } from '../../src/wallet-ending.mjs';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle } from '../helpers/pay-world.mjs';
 
 const { OperationError, SellerRefusedError } = await import('@kynesyslabs/dacs-client');
+const { needsWalletProof } = await import('../../src/wallet-ending.mjs');
 
 let template;
 const getTemplate = async t => (template ??= await createAnchoredTemplate(t));
