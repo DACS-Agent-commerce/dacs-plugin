@@ -1,18 +1,34 @@
+import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { contentHash, paymentEvidenceAddress, sellerFulfilmentId } from '@kynesyslabs/dacs';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { sellerContentForModel } from '../src/mcp/seller-content.mjs';
 // Read as a namespace, so each test below fails on its own assertion where an export is absent.
 import * as sellerContent from '../src/mcp/seller-content.mjs';
-import { deliveryEvidenceAddress, DEM_DECIMAL, OperationError, protocolView, PURCHASE_STATUS_HELP, sellerFailureCause } from '@kynesyslabs/dacs-client';
+const client = await import('@kynesyslabs/dacs-client');
+const { deliveryEvidenceAddress, DEM_DECIMAL, OperationError, protocolView, PURCHASE_STATUS_HELP, sellerFailureCause } = client;
+const { createKeylessEvidenceSource } = await import('@kynesyslabs/dacs-client/node-wallet');
+const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
+const { buildUnsignedIdentityBundle } = await import(new URL('./dacs/listing.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
+import { createAccountService } from '../src/accounts.mjs';
+import { createOperationStore } from '../src/operations.mjs';
+import { openDatabase } from '../src/store/database.mjs';
+import { createChallengeService, PURPOSES } from '../src/wallet/challenges.mjs';
 import { sellerIdentityText, SELLER_IDENTITY_NOTE } from '../src/seller-identities.mjs';
 import { GITHUB_DISPLAY_ONLY_PREFIX, GITHUB_VET_STATUS } from '../src/identity-signals/github.mjs';
 import { IDENTITY_READ_LIMITS } from '../src/identities.mjs';
 import { sellerValue, decodeSellerData, outsideEnvelopes, modelReport } from './helpers/model-report.mjs';
 import { cases, config, ctx, hostileText, injection, logger, report, setup as sellerFixture } from './fixtures/mcp-seller-content.mjs';
-import { fixtureListing } from './fixtures/listings.mjs';
+import { fixtureListing, fixtureLocator } from './fixtures/listings.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
+import { openHeldTransport, testClock, PUBLIC_ORIGIN } from './helpers/relay-world.mjs';
+import { createAnsweringSeller, payableParts } from './helpers/answering-seller.mjs';
+import { createStorageNode } from './helpers/storage-node.mjs';
+import { limitKeepingWallet } from './helpers/limit-keeping-wallet.mjs';
 
 // Read the installed client's own records and amount rules in the same way as the payment fixtures.
 const clientModule = file => import(new URL(file, import.meta.resolve('@kynesyslabs/dacs-client')));
@@ -569,6 +585,55 @@ for (const on of views) test(titled(on, 'a stored seller price longer than a Dem
   assert.deepEqual([sellerValue(over.amount), sellerValue(over.amountOs)], ['9'.repeat(OS_MAX - 8), tooLong]);
 });
 
+// Restored from 551d692697d616de30b9d8c7df83a6eff7fd5178: a purchase stored with an over-long price
+// before the listing bound is shown by get_account_status as fixed prose, whatever its length.
+for (const on of views) test(titled(on, 'after an upgrade, get_account_status shows a purchase stored with an over-long price as fixed prose, whatever its length'), async (t) => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const now = () => Date.parse(iso);
+  const accounts = createAccountService({ db, builtinIssuer: 'https://test.invalid', now });
+  const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now });
+  const buyer = createEphemeralWallet(), seller = createEphemeralWallet();
+  const ch = challenges.issue({ purpose: PURPOSES.LOGIN, address: buyer.address, binding: {} });
+  challenges.verifyAndConsume({ challengeId: ch.challengeId, purpose: PURPOSES.LOGIN, expectedBinding: { address: buyer.address }, signature: buyer.signHex(ch.message), consumedBy: 'login' });
+  const account = accounts.loginWithWallet({ address: buyer.address, challengeId: ch.challengeId });
+  const ops = createOperationStore({ db, handoffSecret: 'TEST-only-delivery'.repeat(2), now });
+  const terms = { network: 'demos-testnet', rail: 'demos-native:DEM', buyer: { accountId: account.id, wallet: buyer.address },
+    seller: { claim: seller.claim, payee: seller.address }, listing: { listingId: 'legacy-price', version: 1, contentHash: 'a'.repeat(64) },
+    price: { amount: '1', currency: 'DEM', amountOs: '1000000000' }, approvalExpiresAt: new Date(now() + 3_600_000).toISOString() };
+  const { operation: { id } } = ops.createIdempotent({ accountId: account.id, kind: 'purchase', idempotencyKey: 'legacy-price-1',
+    request: { listingId: 'legacy-price', version: 1, seller: seller.claim }, status: 'awaiting_approval', terms, termsHash: contentHash(terms),
+    expiresAt: terms.approvalExpiresAt });
+  // The row as the earlier build writes it: purchaseSupport's price, and the terms hash over it.
+  const store = (amount, amountOs) => {
+    const saved = JSON.parse(db.prepare('SELECT terms FROM operations WHERE id = ?').get(id).terms);
+    saved.price = { amount, currency: 'DEM', amountOs };
+    db.prepare('UPDATE operations SET terms = ?, terms_hash = ? WHERE id = ?').run(JSON.stringify(saved), contentHash(saved), id);
+  };
+  const base = setup().services;
+  const server = serverFor({ ...base, accounts, ops, agents: { list: () => [] } }, on);
+  t.after(() => server.close());
+  const accountCtx = { http: { authInfo: { scopes: ctx.http.authInfo.scopes, extra: { issuer: account.issuer, subject: account.subject } } } };
+  const results = new Set();
+  // 10,000 digits, one OS digit over the bound, and the same with a fraction.
+  for (const [amount, amountOs] of [['9'.repeat(10_000), `${'9'.repeat(10_000)}000000000`], ['9'.repeat(OS_MAX - 8), `${'9'.repeat(OS_MAX - 8)}000000000`],
+    [`${'9'.repeat(OS_MAX - 8)}.5`, `${'9'.repeat(OS_MAX - 8)}500000000`]]) {
+    store(amount, amountOs);
+    const out = await call(server, 'get_account_status', accountCtx);
+    assert.equal(out.isError, undefined, `${amount.length}: the output schema is unchanged`);
+    assert.deepEqual(out.structuredContent.purchases.map((p) => [p.operationId, p.amount]), [[id, ACCOUNT_PROSE]], `${amount.length} characters`);
+    assert.equal(longRun.test(JSON.stringify(out.structuredContent)), false, `${amount.length}: structured content`);
+    assert.equal(longRun.test(out.content[0].text), false, `${amount.length}: summary`);
+    results.add(JSON.stringify(out));
+  }
+  assert.equal(results.size, 1, 'the stored price length does not show');
+  // Prices within the bound are shown exactly as before.
+  for (const [amount, amountOs] of [['9'.repeat(OS_MAX - 9), `${'9'.repeat(OS_MAX - 9)}000000000`], [`${'9'.repeat(OS_MAX - 9)}.999999999`, longest], ['1.5', '1500000000'], ['0.000000001', '1']]) {
+    store(amount, amountOs);
+    assert.deepEqual((await call(server, 'get_account_status', accountCtx)).structuredContent.purchases.map((p) => p.amount), [`${amount} DEM`]);
+  }
+});
+
 // A refusal is main's failure() with either switch. The funding block, with
 // the funding page on or off, keeps the same bound: its amounts raw only as
 // canonical DEM decimals, a longer one labelled, its sentence then fixed prose.
@@ -817,6 +882,97 @@ for (const on of views) test(titled(on, 'main\'s written: false mark stays raw i
   }
   // Only get_purchase_status shows history now; the rule holds for any purchase result.
   assert.equal(sellerContentForModel({ history: [{ data: { written: false } }] }, { purchase: true }).history[0].data.written, false);
+});
+
+// Restored from 551d692697d616de30b9d8c7df83a6eff7fd5178: prepared with an Agreement-context provider,
+// planned after a cold DB/journal restart without one; every purchase tool keeps written: false raw.
+for (const on of views) for (const funding of fundings) test(titled(on, fundingTitled(funding, 'through MCP, a plan read after a restart without the Agreement-context provider shows written: false raw in every purchase tool')), async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'diag-written-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const clock = testClock(Math.ceil(Date.now() / 1000) * 1000), storage = createStorageNode(clock);
+  const held = await openHeldTransport({ clock, readNode: (url, call) => storage.readNode(url, call) });
+  t.after(() => held.close());
+  const seller = createAnsweringSeller({ held, clock, node: storage }), buyer = createEphemeralWallet();
+  const { network, chainIdentity, endpoint: rpcUrl } = held.transport.pins, payable = payableParts(held);
+  const chain = { network, pinnedIdentity: chainIdentity, networkIdentity: async () => ({ identity: chainIdentity, mode: 'public-chain-read' }),
+    getTransactionFees: async () => 1_000_000_000n, getAddressBalance: async () => 100_000_000_000n, getAddressNonce: async () => 0 };
+  const verification = { transactable: true, listing: seller.listing, price: { amount: '2.5', currency: 'DEM', amountOs: '2500000000' }, contentHash: seller.listingPin.contentHash,
+    anchor: { kind: 'storage-program', locator: fixtureLocator(seller.wallet.address) }, payee: seller.wallet.address, checks: [], evidence: { chainMode: 'public-chain-read' } };
+  const stopped = () => false;
+  let calls = 0, account;
+  const provider = { authority: 'test-written-provider', resolve: async () => { calls += 1; return { disposition: 'indeterminate', reason: 'TEST unexpected provider read' }; } };
+  const evidenceJournal = openDurableWalletJournal({ path: join(dir, 'evidence.db'), mode: 'create' });
+  const { evidenceSourceCapability } = await createKeylessEvidenceSource({ admission: held.admission, owner: held.owner, journal: evidenceJournal, stopped, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS });
+  t.after(() => evidenceSourceCapability.close().finally(() => evidenceJournal.close()));
+  const nativePaymentEvidence = client.createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSourceCapability, now: clock.now });
+  const dbPath = join(dir, 'purchases.db'), journalPath = join(dir, 'wallet.db');
+  const open = (mode, agreementContext) => {
+    const db = openDatabase(dbPath);
+    const accounts = createAccountService({ db, builtinIssuer: 'https://test.invalid', now: clock.now });
+    const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now });
+    if (mode === 'create') {
+      const ch = challenges.issue({ purpose: PURPOSES.LOGIN, address: buyer.address, binding: {} });
+      challenges.verifyAndConsume({ challengeId: ch.challengeId, purpose: PURPOSES.LOGIN, expectedBinding: { address: buyer.address }, signature: buyer.signHex(ch.message), consumedBy: 'login' });
+      account = accounts.loginWithWallet({ address: buyer.address, challengeId: ch.challengeId });
+    }
+    const ops = createOperationStore({ db, handoffSecret: 'TEST-only-delivery'.repeat(2), now: clock.now });
+    const journal = openDurableWalletJournal({ path: journalPath, mode });
+    const coordinates = client.createCoordinateStore({ db }), store = client.createSqlitePurchaseStore();
+    const unused = name => () => { throw new Error('unused ' + name); };
+    const sellerTransport = client.createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: () => null,
+      sessionPolicyFor: unused('sessionPolicyFor'), endpointProofFor: unused('endpointProofFor'), effectBoundary: { signerFor: unused('signerFor') } });
+    const walletFactory = () => limitKeepingWallet({ getPublicAccount: () => ({ address: buyer.address }), getWriteProfile: () => ({ profile: client.DEVNET_AGREEMENT_PROFILE, network, transactionKinds: [client.DEVNET_AGREEMENT_KIND] }),
+      request: async () => { throw new Error('unexpected wallet'); } }, { signer: buyer, feesOs: () => 1_000_000_000n });
+    const protocol = client.createProtocolPurchases({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain,
+      feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, listingVerifier: { verify: async () => verification }, service: { kind: 'fixed-text' }, ...payable.options,
+      dacsProtocol: { ...payable.dacsProtocol, sellerTransport, nativePaymentEvidence, walletAgreement: { rpcUrl, network, journal, walletFactory, sourceCapability: held.transport, signer: null },
+        ...(agreementContext ? { agreementContext } : {}) } });
+    const service = client.createPurchaseService({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain,
+      verifier: { verify: async () => verification }, protocol, accounts,
+      purposes: PURPOSES, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, challenges,
+      config: { publicOrigin: PUBLIC_ORIGIN, demAmountEncoding: 'os-string' } });
+    return { db, accounts, ops, journal, service, close() { db.close(); journal.close(); } };
+  };
+  let app = open('create', provider);
+  const args = { listingId: seller.listing.listingId, version: 1, seller: seller.wallet.claim, protocol: 'dacs-sr2-wallet-agreement', idempotencyKey: 'written-no-provider' };
+  const prepared = await app.service.prepare({ accountId: account.id, ...args });
+  assert.equal(prepared.operation.status, 'agreement_pending');
+  const id = prepared.operation.id, token = new URL(prepared.approvalUrl).hash.slice(3);
+  // source-demo-seller-transport.mjs always declares delegation; save a non-delegated buyer identity and challenge scope
+  // so agreementPlan reaches resolveAgreementContext (protocol-purchases.mjs:2479-2482) without an external seller session.
+  const identity = buildUnsignedIdentityBundle({ address: buyer.address, presentedAt: clock.now(), sessionNonce: 'aa'.repeat(32) });
+  const stored = app.ops.get(account.id, id);
+  const terms = { ...stored.terms, protocol: { ...stored.terms.protocol } };
+  delete terms.protocol.sellerTransport;
+  const state = { ...stored.state, protocol: { ...stored.state.protocol, identity, challengeScope: { generatedAt: clock.now() }, challengeExpiresAt: clock.now() + 60_000 } };
+  app.db.prepare('UPDATE operations SET terms = ?, terms_hash = ?, state = ? WHERE id = ?').run(JSON.stringify(terms), contentHash(terms), JSON.stringify(state), id);
+  app.close();
+  app = open('open', null);
+  t.after(() => app.close());
+  await assert.rejects(
+    app.service.agreementPlan({ operationId: id, token, signature: buyer.signHex(identity.message) }),
+    (error) => error instanceof OperationError && error.code === 'agreement_context_held',
+  );
+  assert.equal(calls, 0);
+  const toolConfig = { ...config, ...(on ? { showcaseReportView: true } : {}), ...(funding ? { fundingHelpUrl: FUNDING_URL } : {}) };
+  const server = createMcpServerFactory({ config: toolConfig, services: { ops: app.ops, purchases: app.service, accounts: app.accounts, agents: { list: () => [] },
+    verifier: { verify: async () => verification }, directory: { search: async () => ({ listings: [] }) } }, logger })();
+  t.after(() => server.close());
+  const accountCtx = { http: { authInfo: { scopes: ctx.http.authInfo.scopes, extra: { issuer: account.issuer, subject: account.subject } } } };
+  const results = {
+    prepare_purchase: await server._registeredTools.prepare_purchase.handler(args, accountCtx),
+    get_purchase_status: await server._registeredTools.get_purchase_status.handler({ operationId: id }, accountCtx),
+    verify_deal: await server._registeredTools.verify_deal.handler({ operationId: id }, accountCtx),
+  };
+  for (const [name, result] of Object.entries(results)) {
+    const last = result.structuredContent?.protocol?.lastAttempt;
+    assert.deepEqual([last?.step, last?.outcome, last?.written], ['agreement-context', 'indeterminate', false], `${name}: ${JSON.stringify(result.structuredContent ?? result.content)}`);
+    assert.equal(sellerValue(last.reason), NOT_WRITTEN_REASON, name);
+  }
+  assert.equal(results.prepare_purchase.structuredContent.created, false, 'a replay');
+  const event = results.get_purchase_status.structuredContent.history.findLast((e) => e.type === 'protocol_agreement-context');
+  assert.equal(event?.data.written, false, JSON.stringify(event));
+  assert.equal(sellerValue(event.data.reason), NOT_WRITTEN_REASON);
 });
 
 // A purchase records a seller HTTP failure's cause and,
