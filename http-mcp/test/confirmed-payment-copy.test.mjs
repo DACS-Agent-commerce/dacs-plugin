@@ -54,7 +54,7 @@ test('a payment that is confirmed and not broadcast keeps its exact copy with th
   s.node.applied.set(p.tx.hash, p.tx);
   const seen = await reader.observePurchaseTransfer(p.tx.hash);
   assert.equal(seen.status, 'included');
-  assert.equal(seen.sourceDisposition, 'included');
+  assert.equal(seen.execution, 'executed');
   assert.equal(seen.txHash, p.tx.hash);
   assert.equal(seen.blockNumber, 1);
 
@@ -79,7 +79,7 @@ test('a chain reader built over the reopened stores matches a confirmed payment 
   t.after(close);
   const seen = await reader.observePurchaseTransfer(p.tx.hash);
   assert.equal(seen.status, 'included');
-  assert.equal(seen.sourceDisposition, 'included');
+  assert.equal(seen.execution, 'executed');
   assert.equal(seen.txHash, p.tx.hash);
 
   // After restart, a broadcast claim or second confirm remains refused.
@@ -124,7 +124,7 @@ test('a save that fails leaves neither a confirmation nor a copy and is named in
   t.after(close);
   const seen = await reader.observePurchaseTransfer(p.tx.hash);
   assert.equal(seen.status, 'included');
-  assert.equal(seen.sourceDisposition, 'included');
+  assert.equal(seen.execution, 'executed');
 });
 
 test('a repeated confirmation of the same bytes leaves the saved copy as it is, and one with another signature or status is refused', async (t) => {
@@ -252,7 +252,7 @@ test('a damaged, missing or second copy event and a transaction with another tim
     assert.equal(seen.status, 'unavailable', label);
   }
   s.node.fetch = baseFetch;
-  assert.equal((await reader.observePurchaseTransfer(p.tx.hash)).sourceDisposition, 'included');
+  assert.equal((await reader.observePurchaseTransfer(p.tx.hash)).status, 'included');
 });
 
 test('a confirmed payment with another reported hash refuses a cancel, and the purchase service settles it by its own transfer', async (t) => {
@@ -300,7 +300,7 @@ test('a confirmed payment with another reported hash refuses a cancel, and the p
   t.after(close);
   const seen = await reader.observePurchaseTransfer(p.tx.hash);
   assert.equal(seen.status, 'included');
-  assert.equal(seen.sourceDisposition, 'included');
+  assert.equal(seen.execution, 'executed');
 
   completeTerms(s.w.db);
 
