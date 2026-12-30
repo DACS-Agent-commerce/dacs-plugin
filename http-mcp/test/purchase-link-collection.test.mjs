@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import * as installed from '@kynesyslabs/dacs-client';
 import { createPurchasePoll } from '../src/portal/purchase-poll.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
@@ -223,6 +224,43 @@ test('an overlapping report keeps its own closing outcome when the check fails',
     secondGate.resolve();
     await report;
   }
+});
+
+test('a report on a live link that meets a running check waits for it and then reaches the client', async t => {
+  const { seed, changes, reads } = await setup(t);
+  const { id, post } = seed('live-overlap'), gate = Promise.withResolvers();
+  changes.set(id, (operation, count) => count === 1 ? gate.promise : { operation, verification: { outcome: 'unavailable' } });
+  let report;
+  try {
+    assert.equal((await post('auto/recheck')).body.poll.pending, true);
+    report = post('report', { txHash: hash });
+    await sleep(600);
+    assert.equal(reads.length, 1, 'the report waits for the check');
+    gate.resolve(null);
+    const answer = await report;
+    assert.deepEqual([answer.status, answer.body.verification.outcome], [200, 'unavailable']);
+    assert.deepEqual(reads.map(read => read.hash), [undefined, hash], 'its hash reaches the client');
+  } finally {
+    gate.resolve(null);
+    await report;
+  }
+});
+
+test('a report on a live link is refused, not answered as taken, when the check runs on', async t => {
+  const { seed, changes, reads, db } = await setup(t);
+  const { id, post } = seed('live-busy'), gate = Promise.withResolvers();
+  changes.set(id, (operation, count) => count === 1 ? gate.promise : { operation, verification: { outcome: 'unavailable' } });
+  try {
+    assert.equal((await post('auto/recheck')).body.poll.pending, true);
+    const refused = await post('report', { txHash: hash });
+    assert.deepEqual([refused.status, refused.body.error], [409, 'report_busy']);
+    assert.equal(reads.length, 1);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM purchase_wallet_reports').get().n, 0);
+    gate.resolve(null);
+    await tick();
+    assert.equal((await post('report', { txHash: hash })).status, 200, 'the same report is taken later');
+    assert.equal(reads.at(-1).hash, hash);
+  } finally { gate.resolve(null); }
 });
 
 test('a check begun while the link is live remains collectible after expiry', async t => {

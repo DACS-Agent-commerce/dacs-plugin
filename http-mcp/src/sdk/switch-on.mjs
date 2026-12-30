@@ -50,6 +50,7 @@
 // approval and a payment handoff also refuse a purchase whose approval the buyer
 // withdrew (./approval-withdrawal.mjs).
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { contentHash, finalityCommitmentAddress } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile, isPublicEndpoint, verifySellerSessionDelegation } from '@kynesyslabs/dacs/wire';
@@ -109,6 +110,8 @@ const ORDER_ACTIONS = new Set([...SESSION_BEGIN_ACTIONS, 'issueApprovalChallenge
 const COMPLETION_ACTIONS = new Set(['completionRequest', 'completionCountersign']);
 // These continue a paid purchase once its seller commitment is saved; before it, a recheck continues the order.
 const COMMITTED_ACTIONS = new Set(['reportWalletResult', 'cancel', 'protocolRecheck']);
+// How often and how long a wallet report waits for a running check of its payment: five seconds in all.
+const REPORT_WAIT_TURNS = 25, REPORT_WAIT_MS = 200;
 // The private seller-session parts of each composed facade, keyed by that facade: its begin entry, its protocol factory
 // slot and the delegated effect boundary. No route or tool reaches them. A closing composition takes its own out.
 const sellerSessionParts = new WeakMap();
@@ -612,6 +615,22 @@ function createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup
     preflightSellerAction({ operation, binding: dispatch.binding, action: dispatch.action });
   }
 
+  // A running check of the same payment holds the claim that keeps two callers from telling the seller at once. A wallet report that meets
+  // it is never answered as taken without the client: the page would not give its hash again. Past the link's end the client only saves the
+  // hash and reads the chain, so that report needs no claim. Before it, the report waits for the check, and is refused when that takes too long.
+  async function takeWalletReport({ operation, binding, invoke }) {
+    if (purchaseReadAccess(operation, now) === 'readback') return invoke();
+    let asked = false;
+    const ask = () => { asked = true; return invoke(); };
+    for (let turn = 0; ; turn += 1) {
+      const answer = await withPaymentReport(db, now, operation, ask);
+      if (asked) return answer;
+      if (turn >= REPORT_WAIT_TURNS) throw new OperationError('report_busy', 'another check of this purchase is still running, so this report was not saved; report it again');
+      await sleep(REPORT_WAIT_MS);
+      liveSession(operation.accountId, operation.terms.buyer.wallet, binding);
+    }
+  }
+
   async function dispatchBuyerProtocolAction({ operation, binding, action, invoke }) {
     const gateClass = gateClassOf(action, operation);
     if (!gateClass) throw new TypeError(`${action} is not a gated seller action`);
@@ -623,6 +642,7 @@ function createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup
       try {
         if (gateClass === 'order') await admitOrder(dispatch, operation, session);
         dispatch.recovering = gateClass === 'recovery';
+        if (action === 'reportWalletResult' && PAYMENT_OPEN_STATUSES.includes(operation.status)) return await takeWalletReport({ operation, binding, invoke });
         if (action === 'protocolRecheck' || action === 'reportWalletResult') return await withPaymentReport(db, now, operation, invoke);
         return await invoke();
       } finally {
