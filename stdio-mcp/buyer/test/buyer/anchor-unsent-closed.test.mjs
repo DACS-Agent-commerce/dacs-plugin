@@ -7,7 +7,8 @@ import { atDispatch, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '../hel
 import { startChild } from '../helpers/start-child.mjs';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { createStartWorld, HOUR, settle, START } from '../helpers/start-world.mjs';
-import { assertBlocksNext, assertBuysNext, copyHome, FAULTS, assertClientClaim, fileRecords, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { assertBlocksNext, assertBuysNext, copyHome, FAULTS, newHome, orderRecords, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+import { fileWithheldOrder } from './unsent-withheld.mjs';
 
 const { createPurchaseJournal } = await import('../../src/journal.mjs');
 const { createStartResume } = await import('../../src/start-resume.mjs');
@@ -120,8 +121,7 @@ test('a second process respects the journal lock and the next start checks the c
 
 async function saveRefusal(t, home) {
   const writer = await reopen(t, home, { skipReconcileRun: true }), { id } = writer.newest();
-  assertClientClaim(writer, id);
-  await fileRecords(writer, id, ['p1:signed', 'p1:confirm-started', 'p1:confirm-withheld']);
+  await fileWithheldOrder(writer, id);
   await writer.close();
 }
 
