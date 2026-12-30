@@ -1,16 +1,15 @@
 /**
- * DACS canonical form (CORE §B.2): RFC 8785 JCS over the document with the
- * hash-excluded fields omitted, after the CF-1 pre-pass:
- *   - every string VALUE is NFC-normalised (member names are left as received);
+ * Canonical JSON serialization (RFC 8785 JCS) with the CF-1 pre-pass for generic receipts,
+ * approval digests, mandate hashes, and chain transaction data comparison:
+ *   - every string value is NFC-normalized (member names are left as received);
  *   - unpaired UTF-16 surrogates are rejected (no reproducible UTF-8 form);
  *   - JSON numbers outside the IEEE-754 safe-integer range are rejected.
- * Content hash = lowercase hex sha256 of the canonical UTF-8 bytes.
  */
 import canonicalizeMod from 'canonicalize';
 import { sha256 } from '@noble/hashes/sha256';
 
-// canonicalize is CJS (module.exports = fn); normalise the default-import shape across loaders
-const canonicalize = ((canonicalizeMod as unknown as { default?: unknown }).default ?? canonicalizeMod) as (v: unknown) => string | undefined;
+// canonicalize is CJS (module.exports = fn); normalize the default-import shape across loaders
+const canonicalizeLibrary = ((canonicalizeMod as unknown as { default?: unknown }).default ?? canonicalizeMod) as (v: unknown) => string | undefined;
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const OMIT = Symbol('omit');
@@ -48,25 +47,14 @@ function prepare(v: unknown): unknown {
   return v; // null, boolean
 }
 
+// thin-plugin-waiver primitive:canonical-json -- serializes generic receipts, approval digests, mandate hashes and chain comparison data
 export function canonicalBytes(value: unknown): Uint8Array {
   const p = prepare(value);
-  const s = canonicalize(p === OMIT ? undefined : p);
+  const s = canonicalizeLibrary(p === OMIT ? undefined : p);
   if (s === undefined) throw new Error('JCS: value is not JSON-encodable');
   return new TextEncoder().encode(s);
 }
 
-export function hex(b: Uint8Array): string {
-  return Buffer.from(b).toString('hex');
-}
-
 export function sha256Hex(bytes: Uint8Array): string {
-  return hex(sha256(bytes));
-}
-
-/** sha256 hex of the canonical form of `doc` minus the `omit` top-level fields. */
-export function contentHash(doc: Record<string, unknown>, omit: readonly string[]): string {
-  // null prototype: an own member named "__proto__" must stay a member, not become a prototype
-  const copy: Record<string, unknown> = Object.create(null);
-  for (const [k, v] of Object.entries(doc)) if (!omit.includes(k)) copy[k] = v;
-  return sha256Hex(canonicalBytes(copy));
+  return Buffer.from(sha256(bytes)).toString('hex');
 }

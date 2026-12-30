@@ -41,13 +41,6 @@ export interface Config {
   faucetApiUrl: string;
   faucetPageUrl: string;
   faucetAmountDem: number;
-  /** Origin of the public DACS Directory the read-only discovery tools query. */
-  directoryUrl: string;
-  /**
-   * Whether the discovery tools may be registered: always on testnet; on mainnet only with an
-   * explicit DACS_DIRECTORY_URL (the default Directory is testnet). Unset means true.
-   */
-  directoryConfigured?: boolean;
   /** Serve a local approval page (approval off the chat channel). */
   approvalPage: boolean;
   approvalBind: string;
@@ -106,26 +99,6 @@ export function normalizeAddress(a: string): string {
   const withPrefix = s.startsWith('0x') ? s : `0x${s}`;
   if (!ADDRESS_RE.test(withPrefix)) throw new Error(`invalid Demos address "${a}": expected 0x + 64 hex chars`);
   return withPrefix;
-}
-
-export const DEFAULT_DIRECTORY_URL = 'https://directory.v2.agentcommerce.network';
-const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
-
-/** The origin of a Directory base URL: https, or http on loopback only; no credentials, path, query or fragment. Throws otherwise. */
-function directoryOrigin(raw: string): string {
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    throw new Error('DACS_DIRECTORY_URL is not a valid URL');
-  }
-  if (u.protocol !== 'https:' && !(u.protocol === 'http:' && LOOPBACK_HOSTS.includes(u.hostname))) {
-    throw new Error('DACS_DIRECTORY_URL must be https (http is allowed only for 127.0.0.1, localhost and [::1])');
-  }
-  if (u.username || u.password || u.search || u.hash || u.pathname !== '/') {
-    throw new Error('DACS_DIRECTORY_URL must be an origin only (no credentials, path, query or fragment)');
-  }
-  return u.origin;
 }
 
 export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
@@ -203,8 +176,6 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   const purchaseOnly = walletMode(e.DEMOS_WALLET_MODE, 'wallet mode setting (DEMOS_WALLET_MODE)', 'purchase-only') !== undefined;
   const buyerWalletMode = walletMode(e.DACS_BUYER_WALLET_MODE, 'buyer wallet setting (DACS_BUYER_WALLET_MODE)', 'keystore');
 
-  // the default Directory is testnet: a mainnet setup gets discovery only from an explicit Directory
-  const directoryRaw = env(e, 'DACS_DIRECTORY_URL');
   const buyerOrigin = buyerSetting(e.DACS_DIRECTORY_ORIGIN);
 
   return {
@@ -233,8 +204,6 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
     faucetApiUrl: env(e, 'DEMOS_FAUCET_API_URL') ?? 'https://faucet-api.invalid/api/request',
     faucetPageUrl: env(e, 'DEMOS_FAUCET_PAGE_URL') ?? 'https://faucet.invalid',
     faucetAmountDem: faucetAmount,
-    directoryUrl: directoryOrigin(directoryRaw ?? DEFAULT_DIRECTORY_URL),
-    directoryConfigured: network === 'testnet' || directoryRaw !== undefined,
     approvalPage,
     approvalBind,
     approvalPort,

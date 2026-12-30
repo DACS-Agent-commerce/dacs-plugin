@@ -2,7 +2,7 @@
   "name": "demos",
   "displayName": "Demos Network",
   "version": "0.1.0",
-  "description": "Bring your AI agent to Demos in about five minutes (/demos-onboard), then read chain state, find and check DACS sellers (/demos-find), verify DACS receipts, and run human-approved writes (pay, attest identity, accept and pay for offers). Testnet by default; every write is approved by you on a local page.",
+  "description": "Bring your AI agent to Demos in about five minutes (/demos-onboard), then read chain state, run human-approved generic writes (pay, attest identity), and use the buyer tools when both wallet modes are enabled. Testnet by default; every write is approved by you on a local page.",
   "author": {
     "name": "demos-mcp contributors"
   },
@@ -32,7 +32,7 @@
     "wallet_mode": {
       "type": "string",
       "title": "Wallet mode",
-      "description": "Use purchase-only to disable legacy signing and hide legacy DACS tools. Otherwise use off.",
+      "description": "Use purchase-only to disable legacy signing. Otherwise use off.",
       "default": "off"
     },
     "buyer_wallet_mode": {
@@ -59,12 +59,6 @@
       "description": "Obtain the node's public key independently from its operator.",
       "default": ""
     },
-    "directory_url": {
-      "type": "string",
-      "title": "DACS Directory URL",
-      "description": "Where /demos-find searches for sellers: an https origin only, with no path (http only on localhost, for tests). Leave empty to use the built-in public Directory. An invalid value stops this plugin's server.",
-      "default": ""
-    },
     "allow_mainnet": {
       "type": "boolean",
       "title": "Allow mainnet / unlisted RPC writes",
@@ -74,7 +68,7 @@
     "enable_writes": {
       "type": "boolean",
       "title": "Enable wallet writes",
-      "description": "Off by default. When on, transfers, identity attestations and DACS signatures become available. Each one is prepared unsigned and runs only after you approve it on a local approval page (link sent to you out-of-band), with a one-time code as fallback.",
+      "description": "Off by default. When on, generic transfers and identity attestations become available (and the buyer tools remain gated by both wallet modes and their held activation). Each generic write is prepared unsigned and runs only after you approve it on a local approval page (link sent to you out-of-band), with a one-time code as fallback.",
       "default": false
     },
     "keystore_path": {

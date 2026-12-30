@@ -15,7 +15,7 @@
  */
 import { join } from 'node:path';
 import { markerPresent } from './config.js';
-import { canonicalBytes, sha256Hex } from './dacs/jcs.js';
+import { canonicalBytes, sha256Hex } from './canonical.js';
 
 export interface Mandate {
   mandateVersion: '1';

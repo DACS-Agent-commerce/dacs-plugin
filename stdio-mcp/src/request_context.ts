@@ -1,10 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { OfferToolFields } from './prepare_core.js';
 
 interface ToolRequest {
   name: string;
   args: {
-    counterparty?: Pick<OfferToolFields['counterparty'], 'primary_claim'>;
+    counterparty?: { primary_claim?: string };
     [field: string]: unknown;
   };
 }
