@@ -168,7 +168,7 @@ test('33w-5: the signing height is checked against the node before the key is us
       };
       try {
         const answer = await run();
-        answers.push(answer.error?.code);
+        answers.push(changeFee ? [answer.error?.code, answer.error?.causeCode] : answer.error?.code);
         return answer;
       } finally { world.node.onCall = null; }
     });
@@ -253,7 +253,7 @@ test('33w-5: the signing height is checked against the node before the key is us
       });
       const res = await world.pay(anchored);
       assert.equal(res.code, null, res.message);
-      assert.deepEqual(answers, [changeFee ? 'payload_mismatch' : 'paid_approval_height']);
+      assert.deepEqual(answers, [changeFee ? ['payment_refused_before_signature', 'payload_mismatch'] : 'paid_approval_height']);
       assert.deepEqual(refusals, [changeFee ? 'buyer_operation_refused' : 'paid_approval_height', 2, 'approval_write_unproven']);
       assert.equal(res.value.outcome.class, 'unknown');
       assert.deepEqual(steps(world), [1, 1, 0, 1, 1, 1, 0, 0]);
