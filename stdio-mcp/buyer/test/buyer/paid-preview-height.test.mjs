@@ -4,7 +4,7 @@ import { checkPages, counts, open, previews, refused } from '../helpers/paid-pre
 import { settle } from '../helpers/pay-world.mjs';
 
 const { createPurchaseGates } = await import('../../src/purchase-gates.mjs');
-const { FEE_CHANGED_TEXT, HEIGHT_REFUSED_TEXT, UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
+const { UNSIGNED_PAYMENT_TEXT } = await import('../../src/outcomes.mjs');
 
 const isPayment = request => request?.method === 'sendTransaction';
 const walletIsFree = async world => (await settle(createPurchaseGates(world.options).beforeNew())).code === null;
@@ -13,6 +13,15 @@ async function assertHeld(world, id) {
   assert.deepEqual([saved.entry.payment, saved.slots['2:payment'].writeState, saved.active], ['issued', 'issued', id]);
   assert.deepEqual(saved.held, ['anchor', 'payment']);
   assert.equal(await walletIsFree(world), false);
+}
+
+// A local withdrawal alone cannot close an issued client guard.
+async function heldGuard(world, order, value) {
+  assert.deepEqual([value.status, value.outcome.class, value.outcome.code, value.outcome.cause, value.message],
+    ['payment_handoff', 'unknown', 'purchase_release_unproven', undefined, null]);
+  const saved = await world.saved(order.id);
+  assert.deepEqual([saved.entry.payment, saved.slots['2:payment'].writeState, saved.held], ['approved', 'approved', ['anchor', 'payment']]);
+  assert.deepEqual([world.count('service.nativePaymentLane'), world.count('service.cancel')], [1, 0]);
 }
 
 test('A fee change before signing without a preview height asks again and finishes once', async t => {
@@ -48,7 +57,7 @@ test('Three fee changes before signing without a preview height stop at the page
     return { success: false, data: null, error: { code: 'paid_approval_mismatch' } };
   });
   const { value } = await world.pay(order);
-  assert.deepEqual([value.status, value.outcome.cause, value.message], ['cancelled', 'paid_approval_stale', FEE_CHANGED_TEXT]);
+  await heldGuard(world, order, value);
   checkPages(world, 'payment', [false, false, false]);
   assert.deepEqual([requests, world.count('guard.withdrawPreparedWrite')], [3, 3]);
   assert.deepEqual(counts(world), [1, 1, 1]);
@@ -101,7 +110,7 @@ test('paid_approval_height before the sign check withdraws and asks again', asyn
   for (const page of paymentPages.slice(1)) {
     assert.equal(page.card.rows[0][1], 'The block height was too old before your earlier approval was used. This payment was not signed or sent. Please check the preview again. This is a new approval. The earlier one no longer counts.');
   }
-  assert.deepEqual([requests, signChecks, world.count('guard.withdrawPreparedWrite')], [3, 1, 2]);
+  assert.deepEqual([requests, signChecks, world.count('guard.withdrawPreparedWrite')], [3, 2, 2]);
   assert.deepEqual(counts(world), [2, 2, 2]);
 });
 
@@ -117,7 +126,7 @@ test('paid_approval_height after the sign check withdraws, asks again, and stops
     throw refused('paid_approval_height');
   });
   const { value } = await world.pay(order);
-  assert.deepEqual([value.status, value.outcome.cause, value.message], ['cancelled', 'paid_approval_height', HEIGHT_REFUSED_TEXT]);
+  await heldGuard(world, order, value);
   assert.doesNotMatch(JSON.stringify(value), /private wallet detail/);
   checkPages(world, 'payment', [false, false, false]);
   assert.deepEqual([requests, signChecks, world.count('guard.withdrawPreparedWrite')], [3, 3, 3]);
@@ -207,7 +216,7 @@ test('paid_approval_height from guard claim does not ask again', async t => {
   assert.equal(await walletIsFree(world), true);
 });
 
-test('Three pages with a fee change between height refusals use the general unsigned message', async t => {
+test('Three pages with a fee change between height refusals keep the issued guard held', async t => {
   const world = await open(t), order = await world.startAnchored();
   previews(world, 'wallet', () => false);
   let requests = 0;
@@ -222,7 +231,7 @@ test('Three pages with a fee change between height refusals use the general unsi
     throw refused('paid_approval_height');
   });
   const { value } = await world.pay(order);
-  assert.deepEqual([value.status, value.outcome.cause, value.message], ['cancelled', 'paid_approval_height', UNSIGNED_PAYMENT_TEXT]);
+  await heldGuard(world, order, value);
   checkPages(world, 'payment', [false, false, false]);
   assert.deepEqual([requests, world.count('guard.withdrawPreparedWrite')], [3, 3]);
   assert.deepEqual(counts(world), [1, 1, 1]);
