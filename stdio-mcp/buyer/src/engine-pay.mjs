@@ -892,8 +892,7 @@ export function createPayDriver({
     if (before && (operation.accountId !== before.accountId || operation.termsHash !== before.termsHash
       || operation.state.protocol.agreement.signedProjection.hash !== before.state.protocol.agreement.signedProjection.hash)) return false;
     if (entry?.payment === 'approved') await markPaymentFailed(owner, purchaseId);
-    await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
-    return true;
+    return closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
   }
 
   /** A Start that did not finish is not continued. Its one cleanup ends it on the saved proof that nothing was sent, or changes nothing. */
