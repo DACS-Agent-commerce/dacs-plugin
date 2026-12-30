@@ -873,7 +873,9 @@ export function createPayDriver({
         const { status, expiresAt } = operation;
         if (unavailable || !(clock.now() >= Date.parse(expiresAt))) throw orderOnHold(id);
         await journal.withLock(owner => endHeldOrder(owner, id, { status, expiresAt, reason }));
-      } catch {
+      } catch (error) {
+        // A failed claim mark is a local storage refusal, even during a check of an older order.
+        if (isClaimRefusal(error)) throw error;
         requireRunning();
         throw orderOnHold(id);
       }

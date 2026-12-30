@@ -33,8 +33,9 @@ for (const processName of ['this process', 'another process']) for (const status
     const before = await standing(world, id);
     const next = await world.buy(OTHER_LISTING, { newPurchase: true });
     assert.deepEqual([next.code, next.value?.status, next.value?.outcome.class, next.value?.outcome.code, next.value?.next],
-      [null, 'agreement_pending', 'unknown', 'purchase_in_progress', 'none']);
-    assert.deepEqual([world.count(claim), world.count(request), sentOf(world.effects())], [0, 0, NOTHING]);
+      [null, 'awaiting_approval', 'unknown', 'start_only_cut', 'none']);
+    assert.notEqual(world.newest().id, id);
+    assert.deepEqual([world.count(claim), world.count(request), sentOf(world.effects())], [1, 1, ONE_CREATE]);
     assert.deepEqual(await standing(world, id), before);
   });
 }

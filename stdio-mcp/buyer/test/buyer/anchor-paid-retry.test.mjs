@@ -141,7 +141,10 @@ test('a network fee that changes before the second submission opens a new page w
       assert.deepEqual(stepsOf(run.world), { ...ONCE, permits: 0, claims: 0, requests: 0 });
     },
     async 'it rises after the claim'(t) {
-      const run = await runStart(t, { before(world) { world.on(CLAIM, async run => { const claimed = await run(); raiseFee(1)(world); return claimed; }); } });
+      // Retirement needs the wallet's record of taking this request before it refused the new fee.
+      const run = await runStart(t, { realHistoryPort: true, before(world) {
+        world.on(CLAIM, async run => { const claimed = await run(); raiseFee(1)(world); return claimed; });
+      } });
       assertReleased(run, { status: 'agreement_rejected' });
       assert.deepEqual(stepsOf(run.world), ONCE);
     },
