@@ -268,6 +268,9 @@ export function signingNode(buyer, nonce, referenceBlock = max, orderContent = v
   };
 }
 
+/** The signature form that the page saves with a record when the node reports its signatureDomain fork as inactive, as `signingNode` does. */
+export const BARE_HASH_FORM = Object.freeze({ activated: false, chainId: null });
+
 /** Test helper: signs a claimed CREATE request with `feeOs` for each fee, sorting `signed.content` canonically before hashing and signing. */
 export async function signedCreateRecord(buyer, request, feeOs) {
   const { network, transaction } = request, { nonce } = transaction.content;
@@ -277,7 +280,7 @@ export async function signedCreateRecord(buyer, request, feeOs) {
   signed.hash = sha256Hex(JSON.stringify(signed.content));
   signed.signature = node.signMessage(signed.hash);
   const lane = walletLane({ network, chainIdentity: signed.content.chainIdentity, address: buyer.address });
-  return { lane, stage: 'broadcast-started', hash: signed.hash, nonce, signedTransaction: signed, approved: { ...request, nonce } };
+  return { lane, stage: 'broadcast-started', hash: signed.hash, nonce, signatureDomain: BARE_HASH_FORM, signedTransaction: signed, approved: { ...request, nonce } };
 }
 
 /** The buyer's signed headers for one request to the held transport at the time `at`. The transport takes each set once. */
