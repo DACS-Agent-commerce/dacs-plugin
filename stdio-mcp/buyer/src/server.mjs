@@ -247,7 +247,11 @@ export function bindPurchases({ createPurchaseFactory, createDisplayListingVerif
     closing.catch(error => { noteRefusal('close', error); process.exitCode = Number(process.exitCode) || 1; });
     return closing;
   };
-  const runPurchase = async (call, asked) => {
+  /** How many purchase calls and fresh status checks of this server have not ended yet. */
+  let running = 0;
+  const whileRunning = async work => { running++; try { return await work(); } finally { running--; } };
+  /** Calls the open purchase part after every check. While the daily limit refuses, `whenLimited(refusal, asked)` answers. */
+  const runPurchase = async (call, asked, whenLimited = startedOr) => {
     checkClosed();
     const [{ assertPurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit, isLimitRefusal }, { createGuards }] = await Promise.all([
       import('./purchase-store.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
@@ -260,7 +264,7 @@ export function bindPurchases({ createPurchaseFactory, createDisplayListingVerif
     if ([stateDir, keystorePath].every(path => path && existsSync(path))) requireRunning();
     assertPurchaseRpcEndpoint(purchaseConfig.chainRpcUrl, { network: purchaseConfig.network });
     try { assertDailyLimit(purchaseConfig, () => new Date(clock())); } catch (refusal) {
-      if (!(await isPaidContinuation(purchaseConfig, asked))) return startedOr(refusal, asked);
+      if (!(await isPaidContinuation(purchaseConfig, asked))) return whenLimited(refusal, asked);
     }
     try { createPayeeAllowlist(purchaseConfig.recipientAllowlist); } catch { throw new OperationError('purchase_allowlist_invalid', 'purchase_allowlist_invalid'); }
     requireRunning();
@@ -270,11 +274,27 @@ export function bindPurchases({ createPurchaseFactory, createDisplayListingVerif
     const isJustOpened = !factory.built();
     let adapter;
     // The factory checks the limit again before it opens anything, and the limit may have changed since the check above.
-    try { ({ adapter } = await factory.get(asked)); } catch (error) { if (isLimitRefusal(error)) return startedOr(error, asked); throw error; }
+    try { ({ adapter } = await factory.get(asked)); } catch (error) { if (isLimitRefusal(error)) return whenLimited(error, asked); throw error; }
     return call(adapter, isJustOpened);
   };
-  const buyer = Object.freeze({ buy: coords => runPurchase((a, isJustOpened) => a.buy(coords, { isJustOpened }), coords), resume: input => runPurchase((a, isJustOpened) => a.resume(input, { isJustOpened }), input),
-    status: async id => (coldStatus ??= (await import('./cold-status.mjs')).createColdStatus(purchaseConfig, heldStep))(id) });
+  /** The saved view, always first. Only while the payment of that purchase may be out, and no other call of this server works on a purchase, the
+   * chain is asked too, after the checks of a purchase. A check that refuses or fails changes nothing about the answer. No status waits for another call. */
+  const status = async id => {
+    const [{ createColdStatus }, { PAYMENT_OUT }] = await Promise.all([import('./cold-status.mjs'), import('./purchase-store.mjs')]);
+    coldStatus ??= createColdStatus(purchaseConfig, heldStep);
+    const saved = await coldStatus(id);
+    if (running || !PAYMENT_OUT.includes(saved.status)) return saved;
+    try {
+      const view = await whileRunning(() => runPurchase((a, isJustOpened) => a.status(id, { isFresh: true, isJustOpened }), { purchaseId: id }, refusal => { throw refusal; }));
+      return view.verified === true ? view : await coldStatus(id);
+    } catch (error) {
+      // While buying is held every such call ends here, which is no error.
+      if (error?.code !== 'funded_purchase_unavailable') noteRefusal('dacs_purchase_status', error, 'call');
+      return saved;
+    }
+  };
+  const buyer = Object.freeze({ buy: coords => whileRunning(() => runPurchase((a, isJustOpened) => a.buy(coords, { isJustOpened }), coords)),
+    resume: input => whileRunning(() => runPurchase((a, isJustOpened) => a.resume(input, { isJustOpened }), input)), status });
   const projectListing = async (result, request) => {
     const [{ projectBuyerListing }, { STDIO_PURCHASE_ACTIVATION }] = await Promise.all([import('./listing.mjs'), import('./activation.mjs')]);
     return projectBuyerListing(result, { request, activation: STDIO_PURCHASE_ACTIVATION, mode: 'keystore', verifier: { async verify(asked) {

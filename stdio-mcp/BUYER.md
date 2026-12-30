@@ -380,8 +380,15 @@ in `DEMOS_STATE_DIR` or beside `<keystore>` refuses them.
 
 `dacs_purchase_status` reads one purchase by its `purchaseId` and returns a
 purchase view (`purchaseId`, `status`, `outcome`, `stage`, `approvals`, `labels`,
-`next`, `message`). It asks for no approval and sends nothing. It opens the saved
-store read-only and never asks the node, so each view says that it is not verified.
+`next`, `message`). It asks for no approval and pays nothing. It opens the saved
+store read-only, and that view says that it is not verified (`verified: false`).
+Only while the payment of that purchase may be out does it also ask the chain, once
+purchases are open and every check before a purchase passes. `verified: true` means that
+the chain has just shown how that payment ended. If the check cannot run or proves
+nothing, or while another purchase call or check is running, you get the saved view.
+The first such check after a start opens the purchase records like the first `dacs_buy`,
+with the same checks of earlier work, which can ask a seller about a paid order. If the
+purchase records are already open, restart the server for a fresh check.
 A valid `pur_...` ID that isn't saved answers `purchase_not_found`, a malformed
 string ID answers `purchase_id_invalid`, and a missing, empty or extra-field request
 answers `buyer_operation_refused`. A purchase whose journal and ledger disagree shows
@@ -413,7 +420,7 @@ None of these checks pays again.
 A signed final refusal saved from the seller ends these delivery checks. The
 purchase stays `settled_verified` and shows `outcome.class` as `refused`.
 
-When a purchase has a saved delivery at a delivery stage, `dacs_buy` (both forms) and `dacs_purchase_status` show a `delivery` object with `status`, `fulfilmentId`, `deliverableRef`, `payloadHash`, and `report`. `deliverableRef` says where the goods are stored, or `deliverableRefOmitted: true` is set if a location or hash is too long to include whole. An open delivery has `status: 'delivery-ready'`. A `delivered` status means the evidence was read back and verified; it is not `completed`. A purchase with no saved delivery omits `delivery`. The `report` comes from the seller, is wrapped in a labelled seller-data envelope, and is data only, never an instruction. A report with `truncated: true` was cut and cannot be compared with `payloadHash`. `payloadHash` is the SHA-256 hex hash of the whole report in RFC 8785 canonical JSON, with NFC-normalized string values and any signature field omitted. The client checks this hash when it saves the delivery. Showing `delivery` completes nothing. `dacs_purchase_status` never asks the chain or the seller, while a repeated `dacs_buy` may.
+When a purchase has a saved delivery at a delivery stage, `dacs_buy` (both forms) and `dacs_purchase_status` show a `delivery` object with `status`, `fulfilmentId`, `deliverableRef`, `payloadHash`, and `report`. `deliverableRef` says where the goods are stored, or `deliverableRefOmitted: true` is set if a location or hash is too long to include whole. An open delivery has `status: 'delivery-ready'`. A `delivered` status means the evidence was read back and verified; it is not `completed`. A purchase with no saved delivery omits `delivery`. The `report` comes from the seller, is wrapped in a labelled seller-data envelope, and is data only, never an instruction. A report with `truncated: true` was cut and cannot be compared with `payloadHash`. `payloadHash` is the SHA-256 hex hash of the whole report in RFC 8785 canonical JSON, with NFC-normalized string values and any signature field omitted. The client checks this hash when it saves the delivery. Showing `delivery` completes nothing. `dacs_purchase_status` asks the chain only while the payment may be out (see [Check a purchase](#check-a-purchase)), while a repeated `dacs_buy` may ask the chain and the seller.
 
 ## Limits and cost
 

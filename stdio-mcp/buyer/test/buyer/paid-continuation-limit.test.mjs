@@ -55,10 +55,11 @@ before(async t => {
   paidTpl = { purchaseId, saved: { ...snap, dir, node: structuredClone(snap.node), blocks: structuredClone(snap.blocks), signed: structuredClone(snap.signed) } };
 });
 
-async function clonePaidWorld(t) {
+async function clonePaidWorld(t, options = {}) {
   const copyDir = realpathSync(mkdtempSync(join(tmpdir(), 'paid-cont-')));
   copyPrivate(paidTpl.saved.dir, copyDir);
   const w = await createFactoryWorld(t, {
+    ...options,
     from: { ...paidTpl.saved, dir: copyDir, node: structuredClone(paidTpl.saved.node), blocks: structuredClone(paidTpl.saved.blocks), signed: structuredClone(paidTpl.saved.signed) },
   });
   return { w, purchaseId: paidTpl.purchaseId };
@@ -151,6 +152,65 @@ for (const [label, applyLimit, invalidSetting] of [
     });
   }
 }
+
+const SAVED_ONLY = 'Saved record only. Not verified.', OUT = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'], isPaymentRead = name => ['getTransactionStatus', 'getTxByHash'].includes(name);
+/** What a status must leave alone: pages, transaction signatures, fee checks and broadcasts, and the rows of the daily limit. */
+const paidEffects = w => { const { links, transactions, confirms, broadcasts } = snapshotEffects(w); return { links, transactions, confirms, broadcasts, rows: w.reserved().length, days: Object.keys(daysOf(w)) }; };
+const statusOf = async (call, purchaseId) => {
+  const { isError, structuredContent } = await call('dacs_purchase_status', { purchaseId });
+  assert.equal(isError, false, JSON.stringify(structuredContent));
+  return structuredContent;
+};
+
+for (const [label, applyLimit] of [['the usual daily limit', () => {}], ['a used-up daily limit', w => setLimit(w, 1n)]]) {
+  test(`after a restart the status of a sent payment is read from the chain with ${label}`, async t => {
+    const { w, purchaseId } = await clonePaidWorld(t);
+    applyLimit(w);
+    const before = paidEffects(w), call = await w.serverTools(), fresh = await statusOf(call, purchaseId);
+    assert.deepEqual([fresh.purchaseId, fresh.status, fresh.verified, fresh.labels?.verification], [purchaseId, 'settled_verified', true, undefined], JSON.stringify(fresh));
+    assert.deepEqual(paidEffects(w), before);
+
+    // The end of this payment is saved now, so the next status asks nobody.
+    const reads = w.node.reads, saved = await statusOf(call, purchaseId);
+    assert.deepEqual([saved.status, saved.verified, saved.labels.verification, w.node.reads], ['settled_verified', false, SAVED_ONLY, reads]);
+    await w.closeServer();
+  });
+}
+
+test('a check that refuses leaves the saved status of a sent payment, and the node is not asked', async t => {
+  const { w, purchaseId } = await clonePaidWorld(t), before = snapshotEffects(w), reads = w.node.reads, STOP = 'STOP in the state folder';
+  w.raise(STOP);
+  const stopped = await statusOf(await w.serverTools(), purchaseId);
+  assert.deepEqual([OUT.includes(stopped.status), stopped.verified, stopped.labels.verification], [true, false, SAVED_ONLY], JSON.stringify(stopped));
+  await w.closeServer();
+  w.clear(STOP);
+  const plain = await statusOf(await w.serverTools({ chainRpcUrl: w.env.DEMOS_RPC_URL.replace('https:', 'http:') }), purchaseId);
+  assert.deepEqual([plain.status, plain.verified, plain.labels.verification], [stopped.status, false, 'Saved record only. Not verified, because the node address is not HTTPS.']);
+  await w.closeServer();
+  assert.deepEqual([snapshotEffects(w), w.node.reads], [before, reads]);
+});
+
+test('a node that cannot show the payment leaves it unverified', async t => {
+  const { w, purchaseId } = await clonePaidWorld(t, { onRead(name) { if (isPaymentRead(name)) throw new TypeError('fetch failed'); } });
+  const before = paidEffects(w), view = await statusOf(await w.serverTools(), purchaseId);
+  assert.deepEqual([OUT.includes(view.status), view.verified, view.labels.verification], [true, false, SAVED_ONLY], JSON.stringify(view));
+  assert.deepEqual(paidEffects(w), before);
+  await w.closeServer();
+});
+
+test('a status during a running check answers from the saved records at once', async t => {
+  let release, reached;
+  const released = new Promise(resolve => { release = resolve; }), reading = new Promise(resolve => { reached = resolve; });
+  const { w, purchaseId } = await clonePaidWorld(t, { async onRead(name) { if (isPaymentRead(name)) { reached('reading'); await released; } } });
+  t.after(() => release());
+  const call = await w.serverTools(), first = statusOf(call, purchaseId);
+  assert.equal(await Promise.race([reading, first]), 'reading');
+  const second = await Promise.race([statusOf(call, purchaseId), new Promise(resolve => { setTimeout(resolve, 5_000, 'late'); })]);
+  assert.deepEqual([OUT.includes(second.status), second.verified], [true, false], JSON.stringify(second));
+  release();
+  assert.deepEqual((({ status, verified }) => [status, verified])(await first), ['settled_verified', true]);
+  await w.closeServer();
+});
 
 test('unpaid order record stays refused when limit is lowered or zero', async t => {
   const { w, purchaseId } = await unpaidAnchoredWorld(t), beforeLinks = w.links.length;
