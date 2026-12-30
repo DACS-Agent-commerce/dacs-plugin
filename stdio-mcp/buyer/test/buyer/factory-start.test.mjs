@@ -42,7 +42,7 @@ const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
 const { parts } = await import('../helpers/factory-parts.mjs');
 const { createStartSeller, signedListing } = await import('../helpers/start-seller.mjs');
-const { OPEN_CLAIM_TEXT, unclaimedText } = await import('../helpers/start-answers.mjs');
+const { unclaimedText, unknownDispatchText } = await import('../helpers/start-answers.mjs');
 const { KEPT } = await import('../helpers/start-checks.mjs');
 const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
 const { party } = await import('./purchase-world.mjs');
@@ -964,7 +964,7 @@ test('a lock file that is replaced during the last node read before a signature 
   });
   // For each signature: what the node was sent before it, then the class and the code of the answer, the status and the client's node logins.
   const LOST = 'purchase_lane_owner_required', started = [0, 'unknown', LOST, 'agreement_pending', 0];
-  const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_pending', 2],
+  const stops = [[0, 'refused', LOST, 'agreement_pending', 0], started, started, started, [0, 'unknown', LOST, 'agreement_rejected', 2],
     [1, 'unknown', LOST, 'awaiting_approval', 4], [1, 'unknown', LOST, 'payment_handoff', 6], [2, 'suspended', 'writes_stopped', 'settled_verified', 8]];
   for (const [count, [sent, ...shown]] of stops.entries()) await t.test(count < 7 ? `the lock file is replaced before signature ${count + 1}` : 'the lock file is replaced before the question about the delivery', async t => {
     let lock = null;
@@ -985,11 +985,11 @@ test('a lock file that is replaced during the last node read before a signature 
     const { purchaseId, outcome, status, message } = answer.value ?? assert.fail(inspect(answer));
     assert.deepEqual([outcome.class, outcome.code, status, w.logins.count], shown, inspect(answer.value));
     // Before the fifth signature the order record is already claimed.
-    assert.equal(message, count === 7 ? null : count === 4 ? OPEN_CLAIM_TEXT : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
+    assert.equal(message, count === 7 ? null : count === 4 ? unknownDispatchText(purchaseId) + ' ' + KEPT : status === 'agreement_pending' ? unclaimedText(endOf(w, purchaseId)) : KEPT);
     assert.match(purchaseId, /^pur_/);
   });
   // The cheap look at the names of the keystore: before a message, the CREATE and the payment.
-  for (const [count, sent, said] of [[0, 0, KEPT], [4, 0, null], [6, 1, `The payment was not signed or sent. ${KEPT}`]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
+  for (const [count, sent] of [[0, 0], [4, 0], [6, 1]]) await t.test(`the keystore gets a second name before signature ${count + 1}`, async t => {
     let second = null;
     const { w, answer } = await start(t, (world, number) => {
       if (number !== last[count][0]) return;
@@ -1001,10 +1001,15 @@ test('a lock file that is replaced during the last node read before a signature 
     if (count === 4) {
       const { purchaseId, status, outcome, message } = answer.value;
       const slot = JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')).useIntents[purchaseId]['1:anchor-create'];
-      assert.deepEqual([status, message, slot.writeState, slot.closed], ['agreement_pending', OPEN_CLAIM_TEXT, 'claimed', false], inspect(answer));
-      assert.deepEqual(outcome, { class: 'unknown', code: 'buyer_operation_refused', retry: 'none', transportInvoked: null });
+      assert.deepEqual([status, message, slot.writeState, slot.closed], ['agreement_rejected', unknownDispatchText(purchaseId) + ' ' + KEPT, 'claimed', false], inspect(answer));
+      assert.deepEqual(outcome, { class: 'readback-only', code: 'agreement_rejected', retry: 'none', transportInvoked: null });
       assert.deepEqual(answer.value.diagnostics, { ended: false, plan: 'none', reservation: 'purchase_release_unproven' });
-    } else assert.equal(answer.value?.message, said, inspect(answer));
+    } else {
+      const { purchaseId, outcome, status, message } = answer.value;
+      assert.deepEqual([outcome.class, outcome.code, status], ['suspended', 'writes_stopped', count === 0 ? 'agreement_pending' : 'payment_handoff']);
+      assert.equal(message, count === 0 ? unclaimedText(endOf(w, purchaseId))
+        : 'Purchases are stopped. The payment status is unknown. All reserved amounts stay held.', inspect(answer));
+    }
   });
 });
 

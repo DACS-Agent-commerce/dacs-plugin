@@ -181,7 +181,7 @@ export async function commitAgreement(world, operation) {
     sessionBegin: state.protocol.sessionBegin ?? {scope: {buyer, seller: SELLER.claim, jobId, agreementHash: null, expiresAt}, approvalSnapshot},
     stage: 'seller-committed',
     agreement: {hash, ref: {anchor: {kind: 'storage-program', locator}, contentHash: hash},
-      anchorReceipt: {nativeAddress, transactionRef: {value: createHash_}, contentHash: hash, state: 'finalized', observationDisposition: 'established'},
+      anchorReceipt: {nativeAddress, transactionRef: {value: createHash_}, contentHash: hash, state: 'finalized', observationDisposition: 'established', nonce: String(content.nonce)},
       signedProjection: {hash: createHash_, content}, terms: {payee: terms.seller.payee, price: {amountOs: terms.price.amountOs}, deadline},
       artifact: {jobId, terms: {deadline}}},
     commitment, chainReadback: {[finalityCommitmentAddress(jobId)]: {hash: sha256Hex(`commitment write ${id}`)}},

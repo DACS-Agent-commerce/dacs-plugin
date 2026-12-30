@@ -310,11 +310,13 @@ for (const restart of [false, true]) {
     if (restart) await s.restart();
     const b = await s.buy('B', 'payment-evidenced'), before = s.effects();
     assert.deepEqual(s.counts(), [4, 4, 1]);
-    // The factory binding calls readScopedParticipants with a signed entry that has no job id.
+    // A verified payment keeps its saved seller for delivery. Earlier steps still need the
+    // factory's unambiguous enrollment when the seller's signed entry has no job id.
     await s.admit(b);
-    await assert.rejects(s.admit(a), mismatch);
+    await s.admit(a);
+    await withPendingStatus(s, a, () => assert.rejects(s.admit(a), mismatch));
     await s.completionHeld(a);
-    await checkOtherOrder(s, a, b);
+    await withPendingStatus(s, b, () => checkOtherOrder(s, a, b));
     assert.deepEqual(s.effects(), before);
 
     await s.deliver(b);
@@ -322,6 +324,7 @@ for (const restart of [false, true]) {
     const both = s.effects();
     for (const id of [a, b]) {
       await s.admit(id);
+      await withPendingStatus(s, id, () => s.admit(id));
       await s.completionHeld(id);
     }
     assert.deepEqual(s.effects(), both);
@@ -339,6 +342,15 @@ for (const restart of [false, true]) {
 }
 
 // Change only the other row during each authority read. The active purchase and its enrollment stay intact.
+async function withPendingStatus(s, id, check) {
+  const change = (from, to) => s.world.edit(db => {
+    const update = db.prepare('UPDATE operations SET status = ? WHERE id = ? AND status = ?');
+    assert.equal(update.run(to, id, from).changes, 1);
+  });
+  change('settled_verified', 'agreement_pending');
+  try { await check(); } finally { change('agreement_pending', 'settled_verified'); }
+}
+
 async function checkOtherOrder(s, a, b) {
   const edit = s.world.edit;
   const original = edit(db => db.prepare('SELECT job_id, status, terms, state FROM operations WHERE id = ?').get(a));

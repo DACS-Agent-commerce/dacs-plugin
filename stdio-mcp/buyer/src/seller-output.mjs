@@ -119,6 +119,7 @@ const LOCAL_HELP = new Map([
     'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.'],
 ]);
 const STATUS_HELP = new Set([
+  'This purchase was cancelled because no payment was sent or because its payment transaction can no longer execute.',
   "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment.",
   'The DACS Agreement was refused, could not be bound to these terms, or its commitment did not verify. Nothing was paid. Prepare a new purchase if you still want it.',
   'The configured Demos RPC node reports an included transfer matching the approved payer, payee, amount and reserved nonce slot. One node’s view only: not finality, not a purchase-specific receipt (a native DEM transfer carries no purchase commitment), and it does not trigger service fulfillment.',
