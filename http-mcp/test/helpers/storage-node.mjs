@@ -35,7 +35,8 @@ export function createStorageNode(clock) {
     if (message === 'getAddressNonce') return ok(nonceOf(data.address));
     if (message === 'searchStoragePrograms') return ok(programs().filter(({ programName }) => programName === data.query).map(({ storageAddress, programName }) => ({ storageAddress, programName })));
     const checkedThroughBlock = FIRST_BLOCK + blocks.length - 1;
-    if (message === 'getTransactionStatus') return ok(found ? { state: 'included', blockNumber: found.number } : { state: 'unknown', checkedThroughBlock });
+    if (message === 'getTransactionStatus') return found ? ok({ state: 'included', blockNumber: found.number })
+      : { result: 404, response: { state: 'unknown', checkedThroughBlock }, require_reply: false, extra: { reason: 'not_found' } };
     if (message === 'getTxByHash') return found ? ok({ ...found.signed, blockNumber: found.number, status: 'confirmed' })
       : { result: 404, response: null, require_reply: false, extra: { reason: 'not_found', checkedThroughBlock } };
     if (message === 'getBlockByNumber') return readBlock(data.blockNumber);

@@ -145,7 +145,8 @@ export function createAnsweringNode(clock, { networkFee = 1, rpcFee = 0 } = {}) 
     }
     const checkedThroughBlock = node.applied.size ? 42 : 41;
     if (message === 'getTransactionStatus') {
-      return ok(node.applied.has(data.hash) ? { state: 'included', blockNumber: 42 } : { state: 'unknown', checkedThroughBlock });
+      return node.applied.has(data.hash) ? ok({ state: 'included', blockNumber: 42 })
+        : Response.json({ result: 404, response: { state: 'unknown', checkedThroughBlock }, require_reply: false, extra: { reason: 'not_found' } });
     }
     if (message === 'getTxByHash') {
       return node.applied.has(data.hash)
