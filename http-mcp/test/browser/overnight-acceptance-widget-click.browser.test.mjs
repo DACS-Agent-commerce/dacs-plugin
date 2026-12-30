@@ -52,6 +52,8 @@ let csp;
 let buyer;
 let seller;
 let probeResult;
+// What the browser context did beside the host page: other pages it opened, and requests under /portal/. Only counted, since an address can hold a token.
+const browserActivity = { pages: 0, portalRequests: 0 };
 const listingId = 'widget-click-listing';
 
 async function runListingLeg({ chain, directory, locator }) {
@@ -189,6 +191,9 @@ before(async () => {
   const context = await browser.newContext();
   root.add('context close', 10_000, () => context.close());
   page = await context.newPage();
+  // Registered after the host page, so any page counted here was opened by something else.
+  context.on('page', () => { browserActivity.pages += 1; });
+  context.on('request', (request) => { if (new URL(request.url()).pathname.startsWith('/portal/')) browserActivity.portalRequests += 1; });
   page.on('pageerror', (error) => pageErrors.push(String(error?.message ?? error)));
   await page.goto(host.url);
   await page.waitForFunction(() => window.__hostReady === true, null, { timeout: 10_000 });
@@ -215,6 +220,8 @@ async function mount() {
 
 // The server keeps at most eight prepared purchases per account, so another buyer takes over there. The probe is the first.
 let preparedForBuyer = 1;
+// The purchases prepared for the clicks, each with its buyer. An approvalUrl holds a token, so no message prints one.
+const purchases = [];
 async function preparePurchase() {
   if (preparedForBuyer === 8) {
     buyer = await linkedUser(h);
@@ -229,7 +236,18 @@ async function preparePurchase() {
     protocol: 'dacs-sr2-wallet-agreement',
   });
   assert.notEqual(prepared.isError, true, 'prepare_purchase succeeds');
+  const { operationId, status, approvalUrl } = prepared.structuredContent;
+  purchases.push({ user: buyer, operationId, status, approvalUrl });
   return prepared;
+}
+
+/** After the clicks, each of `clicked` still has the status that prepare_purchase answered. */
+async function assertStatusesKept(clicked) {
+  for (const [i, { user, operationId, status }] of clicked.entries()) {
+    const answer = await toolRaw(h, user, 'get_purchase_status', { operationId });
+    assert.notEqual(answer.isError, true, `get_purchase_status of purchase ${i} succeeds after the clicks`);
+    assert.deepEqual([answer.structuredContent.operationId, answer.structuredContent.status], [operationId, status], `purchase ${i} keeps its status`);
+  }
 }
 
 async function attempt({ frame, frameId }, supplied = null) {
@@ -248,6 +266,7 @@ async function attempt({ frame, frameId }, supplied = null) {
     txs: h.chain.txs.size,
     nonce: h.chain.nonceOf(buyer.wallet.address),
     sessions: capturedServices.length,
+    ...browserActivity,
   });
   const start = await counters();
   const button = frame.locator('button[data-link]').filter({ hasText: 'Open wallet approval' });
@@ -279,6 +298,8 @@ async function attempt({ frame, frameId }, supplied = null) {
     txs: end.txs - start.txs,
     nonceDelta: end.nonce - start.nonce,
     sessionsDelta: end.sessions - start.sessions,
+    pagesOpened: end.pages - start.pages,
+    portalRequests: end.portalRequests - start.portalRequests,
     connected,
   };
 }
@@ -303,6 +324,7 @@ test('browser bridge module-load smoke loads AppBridge and PostMessageTransport 
 
 test(`${SAME_FRAME_ATTEMPTS + FRESH_FRAME_ATTEMPTS} mouse clicks on "Open wallet approval" each send exactly one ui/open-link with the returned URL`, { timeout: 300_000 }, async (t) => {
   const results = [];
+  const first = purchases.length;
   const same = await mount();
   for (let i = 0; i < SAME_FRAME_ATTEMPTS; i += 1) results.push({ frame: 'same', ...(await attempt(same)) });
   for (let i = 0; i < FRESH_FRAME_ATTEMPTS; i += 1) {
@@ -313,7 +335,7 @@ test(`${SAME_FRAME_ATTEMPTS + FRESH_FRAME_ATTEMPTS} mouse clicks on "Open wallet
   const timeouts = results.filter((r) => r.outcome === 'timeout');
   t.diagnostic(`attempts ${results.length}; open-link ${results.length - timeouts.length}; timeouts ${timeouts.length}`);
   for (const [i, r] of results.entries()) {
-    if (r.outcome !== 'open_link' || !r.exact || r.clicks !== 1 || r.openLinks !== 1 || r.walletRequests !== 0 || r.nonOpenLinkMessages !== 0) {
+    if (r.outcome !== 'open_link' || !r.exact || r.clicks !== 1 || r.openLinks !== 1 || r.walletRequests !== 0 || r.nonOpenLinkMessages !== 0 || r.pagesOpened !== 0 || r.portalRequests !== 0) {
       t.diagnostic(`attempt ${i} (${r.frame} frame): ${JSON.stringify(r)}`);
     }
   }
@@ -322,6 +344,11 @@ test(`${SAME_FRAME_ATTEMPTS + FRESH_FRAME_ATTEMPTS} mouse clicks on "Open wallet
     results.every((r) => r.exact && r.clicks === 1 && r.openLinks === 1 && r.walletRequests === 0 && r.nonOpenLinkMessages === 0 && r.txs === 0 && r.nonceDelta === 0 && r.sessionsDelta === 0),
     'every click reached the button once, sent only one ui/open-link with the exact approval URL, made zero wallet requests and sent nothing',
   );
+  assert.equal(results.filter((r) => r.pagesOpened !== 0 || r.portalRequests !== 0).length, 0, 'no click opened another page or popup, or requested anything under /portal/');
+  // Different approval URLs make the exact match above name the purchase of each click.
+  const clicked = purchases.slice(first), attempts = SAME_FRAME_ATTEMPTS + FRESH_FRAME_ATTEMPTS;
+  assert.deepEqual([clicked.length, new Set(clicked.map(({ approvalUrl }) => approvalUrl)).size], [attempts, attempts], 'the approval URLs of all attempts are pairwise distinct');
+  await assertStatusesKept(clicked);
 });
 
 test('two mounted frames keep two purchases isolated and open only their own approval URLs', { timeout: 300_000 }, async (t) => {
@@ -347,5 +374,7 @@ test('two mounted frames keep two purchases isolated and open only their own app
     assert.equal(r.txs, 0, `frame ${label} sent no chain transaction`);
     assert.equal(r.nonceDelta, 0, `frame ${label} changed no buyer nonce`);
     assert.equal(r.sessionsDelta, 0, `frame ${label} opened no extra session`);
+    assert.deepEqual([r.pagesOpened, r.portalRequests], [0, 0], `frame ${label} opened no other page and requested nothing under /portal/`);
   }
+  await assertStatusesKept(purchases.slice(-2));
 });

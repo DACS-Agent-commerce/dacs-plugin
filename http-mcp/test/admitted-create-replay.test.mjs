@@ -10,7 +10,7 @@ import { canonicalize } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 
-const { admittedSessionWorld, measureBodies, postBrowserStage } = await import('./helpers/admitted-session.mjs');
+const { admittedSessionWorld, measureBodies, postBrowserStage, verifiedListing } = await import('./helpers/admitted-session.mjs');
 const { recordMarkedHandout } = await import('./fixtures/payment-record.mjs');
 const { claimEvidence, finishedRecord, largeAgreement } = await import('./helpers/create-evidence-world.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
@@ -19,7 +19,9 @@ const { RPC_PATH, nodeRead } = await import('./helpers/relay-world.mjs');
 const { buyerRequests } = await import('./helpers/signed-relay-world.mjs');
 const { chainOver, signedTransfer } = await import('./helpers/spent-request.mjs');
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
-const { FIXTURE_CHAIN, routedFetch, switchedOn } = await import('./helpers/switch-on-world.mjs');
+const { FIXTURE_CHAIN, postJson, routedFetch, switchedOn } = await import('./helpers/switch-on-world.mjs');
+// The client exports no subpath for its stop record, so it is loaded by file next to the package entry.
+const { bindHostStop } = await import(new URL('./host-stop.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
 const { createApp } = await import('../src/app.mjs');
 const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
@@ -176,6 +178,91 @@ test('lifting the hold keeps the startup binding, wallet ownership and stop refu
   assert.deepEqual([ok, /^tp1_/.test(failureCode)], [false, true], failureCode);
   await assert.rejects(challenge(third), { code: failureCode });
   assert.deepEqual([entered.length, effects(), orders.map(({ stored }) => stored())], [1, before, rows], 'only the first challenge reached the client, and nothing was asked, sent or changed');
+});
+
+test('an enabled portal purchase action verifies its listing fresh before capture and calls the client once', async (t) => {
+  // Everything is the app's and the installed client's own but the seller's commitment, which has no seller here to read it from.
+  const trace = [], verifiers = new Map(), fault = {};
+  const purchaseClientNamespace = { ...installedClient,
+    createProtocolPurchases(options) {
+      const protocol = installedClient.createProtocolPurchases(options);
+      return options.passiveOnly === true ? protocol : bindHostStop(Object.freeze({ ...protocol, recheckCommitment: async () => {} }), options.stopped);
+    },
+    createPurchaseService(options) {
+      const service = installedClient.createPurchaseService(options);
+      return options.passiveOnly === true ? service : { ...service, issueApprovalChallenge(args) {
+        trace.push(['client', args, captures()]);
+        return service.issueApprovalChallenge(args);
+      } };
+    } };
+  // Each session has a verifier of its own; `binding` tells which one was asked.
+  const listingVerifierFactory = ({ admission: { binding } }) => ({ async verify(args) {
+    if (args.purchaseId !== undefined || !args.fresh) return verifiedListing(args.seller);
+    trace.push(['verify', args, binding, captures()]);
+    await new Promise((resolve) => setImmediate(resolve));
+    if (fault.error) throw fault.error;
+    trace.push(['verified']);
+    return { ...verifiedListing(args.seller), ...fault.answer };
+  } });
+  const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace, listingVerifierFactory } }), { app } = world.h, { ops, purchases } = app.services;
+  const orders = [];
+  for (let count = 0; count < 2; count += 1) {
+    const buyer = await world.linkBuyer(), { prepared: { id }, approvalUrl } = await world.openSession(buyer), { admission, dacsProtocol } = world.captured.protocols.at(-1);
+    app.db.prepare("UPDATE operations SET status = 'awaiting_approval' WHERE id = ?").run(id);
+    orders.push({ id, buyer, args: { operationId: id, token: tokenFrom(approvalUrl), address: buyer.wallet }, stored: () => ops.get(buyer.accountId, id), binding: admission.binding, policy: dacsProtocol.sellerTransport.sessionPolicyFor });
+    verifiers.set(admission.binding, buyer.wallet);
+  }
+  assert.equal(verifiers.size, 2, 'the two buyers have different bindings');
+  // The session's own policy answers only while the running action holds the verified Listing of that very purchase.
+  const reads = (session, order) => { try { return session.policy(order.stored()).expiresAt > Date.now(); } catch (error) { return error.code; } };
+  const captures = () => orders.map((session) => orders.map((order) => reads(session, order)));
+  const NONE = 'seller_listing_unverified', EMPTY = [[NONE, NONE], [NONE, NONE]];
+  const read = ops.getByHandoff;
+  t.mock.method(ops, 'getByHandoff', function (id, ...rest) { trace.push(['read', id]); return read.call(this, id, ...rest); });
+  const challenges = () => app.db.prepare('SELECT COUNT(*) AS n FROM challenges').get().n;
+  const effects = () => [world.counters.walletRequests, world.counters.sellerRequests, world.node.writes.length];
+  const ways = {
+    facade: ({ args }) => purchases.issueApprovalChallenge(args).then((body) => ({ body }), ({ code, message }) => ({ error: code ?? message })),
+    portal: async ({ id, args: { token, address } }) => {
+      const { status, body } = await postJson(world.h, `/portal/api/purchase/${id}/challenge`, { token, address });
+      return status === 200 ? { body } : { error: body.error };
+    } };
+  const ask = async (way, order) => { trace.length = 0; const answer = await ways[way](order); return { ...answer, steps: trace.filter(([step]) => step !== 'read'), names: trace.map(([step]) => step) }; };
+  const before = effects();
+  assert.deepEqual(captures(), EMPTY, 'no Listing is captured before an action');
+  for (const way of Object.keys(ways)) for (const [index, order] of orders.entries()) {
+    const name = `${way}, buyer ${index + 1}`, { terms: { listing, seller } } = order.stored(), count = challenges(), own = EMPTY.map((row) => [...row]);
+    own[index][index] = true;
+    const { error, body, steps, names } = await ask(way, order);
+    assert.equal(error, undefined, name);
+    assert.ok(names.indexOf('read') === 0 && names.slice(0, names.indexOf('verify')).every((step) => step === 'read'), `${name}: the purchase is read by its own link first`);
+    assert.deepEqual(steps, [['verify', { listingId: listing.listingId, version: listing.version, seller: seller.claim, fresh: true }, order.binding, EMPTY], ['verified'],
+      ['client', order.args, own]], `${name}: the buyer's own verifier, then the capture of this purchase alone, then the client once`);
+    assert.equal(steps[0][2], order.binding, name);
+    assert.deepEqual([challenges() - count, body.address], [1, order.buyer.wallet], name);
+    assert.match(body.message, new RegExp(`operation: ${order.id}\n`), name);
+    assert.deepEqual(captures(), EMPTY, `${name}: the capture ends with the action`);
+  }
+
+  // A refusal by the verification, the comparison with the saved purchase or the policy asks the client nothing.
+  const issued = challenges(), [first, second] = orders, { termsHash } = first.stored(), setHash = app.db.prepare('UPDATE operations SET terms_hash = ? WHERE id = ?');
+  const faults = [[{ error: new installedClient.OperationError('TEST_verifier_down', 'the verifier is down') }, 'TEST_verifier_down', false], [{ answer: { transactable: false, disposition: 'revoked' } }, 'listing_not_transactable', true],
+    ...[{ listingId: 'another' }, { version: 2 }, { contentHash: 'b'.repeat(64) }, { anchor: 'another' }, { seller: second.buyer.user.wallet.claim }].map((answer) => [{ answer }, NONE, true]),
+    [{ hash: 'b'.repeat(64) }, 'seller_session_policy_invalid', true]];
+  for (const way of Object.keys(ways)) for (const [given, code, answered] of faults) {
+    Object.assign(fault, given);
+    if (given.hash) setHash.run(given.hash, first.id);
+    const { error, steps } = await ask(way, first);
+    for (const member of Object.keys(fault)) delete fault[member];
+    setHash.run(termsHash, first.id);
+    assert.deepEqual([error, steps.map(([step]) => step)], [code, answered ? ['verify', 'verified'] : ['verify']], `${way}: ${JSON.stringify(given)}`);
+    assert.deepEqual(captures(), EMPTY, `${way}: ${code} leaves no capture`);
+  }
+  for (const way of Object.keys(ways)) {
+    const { error, steps } = await ask(way, { id: first.id, args: { ...second.args, operationId: first.id } });
+    assert.deepEqual([error, steps], ['not_found', []], `${way}: the link of another buyer reaches no verifier and no client`);
+  }
+  assert.deepEqual([challenges(), effects()], [issued, before], 'no refusal issued a challenge, and nothing was asked of a wallet or seller or sent');
 });
 
 test('a paid prepare through the enabled app returns prepared terms with the four native declarations and moves no money', async (t) => {
