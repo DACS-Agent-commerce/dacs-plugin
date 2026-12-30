@@ -154,6 +154,8 @@ const reportSig = (kind) => {
 };
 async function hookSigsIfLoaded() {
   if (sigHooked) return;
+  const { loadNodeDemos } = await import(new URL('./wallet/node-demos-loading.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
+  await loadNodeDemos();
   const { Demos } = await import('@kynesyslabs/demosdk/websdk');
   const { Cryptography } = await import('@kynesyslabs/demosdk/encryption');
   const origSign = Demos.prototype.sign;
