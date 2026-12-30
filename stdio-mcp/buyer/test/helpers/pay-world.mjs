@@ -174,7 +174,9 @@ export async function createPayWorld(t, {
         if (res !== undefined) return res;
       }
       const { listingId, version, seller } = request;
-      return createListingVerifierDouble({ listing: listingOf(listingId), payee: SELLER.address }).verify({ listingId, version, seller, fresh: true });
+      const verified = await createListingVerifierDouble({ listing: listingOf(listingId), payee: SELLER.address }).verify({ listingId, version, seller, fresh: true });
+      verified.evidence.chainMode = chain.evidenceMode;
+      return verified;
     },
   };
   const seller = createStartSeller({
@@ -515,7 +517,7 @@ export async function createAnchoredTemplate(_t, opts = {}) {
   } finally {
     await world.close();
   }
-  return { dir, id: anchored.id, priceOs: anchored.priceOs, deadlineAt: anchored.deadlineAt, startAt: opts.startAt ?? START };
+  return { dir, id: anchored.id, priceOs: anchored.priceOs, deadlineAt: anchored.deadlineAt, startAt: world.clock.now() };
 }
 
 /** Open an isolated Pay world cloned from a real Start template. */

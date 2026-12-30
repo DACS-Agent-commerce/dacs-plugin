@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createOpenTemplate, openOf } from '../helpers/open-approvals.mjs';
 import { createAnchoredTemplate, DAY, DEM, openFromTemplate, PRICE_OS, SELLER } from '../helpers/pay-world.mjs';
 
+const { canReadIssuance } = await import('../../src/purchase-store.mjs');
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const { closeOpenApprovals, MAX_APPROVAL_SECTION_BYTES, movedApprovals } = await import('../../src/approval-records.mjs');
 const { PURCHASE_JOURNAL_MAX_BYTES } = await import('../../src/journal.mjs');
@@ -147,9 +148,10 @@ for (const [name, { opts, prepare, status, bound = false, open = ['1', 'R'] }] o
     const seen = watch(world, id), res = await world.pay(anchored);
     assert.equal(res.code, null, res.message);
     assert.equal(world.readers.operation(id).status, status);
-    assert.deepEqual(openOf((await viewOf(world, id)).approvals), open);
-    // The end of a payment page closes Approval 2 first, because the cancel needs that close as its proof.
-    assert.deepEqual(seen.closes, bound ? [2] : []);
+    // The issuance reader requires a saved end before any close. The older client needed the close first.
+    const closeFirst = bound && !canReadIssuance;
+    assert.deepEqual(openOf((await viewOf(world, id)).approvals), bound && !closeFirst ? ['1', '2', 'R'] : open);
+    assert.deepEqual(seen.closes, closeFirst ? [2] : []);
     assert.deepEqual((await world.saved(id)).held, ['anchor', 'payment']);
   });
 }
