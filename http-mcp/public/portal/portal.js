@@ -1715,7 +1715,8 @@ async function purchaseFlow(id) {
         needAgreementTime(view);
         log('Sign the exact purchase terms in your wallet.');
         const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post })
-          .catch((error) => { throw unanswered ? Object.assign(error, { signatureSent: true, viewRead: unanswered.viewRead }) : held ?? error; });
+          // The server's refusal over the fee limit is an answer: no payment was handed out, and the buyer reads why.
+          .catch((error) => { throw unanswered?.code === 'write-fee-cap' ? unanswered : unanswered ? Object.assign(error, { signatureSent: true, viewRead: unanswered.viewRead }) : held ?? error; });
         const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
         log('Approval recorded.', 'ok');
         await payHanded(next, checked, checkedAddress);

@@ -77,7 +77,8 @@ const legacy = {
   // The payment review shows the named notice and terms without payment controls or a report reminder.
   // The page carries the lost-permission sentence itself.
   // Show the saved next step while the seller checks a verified payment.
-  'portal.js': '8d53b476140d324fa5c7ede638d829118f6883cb61d01704b8b26579449715e9',
+  // After the approval the page shows the server's own refusal over the fee limit.
+  'portal.js': '1c3fb08c5e5dd013b3dd6997345a340c804310e7ba69ad0ed9f1786b96f5db9e',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
