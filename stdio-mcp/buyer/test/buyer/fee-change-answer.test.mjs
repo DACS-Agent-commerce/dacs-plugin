@@ -46,6 +46,13 @@ for (const [route, status, message, nextDay, pending] of [
     assert.deepEqual([pages, world.count('service.cancel'), world.node.broadcasts, world.rig.counts().signatures], [3, 1, 1, 1]);
     assert.deepEqual([world.count('service.nativePaymentLane'), world.count('guard.withdrawPreparedWrite')], route === 'wallet' ? [1, 1] : [0, 0]);
     assert.equal(op.status, route === 'open' ? 'payment_handoff' : 'cancelled');
+    if (route !== 'open') {
+      const history = world.readers.history(op.id);
+      const { payloadHash, nonceFence } = history.find(row => row.type === 'payment_handoff').data;
+      assert.deepEqual(history.slice(-2).map(row => row.type), ['payment_close_checked', 'cancelled']);
+      assert.deepEqual(history.at(-2).data, { payloadHash, nonceFence });
+      assert.equal(history.at(-1).data.nonceFence, nonceFence);
+    }
     if (route === 'wallet' && !pending) {
       assert.deepEqual(saved.held, ['anchor']);
       const payment = saved.debits.find(row => row.stage === 'payment');

@@ -16,7 +16,7 @@ import {recheckReason} from './outcomes.mjs';
 import {registerClosureCheck, retiredOrder} from './purchase-gates.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import {canReadIssuance, recordedEnd, recordedGuard, HOST_STOPS, PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
-import {needsWalletProof, unsignedOrder, walletEndShown} from './wallet-ending.mjs';
+import {checkedUnissued, needsWalletProof, unsignedOrder, walletEndShown} from './wallet-ending.mjs';
 import {noneGivenOut, UNSENT} from './reservation-lane.mjs';
 
 /** How often one run decides about a stage while newer client events or journal writes keep overtaking it. */
@@ -168,7 +168,7 @@ function paymentTraced(operation, history, readers, journal, owner, records) {
     || handoff < 0 || guards[0].seq <= handoff + 1 || !Number.isSafeInteger(last.data?.nonceFence)
     || last.data.nonceFence + 1 !== history[handoff].data?.expectedNonce
     || last.type !== 'cancelled' || !history.every(({seq}, i) => seq === i + 1)
-    || history.slice(guards[0].seq, -1).some(({type, data}) => type !== 'seller_suspended' || !HOST_STOPS.includes(data?.cause))
+    || history.slice(guards[0].seq, checkedUnissued(history) ? -2 : -1).some(({type, data}) => type !== 'seller_suspended' || !HOST_STOPS.includes(data?.cause))
     || ofStage(records, 'payment').length) return true;
   const {approvals, useIntents} = journal.approvalView(owner), slot = useIntents[operation.id]?.['2:payment'];
   return approvals[operation.id]?.[2]?.closed !== true || slot?.closed !== true || slot.writeState !== 'approved'
