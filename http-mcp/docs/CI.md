@@ -446,9 +446,8 @@ P42aa's PR, the last of those cards. The file is kept unchanged.
 
 ### Failing tests not covered by the baseline
 
-`test/expected-until-card.json` lists 23 cases. Nine cover Agreement creation
-and evidence, and 14 run in the browser. The file is the source of truth. The
-runner removes the absolute run-directory prefix from failure messages before
+`test/expected-until-card.json` lists 14 cases. All 14 run in the browser. The
+file is the source of truth. The runner removes the absolute run-directory prefix from failure messages before
 matching each entry's cause. A matching failure is expected until its card
 lands. A passing case, a different failure, or a missing case fails the gate.
 
@@ -459,15 +458,6 @@ directory segment and a file extension, such as `src/util/example.mjs`, or a
 package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 `expect`, as is an absolute path.
 
-- `test/agreement-create-delivery.test.mjs` — a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — a second buyer on one protocol object is refused by the client — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — through the installed client's public bridge and the real store, both browser stages, the client's recheck and its receipt transition reach payment eligibility, and readback and a restart then show the exact lane mapping, the current-record projection and a history holding both browser records, and a second delivery in the same lane starts over that released record, projects its own stages and completes the same way — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — the same flow with the browser's answer lost, and with effect authority ended after broadcast-started, keeps journal access and completes the client's transition with no further effect — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too — P41d4r — DACS-Agent-commerce/dacs-plugin#434
 - `test/browser/closure-dashboard-recovery.browser.test.mjs` — F1 [accepting control first]: a purchase settles with a receipt; Prepare then starts a new one and the settled purchase with its receipt stays listed, after reload and in the evidence file — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/embedded-wallet-flow.browser.test.mjs` — B1 [browser-real + sdk-real] portal purchase with the embedded wallet: exact-terms approval, one broadcast, simulated receipt — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
 - `test/browser/overnight-ui-recovery.browser.test.mjs` — same wallet, same run: purchases are not blocked — P42aa2b — DACS-Agent-commerce/dacs-plugin#348
@@ -497,12 +487,9 @@ helpers that were deleted stay deleted: no carried card reads them, and P303a
 writes its own controls on the SDK side.
 
 #### Purchase tests that still fail with the pinned client
-Deferred: `test/agreement-create-delivery.test.mjs` — the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the purchase delivery work
-Deferred: `test/agreement-create-delivery.test.mjs` — after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the purchase delivery work
-Deferred: `test/agreement-create-delivery.test.mjs` — a second buyer on one protocol object is refused by the client — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.3 — owned by the purchase delivery work
-
-The three remaining delivery tests use purchases without a buyer signature.
-The revisions file records their current expectations.
+None remain in `test/expected-until-card.json`; the nine Agreement creation
+and evidence entries were retired after passing with the updated client
+packages. The revisions file retains the historical record.
 
 ## Rebuild the baseline after each main merge
 

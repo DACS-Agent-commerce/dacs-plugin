@@ -93,12 +93,18 @@ const identity = ({ file, test, card }) => ({ file, test, card });
 const outcome = counts => counts && Object.keys(fail).every(key => counts[key] === fail[key]) ? 'failed' :
   counts && Object.keys(pass).every(key => counts[key] === pass[key]) ? 'passed' : 'unproved';
 
+const replayRows = rows.filter(row => row.card === 'P41d4r');
+
 function syntheticRegistry(passed) {
-  const others = list => list.filter(row => !has(owned, row) && !has(browserGroup1, row));
+  const others = list => list.filter(row => !has(owned, row) && !has(browserGroup1, row) && !has(replayRows, row));
   const registry = committed.filter(row => !has(passed, row)).map(row => ({ ...row }));
   for (const row of browserGroup1) {
     assert.equal(has(committed, row), false, row.test);
     registry.push({ ...row });
+  }
+  for (const row of replayRows) {
+    assert.equal(has(committed, row), false, row.test);
+    if (!has(passed, row)) registry.push({ ...row });
   }
   for (const row of owned) if (!has(passed, row) && !has(registry, row)) registry.push({ ...row });
   assert.deepEqual(others(registry), others(committed));

@@ -43,7 +43,8 @@ function setup(t, { later = true } = {}) {
   const log = read('./fixtures/deferred-pass-revisions.json');
   const registry = read('./expected-until-card.json');
   const missing = fixture.rows.filter(row => !registry.some(item => same(item, row)));
-  assert.deepEqual(missing.map(identity), [...removed, ...browserGroup1].map(identity));
+  const expectedMissing = fixture.rows.filter(row => row.card !== 'P42aa2b' || BROWSER_GROUP_1_KEYS.has(JSON.stringify([row.file, row.test])));
+  assert.deepEqual(missing.map(identity), expectedMissing.map(identity));
   registry.push(...missing.map(row => ({ ...row })));
   const added = log.revisions.find(entry => entry.stage === 't27w');
   if (!later && added) {
@@ -387,13 +388,14 @@ test('a results file with extra keys, a repeated file line, a partial last line 
 
 test('the command audits the committed files, prints the state and exits 1 on a problem', t => {
   const w = setup(t);
-  w.remove(...removed, ...browserGroup1);
+  const allRetired = w.fixture.rows.filter(row => row.card !== 'P42aa2b' || BROWSER_GROUP_1_KEYS.has(JSON.stringify([row.file, row.test])));
+  w.remove(...allRetired);
   w.save();
   const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: w.dir, encoding: 'utf8' });
   const path = w.paths.resultsPath, before = readFileSync(path);
   const result = run(path);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /\bB\b/);
+  assert.match(result.stdout, /\bE\b/);
   assert.equal(run(path).stdout, result.stdout);
   assert.deepEqual(readFileSync(path), before);
   delete w.lines.get(delivery[0].file).events[delivery[0].test];
