@@ -1007,7 +1007,7 @@ test('a lock file that is replaced during the last node read before a signature 
     } else {
       const { purchaseId, outcome, status, message } = answer.value;
       assert.deepEqual([outcome.class, outcome.code, status], ['suspended', 'writes_stopped', count === 0 ? 'agreement_pending' : 'payment_handoff']);
-      assert.equal(message, count === 0 ? unclaimedText(endOf(w, purchaseId))
+      assert.equal(message, count === 0 ? KEPT
         : 'Purchases are stopped. The payment status is unknown. All reserved amounts stay held.', inspect(answer));
     }
   });
@@ -1613,13 +1613,13 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
       let seen;
       try {
         if (!isReadable) writeFileSync(journal, 'x');
-        seen = await afterStopLook(t, w, () => put(file, text), () => Promise.all([numbered, ...others].map(args => call('dacs_buy', args))), 2);
+        seen = await afterStopLook(t, w, () => put(file, text), () => Promise.all([numbered, ...others].map(args => call('dacs_buy', args))), 4);
       } finally { put(file, kept); writeFileSync(journal, records); }
       const [alone, whole] = seen.value;
       // The text of this one code says nothing about a purchase.
       expectResult(alone, !isReadable && code === invalid ? refusal(code) : { code }, true);
       expectResult(whole, OUTWARD_REFUSALS[code] ? refusal(code) : { code }, true);
-      assert.deepEqual([seen.looks, effects()], [2, done], `${name} ${isReadable}`);
+      assert.deepEqual([seen.looks, effects()], [4, done], `${name} ${isReadable}`);
     }
   });
 
@@ -1665,10 +1665,10 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     for (const [name, [code, file, text]] of Object.entries(faults)) for (const [args, expected] of asked(foreign)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
       let seen;
-      try { seen = await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', args)); } finally { put(file, kept); }
+      try { seen = await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', args), 2); } finally { put(file, kept); }
       expectResult(seen.value, expected(code), !repeats.includes(args));
       assert.equal(output.stderr.slice(written), `dacs-buyer dacs_buy: ${code} at call\n`);
-      assert.deepEqual([seen.looks, locksOf(seen.opened), files(), effects(), w.asked()], [1, [], before, reconciled, requests], name);
+      assert.deepEqual([seen.looks, locksOf(seen.opened), files(), effects(), w.asked()], [2, [], before, reconciled, requests], name);
     }
     // With the limit as it was, the same server builds its factory and answers from it.
     const { value: { structuredContent: later }, looks } = await afterStopLook(t, w, () => {}, () => call('dacs_buy', w.request));
@@ -1678,7 +1678,7 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
     for (const [name, [, file, text]] of Object.entries(faults)) {
       const kept = readFileSync(file, 'utf8'), written = output.stderr.length;
       let own;
-      try { own = (await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }))).value; } finally { put(file, kept); }
+      try { own = (await afterStopLook(t, w, () => put(file, text), () => call('dacs_buy', { purchaseId }), 2)).value; } finally { put(file, kept); }
       const { isError = false, structuredContent: { purchaseId: id, status, verified } } = own;
       assert.deepEqual([isError, id, status, verified, output.stderr.slice(written), effects()], [false, purchaseId, 'awaiting_approval', undefined, '', reconciled], name);
     }
