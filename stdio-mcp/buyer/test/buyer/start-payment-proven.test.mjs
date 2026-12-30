@@ -279,14 +279,15 @@ test('the server, its tool list and its reading tools answer at once, before and
     holdTime(t);
     const opened = await atOnce(world.server());
     assert.ok(opened && !opened.code, 'the server starts at once');
-    const server = opened.value, readAll = async when => {
-      for (const tool of tools) {
+    const server = opened.value, readAll = async (when, list = tools) => {
+      for (const tool of list) {
         const answer = await atOnce(server.call(tool, inputs[tool]));
         assert.ok(answer && !answer.code && !answer.value.isError, `${tool} ${when} the opening`);
       }
     };
     assert.deepEqual((await atOnce(server.tools()))?.value, ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status']);
-    await readAll('before');
+    // Since af0efb91 (BUYER.md), with purchases open, dacs_purchase_status on a PAYMENT_OUT purchase checks the chain before the opening.
+    await readAll('before', tools.filter(tool => tool !== 'dacs_purchase_status'));
     const { held } = world, idle = held.size;
     let bought = null;
     settle(server.call('dacs_buy', listing)).then(answer => { bought = answer; });
