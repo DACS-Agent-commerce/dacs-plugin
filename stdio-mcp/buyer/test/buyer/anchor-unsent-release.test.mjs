@@ -39,7 +39,7 @@ test('a failed read of the node after the claim ends the purchase and frees the 
     let isDone = false;
     const claimed = () => world.count('guard.claimPreparedWrite') > 0;
     world.node.onCall = ({ message }) => { if (claimed() && !isDone && message === 'getLastBlockNumber') { isDone = true; throw new TypeError('fetch failed'); } };
-  }));
+  }), { status: 'agreement_rejected' });
 });
 
 test('a wallet pass that ends between the claim and the signature ends the purchase and frees the wallet', async t => {
