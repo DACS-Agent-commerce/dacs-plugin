@@ -954,7 +954,10 @@ async function drive(world, services, wallet, harness) {
       for (const name of purchaseTools) classify(discovered, 'mcp:' + name, (await call(name)).structuredContent);
       const view = await request(purchase + 'view');
       assert.equal(view.evidence.outcomeUnknown, shown.outcomeUnknown);
-      assert.equal(view.evidence.protocol.next === 'fixture', Boolean(shown.outcomeUnknown && !shown.earlierVersion));
+      // Commit 3eee44be copies the server's fixed unknown-outcome text onto evidence.protocol.next (routes.mjs), replacing the client's text when paymentUnknown is false.
+      assert.notEqual(view.evidence.protocol.next, 'fixture');
+      if (shown.outcomeUnknown && !shown.earlierVersion) assert.equal(view.evidence.protocol.next, view.evidence.next);
+      if (shown.outcomeUnknown && shown.earlierVersion) assert.ok(view.evidence.next.startsWith(view.evidence.protocol.next + ' '));
       classify(discovered, 'portal:POST ' + purchase + 'view', view, 'answer');
     } finally { world.fixture.shown = null; }
   }
