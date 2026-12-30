@@ -293,7 +293,12 @@ export async function createPaymentWorld(t) {
       assert.equal(more.length, 0);
       return { released: row.released, settlements: row.settlements.length, isWhole: row.settlements.every(({ retained }) => String(Object.values(retained)) === String(Object.values(row.parts))) };
     },
-    payment: purchaseId => ({ mark: journal().entries[purchaseId].payment, ...world.charge(purchaseId) }),
+    payment: purchaseId => {
+      const doc = journal();
+      const entry = doc.entries[purchaseId]
+        ?? (doc.archivedAccounting ? readApprovalArchive(readFileSync(`${keystorePath}.purchase-approvals.json`, 'utf8'), doc).sealed[purchaseId]?.accounting?.entry : undefined);
+      return { mark: entry.payment, ...world.charge(purchaseId) };
+    },
     start() {
       const disconnect = new AbortController();
       const factory = createPurchaseFactory(Object.freeze({ ...purchaseConfig }), { fetchImpl: nodeFetch, directoryFetchImpl: directoryFetch, chainFetchImpl: nodeFetch, clock, stepFeeCeilings, terminal, disconnect,
