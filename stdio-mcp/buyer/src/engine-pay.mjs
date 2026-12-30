@@ -11,7 +11,7 @@ import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, has
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { deliveryDue, deliveryPending } from './delivery-readback.mjs';
-import { canReadIssuance, mayCancelRecorded, recordedEnd, recordedGuard, readPaymentNetworkFeeOs } from './purchase-store.mjs';
+import { canReadIssuance, mayCancelRecorded, recordedEnd, recordedGuard, recordedTermsChange, readPaymentNetworkFeeOs } from './purchase-store.mjs';
 import { needsWalletProof, walletEndShown } from './wallet-ending.mjs';
 import { isSellerAnswer, markPaymentHold } from './seller-output.mjs';
 
@@ -910,6 +910,12 @@ export function createPayDriver({
     const eligible = current => !isStopped() && !current.isOut && current.isAnchored && !unconfirmedOrder(current) && current.operation.id === purchaseId
       && isDeepStrictEqual(current.operation, operation) && isDeepStrictEqual(current.history, saved.history)
       && [null, 'anchor-readback-unavailable'].includes(reconciliation.heldStep(purchaseId));
+    if (operation.status === 'terms_changed' && eligible(saved) && recordedTermsChange(operation, saved.history)) {
+      await markPaymentFailed(owner, purchaseId);
+      await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason: operation.status });
+      renewed.delete(purchaseId);
+      return { view: mapPurchaseView(operation) };
+    }
     if (!['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(operation.status)
       || !eligible(saved) || !await mayCancelRecorded(protocol, operation, saved.history) || !eligible(savedState(owner, purchaseId))) return held();
     try { await service.cancel({ accountId: operation.accountId, operationId: purchaseId }); } catch { /* Expiry can be saved before a refusal. */ }

@@ -446,6 +446,12 @@ export function recordedGuard(operation, history) {
       'payment_uncertain', 'payment_failed', 'wallet_error'].includes(type) || data?.hashNamed || (type === 'cancelled' && data?.txHash));
 }
 
+/** A terminal Listing change before any handoff cannot use either approval again. */
+export function recordedTermsChange(operation, history) {
+  return operation.status === 'terms_changed' && history.at(-1)?.type === 'terms_changed'
+    && recorded(operation) !== null && unpaid(operation, history) && !history.some(event => event.type === 'payment_handoff');
+}
+
 /** A complete saved end for this order, without a payment hash or a guard issued to the wallet. */
 export function recordedEnd(operation, history) {
   return ['cancelled', 'expired'].includes(operation.status) && history.at(-1)?.type === operation.status
