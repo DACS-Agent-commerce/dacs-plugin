@@ -19,7 +19,7 @@ export function stopAt(job) {
   });
 }
 
-async function main({ home, side, name, when, marked, startAt }) {
+async function main({ home, side, name, when, marked, startAt, refuseInWallet }) {
   const { mock } = await import('node:test'), { readdirSync, readFileSync } = await import('node:fs'), t = { mock, after() {} };
   // The SDK dates a lock with new Date(), while the purchase fixture supplies Date.now().
   if (startAt !== undefined) mock.timers.enable({ apis: ['Date'], now: startAt });
@@ -38,9 +38,12 @@ async function main({ home, side, name, when, marked, startAt }) {
   });
   if (marked) world.on('journal.read', run => { if (isReached && isMarked()) leave(); return run(); });
   if (isOrder) return world.buy();
-  world.on('wallet.request', (run, request) => {
-    if (request.method === 'sendTransaction') throw new OperationError('paid_approval_height', 'paid_approval_height');
-    return run();
+  world.on('wallet.request', async (run, request) => {
+    if (request.method !== 'sendTransaction') return run();
+    if (!refuseInWallet) throw new OperationError('paid_approval_height', 'paid_approval_height');
+    // Let the client save its refusal before the process stops in the withdrawal.
+    world.node.onCall = () => { throw new TypeError('fetch failed'); };
+    try { return await run(); } finally { world.node.onCall = null; }
   });
   const { id, terms, expiresAt } = world.newest();
   return world.pay({ id, priceOs: BigInt(terms.price.amountOs), deadlineAt: Date.parse(expiresAt) });

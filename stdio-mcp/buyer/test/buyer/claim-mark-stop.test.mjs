@@ -168,12 +168,17 @@ test('a stopped order needs its exited Agreement holder and a complete unsigned 
 });
 
 test('a stop between a withdrawal and its mark is finished by the next start, and the next purchase goes on', async t => {
-  const { home, id, before } = await stoppedWithdrawal(t, { when: 'after' });
+  const { home, id, before } = await stoppedWithdrawal(t, { when: 'after', refuseInWallet: true });
   assert.equal(markOf(home).stage, 'payment');
   assert.equal(steps(home).length, 1);
   const { entries, useIntents, active } = documentOf(home);
   assert.deepEqual([entries[id].payment, useIntents[id]['2:payment'].writeState, active], ['approved', 'approved', null]);
   const stopped = copyHome(t, home), world = await openPay(t, home), broadcasts = world.node.included.length;
+  const keys = (await world.durableJournal.entries()).filter(([key, row]) => key.startsWith('devnet/payment-key/') && row.operationId === id);
+  assert.equal(keys.length, 1);
+  const [, refusal] = keys[0];
+  assert.deepEqual([refusal.stage, refusal.code, refusal.requestHash],
+    ['key-closed', 'payment_refused_before_signature', world.newest().state.protocol.nativePaymentRequestHash]);
   const { priceOs, deadlineAt } = { priceOs: BigInt(world.newest().terms.price.amountOs), deadlineAt: Date.parse(world.newest().expiresAt) };
   const { code, message, value } = await world.pay({ id, priceOs, deadlineAt });
   assert.notEqual(code, OLDER, message);
