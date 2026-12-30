@@ -56,15 +56,23 @@ out.stopId = (await sStop.call('dacs_buy', { purchaseId: validId })).structuredC
 out.stopReqs = nodeReqs;
 await sStop.close();
 
-// With two faults the earlier gate answers: HTTPS, then the limit, then the allowlist, then the stop file, which is there in every case.
-out.order = [];
-for (const [cap, pc] of [['', { chainRpcUrl: 'http://127.0.0.1:53550/' }], ['', { recipientAllowlist: ['not-an-address'] }], [env.DEMOS_DAILY_CAP_DEM, { recipientAllowlist: ['not-an-address'] }], [env.DEMOS_DAILY_CAP_DEM, {}]]) {
-  const s = await open({ ...env, DEMOS_DAILY_CAP_DEM: cap }, pc);
-  out.order.push([(await s.call('dacs_buy', coords)).structuredContent.code, (await s.call('dacs_buy', { purchaseId: validId })).structuredContent.code]);
+// With several faults the earlier gate answers: the stop file, then HTTPS, then the limit, then the allowlist. The stop file is there first in
+// every case, and then it is gone.
+const codesOf = async (e, pc) => {
+  const s = await open(e, pc);
+  const codes = [(await s.call('dacs_buy', coords)).structuredContent.code, (await s.call('dacs_buy', { purchaseId: validId })).structuredContent.code];
   await s.close();
-}
-out.orderReqs = nodeReqs;
+  return codes;
+};
+const allFaults = { chainRpcUrl: 'http://127.0.0.1:53550/', recipientAllowlist: ['not-an-address'] };
+const faulty = [['', allFaults], ['', { recipientAllowlist: ['not-an-address'] }], [env.DEMOS_DAILY_CAP_DEM, { recipientAllowlist: ['not-an-address'] }]];
+const orderNow = async () => { const codes = []; for (const [cap, pc] of faulty) codes.push(await codesOf({ ...env, DEMOS_DAILY_CAP_DEM: cap }, pc)); return codes; };
+out.stoppedOrder = await orderNow();
+// Without its keystore the wallet counts as stopped, and the wrong setting is still what the answer names.
+out.noKeystore = await codesOf({ ...env, DEMOS_DAILY_CAP_DEM: '', DEMOS_KEYSTORE: join(dir, 'missing.keystore') }, {});
 rmSync(join(dir, 'STOP'));
+out.order = await orderNow();
+out.orderReqs = nodeReqs;
 
 // 6. Wrong chain identity at node -> testnet_admission_refused in both MCP representations, zero journal/store files.
 prevHash = foreign;

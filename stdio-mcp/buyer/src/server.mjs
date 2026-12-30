@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createApprovalTerminal } from './approval-terminal.mjs';
@@ -252,12 +253,17 @@ export function bindPurchases({ createPurchaseFactory, createDisplayListingVerif
       import('./purchase-store.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
     assertPurchaseRuntime();
     if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable');
+    const { stateDir, keystorePath } = purchaseConfig, { stopCheck } = createGuards({ stateDir, keystorePath });
+    const requireRunning = () => { if (stopCheck()) throw new OperationError('writes_stopped', 'writes_stopped'); };
+    // A stop file answers before any wrong setting. Without the folder or the keystore the check says stopped too, but then the refusal of
+    // the wrong setting helps more, so that case waits for the last check.
+    if ([stateDir, keystorePath].every(path => path && existsSync(path))) requireRunning();
     assertPurchaseRpcEndpoint(purchaseConfig.chainRpcUrl, { network: purchaseConfig.network });
     try { assertDailyLimit(purchaseConfig, () => new Date(clock())); } catch (refusal) {
       if (!(await isPaidContinuation(purchaseConfig, asked))) return startedOr(refusal, asked);
     }
     try { createPayeeAllowlist(purchaseConfig.recipientAllowlist); } catch { throw new OperationError('purchase_allowlist_invalid', 'purchase_allowlist_invalid'); }
-    if (createGuards({ stateDir: purchaseConfig.stateDir, keystorePath: purchaseConfig.keystorePath }).stopCheck()) throw new OperationError('writes_stopped', 'writes_stopped');
+    requireRunning();
     const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
     checkClosed();
     factory ??= createPurchaseFactory(purchaseConfig, { ...seams, stepFeeCeilings });
