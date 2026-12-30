@@ -6,13 +6,33 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {fixtureOffer,offeredListing} from '../helpers/fixture-seller.mjs';
 import {heldBuyer} from '../helpers/held-buyer.mjs';
-const NOW=1_800_000_000_000;
+import {execFile} from 'node:child_process';
+import {mkdtempSync,realpathSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
+const NOW=1_800_000_000_000,COLD=fileURLToPath(new URL('../helpers/cold-resume-child.mjs',import.meta.url));
+/** Runs one process of a purchase with the test activation and returns what it saw. This file itself keeps the shipped hold. */
+async function inProcess(t,job) {
+  const {stdout}=await promisify(execFile)(process.execPath,[COLD,JSON.stringify(job)],{signal:t.signal,timeout:90_000,maxBuffer:16*1024*1024,
+    env:{...process.env,NODE_ENV:'test',DACS_TEST_ACTIVATION_FIXTURE:'testnet-tp1'}});
+  return JSON.parse(stdout.trim().split('\n').at(-1));
+}
 function verified(listingId='report~1') {
   const offer={...fixtureOffer(NOW),listingId,expiresAt:NOW+86_400_000};
   return {...offeredListing(offer),disposition:'verified',payee:undefined,
     railResolution:{disposition:'verified',reason:'verified',authorityBasis:'pa1-in-code'}};
 }
 const coords=v=>({listingId:v.listing.listingId,version:1,seller:v.listing.seller.identity.presentedBy});
+for(const listingId of ['report~1','x'.repeat(128),'.report','report..']) test(`unchanged long-lived listing ${listingId.length>16?`of ${listingId.length} characters`:JSON.stringify(listingId)} survives delayed nonce, both approvals and cold resume`,async t=>{
+  const home=realpathSync(mkdtempSync(join(tmpdir(),'cold-resume-')));t.after(()=>rmSync(home,{recursive:true,force:true}));
+  const {id,saved,...bought}=await inProcess(t,{mode:'buy',home,listingId});
+  assert.deepEqual(bought,{code:null,status:'settled_verified',isLate:true,pages:['start','anchor','pay-approval','payment'],broadcasts:2});
+  assert.equal(saved.terms.listing.listingId,listingId);
+  // The second process finds the same purchase with its saved terms and end. It shows no page and only reads.
+  assert.deepEqual(await inProcess(t,{mode:'resume',home,id}),{code:null,id,status:'settled_verified',saved,pages:0,listingReads:0,called:[],broadcasts:0,isMoneyKept:true});
+});
 test('saved expiry remains bounded while commercial changes and expiry still refuse',async t=>{
   const code='approval_prompt_mismatch',{answer,effects}=await runRole(t,'changed',{field:'price'}),mode='simulated-fixture';
   assert.deepEqual([answer,effects],[refusal(code,{message:plainRefusal(code)}),0]);
