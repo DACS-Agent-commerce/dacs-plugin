@@ -86,7 +86,7 @@ for (const status of ['superseded', 'payment_failed', 'payment_mismatch', 'cance
   });
 }
 
-test('the client records supersession when an earlier purchase owns the payment', async t => {
+test('the client refuses a second payment guard when an earlier purchase owns the payment', async t => {
   const { createWorld, prepare, awaitingApproval, approve, releaseGuard, commitAgreement, transfer, report } = await import('./purchase-world.mjs');
   const w = await createWorld(t, { config: { nonceSlotProof: 'account' } });
   await w.open();
@@ -98,9 +98,16 @@ test('the client records supersession when an earlier purchase owns the payment'
   assert.equal((await report(w, winner.id, hash)).operation.status, 'settled_verified');
   await commitAgreement(w, other);
   await approve(w, other.id);
-  await releaseGuard(w, other.id);
-  await report(w, other.id, hash);
-  assert.equal(w.readers.operation(other.id).status, 'superseded');
+  // Both approvals name the same wallet, nonce, recipient and amount.
+  const keys = async () => (await w.walletJournal.entries()).filter(([key]) => key.startsWith('devnet/payment-key/'));
+  const before = await keys();
+  assert.deepEqual(before.map(([, row]) => row.operationId), [winner.id]);
+  await assert.rejects(releaseGuard(w, other.id), { code: 'paid_approval_used' });
+  assert.deepEqual(await keys(), before);
+  const second = w.readers.operation(other.id);
+  assert.equal(second.status, 'payment_handoff');
+  assert.notEqual(second.state.protocol.nativePaymentLaneIssued, true);
+  assert.equal(w.store.coordinates.get(other.id).reportedTxHash, null);
   assert.equal(w.readers.operation(winner.id).status, 'settled_verified');
 });
 
@@ -182,8 +189,12 @@ test('the client distinguishes a mismatched transfer from a verified payment', a
   await approve(w, id);
   await releaseGuard(w, id);
   const hash = transfer(w, id, { observation: { payee: '0x' + 'c'.repeat(64) } });
-  await report(w, id, hash);
-  assert.equal(w.readers.operation(id).status, 'payment_mismatch');
+  const { verification } = await report(w, id, hash);
+  assert.equal(verification.outcome, 'mismatch_unproven');
+  assert.deepEqual(verification.mismatches, ['payee is not the listing seller']);
+  assert.equal(verification.slotConsumed, true);
+  assert.equal(w.store.coordinates.get(id).reportedTxHash, null);
+  assert.equal(w.readers.operation(id).status, 'payment_uncertain');
 });
 
 test('a verified payment settles once across two openings after the client saves its answer', async t => {

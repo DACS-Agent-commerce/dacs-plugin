@@ -254,21 +254,31 @@ for (const repeat of ['purchase ID', 'different Listing']) {
     const { bytes, ...record } = signed;
     assert.ok(bytes);
     await appendRecord(w, { ...record, state: 'signed-held' });
+    // The pass stopped before dispatch, but the client never saw a key call for these bytes.
+    let refusal;
+    w.on('service.retireUnsentAgreementPlan', async run => {
+      try { return await run(); }
+      catch (error) { refusal = error.code; throw error; }
+    });
     if (repeat === 'purchase ID') {
       const shown = await w.buyer.resume({ purchaseId: id });
       assert.match(shown.message, /was not sent to the network/);
-      assert.deepEqual(sentOf(w.effects()), NOTHING);
-      assert.deepEqual(await standing(w, id), released());
-      await assertBuysNext(w, id);
+      assert.match(shown.message, /wallet stays blocked until the client closes the order plan/);
     } else {
-      const next = await buyNext(w);
-      assert.equal(next.code, null, next.message);
-      assert.deepEqual(next.sent, { signatures: 1, confirms: 1, broadcasts: 1 });
-      assert.deepEqual(w.node.included.map(({ signed }) => signed.content.data[1].data.jobId), [w.newest().terms.protocol.jobId]);
+      await assertBlocksNext(w, id);
     }
-    assert.deepEqual(await standing(w, id), released());
-    assert.deepEqual((await w.saved(id)).debits, saved.debits);
+    assert.equal(refusal, 'agreement_signed_record_present');
     assert.equal(w.count('service.retireUnsentAgreementPlan'), 1);
+    assert.deepEqual(await standing(w, id), {
+      status: 'cancelled', writeState: 'unsent', isClosed: false, held: BOTH,
+      heldStep: 'anchor-readback-unavailable', ends: 1, plansGivenUp: 1,
+    });
+    if (repeat === 'purchase ID') await assertBlocksNext(w, id);
+    const after = await w.saved(id);
+    assert.deepEqual([after.approval1.closed, after.debits], [false, saved.debits]);
+    assert.deepEqual(w.pages, []);
+    assert.deepEqual(sentOf(w.effects()), NOTHING);
+    assert.deepEqual(w.node.included, []);
   });
 }
 
