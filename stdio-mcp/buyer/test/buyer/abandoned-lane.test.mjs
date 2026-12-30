@@ -26,7 +26,7 @@ async function killedWorld(t) {
   return createFactoryWorld(t, { from: JSON.parse(readFileSync(file, 'utf8')) });
 }
 
-test("after a process died inside the wallet's lock without proof of its end, its purchase is read only once each listed row is released", async t => {
+test("after a process died inside the wallet's lock, its purchase is readable with only the nonce lock left", async t => {
   const w = await killedWorld(t), [id] = Object.keys(journalOf(w).approvals), path = `${w.keystorePath}.wallet-journal.sqlite`, holders = join(w.keyDir, 'holders');
   // The lease of the dead process is what proves its end.
   const leases = readdirSync(holders);
@@ -51,10 +51,19 @@ test("after a process died inside the wallet's lock without proof of its end, it
   const { rows, entries } = await evidence(), orders = () => entries.map(([, value]) => value).filter(({ kind, state }) => kind === 'create' && state).map(({ state }) => state);
   assert.deepEqual([orders(), [...new Set(rows.map(({ holder }) => holder))]], [['signed'], ['lease-unproven']]);
   assert.ok(rows.some(({ key }) => key.startsWith('devnet/native-wallet/')), 'one row is the lock around the wallet and its next transaction');
+  const [, signed] = entries.find(([, row]) => row.kind === 'create' && row.state === 'signed');
+  const { network, chainIdentity, from, nonce } = JSON.parse(Buffer.from(signed.bytes, 'base64')).content;
+  assert.equal(rows.at(-1).key, JSON.stringify([network, chainIdentity, from, nonce]));
+  function assertPending({ purchaseId, status, outcome }, when) {
+    assert.deepEqual([purchaseId, status, outcome.class, outcome.code], [id, 'agreement_pending', 'unknown', 'purchase_reconciliation_incomplete'], when);
+  }
 
   for (let left = rows.length; left > 0; left--) {
     const [row, ...others] = rows.slice(-left);
-    assert.deepEqual([await continued(), await evidence()], [{ code: 'buyer_operation_refused' }, { rows: [row, ...others], entries }], `with ${left} rows`);
+    const answer = await continued();
+    if (left === 1) assertPending(answer, 'only the nonce lock remains');
+    else assert.deepEqual(answer, { code: 'buyer_operation_refused' }, `with ${left} rows`);
+    assert.deepEqual(await evidence(), { rows: [row, ...others], entries });
     await look(journal => {
       assert.throws(() => journal.releaseAbandonedLock({ ...row, fence: row.fence + 100 }), { code: 'journal-lock-mismatch' });
       assert.deepEqual(journal.releaseAbandonedLock(row), { released: true, recordsChanged: 0 });
@@ -63,8 +72,7 @@ test("after a process died inside the wallet's lock without proof of its end, it
   // Releasing an abandoned lock cannot prove the signature was withheld. Keep the order open and both amounts reserved.
   const historyOf = list => list.filter(([key]) => key.startsWith('eb/')), seen = [];
   for (const when of ['the first call', 'the second call']) {
-    const { purchaseId, status, outcome } = await continued();
-    assert.deepEqual([purchaseId, status, outcome.class, outcome.code], [id, 'agreement_pending', 'unknown', 'purchase_reconciliation_incomplete'], when);
+    assertPending(await continued(), when);
     seen.push(await evidence());
     assert.deepEqual([seen[0].rows, historyOf(seen[0].entries)], [[], historyOf(entries)], 'every record of what was signed is as the process left it');
   }
