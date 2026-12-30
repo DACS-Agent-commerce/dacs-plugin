@@ -231,6 +231,12 @@
       ]
     },
     {
+      "reason": "The wallet's saved proof that it closed a payment before its key. The plugin only compares it; the buyer reads that the payment was not signed or sent.",
+      "codes": [
+        "payment_refused_before_signature"
+      ]
+    },
+    {
       "reason": "Approval record, archive, binding and page internals",
       "codes": [
         "approval_already_active",
@@ -525,6 +531,7 @@
     "stdio_saved_purchases",
     "transaction_fee",
     "unrecognized_keys",
+    "wallet_error",
     "wallet_hash_unreadable"
   ],
   "results": [

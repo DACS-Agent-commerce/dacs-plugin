@@ -48,11 +48,12 @@ test('A payment without a preview height ends after bounded retries on repeated 
     return { success: false, data: null, error: { code: 'paid_approval_mismatch' } };
   });
   const { value } = await world.pay(order);
-  // A withdrawn claim still has an issuance event in the payment history.
-  assert.deepEqual([value.status, value.outcome.code, value.outcome.cause], ['payment_handoff', 'purchase_release_unproven', undefined]);
-  assert.equal(world.count('service.cancel'), 0);
+  // The guard was issued, and its key was never called. The client checks that and ends the payment once.
+  assert.deepEqual([value.status, value.outcome.code, value.outcome.cause], ['cancelled', 'cancelled', 'buyer_operation_refused']);
+  assert.equal(world.count('service.cancel'), 1);
+  assert.deepEqual(world.history(order.id).slice(-3), ['protocol_native_wallet_guard_issued', 'payment_close_checked', 'cancelled']);
   const { entry, approval2, held } = await world.saved(order.id);
-  assert.deepEqual([entry.payment, approval2.closed, held], ['approved', false, ['anchor', 'payment']]);
+  assert.deepEqual([entry.payment, approval2.closed, held], ['failed', true, ['anchor']]);
   checkPages(world, 'payment', [false]);
   assert.deepEqual([requests, world.count('wallet.authorizePaidWrite'), world.count('guard.withdrawPreparedWrite')], [5, 5, 5]);
   assert.deepEqual(counts(world), [1, 1, 1]);

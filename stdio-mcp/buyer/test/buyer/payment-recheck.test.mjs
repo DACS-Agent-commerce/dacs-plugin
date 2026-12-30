@@ -31,7 +31,7 @@ test('the client checks an uncertain payment again when the source claim ends', 
 });
 
 for (const [issued, withdrawn] of [[false, true], [false, false], [true, false]]) {
-  test(issued ? 'an issued payment remains with the wallet' : withdrawn ? 'a saved withdrawal cannot cancel a payment after guard issuance' : 'a refusal saved by the wallet keeps the issued claim held', async t => {
+  test(issued ? 'an issued payment remains with the wallet' : withdrawn ? 'a saved withdrawal after guard issuance ends once on the proof of the client' : 'a refusal saved by the wallet before its key ends once on the proof of the client', async t => {
     const { world, anchored } = await open(t), { id } = anchored;
     world.on('wallet.request', async (run, request) => {
       if (request.method !== 'sendTransaction') return run();
@@ -43,15 +43,31 @@ for (const [issued, withdrawn] of [[false, true], [false, false], [true, false]]
     await world.pay(anchored);
     world.stop(null);
     const before = await world.saved(id);
-    assert.deepEqual([before.entry.payment, before.slots['2:payment'].writeState], Array(2).fill(withdrawn ? 'approved' : 'issued'));
+    assert.deepEqual([before.entry.payment, before.slots['2:payment'].writeState], Array(2).fill(issued ? 'issued' : 'approved'));
     assert.equal(world.readers.operation(id).state.protocol.nativePaymentLaneIssued, true);
     assert.deepEqual(before.held, ['anchor', 'payment']);
     assert.equal(world.readers.operation(id).status, 'payment_handoff');
     assert.deepEqual(counts(world), [0, 0, 0, 0]);
     const result = await retry(world, id);
-    assert.deepEqual(counts(world), [0, 0, 0, 0]);
-    assert.equal(result.confirmedCancellation, undefined);
-    assert.deepEqual(await world.saved(id), before);
-    assert.equal(world.readers.operation(id).status, 'payment_handoff');
+    if (issued) {
+      assert.deepEqual(counts(world), [0, 0, 0, 0]);
+      assert.equal(result.confirmedCancellation, undefined);
+      assert.deepEqual(await world.saved(id), before);
+      assert.equal(world.readers.operation(id).status, 'payment_handoff');
+      return;
+    }
+    // The key was never called. The client checks that itself, and this step alone frees no amount.
+    const ended = async () => {
+      assert.deepEqual(counts(world), [0, 0, 0, 1]);
+      assert.equal(world.readers.operation(id).status, 'cancelled');
+      assert.deepEqual(world.history(id).slice(-2), ['payment_close_checked', 'cancelled']);
+      const after = await world.saved(id);
+      assert.deepEqual([after.entry.payment, after.slots['2:payment'].writeState, after.approval2.closed, after.active], ['failed', 'approved', true, null]);
+      assert.deepEqual([after.held, after.debits], [before.held, before.debits]);
+    };
+    assert.equal(result.confirmedCancellation, true);
+    await ended();
+    await retry(world, id);
+    await ended();
   });
 }
