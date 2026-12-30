@@ -49,13 +49,6 @@ for (const [mode, status, message, nextDay, held] of [
       buyer: world.buyer, directoryClient: { search: fail }, getListing: fail, projectListing: fail,
     }));
     const result = await call('dacs_buy', world.requestOf()), view = result.structuredContent;
-    {
-      const current = world.newest();
-      const id = current?.id;
-      const counts = ['service.nativePaymentLane', 'guard.withdrawPreparedWrite', 'service.nativePaymentLaneRead', 'service.cancel', 'guard.claimPreparedWrite', 'reconciliation.run'].map(name => world.count(name));
-      const held = world.ledger.keyedAll().filter(row => row.purchaseId === id && !row.released).map(row => row.stage);
-      t.diagnostic('observed ' + JSON.stringify({ status: current?.status, counts, held, history: id && world.history(id).slice(-5), reply: [view?.status, view?.outcome?.class, view?.outcome?.code, view?.outcome?.cause, view?.outcome?.retry, view?.next, view?.message?.replaceAll(id, 'ID')] }));
-    }
     assert.equal(result.isError, false);
     assert.deepEqual(JSON.parse(result.content[0].text), view);
     const op = world.newest(), saved = await world.saved(op.id);
