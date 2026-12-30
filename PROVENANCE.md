@@ -2471,7 +2471,7 @@ Files: 2406 (verbatim 289, edited 212, changed here 220, added 1681, unknown 4).
 | `stdio-mcp/buyer/test/helpers/stop-at-step.mjs` | `5bcf1b46721f26e50552e9e652cec6beac0ed9ac` | unknown: origin not established from git history |
 | `stdio-mcp/test/unit/wallet-guard-axios.test.ts` | `9c29388f286f5cecec391308cc7ec6b29bb25c76` | added: lock axios 1.22.0 for SDK writeAttemptGuard and add wallet opener test |
 | `http-mcp/test/dacs-loopback-fixture.test.mjs` | `d47c5a17f6967ad61f38198ca5a0adfc93b2c7fe` | added: measure the last checks before a web signature with a clock that never runs backwards, and restore the shared loopback test helper |
-| `http-mcp/test/start-to-delivery-seller.test.mjs` | `362eedc12151f92d2241bffa5e3862f4de337d75` | added: tests that buy with the real seller of the pinned SDK, and the workflow step that builds it |
+| `http-mcp/test/start-to-delivery-seller.test.mjs` | `d7dfe0ada9487f58c2020bd3365d1a5c631c13cf` | added: tests that buy with the real seller of the pinned SDK, and the workflow step that builds it |
 | `stdio-mcp/test/guarded-wallet.ts` | `1571543ac0b21a3242798502fb260021fdcd1573` | added: test the installed write guard with markers added right before each effect |
 | `stdio-mcp/qualification-suite.json` | `908fb9a21d91f1d10abd2edc613f6926583c2e8a` | added: stop reporting unrelated serializing and ordering code as canonical JSON |
 | `stdio-mcp/buyer/test/helpers/cold-resume-child.mjs` | `5e9348b80d90d49d09b5b905950ab2314d792e80` | added: test long-lived listings across a cold resume in two processes |

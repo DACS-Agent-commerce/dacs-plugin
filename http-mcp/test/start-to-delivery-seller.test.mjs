@@ -113,7 +113,8 @@ test('a wrong, changed or unreadable delivery is never shown as delivered and ne
 });
 
 test('the seller refuses to start with a wrongly signed or an expired deployment record', { skip: SELLER_SKIP }, async (t) => {
-  const seller = await preparedSeller(t, { publicOrigin: 'https://8.8.8.8' });
+  const { SELLER_ADDRESS } = await import('./helpers/seller-connection.mjs');
+  const seller = await preparedSeller(t, { publicOrigin: `https://${SELLER_ADDRESS}` });
   for (const [name, options] of [['wrongly signed', { ageDays: 29, forged: true }], ['expired', { ageDays: 31 }]]) {
     const { url, exit, output } = await seller.start(seller.record(options)), { status } = await exit, { stderr } = output();
     assert.deepEqual([url, status], [null, 1], `${name}: ${stderr}`);
