@@ -431,6 +431,21 @@ function unpaid({ state: { protocol } }, history) {
       && !(['payment_failed', 'cancelled'].includes(type) && data?.txHash));
 }
 
+/** Match the one issued guard to the recorded order and handoff. This alone proves no withdrawal. */
+export function recordedGuard(operation, history) {
+  const order = recorded(operation), p = operation.state.protocol;
+  const [handoff, another] = history.filter(event => event.type === 'payment_handoff');
+  const [guard, extra] = history.filter(event => event.type === 'protocol_native_wallet_guard_issued');
+  return !!order && p.nativePaymentLaneIssued === true && !p.payment?.txHash && !p.settlement?.txHash
+    && history.every(({seq}, i) => seq === i + 1) && !!handoff && !another && !!guard && !extra
+    && guard.seq > handoff.seq && guard.data.createHash === order.hash && guard.data.createNonce === order.content.nonce
+    && typeof p.nativePaymentRequestHash === 'string' && p.nativePaymentRequestHash === handoff.data.payloadHash
+    && Number.isSafeInteger(handoff.data.nonceFence) && handoff.data.nonceFence >= order.content.nonce
+    && handoff.data.expectedNonce === handoff.data.nonceFence + 1
+    && !history.some(({type, data}) => ['protocol_native_transfer_observed', 'broadcast_reported', 'reported_hash_replaced',
+      'payment_uncertain', 'payment_failed', 'wallet_error'].includes(type) || data?.hashNamed || (type === 'cancelled' && data?.txHash));
+}
+
 /** A complete saved end for this order, without a payment hash or a guard issued to the wallet. */
 export function recordedEnd(operation, history) {
   return ['cancelled', 'expired'].includes(operation.status) && history.at(-1)?.type === operation.status

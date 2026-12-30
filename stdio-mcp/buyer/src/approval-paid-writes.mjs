@@ -3,6 +3,7 @@
 // then on only read back.
 import {canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex} from '@kynesyslabs/dacs';
 import {PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs} from '@kynesyslabs/dacs-client';
+import {nativeWalletLaneKey} from '@kynesyslabs/dacs-client/wallet/effect-history';
 import {keylessAgreementProfile} from '@kynesyslabs/dacs-client/node-wallet';
 import {assertStorageCreatePayload, DACS_STORAGE_MAX_BYTES, storageFeeOs} from '../dist/storage_tx.js';
 import {endClaim, keptRequest, markIssued, MAX_CREATE_DATA_BYTES, previewBehind, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
@@ -303,6 +304,7 @@ export function createPaidWrites({
     const paid = unclaimed(scope);
     demand(!paid.isWithdrawn, SPENT);
     paid.recorded = recorded;
+    paid.approved = scope.approved;
     // The step tries this claim once.
     paid.claimTried = true;
     const {revision: before} = journal.liveView();
@@ -342,6 +344,25 @@ export function createPaidWrites({
     Object.assign(step.paid, {claimRevision: revision, isSending: true});
   }
 
+  // The client's one-time guard can add one payment key after the claim. Only its exact
+  // preparation or permanent refusal before the key call is compatible with withdrawal.
+  function addedUncalledKey(rows, paid, operationId) {
+    if (rows.length !== paid.recorded.length + 1) return false;
+    const {state: {protocol}} = approvedOperation(operationId, paid.approved);
+    const [payload] = JSON.parse(paid.kept.originalRequest).params, {from, to, amount, nonce} = payload.content;
+    const requestHash = sha256Hex(canonicalize(payload)), createHash = protocol.agreement.anchorReceipt.transactionRef.value;
+    if (protocol.nativePaymentLaneIssued !== true || protocol.nativePaymentRequestHash !== requestHash
+      || from !== paid.approved.address || to !== paid.approved.payee || String(amount) !== paid.approved.priceOs) return false;
+    const lane = nativeWalletLaneKey({network, chainIdentity}, from);
+    const key = 'devnet/payment-key/' + sha256Hex(canonicalize([lane, nonce, to, String(amount)]));
+    const row = rows.find(([name]) => name === key)?.[1];
+    if (!row || paid.recorded.some(([name]) => name === key)) return false;
+    const own = {operationId, createHash, requestHash, nonce};
+    return (same(row, {...own, stage: 'prepared'}) || (typeof row.causeCode === 'string' && row.causeCode.length > 0
+      && same(row, {...own, stage: 'key-closed', code: 'payment_refused_before_signature', causeCode: row.causeCode})))
+      && same(rows.filter(([name]) => name !== key), paid.recorded);
+  }
+
   async function withdraw(owner, {purchaseId, approval, kind, operationId, refusal}) {
     const step = currentStep(), paid = step?.paid, expectedRevision = paid?.savedRevision ?? null;
     demand(kind === 'payment' && owner === step?.owner && purchaseId === step.purchaseId && operationId === step.operationId && approval === step.approval &&
@@ -352,7 +373,7 @@ export function createPaidWrites({
       (paid.passed.length <= 2 && paid.passed.every(phase => phase === 'sign') && refusedBeforeKey(refusal));
     if (!walletRows || !paid.recorded || !isUnsigned()) refuse('approval_write_unproven');
     return walletRows(async rows => {
-      demand(rows && same(rows, paid.recorded), 'approval_write_unproven');
+      demand(rows && (same(rows, paid.recorded) || addedUncalledKey(rows, paid, operationId)), 'approval_write_unproven');
       const {revision} = await journal.withdrawPaymentClaim(owner, {purchaseId, expectedRevision, isProven: isUnsigned});
       readBack(owner, {step, selector: {purchaseId, approval, kind}}, paid.kept, 'approved', revision);
       Object.assign(paid, {claimTried: false, isWithdrawn: true, withdrawnReason: refusal});

@@ -15,7 +15,7 @@ import {isArchivedEntry, withheldOrder} from './journal.mjs';
 import {recheckReason} from './outcomes.mjs';
 import {registerClosureCheck, retiredOrder} from './purchase-gates.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
-import {canReadIssuance, recordedEnd, HOST_STOPS, PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
+import {canReadIssuance, recordedEnd, recordedGuard, HOST_STOPS, PAYMENT_OUT, paymentIssued} from './purchase-store.mjs';
 import {needsWalletProof, unsignedOrder, walletEndShown} from './wallet-ending.mjs';
 import {noneGivenOut, UNSENT} from './reservation-lane.mjs';
 
@@ -316,7 +316,8 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
           && (!needsWalletProof(operation, history) || effect.read.current?.())
           && (operation.state?.protocol?.nativePaymentLaneIssued !== true || effect.read.clearWrite === binding.reservedWriteId)))
         && (!canReadIssuance || !operation.state?.protocol?.agreement?.anchorReceipt
-          || (stage === 'payment' && recordedEnd(operation, history)))
+          // An issued guard also needs paymentTraced's closed, withdrawn slot and the independent clearWrite check above.
+          || (stage === 'payment' && (recordedEnd(operation, history) || recordedGuard(operation, history))))
         // A dropped intent and a proven unissued anchor with a held lane may follow cancellation.
         && history.every(({seq}, index) => seq === index + 1)
         && history.findLast(event => event.type !== INTENT_DROPPED && !keptAnchorPlan(event, stage, records, operation, history))?.type === 'cancelled'
