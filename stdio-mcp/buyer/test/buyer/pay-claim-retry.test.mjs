@@ -9,6 +9,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle, START } from '../helpers/pay-world.mjs';
 
+const { canReadIssuance } = await import('../../src/purchase-store.mjs');
 const { OperationError } = await import('@kynesyslabs/dacs-client');
 const { leaveRoom } = await import('./approval-archive-child.mjs');
 const { SpendLedger } = await import('../../dist/spend.js');
@@ -50,7 +51,8 @@ function checkUncertain(view) {
   assert.equal(result.outcome.class, 'unknown');
   assert.match(result.message, /unknown whether the payment was claimed/);
   assert.match(result.message, /The amount reserved for this payment counts toward your daily limit until midnight UTC\.$/);
-  assert.match(result.message, /dacs_purchase_status/);
+  if (canReadIssuance) assert.match(result.message, /Do not pay again\. After the approval or purchase expires, call dacs_buy with this purchaseId alone to check whether the purchase can end\./);
+  else assert.match(result.message, /dacs_purchase_status/);
   assert.doesNotMatch(result.message, /again now|not signed/);
 }
 
@@ -388,10 +390,23 @@ for (const at of ['file sync', 'directory sync', 'answer']) {
     } else {
       checkUncertain(first.value);
       checkUncertain(next.value);
-      w.advance(6 * 60_000);
-      checkUncertain((await resume()).value);
     }
-    assert.deepEqual([w.count('guard.claimPreparedWrite'), w.count('service.cancel'), effects(), (await saved()).debits], [1, 0, [0, 0], before.debits]);
+    const counts = async () => [w.count('guard.claimPreparedWrite'), w.count('service.cancel'), effects(), (await saved()).debits];
+    assert.deepEqual(await counts(), [1, 0, [0, 0], before.debits]);
+    if (!issued) {
+      w.advance(6 * 60_000);
+      const after = (await resume()).value;
+      if (canReadIssuance) {
+        const ended = await saved();
+        assert.deepEqual([after.outcome.class, after.outcome.code, w.readers.operation(id).status, ended.approval2.closed, ended.held],
+          ['readback-only', 'order_recorded_never_paid', 'cancelled', true, ['anchor']]);
+        assert.equal((await resume()).value.outcome.code, 'order_recorded_never_paid');
+        assert.deepEqual(await counts(), [1, 1, [0, 0], ended.debits]);
+      } else {
+        checkUncertain(after);
+        assert.deepEqual(await counts(), [1, 0, [0, 0], before.debits]);
+      }
+    }
   });
 }
 
