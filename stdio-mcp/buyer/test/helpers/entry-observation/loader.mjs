@@ -7,7 +7,7 @@ import { registerHooks } from 'node:module';
 const entry = new URL('../../../src/server.mjs', import.meta.url).href;
 const runtime = new URL('../../../src/runtime.mjs', import.meta.url).href;
 const paidApproval = new URL('./wallet/paid-approval.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href;
-const PAID_APPROVAL_SHA256 = '0dc28f023aa0fb9e222238ba337b460ebbdbc62b12a53b93d6d8d7e32dcc7a0d';
+const PAID_APPROVAL_SHA256 = '3a6b9e74a6201192600f0596ccf97d2f4ce694bb856b8a41a1d0ed3735538d78';
 const PERMIT_LINE = "record.state = 'inFlight';";
 const stateUrl = new URL('./state.mjs', import.meta.url).href;
 const observed = {
