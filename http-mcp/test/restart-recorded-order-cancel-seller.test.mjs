@@ -45,7 +45,7 @@ async function recorded(t) {
     const tx = requests.signTx(JSON.parse(canonicalize(content)));
     tx.signature.data = '0x' + tx.signature.data;
     return { lane: walletLane({ network, chainIdentity, address }), stage: 'broadcast-started', nonce,
-      hash: tx.hash, signedTransaction: tx, approved: { ...request, nonce } };
+      hash: tx.hash, signatureDomain: { activated: false, chainId: null }, signedTransaction: tx, approved: { ...request, nonce } };
   }
   await w.sendCreate(fetched.request, async (_transport, _buyer, tx) => {
     await finish({ steps, tx, leaseId: await steps.lease() });

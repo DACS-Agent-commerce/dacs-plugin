@@ -148,12 +148,20 @@ test('a purchase prepared under an earlier wallet link cannot be approved, paid 
 });
 
 /**
- * Notes the saved status of `order` at the end of every tick in which the saved record of its request was read, so the last entry
- * tells whether the client saved the end of the purchase in the tick of the last decision.
+ * Notes the saved status of `order` at every read of the saved record of its request, and again when the promises of that turn are
+ * done. No timer, answer of the network or other request runs between the two, so the last read before the end tells whether the
+ * client saved the end of the purchase in the turn of its last decision.
  */
 function decisions(w, order) {
   const { delivery } = w.h.app.services.switchOn, { releaseRecord } = delivery, noted = [];
-  delivery.releaseRecord = (args) => { if (args.operationId === order.id) queueMicrotask(() => noted.push(w.status(order))); return releaseRecord(args); };
+  delivery.releaseRecord = (args) => {
+    if (args.operationId === order.id) {
+      const read = { before: w.status(order), after: null };
+      noted.push(read);
+      queueMicrotask(() => process.nextTick(() => { read.after = w.status(order); }));
+    }
+    return releaseRecord(args);
+  };
   return noted;
 }
 
@@ -167,9 +175,11 @@ test('after the same wallet is linked again, an old purchase that never reached 
     assert.equal(w.status(order), status);
     await assert.rejects(w.prepare('second'), { code: 'unpaid_purchase_account_limit' });
     await assertRefused(w, order, expected, except);
-    const noted = decisions(w, order), { cancelled, operation } = await cancel(w, order), ended = noted.indexOf('cancelled');
+    const noted = decisions(w, order), { cancelled, operation } = await cancel(w, order);
+    await new Promise(setImmediate);
+    const ended = noted.findLastIndex(({ before }) => before !== 'cancelled');
     assert.deepEqual([cancelled, operation.status, w.status(order)], [true, 'cancelled', 'cancelled']);
-    assert.ok(ended > 0 && noted.slice(0, ended).every((seen) => seen === status), `decided before and in the tick that ends it: ${noted}`);
+    assert.ok(ended > 0 && noted.slice(0, ended + 1).every(({ before }) => before === status) && noted[ended].after === 'cancelled', `decided before and in the turn that ends it: ${JSON.stringify(noted)}`);
     assert.equal((await w.statusTools(order)).get_purchase_status.status, 'cancelled', 'the app still answers');
     assert.deepEqual([w.recovery(order), outside(w)], [row, quiet], 'the wallet and the node were asked for nothing');
     await assertRefused(w, order, expected, except);

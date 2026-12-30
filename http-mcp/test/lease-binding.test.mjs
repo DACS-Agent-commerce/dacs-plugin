@@ -26,13 +26,20 @@ async function agreement(t) {
   return { s, w, capability, tx, address, access, request, ask, send, signature, grant, use };
 }
 
-test('the installed relay reports give-back unavailable and plain release stays refused', async t => {
-  const { w, address, ask, grant } = await agreement(t), before = grant();
-  assert.equal(w.nativeTransport.giveBackLease, undefined);
-  assert.deepEqual(await ask(), { status: 409, body: { error: 'give_back_unavailable' } });
+test('the installed relay does not end a lease it never gave, so the wallet stays held, and plain release stays refused', async t => {
+  const { s, w, address, ask, grant } = await agreement(t), before = grant();
+  assert.equal(typeof w.nativeTransport.giveBackLease, 'function');
   assert.equal((await ask({ phase: 'release', address, leaseId })).status, 403);
   assert.deepEqual(grant(), before);
-  assert.equal(w.delivery.neverLeased('purchase'), false);
+  for (const time of ['first', 'second']) {
+    assert.deepEqual(await ask(), { status: 200, body: { givenBack: true, ended: false, reason: 'unreadable' } }, `the ${time} return`);
+    // The return closes the grant, and only the client's answer that the lease has ended would count as never used.
+    const at = s.clock.now(), saved = grant();
+    assert.deepEqual({ ...saved }, { ...before, given_back_at: saved.given_back_at, expires_at: Math.min(before.expires_at, saved.given_back_at) });
+    assert.ok(saved.given_back_at <= at);
+    assert.equal(saved.lease_ended_at, null);
+    assert.equal(w.delivery.neverLeased('purchase'), false);
+  }
 });
 
 test('return requires the origin, account, purchase link, wallet and exact lease hash even after expiry', async t => {

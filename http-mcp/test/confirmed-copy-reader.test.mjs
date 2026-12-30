@@ -240,7 +240,9 @@ test('each fact of the observation and of the transaction is compared on its own
   let seen, body;
   const { reader } = await buildChainReader(s, { reads: ({ observePurchaseTransfer, getTransaction }) => ({
     observePurchaseTransfer: async (...args) => (seen = await observePurchaseTransfer(...args)), getTransaction: async (...args) => (body = await getTransaction(...args)) }) });
-  assert.equal((await reader.observePurchaseTransfer(hash)).status, 'included');
+  const answered = await reader.observePurchaseTransfer(hash);
+  assert.equal(answered.status, 'included');
+  assert.equal(answered, seen, 'the client finds the transaction it verified only through its own observation, never through a copy');
   const matches = (seenChange = {}, bodyChange = {}, contentChange = {}) => confirmedCopyMatchesChain({ hash, seen: { ...seen, ...seenChange },
     body: { ...body, content: { ...body.content, ...contentChange }, ...bodyChange }, copy: { ...p.tx, content: { ...p.tx.content, ...contentChange } } });
   assert.equal(matches(), true);

@@ -589,7 +589,7 @@ test('restart readback keeps allowUnretained false on observeTransfer while obse
     { hash: tx.hash, allowUnretained: true },
   ]);
   assert.notEqual(observeTransferResult?.status, 'included');
-  assert.equal(observePurchaseResult?.status, 'included');
+  assert.deepEqual([observePurchaseResult?.status, observePurchaseResult?.txHash], ['included', tx.hash]);
 });
 
 test('the session chain reader uses the saved copy bound to its wallet and rejects when the session ends during the read', async (t) => {
