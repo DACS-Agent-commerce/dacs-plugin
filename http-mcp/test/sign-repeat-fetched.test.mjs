@@ -9,7 +9,7 @@ import { recordCreateSigning } from './fixtures/purchase-record.mjs';
 const { readsClaimedCreate } = await import('./helpers/switch-on-world.mjs');
 const { installedStart } = await import('./helpers/installed-start-world.mjs');
 const { ACTIONS, STATES, challenged, facts, fetched, nextPurchase, runCell, stored, undecided } = await import('./helpers/sign-repeat-matrix.mjs');
-const { signingNode } = await import('./helpers/create-evidence-world.mjs');
+const { BARE_HASH_FORM, signingNode } = await import('./helpers/create-evidence-world.mjs');
 const { spentProof } = await import('./helpers/spent-proof.mjs');
 const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
@@ -277,7 +277,7 @@ test('a report that reached the purchase and not the wallet journal is not taken
 async function signedInOwnOrder(w, claim) {
   const { transaction, ...request } = requestOf(claim), { nonce } = transaction.content, node = new (signingNode(w.buyer, nonce, 7, undefined, '1000000000'))();
   const signedTransaction = await node.sign(structuredClone(transaction));
-  return { lane: laneOf(w, { ...request, transaction }), stage: 'broadcast-started', hash: signedTransaction.hash, nonce, signedTransaction, approved: { ...request, transaction, nonce } };
+  return { lane: laneOf(w, { ...request, transaction }), stage: 'broadcast-started', hash: signedTransaction.hash, nonce, signatureDomain: BARE_HASH_FORM, signedTransaction, approved: { ...request, transaction, nonce } };
 }
 
 test('a signed record is taken in the key order that was signed, and only read back in any other', async t => {
