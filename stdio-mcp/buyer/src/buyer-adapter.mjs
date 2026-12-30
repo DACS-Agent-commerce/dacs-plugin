@@ -1077,7 +1077,8 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
   /** One local decision for exactly the list shown. Only the client stores the answer. */
   async function askOrders(operationId, card, expiresAt, orders, check) {
     for (let round = 0; round < 3; round++) {
-      const question = openPaidOrderCard(card, orders);
+      const reviewedOrders = structuredClone(orders);
+      const question = openPaidOrderCard(card, reviewedOrders);
       const answer = await pages.showDecisionPage({ card: question.card, expiresAt });
       if (answer !== 'approved') return answer;
       if (question.card.ordersOmitted) return 'declined';
@@ -1086,7 +1087,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
       resuming.requireRunning();
       if (clock.now() >= expiresAt) return 'expired';
       try {
-        const result = orderResult(await service.acknowledgePaidOrders({ operationId, token: readers.token(operationId), operationIds: question.operationIds }));
+        const result = orderResult(await service.acknowledgePaidOrders({ operationId, token: readers.token(operationId), operationIds: question.operationIds }, reviewedOrders));
         demand(result !== false && !result?.refused, 'buyer_operation_refused');
         return answer;
       } catch (error) { orders = changedOrders(error); }

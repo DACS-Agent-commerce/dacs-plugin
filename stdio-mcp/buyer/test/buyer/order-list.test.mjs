@@ -23,11 +23,17 @@ for (const missing of [true, false]) test(`Start ends when the list is unavailab
 });
 
 test('Three changed acknowledgements give the purchase tool one fixed sentence', async t => {
-  let round = 1;
+  let round = 1, current = order(round);
   const world = await createPayWorld(t, {
-    serviceMethods: { acknowledgePaidOrders() { return { refused: 'open_paid_order', details: { openPaidOrders: [order(++round)] } }; } },
+    answer() { current.payment = 'unknown'; return 'approve'; },
+    serviceMethods: { acknowledgePaidOrders({ operationIds }, reviewedOrders) {
+      assert.deepEqual(operationIds, [current.operationId]);
+      assert.deepEqual(reviewedOrders, [order(round)]);
+      current = order(++round);
+      return { refused: 'open_paid_order', details: { openPaidOrders: [current] } };
+    } },
   });
-  world.on('service.prepare', async run => ({ ...await run(), openPaidOrders: [order(1)] }));
+  world.on('service.prepare', async run => ({ ...await run(), openPaidOrders: [current] }));
   const { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
   const { createBuyerServer } = await import('../../src/server.mjs');
   const call = await connectTools(t, createBuyerServer({
