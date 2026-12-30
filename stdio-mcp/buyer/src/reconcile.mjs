@@ -451,9 +451,9 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   /** Whether the ledger holds a debit of a purchase the client does not know, or a settlement that no binding of the purchase explains. */
   function isOrphan(purchaseId, debits) {
     const view = journal.liveView(), records = debits.filter(own(purchaseId)), operation = readers.operation(purchaseId);
-    // An older purchase store cannot reopen a delivery whose accounting has already been filed.
+    // An older purchase store cannot reopen a purchase whose accounting has already been filed.
     if (isArchivedEntry(view, purchaseId) && (operation?.status !== 'settled_verified'
-      || !operationIsOver(operation) || operation.state?.protocol?.stage !== 'completed')) return true;
+      || !operation.state?.protocol || !operationIsOver(operation))) return true;
     if (isReleasedStart(records, view.settlementIntents.filter(own(purchaseId)), operation, view, purchaseId)) return false;
     return records.some(({stage, settlements}) => !operation || (settlements.length > 0 && bindingOf(view, purchaseId, stage)?.operationId !== operation.id));
   }
