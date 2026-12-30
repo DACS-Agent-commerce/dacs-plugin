@@ -4,13 +4,8 @@ An MCP server and a Claude Code plugin for the Demos Network.
 
 - **Read** the chain: network status, balances, transactions, Cross-Context
   Identities (CCI), and public Storage Programs.
-- **Verify** DACS receipts: attestation bundles, fault bundles, bundle
-  bindings, agreements and settlement evidence. Signatures and hashes are
-  checked against the DACS-Standard, and the referenced Demos transactions and
-  anchors are checked on chain.
 - **Write**, with a human approving every write *off the chat*. The server can
-  send DEM, link a GitHub, X, Discord or domain identity, sign a DACS fixed-price
-  offer, and accept and pay for an offer (testnet writes are refused in this
+  send DEM and link a GitHub, X, Discord or domain identity (testnet writes are refused in this
   release; see "State of this release"). Prepare builds an **unsigned** action
   and an approval card. The human approves on a local approval page (a
   single-use link sent out-of-band to the desktop, terminal or phone), or by
@@ -122,15 +117,10 @@ Onboarding tools:
 | `demos_balance` | read | Balance in DEM and OS (1 DEM = 10^9 OS) and the nonce |
 | `demos_tx_get` | read | Inclusion state, block, type, from, to, amount and fee for a transaction |
 | `demos_identity_lookup` | read | CCI identities for an address (web2, xm, ud, pqc and others), plus its DACS `key:` claim |
-| `demos_dacs_receipt_verify` | read | Verifies a DACS artifact or a demos-mcp receipt and returns `accept`, `reject` or `indeterminate` |
 | `demos_storage_read` | read | Reads a public Storage Program, optionally down a key path, and returns provenance and a content hash |
-| `demos_dacs_discover` | read | Searches the public DACS Directory (testnet) for Listings by text, category, tags, rail, identity tier or highest price. Returns one page (up to 100) of unverified summaries, the total, the next cursor and the Directory's scan progress. A summary's title and price are the Directory's text. Withdrawn Listings are included and marked `revoked`. A hit whose text looks like secret material is left out and counted in `withheld`. Buys, signs and pays nothing |
-| `demos_dacs_listing_check` | read | Fetches one signed Listing from the Directory by seller claim, listing id and version, then verifies it locally with the same checks as `demos_dacs_listing_verify`. It verifies the signed Listing only: the title and price in a discover hit are not confirmed by it. A Directory error (404, 409, 502, 503) is an error, never a verdict. Seller text in a check detail that looks like secret material is withheld and the verdict stays |
 | `demos_tx_prepare` | write, step 1 | Prepares an **unsigned** DEM transfer: checks the cap and allow-list, quotes the fee from the node's fee parameters, and returns an approval card. Nothing is signed or sent |
 | `demos_identity_proof_payload` | write helper | Returns the proof text to publish before an attestation. It moves no funds |
 | `demos_identity_attest_prepare` | write, step 1 | Prepares a github, twitter, discord or domain CCI attestation |
-| `demos_dacs_create_offer_prepare` | write, step 1 | Builds a DACS-3 fixed-price `AgreementDocument` and prepares to sign it |
-| `demos_dacs_accept_prepare` | write, step 1 | Verifies a counterparty-signed offer and prepares the countersignature, plus the payment on the DEM rail. Offer free text is returned only under `untrusted_counterparty_text` |
 | `demos_tx_submit` | write, step 2 | Runs a prepared write after the human approves it (approval page, or the fallback code). Signs, node-confirms, re-checks against what was approved, broadcasts, and returns a signed receipt |
 | `demos_tx_cancel` | write | Discards a prepared write |
 
@@ -281,17 +271,11 @@ Run the validated cache install and build in the installed plugin folder
 [same setup](#install) in the clone's `stdio-mcp/` folder.
 Then restart Claude Code or run `/mcp`.
 
-With `wallet_mode` off, run `/demos:demos-find <what you want>`. It is written to search and check, using
-two read-only tools: `demos_dacs_discover` on the public DACS Directory, then
-`demos_dacs_listing_check` on the hit you pick. It passes no revocation result,
-so a Listing whose other checks pass comes back `indeterminate`: revocation is
-not established. Any other check that is not `pass` is named, and a hit the
-Directory marked withdrawn is reported as withdrawn. The title and price hint in
-the search summary are the Directory's text; the check does not verify them.
-
-The plugin option **DACS Directory URL** sets `DACS_DIRECTORY_URL`; leave it
-empty to use the built-in Directory. The option, even when empty, takes the
-place of a `DACS_DIRECTORY_URL` set in your shell.
+With both `DEMOS_WALLET_MODE=purchase-only` and `DACS_BUYER_WALLET_MODE=keystore`
+set (along with `DACS_DIRECTORY_ORIGIN`), run `/demos:demos-find <what you want>`.
+It uses the buyer discovery tools `dacs_search` and `dacs_get_listing`. Search
+results are unverified Directory entries whose titles and prices are untrusted
+seller text.
 
 ### Claude Code (plugin, local path)
 
@@ -304,7 +288,7 @@ so the built `dist/` and `node_modules/` are used directly:
 ```
 
 Then fill in the plugin options in `/config`, or accept the prompt that appears
-when the plugin is enabled. The options are: network, RPC URL, DACS Directory URL, enable writes,
+when the plugin is enabled. The options are: network, RPC URL, wallet mode, buyer wallet mode, buyer Directory origin, buyer chain RPC origin, enrollment node public key, enable writes,
 keystore path, keystore passphrase (kept in the OS credential store), daily cap,
 allow-list, confirmation channels and webhook. Restart Claude Code or run
 `/mcp`.
@@ -314,7 +298,7 @@ For a one-off session: `claude --plugin-dir /absolute/path/to/<repo>/stdio-mcp`.
 The plugin provides:
 - the `demos` MCP server, whose tools appear as `mcp__plugin_demos_demos__*`;
 - slash commands `/demos:demos-onboard`, `/demos:demos-find`, `/demos:demos-balance`,
-  `/demos:demos-verify-receipt`, `/demos:demos-attest` and `/demos:demos-buy`;
+  `/demos:demos-attest` and `/demos:demos-buy`;
 - the `demos-safe-flow` skill, which teaches Claude the
   prepare → card → human approves off-chat → submit flow.
 
@@ -384,13 +368,12 @@ once one exists.
 |---|---|---|
 | `DEMOS_NETWORK` | `testnet` | `testnet` or `mainnet` |
 | `DEMOS_RPC_URL` | none (a reserved placeholder) | Node RPC for read-only use; must be https, except for localhost |
-| `DACS_DIRECTORY_URL` | `https://directory.v2.agentcommerce.network` | Directory the two discovery tools query; an https origin, or http on `127.0.0.1`, `localhost` or `[::1]` for local tests |
 | `DEMOS_ALLOW_MAINNET` | off | Opt-in for mainnet only; testnet writes are refused in this release |
 | `DEMOS_MCP_ENABLE_WRITES` | off | Registers the write tools (not for a testnet RPC in this release) |
 | `DEMOS_KEYSTORE` | `<DEMOS_STATE_DIR>/wallet.keystore.json` (unless `DEMOS_MNEMONIC_FILE` is set) | Encrypted keystore path (chmod 600). The folder of the file (for a link, of the file it points to) must be writable for the wallet lock, and the file must have only one name (no second hard link); otherwise nothing is signed |
 | `DEMOS_KEYSTORE_PASSPHRASE` / `DEMOS_KEYSTORE_PASSPHRASE_FILE` | — / `<DEMOS_STATE_DIR>/wallet.passphrase` (when `DEMOS_KEYSTORE` is unset) | Keystore passphrase, or a chmod-600 file that holds it |
 | `DEMOS_MNEMONIC_FILE` | — | Plaintext mnemonic file (chmod 600). Discouraged; use a keystore |
-| `DEMOS_WALLET_MODE` | `off` | The plugin option takes the place of a `DEMOS_WALLET_MODE` set in your shell. If you had `purchase-only` there, set `wallet_mode` to it. Unset and `off` select the normal mode. `purchase-only` disables legacy key loading and signing and hides the legacy DACS tools. Empty text and all other values stop startup. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) also stops legacy signing for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it buys or sends, blocks buying and sending too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |
+| `DEMOS_WALLET_MODE` | `off` | The plugin option takes the place of a `DEMOS_WALLET_MODE` set in your shell. If you had `purchase-only` there, set `wallet_mode` to it. Unset and `off` select the normal mode. `purchase-only` disables legacy key loading and signing. Empty text and all other values stop startup. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) also stops legacy signing for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it buys or sends, blocks buying and sending too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |
 | `DEMOS_DAILY_CAP_DEM` | `10` | Per-UTC-day cap on amount + fees. Once a purchase was reserved from the same state directory, the daily purchase limits in [BUYER.md](BUYER.md) also apply. The approval page shows what is left of this wallet's own cap. The daily purchase limits can leave less. |
 | `DEMOS_RECIPIENT_ALLOWLIST` | — | Comma-separated addresses |
 | `DEMOS_CONFIRM_CHANNELS` | `tty,desktop` | Any of `tty`, `desktop`, `webhook`, `stderr` |
@@ -457,13 +440,12 @@ anchoring artifacts to SR-2 from the server.
 ```
 src/            server (TypeScript) — chain.ts is the chain boundary; index.ts and storage_tx.ts
                 (static storage CREATE helpers, no network) are the only other files that import the Demos SDK
-  dacs/         JCS, §B.7 signatures, verifier, fixed-price offers
-test/unit/      mocked-SDK tests: confirmation gate, spend cap, leak fuzzing, DACS vectors
+test/unit/      mocked-SDK tests: confirmation gate, spend cap, leak fuzzing, canonical vectors
 test/integration/  read-only testnet test through the real stdio server
 .claude-plugin/ plugin.json + marketplace.json
 .mcp.json       plugin MCP server definition
 commands/       /demos:demos-onboard /demos:demos-find /demos:demos-balance
-                /demos:demos-verify-receipt /demos:demos-attest /demos:demos-buy
+                /demos:demos-attest /demos:demos-buy
 skills/         demos-safe-flow
 ```
 

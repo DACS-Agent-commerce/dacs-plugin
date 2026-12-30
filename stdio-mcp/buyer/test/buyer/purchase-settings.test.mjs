@@ -366,11 +366,6 @@ test('standaloneSettings parses active settings, allowlist inputs, raw buyer var
   }
   assert.equal(thrown(() => standaloneSettings(validEnv(dir, {DACS_DIRECTORY_ORIGIN: ` ${DIR_ORIGIN} `}))).message, 'directory_origin_refused');
 
-  // Explicit DACS_DIRECTORY_URL comparison: unset never compares default; same origin passes; different refuses purchase_configuration_refused.
-  assert.equal(standaloneSettings(validEnv(dir, {DACS_DIRECTORY_URL: undefined})).directoryOrigin, DIR_ORIGIN);
-  assert.equal(standaloneSettings(validEnv(dir, {DACS_DIRECTORY_URL: `${DIR_ORIGIN}/`})).directoryOrigin, DIR_ORIGIN);
-  assert.equal(thrown(() => standaloneSettings(validEnv(dir, {DACS_DIRECTORY_URL: 'https://other-dir.invalid'}))).code, 'purchase_configuration_refused');
-
   // Parse errors of loadConfig propagate unchanged (never wrapped as purchase_configuration_refused).
   for (const badEnv of [
     validEnv(dir, {DEMOS_NETWORK: 'unknown'}),

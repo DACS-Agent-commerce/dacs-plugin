@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PLUGIN_DIR = path.join(REPO_ROOT, 'stdio-mcp');
-const DISCOVERY_TOOLS = ['mcp__plugin_demos_demos__demos_dacs_discover', 'mcp__plugin_demos_demos__demos_dacs_listing_check'];
+const DISCOVERY_TOOLS = ['mcp__plugin_demos_demos__dacs_search', 'mcp__plugin_demos_demos__dacs_get_listing'];
 
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 const rootMarketplace = () => readJson(path.join(REPO_ROOT, '.claude-plugin', 'marketplace.json'));
@@ -51,12 +51,6 @@ test('every user_config reference in .mcp.json names a userConfig key', () => {
   const references = [...JSON.stringify(mcpConfig()).matchAll(/\$\{user_config\.([A-Za-z0-9_]+)\}/g)].map((match) => match[1]);
   assert.ok(references.length > 0);
   for (const reference of references) assert.ok(keys.includes(reference), `.mcp.json uses user_config.${reference}, which plugin.json does not define`);
-});
-
-test('directory_url is a user setting that defaults to empty and reaches the server as DACS_DIRECTORY_URL', () => {
-  assert.equal(pluginManifest().userConfig.directory_url.type, 'string');
-  assert.equal(pluginManifest().userConfig.directory_url.default, '');
-  assert.equal(mcpConfig().mcpServers.demos.env.DACS_DIRECTORY_URL, '${user_config.directory_url}');
 });
 
 test('demos-find allows only the two read-only discovery tools', () => {

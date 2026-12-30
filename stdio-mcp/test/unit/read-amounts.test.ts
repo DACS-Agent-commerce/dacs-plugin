@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DemosChain } from '../../src/chain.js';
-import { verifyArtifact } from '../../src/dacs/verify.js';
-import { RECEIPT_KIND } from '../../src/receipts.js';
 import { SecretGuard } from '../../src/secrets.js';
 
 const hash = 'ab'.repeat(32);
@@ -69,17 +67,5 @@ test('the transaction read uses one unit answer for the displayed amount', async
       const expected = activated ? String(amount) : String(amount) + '000000000';
       assert.equal(tx.content?.amount, activated === undefined ? 'unit unknown' : expected);
     }
-  }
-});
-
-test('the receipt chain check uses the transaction unit answer once', async () => {
-  const doc = { kind: RECEIPT_KIND, chain: { tx_hash: hash, from, to, amount_os: '5000000000' } };
-  for (const activated of [true, undefined, false]) {
-    const { chain, calls } = reader(activated, '5');
-    const report = await verifyArtifact(doc, chain);
-    const check = report.checks.find(c => c.check === 'chain-tx');
-    assert.equal(calls(), 1);
-    assert.equal(check?.decision, activated === undefined ? 'indeterminate' : activated ? 'fail' : 'pass');
-    if (activated === undefined) assert.match(check?.detail ?? '', /unit unknown/);
   }
 });

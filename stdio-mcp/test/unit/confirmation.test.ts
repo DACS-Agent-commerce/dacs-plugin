@@ -262,16 +262,8 @@ test('the right code broadcasts exactly once and returns a receipt', async () =>
   const again = await h.call('demos_tx_submit', { prepared_id: json.prepared_id, confirmation_code: code });
   assert.equal(again.isError, true, 'code must be single use');
   assert.equal(h.wallet.broadcasts.length, 1);
-  // the receipt verifies (digest + chain)
-  h.chain.txs.set(r.json.receipt.chain.tx_hash, { hash: r.json.receipt.chain.tx_hash, found: true, state: 'included', executed: true, blockNumber: 1001, content: { from: h.wallet.address, to: ADDR_B, amount: '1500000000' } });
-  const issuer = (await h.call('demos_network_info')).json.safety.receipt_issuer;
-  const v = await h.call('demos_dacs_receipt_verify', { receipt: r.json.receipt, expected_signer: issuer });
-  assert.equal(v.json.decision, 'accept', v.text);
-  const unpinned = await h.call('demos_dacs_receipt_verify', { receipt: r.json.receipt });
-  assert.equal(unpinned.json.decision, 'indeterminate');
-  const tampered = { ...r.json.receipt, spend_os: '1' };
-  const v2 = await h.call('demos_dacs_receipt_verify', { receipt: tampered, expected_signer: issuer });
-  assert.equal(v2.json.decision, 'reject');
+  assert.match(r.json.receipt.receipt_digest, /^[0-9a-f]{64}$/);
+  assert.equal(r.json.receipt.signature.algorithm, 'ed25519');
 });
 
 test('a code is bound to its action: code for A cannot confirm B, and a new prepare voids the old one', async () => {
@@ -334,7 +326,7 @@ test('cancel invalidates the code', async () => {
 test('write tools are not even registered when writes are disabled', async () => {
   const h = await harness({ DEMOS_MCP_ENABLE_WRITES: '0' });
   const names = (await h.client.listTools()).tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['demos_alignment_heartbeat', 'demos_alignment_resume', 'demos_alignment_status', 'demos_alignment_verify', 'demos_balance', 'demos_dacs_discover', 'demos_dacs_listing_check', 'demos_dacs_listing_verify', 'demos_dacs_receipt_verify', 'demos_identity_lookup', 'demos_network_info', 'demos_onboard_status', 'demos_storage_read', 'demos_tx_get']);
+  assert.deepEqual(names, ['demos_alignment_heartbeat', 'demos_alignment_resume', 'demos_alignment_status', 'demos_alignment_verify', 'demos_balance', 'demos_identity_lookup', 'demos_network_info', 'demos_onboard_status', 'demos_storage_read', 'demos_tx_get']);
 });
 
 test('write tools are not registered against an unlisted RPC without the mainnet opt-in', async () => {
@@ -380,13 +372,4 @@ test('model text cannot inject lines or escapes into the out-of-band message', a
   assert.equal(bad.isError, true, 'memo with control chars is refused');
   const { printable } = await import('../../src/confirm.js');
   assert.equal(printable('a\nb\x1b[1Ac‮'), 'a?b?[1Ac?');
-});
-
-test('receipt verification compares the on-chain amount', async () => {
-  const h = await harness();
-  const { json } = await prepPay(h, '1');
-  const r = await h.call('demos_tx_submit', { prepared_id: json.prepared_id, confirmation_code: h.channel.last().code });
-  const rc = r.json.receipt;
-  h.chain.txs.set(rc.chain.tx_hash, { hash: rc.chain.tx_hash, found: true, state: 'included', executed: true, content: { from: rc.chain.from, to: rc.chain.to, amount: '999' } });
-  assert.equal((await h.call('demos_dacs_receipt_verify', { receipt: rc })).json.decision, 'reject');
 });

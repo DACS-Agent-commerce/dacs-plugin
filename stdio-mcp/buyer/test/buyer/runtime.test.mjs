@@ -1633,7 +1633,6 @@ test("the command gets the wallet's own records and cannot open the wallet", asy
     ['non-testnet buyer network', { DACS_BUYER_NETWORK: 'demos-mainnet' }],
     ['mainnet opt-in', { DEMOS_ALLOW_MAINNET: '1' }],
     ['mnemonic file', { DEMOS_MNEMONIC_FILE: join(h.dir, 'mnemonic.txt') }],
-    ['conflicting directory url', { DACS_DIRECTORY_URL: 'https://other.invalid' }],
   ]) {
     const res = await runGuardedPty(override);
     assert.deepEqual([res.code, res.trace.statusCalls.length, res.trace.factoryCalls.length], [1, 0, 0], label);

@@ -1,16 +1,13 @@
 /**
- * DemosChain.getTx and receipt verification (verifyArtifact) ask the network for
- * its amount unit via osDenominationActive(). True keeps OS integers, false
- * converts numeric DEM amounts to OS, and unstated units report "unit unknown"
- * or indeterminate — never accept and never a wrong number.
+ * DemosChain.getTx asks the network for its amount unit via osDenominationActive().
+ * True keeps OS integers, false converts numeric DEM amounts to OS, and unstated
+ * units report "unit unknown" — never a wrong number.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
 import { DemosChain } from '../../src/chain.js';
-import { verifyArtifact } from '../../src/dacs/verify.js';
 import { SecretGuard } from '../../src/secrets.js';
-import { ADDR_B, harness } from '../helpers.js';
+import { ADDR_B } from '../helpers.js';
 
 const HASH = 'ab'.repeat(32);
 const BLOCK = 7;
@@ -43,65 +40,13 @@ test('getTx handles osDenominationActive true, false, and not stated', async () 
   }
 });
 
-test('verifyArtifact receipt check handles osDenominationActive true, false, and not stated', async (t) => {
-  const h = await harness();
-  t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
-  const p = await h.call('demos_tx_prepare', { to: ADDR_B, amount_dem: '5' });
-  const real = (await h.call('demos_tx_submit', { prepared_id: p.json.prepared_id, confirmation_code: h.channel.last().code })).json.receipt;
-  const issuer = (await h.call('demos_network_info')).json.safety.receipt_issuer;
-
-  const makeChain = (amount: unknown, unit: unknown) => {
-    const c = new DemosChain('http://127.0.0.1:1', new SecretGuard());
-    (c as any).demos = {
-      getNetworkInfo: async () => (unit instanceof Error ? Promise.reject(unit) : unit),
-      nodeCall: async (method: string) =>
-        method === 'getTransactionStatus'
-          ? { state: 'included', blockNumber: BLOCK }
-          : { hash: real.chain.tx_hash, blockNumber: BLOCK, status: 'confirmed', content: { type: 'native', from: real.chain.from, to: real.chain.to, amount } },
-    };
-    return c;
-  };
-
-  const okTrue = await verifyArtifact(real, makeChain(real.chain.amount_os, { forks: { osDenomination: { activated: true } } }), { expectedSigner: issuer });
-  assert.equal(okTrue.decision, 'accept');
-
-  const okFalse = await verifyArtifact(real, makeChain(5, { forks: { osDenomination: { activated: false } } }), { expectedSigner: issuer });
-  assert.equal(okFalse.decision, 'accept');
-
-  const unstated = await verifyArtifact(real, makeChain(5, {}), { expectedSigner: issuer });
-  assert.equal(unstated.decision, 'indeterminate');
-  assert.equal(unstated.checks.find((c) => c.check === 'chain-tx')?.decision, 'indeterminate');
-
-  const failed = await verifyArtifact(real, makeChain(5, new Error('node down')), { expectedSigner: issuer });
-  assert.equal(failed.decision, 'indeterminate');
-  assert.equal(failed.checks.find((c) => c.check === 'chain-tx')?.decision, 'indeterminate');
-});
-
-test('unreadable amount is never shown as 0 and produces indeterminate receipt verification', async (t) => {
-  const h = await harness();
-  t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
-  const p = await h.call('demos_tx_prepare', { to: ADDR_B, amount_dem: '5' });
-  const real = (await h.call('demos_tx_submit', { prepared_id: p.json.prepared_id, confirmation_code: h.channel.last().code })).json.receipt;
-  const issuer = (await h.call('demos_network_info')).json.safety.receipt_issuer;
-
+test('unreadable amount is never shown as 0', async () => {
   for (const badAmount of [null, '5.5', { value: 5 }, '', NaN, Infinity]) {
     const c = chainWithUnit(badAmount, { forks: { osDenomination: { activated: false } } });
     const tx = await c.getTx(HASH);
     assert.equal(tx.osDenominationActive, false);
     assert.notEqual(tx.content?.amount, '0', `amount ${String(badAmount)} must not become 0`);
     assert.ok(tx.content?.amount === undefined || tx.content.amount === 'unit unknown');
-
-    const receiptChain = new DemosChain('http://127.0.0.1:1', new SecretGuard());
-    (receiptChain as any).demos = {
-      getNetworkInfo: async () => ({ forks: { osDenomination: { activated: false } } }),
-      nodeCall: async (method: string) =>
-        method === 'getTransactionStatus'
-          ? { state: 'included', blockNumber: BLOCK }
-          : { hash: real.chain.tx_hash, blockNumber: BLOCK, status: 'confirmed', content: { type: 'native', from: real.chain.from, to: real.chain.to, amount: badAmount } },
-    };
-    const verdict = await verifyArtifact(real, receiptChain, { expectedSigner: issuer });
-    assert.equal(verdict.decision, 'indeterminate', `receipt over ${String(badAmount)} must be indeterminate`);
-    assert.equal(verdict.checks.find((ck) => ck.check === 'chain-tx')?.decision, 'indeterminate');
   }
 });
 

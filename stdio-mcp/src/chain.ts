@@ -17,7 +17,8 @@ import { demToOs, OS_PER_DEM } from './amount.js';
 import { maybeParseJson } from './json.js';
 import { denomination } from '@kynesyslabs/demosdk';
 import { createHash } from 'node:crypto';
-import { canonicalBytes } from './dacs/jcs.js';
+import { installWriteAttemptGuard } from '@kynesyslabs/dacs/write-attempt-guard';
+import { canonicalBytes } from './canonical.js';
 import { READ_MAX_BYTES, readExecutionRpc } from './execution_read.js';
 import type { SecretGuard } from './secrets.js';
 
@@ -496,21 +497,26 @@ export class DemosChain implements ChainReader {
   /**
    * Create the signing wallet. Called only after a write is requested and policy allows it.
    * `beforeKeyLoad` runs after the node connection and immediately before the SDK loads the key;
-   * if it throws, no key is loaded and the error is rethrown. It runs again right before each signature
-   * of that key, also the SDK's own logins to the node; if it throws there, nothing is signed.
+   * if it throws, no key is loaded and the error is rethrown. When `beforeEffect` is supplied,
+   * the packed write-attempt guard is installed on the connected ed25519 instance before identity
+   * registration, denomination lookup or wallet exposure.
    */
-  async openWallet(mnemonic: string, beforeKeyLoad?: () => void): Promise<Wallet> {
+  async openWallet(mnemonic: string, beforeKeyLoad?: () => void, beforeEffect?: () => undefined): Promise<Wallet> {
     try {
       const d = new Demos();
       await d.connect(this.rpcUrl);
       beforeKeyLoad?.();
       await d.connectWallet(mnemonic);
-      // Every signature of the SDK goes through this one method of this instance.
-      const keys = (d as any).crypto, sign = keys.sign;
-      keys.sign = async (...args: unknown[]) => {
-        beforeKeyLoad?.();
-        return sign.apply(keys, args);
-      };
+      if (beforeEffect) {
+        installWriteAttemptGuard(d, beforeEffect);
+      } else {
+        // Every signature of the SDK goes through this one method of this instance.
+        const keys = (d as any).crypto, sign = keys.sign;
+        keys.sign = async (...args: unknown[]) => {
+          beforeKeyLoad?.();
+          return sign.apply(keys, args);
+        };
+      }
       // register derived key material so it can never leave through an output (required, not best effort)
       const kp = (await (d as any).crypto?.getIdentity?.('ed25519').catch(() => null)) as { privateKey?: Uint8Array } | null;
       if (!kp?.privateKey || kp.privateKey.length < 32) throw new Error('could not register the derived signing key with the output guard; refusing to open the wallet');

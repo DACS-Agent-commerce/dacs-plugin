@@ -11,8 +11,7 @@ import { Demos } from '@kynesyslabs/demosdk/websdk';
 import { DemosChain, type PreparedTx } from '../../src/chain.js';
 import { readExecutionRpc } from '../../src/execution_read.js';
 import { SecretGuard } from '../../src/secrets.js';
-import { verifyArtifact, verifyTxRefs, type Check } from '../../src/dacs/verify.js';
-import { ADDR_B, MNEMONIC, harness } from '../helpers.js';
+import { ADDR_B, MNEMONIC } from '../helpers.js';
 import { RPC_URL, chunkedBody, delayedBody, httpReply, mockExecutionRpc, rpcBody, settle, stalled, stalledBody } from '../execution-rpc.js';
 
 const HASH = 'ab'.repeat(32);
@@ -602,51 +601,4 @@ test('the execution read takes the hash from a getter only once', async (t) => {
   await readExecutionRpc(RPC_URL, 'getTxByHash', data, Date.now() + 10_000);
   assert.equal(reads, 1);
   assert.deepEqual(JSON.parse(String(rpc.requests[0]?.init.body)).params[0].data, { hash: HASH });
-});
-
-// ---------------------------------------------------------------------------
-// verify.ts
-
-test('verifyTxRefs: an included but unexecuted payment is not receipt evidence', async () => {
-  const h = await harness();
-  const ref = { kind: 'demos', txHash: HASH, blockNumber: 77 };
-  for (const executed of [undefined, false]) {
-    h.chain.txs.set(HASH, { hash: HASH, found: true, state: 'included', blockNumber: 77, ...(executed === undefined ? {} : { executed }) });
-    const checks: Check[] = [];
-    await verifyTxRefs([ref], h.chain, checks, 'paymentTxRefs');
-    assert.equal(checks[0]?.decision, 'indeterminate');
-    assert.match(checks[0]?.detail ?? '', /execution is not established/);
-  }
-  h.chain.txs.set(HASH, { hash: HASH, found: true, state: 'included', executed: true, blockNumber: 77 });
-  const checks: Check[] = [];
-  await verifyTxRefs([ref], h.chain, checks, 'paymentTxRefs');
-  assert.equal(checks[0]?.decision, 'pass');
-});
-
-test('verifyArtifact: a receipt whose payment is included but unexecuted is not accepted', async () => {
-  const h = await harness();
-  const p = await h.call('demos_tx_prepare', { to: ADDR_B, amount_dem: '1' });
-  const real = (await h.call('demos_tx_submit', { prepared_id: p.json.prepared_id, confirmation_code: h.channel.last().code })).json.receipt;
-  const issuer = (await h.call('demos_network_info')).json.safety.receipt_issuer;
-  const tx = { hash: real.chain.tx_hash, found: true, state: 'included', content: { from: real.chain.from, to: real.chain.to, amount: real.chain.amount_os } };
-  h.chain.txs.set(real.chain.tx_hash, tx);
-  const unexecuted = await verifyArtifact(real, h.chain, { expectedSigner: issuer });
-  assert.notEqual(unexecuted.decision, 'accept');
-  assert.equal(unexecuted.checks.find((c) => c.check === 'chain-tx')?.decision, 'indeterminate');
-  h.chain.txs.set(real.chain.tx_hash, { ...tx, executed: true });
-  assert.equal((await verifyArtifact(real, h.chain, { expectedSigner: issuer })).decision, 'accept');
-});
-
-test('verifyArtifact: a receipt whose payment failed on execution is rejected end to end through getTx', async () => {
-  const h = await harness();
-  const p = await h.call('demos_tx_prepare', { to: ADDR_B, amount_dem: '1' });
-  const real = (await h.call('demos_tx_submit', { prepared_id: p.json.prepared_id, confirmation_code: h.channel.last().code })).json.receipt;
-  const issuer = (await h.call('demos_network_info')).json.safety.receipt_issuer;
-  const h2 = real.chain.tx_hash;
-  const c = { type: 'native', from: real.chain.from, to: real.chain.to, amount: real.chain.amount_os };
-  const failed = reading(included, { hash: h2, blockNumber: BLOCK, status: 'failed', content: c }, h2).chain;
-  const r = await verifyArtifact(real, failed, { expectedSigner: issuer });
-  assert.equal(r.decision, 'reject');
-  const ok = reading(included, { hash: h2, blockNumber: BLOCK, status: 'confirmed', content: c }, h2).chain;
-  assert.equal((await verifyArtifact(real, ok, { expectedSigner: issuer })).decision, 'accept');
 });

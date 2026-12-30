@@ -8,14 +8,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import * as ed from '@noble/ed25519';
-import { sha512 } from '@noble/hashes/sha512';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { Demos } from '@kynesyslabs/demosdk/websdk';
-import { contentHash } from '../../src/dacs/jcs.js';
 
-ed.etc.sha512Sync = (...m: Uint8Array[]) => sha512(ed.etc.concatBytes(...m));
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RPC = process.env.DEMOS_RPC_URL;
 
@@ -91,34 +87,7 @@ test('testnet read path through the real stdio server (0 DEM, writes off)', { ti
         assert.match(s.content_hash_jcs_sha256, /^[0-9a-f]{64}$/);
       }
     }
-
-    // A pay-dem SettlementEvidence pointing at a real included native transfer, signed by a throwaway
-    // key:<hex> orchestrator claim: signature, signer authority, inclusion AND on-chain amount are checked.
-    if (!native) {
-      t.diagnostic('no native transfer in the last 300 txs; evidence check skipped');
-    } else {
-      const priv = new Uint8Array(32).fill(5);
-      const claim = 'key:' + Buffer.from(ed.getPublicKey(priv)).toString('hex');
-      const sign = (ev: Record<string, any>) => {
-        const h = contentHash(ev, ['signature']);
-        return { ...ev, signature: { algorithm: 'ed25519', signer: claim, value: Buffer.from(ed.sign(new TextEncoder().encode('dacs-evidence:v1:' + h), priv)).toString('base64url') } };
-      };
-      const base = {
-        evidenceVersion: '1', jobId: '01JZTESTNETREADONLY0000000', phase: 'pay-dem', outcome: 'success',
-        paymentTxRefs: [{ kind: 'demos', txHash: native.hash }], paymentAmount: { amount: osToDemStr(native.amount), currency: 'DEM' },
-        settlementFinality: { model: 'bft-final' }, observedAt: Date.now(),
-      };
-      const v = await call('demos_dacs_receipt_verify', { receipt: sign(base), expected_signer: claim });
-      assert.equal(v.decision, 'accept', JSON.stringify(v.checks));
-      assert.ok(v.checks.some((c: any) => c.check.endsWith('amount') && c.decision === 'pass'));
-      // wrong amount → reject; absent tx → not accept; no session context → not accept
-      const wrong = await call('demos_dacs_receipt_verify', { receipt: sign({ ...base, paymentAmount: { amount: '0.000000001', currency: 'DEM' } }), expected_signer: claim });
-      assert.equal(wrong.decision, 'reject');
-      const absent = await call('demos_dacs_receipt_verify', { receipt: sign({ ...base, paymentTxRefs: [{ kind: 'demos', txHash: 'f'.repeat(64) }] }), expected_signer: claim });
-      assert.notEqual(absent.decision, 'accept');
-      const noCtx = await call('demos_dacs_receipt_verify', { receipt: sign(base) });
-      assert.equal(noCtx.decision, 'indeterminate');
-    }
+    void native;
   } finally {
     await client.close();
   }

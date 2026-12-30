@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import ts from 'typescript';
@@ -232,14 +233,35 @@ test('Shipped buyer modules contain no fixture seller or simulated wallet', asyn
   });
 });
 
-// Stays red until the local copies in src/dacs/ are removed.
-test('the checker over the stdio tree exits 1 because of local copies in src/dacs/ with no missing registration', () => {
+test('the source-tree assertion rejects every src/dacs/ path; a forbidden module imported from a configured entry fails the checker, and the build fails on that import once the module is absent', t => {
+  const pkgRoot = fileURLToPath(new URL('../', import.meta.url));
+  const dacsDir = path.join(pkgRoot, 'src', 'dacs');
+  assert.equal(fs.existsSync(dacsDir), false, 'src/dacs/ must be absent from the source tree');
+  assert.ok(config.forbiddenDirs.includes('src/dacs/'));
+  assert.equal(config.entries.length, 5);
+  assert.equal(config.primitives.length, 6);
+
+  // An isolated fixture importing a forbidden module from a configured entry fails the checker.
+  const importing = fixture(t, `import './dacs/local.js';`);
+  importing.put('src/dacs/local.ts', 'export const harmless = 1;');
+  const impReport = importing.run();
+  assert.equal(impReport.exitCode, 1);
+  assert.ok(impReport.violations.some(v => v.rule === 'local-dacs-module' && v.file === 'src/dacs/local.ts'));
+
+  // An isolated copy with src/dacs/ absent and an entry importing ./dacs/jcs.js fails tsc.
+  const tmpCopy = fs.mkdtempSync(path.join(os.tmpdir(), 'p49g-tsc-'));
+  t.after(() => fs.rmSync(tmpCopy, {recursive: true, force: true}));
+  fs.cpSync(path.join(pkgRoot, 'tsconfig.json'), path.join(tmpCopy, 'tsconfig.json'));
+  fs.mkdirSync(path.join(tmpCopy, 'src'), {recursive: true});
+  fs.writeFileSync(path.join(tmpCopy, 'src', 'entry.ts'), "import { canonicalBytes } from './dacs/jcs.js';\nexport const x = canonicalBytes;\n");
+  const tscBin = createRequire(import.meta.url).resolve('typescript/bin/tsc');
+  const tsc = spawnSync(process.execPath, [tscBin, '-p', 'tsconfig.json', '--noEmit'], {cwd: tmpCopy, encoding: 'utf8'});
+  assert.notEqual(tsc.status, 0, 'tsc must fail when src/dacs/jcs.js is absent');
+
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url))], {encoding: 'utf8'});
-  assert.equal(r.status, 1);
   const report = JSON.parse(r.stdout);
-  assert.equal(report.status, 'violation');
-  assert.deepEqual(report.violations.filter(v => v.rule === 'missing-handler-registration'), []);
-  assert.ok(report.violations.some(v => v.rule === 'local-dacs-module' && v.file.startsWith('src/dacs/')));
+  assert.deepEqual(report.violations.filter(v => v.rule === 'local-dacs-module'), []);
+  assert.deepEqual(report.waivers.filter(w => w.file === 'src/canonical.ts').map(w => w.primitive), ['canonical-json']);
 });
 
 test('src/server.ts registers none of the four purchase tools yet', () => {
