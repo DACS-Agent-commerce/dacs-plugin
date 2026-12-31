@@ -30,7 +30,7 @@ export function showcaseChoices({ publicOrigin, livePurchase }) {
       url: null, startWith: livePurchase ? ['search_agents', 'get_listing', 'prepare_purchase'] : [],
       needs: livePurchase ? ['sign in to the DACS app', 'a wallet set up in the DACS portal', 'testnet DEM for the price and transaction fees'] : [],
       note: livePurchase
-        ? `This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves each buyer-side signature and transaction in their wallet. The operator controls whether its seller is running and which accounts may buy, and may admit only its own test accounts; a purchase can also wait for the seller's approval. ${PAYMENT_TEXT} This tool cannot tell whether this user can buy.`
+        ? `This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves one bounded purchase start for matching buyer-side signatures and Agreement CREATE, plus a separate payment confirmation in their wallet. Built-in wallet sign-in creates an account for a verified wallet; the operator controls whether its seller is running and which accounts may buy under an external identity provider or separate access policy (seller enrollment and redirect allowlists apply separately). A purchase can also wait for the seller's approval. ${PAYMENT_TEXT} This tool cannot tell whether this user can buy.`
         : 'Live testnet purchases are not set up on this server.',
     },
   ];

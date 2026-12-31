@@ -94,11 +94,13 @@ the transfer is proven final.
 - **live-testnet-purchase:** `url: null`, `realTransactions` equals
   `livePurchaseComposed`. When it is true, `startWith` names the three
   purchase tools, `needs` lists sign-in, a portal wallet and testnet DEM, and
-  `note` says that the operator controls
-  whether its seller is running and which accounts may buy, may admit only
-  its own test accounts, that a purchase can wait for the seller's approval,
-  and that the tool cannot tell whether this user can buy. Otherwise the note
-  says live purchases are not set up on this server.
+  `note` says that built-in wallet sign-in creates an account for a verified
+  wallet, while the operator controls whether its seller is running and which
+  accounts may buy under an external identity provider or separate access
+  policy (seller enrollment and redirect allowlists apply separately), that a
+  purchase can wait for the seller's approval, and that the tool cannot tell
+  whether this user can buy. Otherwise the note says live purchases are not set
+  up on this server.
 
 `livePurchaseComposed` says what the app was built with, nothing more. It
 does not show that the seller is running or that the caller's account is
@@ -133,8 +135,9 @@ unchanged. Its module imports only `zod`.
   starter tool reports the setup, not whether an account may buy.
 - "Verified" means what one testnet node reports: not a finality proof, an
   independent audit, business identity or service quality.
-- The live choice says that the operator decides which accounts may buy. It
-  does not promise what happens to an account that isn't admitted.
+- The live choice explains built-in wallet sign-in and that an external
+  identity provider or separate access policy may limit sign-in. It does not
+  promise what happens to an account that isn't admitted.
 - The RFQ example is bilateral (one buyer, one seller), as in v0.1; a buyer
   comparing agents runs a separate exchange with each. Multi-quote RFQ is
   deferred to v0.2 (DACS-3 §8.8).

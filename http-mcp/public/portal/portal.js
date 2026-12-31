@@ -239,6 +239,21 @@ function detectSimulatedProfile() {
         }
       } else pageSdk = null;
     } else throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
+    const embeddedBase = 'This wallet runs only in this page. It is experimental, local-only and not security reviewed. Your recovery phrase and password stay in this page and are never sent to ChatGPT, an AI model or the DACS server.';
+    const heldTestnet = profile?.writes === 'off' && profile?.testnet?.profile === 'held' && typeof profile.testnet.network === 'string' && profile.testnet.network;
+    if (profile.writes === 'testnet-tp1') {
+      $('wallet-network-note').textContent = pageSdk === true
+        ? 'Payments on this Demos testnet server require the pinned embedded wallet below; this page refuses payments from an installed wallet extension.'
+        : 'The server’s testnet wallet settings could not be verified, so no payment wallet is shown as ready.';
+      $('embedded-wallet-note').textContent = pageSdk === true
+        ? `${embeddedBase} Testnet purchases on this server require this embedded wallet for payments; this page refuses payments from an installed wallet extension. Sign-in and wallet linking work with either wallet.`
+        : `${embeddedBase} The server’s testnet wallet settings could not be verified, so payments are not shown as available.`;
+    } else if (heldTestnet) {
+      $('wallet-network-note').textContent = 'Testnet payments are held on this server from both the wallet extension and the embedded wallet.';
+      $('embedded-wallet-note').textContent = `${embeddedBase} It supports sign-in and wallet linking only. Testnet payments are held from both this wallet and any installed wallet extension.`;
+    } else if (profile.writes === 'off') {
+      $('embedded-wallet-note').textContent = `${embeddedBase} It supports sign-in and wallet linking only; payments are not enabled on this server, and this page never asks an installed wallet extension to pay.`;
+    }
     simulatedProfile = profile.writes === 'simulated-loopback' && profile.evidenceMode === 'simulated-fixture';
     if (!simulatedProfile) return;
     const title = 'DACS wallet portal — SIMULATED offline fixture';
@@ -246,6 +261,7 @@ function detectSimulatedProfile() {
     $('portal-title').textContent = title;
     $('network-scope').textContent = 'SIMULATED offline fixture — not Demos testnet, no real funds, not ChatGPT.';
     $('wallet-network-note').textContent = 'This server uses a local SIMULATED fixture chain, not Demos testnet. A wallet extension’s network does not apply here; use the experimental embedded wallet below.';
+    $('embedded-wallet-note').textContent = `${embeddedBase} This server uses a local SIMULATED fixture chain: use this embedded wallet for simulated payments, listing publication and identity changes against that fixture.`;
   })();
   return profileRead.catch(() => {});
 }
@@ -508,7 +524,7 @@ async function api(path, body, signal) {
     }
     return data;
   } catch (error) {
-    if (reportRead && $('purchased-report')) renderPurchasedReport($('purchased-report'), null, `Fresh purchase status read failed: ${error.message}`);
+    if (reportRead && signal?.reason !== 'recheck_timeout' && $('purchased-report')) renderPurchasedReport($('purchased-report'), null, `Fresh purchase status read failed: ${error.message}`);
     if (purchaseRead) {
       const message = sellerTextLine(error.message);
       const text = error.code === 'buyer_access_closed' ? message : `Purchase status is unknown. ${message}`;
@@ -526,11 +542,23 @@ async function api(path, body, signal) {
 // workflow per purchase. A recheck may continue an order that was already started.
 async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now(), resume = false, resumeSuspensionId } = {}) {
   const deadline = now() + deadlineMs;
-  let first = true;
+  let first = true, last = null;
   for (;;) {
+    const remaining = deadline - now();
+    if (remaining <= 0) return { ...(last ?? {}), poll: { ...(last?.poll ?? {}), pending: true, deadlineReached: true } };
     const body = first && resume ? { token, resume: true, ...(resumeSuspensionId ? { resumeSuspensionId } : {}) } : { token };
     first = false;
-    const view = await api(`/portal/api/purchase/${id}/protocol/recheck`, body);
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    let timer;
+    const timedOut = Symbol('timeout');
+    const request = Promise.resolve().then(() => api(`/portal/api/purchase/${id}/protocol/recheck`, body, controller?.signal));
+    request.catch(() => {});
+    const view = await Promise.race([
+      request,
+      new Promise((resolve) => { timer = setTimeout(() => { controller?.abort('recheck_timeout'); resolve(timedOut); }, remaining); }),
+    ]).finally(() => clearTimeout(timer));
+    if (view === timedOut) return { ...(last ?? {}), poll: { ...(last?.poll ?? {}), pending: true, deadlineReached: true } };
+    last = view;
     if (!view.poll?.pending) return view;
     if (now() >= deadline) return { ...view, poll: { ...view.poll, deadlineReached: true } };
     onPending?.(view);
@@ -737,13 +765,26 @@ function devnetNodes(d) {
     el('p', { class: 'warn', role: 'note' }, `Target ${t.label} (${t.rpcOrigin}): live execution held. Its observed chain identity is not a trusted pin. This purchase ran on the ${d.execution} fixture.`),
     details(d.stages.map((s) => [s.stage, s.status === 'held' ? `Held: ${s.reason}` : DEVNET_STAGE_TEXT[s.status] ?? s.status])));
 }
-function protocolNodes(p, showNext = true, sourceBinding = null) {
+function nativeSourceLabels(p, evidence, termsProtocol) {
+  const nativeCommit = p?.commitment?.substrate === 'source-native-one-node' || termsProtocol?.sellerCommitment === 'dacs-chatgpt-plugin/devnet-native-seller-commitment/v1';
+  const fixtureCommit = p?.commitment?.substrate === 'simulated-fixture', fixtureDir = evidence?.directoryMode === 'simulated-fixture';
+  const completed = p?.stage === 'completed', evidenceSaved = p?.delivery?.evidencePublication === 'native-read-back' || p?.stage === 'delivered';
+  const deliveryReady = p?.stage === 'delivery-ready' || p?.stage === 'awaiting-countersignature';
+  const stageNote = completed ? 'Delivery and both completed copies verified.' : evidenceSaved ? 'Delivery and its evidence are saved on one node; completion remains deferred.' : deliveryReady ? 'Report delivered (delivery-ready); completion remains held.' : 'Vet, claims, delivery and completion remain held.';
+  const anchors = nativeCommit ? 'Native Agreement CREATE and native seller commitment on explicit source pin (one node, not strict finality)' : fixtureCommit ? 'Native Agreement CREATE on explicit source pin; seller commitment on SIMULATED fixture substrate (mixed, not strict finality)' : 'Native Agreement CREATE on explicit source pin; seller commitment read separately (not strict finality)';
+  const lead = nativeCommit ? 'Explicit source-pinned native Agreement, native seller commitment and DEM transport.' : fixtureCommit ? 'Explicit source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment.' : 'Explicit source-pinned native Agreement and DEM transport.';
+  const fixtures = fixtureDir && fixtureCommit ? '; directory and seller commitment are TEST fixtures' : fixtureDir ? '; directory is a TEST fixture' : fixtureCommit ? '; seller commitment is a TEST fixture' : nativeCommit ? ', native seller commitment' : '';
+  const tail = completed ? 'finality and human acceptance are not established. Delivery and completion verified.' : evidenceSaved ? 'finality and human acceptance are not established. Delivery evidence is saved; completion is not established.' : deliveryReady ? 'finality and human acceptance are not established. Report delivered; delivery evidence and completion are not both established.' : 'finality, delivery, completion and human acceptance are not established.';
+  return { anchors, limits: `${lead} Single-node inclusion is not consensus finality. ${stageNote} Source capability is not supplied live authority or independent review.`, heading: fixtureCommit ? 'Native payment observation (mixed fixture commitment)' : 'Native payment observation (single RPC node, tuple-only)', banner: `Explicit source-pinned native Agreement and DEM transport${fixtures}. One node observed the tuple; ${tail}` };
+}
+function protocolNodes(p, showNext = true, sourceBinding = null, evidence = null, termsProtocol = null) {
   if (!p) return [];
+  const sourceLabels = sourceBinding ? nativeSourceLabels(p, evidence, termsProtocol) : null;
   const rows = [
     ['DACS job', p.jobId],
     ['DACS step', p.stage],
     ['Seller agent', `${p.sellerAgent} (seller acts as phase orchestrator)`],
-    ['Anchors', sourceBinding ? 'Native Agreement CREATE on explicit source pin; seller commitment on SIMULATED fixture substrate (mixed, not strict finality)' : `${p.substrate} — SIMULATED fixture substrate, not Demos storage`],
+    ['Anchors', sourceLabels ? sourceLabels.anchors : `${p.substrate} — SIMULATED fixture substrate, not Demos storage`],
   ];
   if (p.agreement) rows.push(['Agreement', `${p.agreement.hash} (signed by you and the seller)`], ['Committed payee', p.agreement.payee], ['Committed amount', `${p.agreement.price.amount} DEM (${p.agreement.price.amountOs} OS)`]);
   if (p.deliveryDeadline) rows.push(['Delivery deadline', p.deliveryDeadline.deadlineIso], ['Deadline elapsed', `${Math.floor(p.deliveryDeadline.pastDueMs / 1000)} seconds`]);
@@ -762,7 +803,7 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
     p.deliveryDeadline?.message ? el('p', { id: 'delivery-deadline-observation', class: 'warn', role: 'note' }, p.deliveryDeadline.message) : null,
     p.deliveryDeadline?.laterDelivery ? el('p', { id: 'delivery-deadline-later-delivery', role: 'note' }, p.deliveryDeadline.deliveryMessage) : null,
     el('div', { id: 'dacs-layers' }, details(layers)),
-    el('p', { id: 'dacs-limits', class: 'warn', role: 'note' }, sourceBinding ? 'Explicit source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment. Single-node inclusion is not consensus finality. Vet, claims, delivery and completion remain held. Source capability is not supplied live authority or independent review.' : 'Offline fixture only: anchors are a SIMULATED substrate, DACS-2 vetting is not performed, and finality is not independently established.'),
+    el('p', { id: 'dacs-limits', class: 'warn', role: 'note' }, sourceLabels ? sourceLabels.limits : 'Offline fixture only: anchors are a SIMULATED substrate, DACS-2 vetting is not performed, and finality is not independently established.'),
     p.devnet ? devnetNodes(p.devnet) : null,
     p.lastAttempt && p.lastAttempt.outcome !== 'verified' && p.lastAttempt.outcome !== 'anchored' && p.lastAttempt.outcome !== 'accepted' && p.lastAttempt.outcome !== 'ready'
       ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.causeCode ? ` (${p.lastAttempt.causeCode})` : ''}.${p.lastAttempt.reason ? ' Its saved reason is not shown, because the seller or the operator may have written it.' : ''}`)
@@ -1064,7 +1105,7 @@ async function purchaseFlow(id) {
     } });
     if (view.poll?.deadlineReached) {
       // Drawn before the text is logged: this view has the button, also where the pending one had none.
-      const pending = pendingView(view);
+      const pending = pendingView(view.status ? view : copyViewClock(lastView, { ...lastView, poll: view.poll }));
       render(pending);
       const status = pending.writesSuspended && !pending.resumePending ? 'The check reached its time limit.' : 'Still checking the DACS steps. The server keeps checking.';
       const next = pending.writesSuspended && !pending.resumePending ? 'to continue' : 'to look again';
@@ -1400,10 +1441,11 @@ async function purchaseFlow(id) {
       const r = ev.receipt;
       // The heading names the simulated page as before; what the evidence is
       // (and is not) is stated below it.
+      const sourceLabels = t.protocol?.transportBinding ? nativeSourceLabels(ev.protocol, ev, t.protocol) : null;
       flow(...compact(
-        el('h2', {}, t.protocol?.transportBinding ? 'Native payment observation (mixed fixture commitment)' : ev.simulated || simulatedProfile ? 'Simulated purchase receipt' : 'Payment observation (single RPC node, tuple-only)'),
+        el('h2', {}, sourceLabels ? sourceLabels.heading : ev.simulated || simulatedProfile ? 'Simulated purchase receipt' : 'Payment observation (single RPC node, tuple-only)'),
         linkReminder,
-        t.protocol?.transportBinding ? el('p',{class:'warn'},'Explicit source-pinned native Agreement and DEM transport; directory and seller commitment are TEST fixtures. One node observed the tuple; finality, delivery, completion and human acceptance are not established.') : simulatedBanner(ev.simulated),
+        sourceLabels ? el('p', { class: 'warn' }, sourceLabels.banner) : simulatedBanner(ev.simulated),
         details([
           ['Status', 'settled_verified'],
           ['Transaction', r.txHash],
@@ -1425,7 +1467,7 @@ async function purchaseFlow(id) {
         view.verification?.outcome === 'chain_unproven' && view.paymentStatus && !ev.protocol?.next?.includes(view.paymentStatus) ? el('p', { role: 'status' }, view.paymentStatus) : null,
         el('p', { id: 'payment-observation-limits', class: 'warn', role: 'note' }, 'This is one RPC node’s view of a transfer that matches your approved payer, payee, amount and reserved nonce slot. It is not finality, it is not a purchase-specific receipt (a DEM transfer carries no purchase commitment), and it does not start or confirm delivery of the service.'),
         renderShowcaseProgress(view.showcaseProgress, el),
-        ...protocolNodes(ev.protocol, !readOnly, t.protocol?.transportBinding),
+        ...protocolNodes(ev.protocol, !readOnly, t.protocol?.transportBinding, ev, t.protocol),
         report,
         // A notSaved view is one check that lost to newer saved progress, and a
         // saved counter-signature is only read back: re-check, never sign again.
@@ -1502,7 +1544,7 @@ async function purchaseFlow(id) {
         : null,
       details([...termsRows(view), ...paymentTime]),
       renderShowcaseProgress(view.showcaseProgress, el),
-      ...protocolNodes(protocolForNodes, !proven && !notSent && !(paymentStage && view.writesSuspended !== true && (heldState || timeOver || !readableTime)) && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
+      ...protocolNodes(protocolForNodes, !proven && !notSent && !(paymentStage && view.writesSuspended !== true && (heldState || timeOver || !readableTime)) && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding, ev, t.protocol),
       report,
     ];
     // Before payment, or once the server has read it back, a note says nothing new.

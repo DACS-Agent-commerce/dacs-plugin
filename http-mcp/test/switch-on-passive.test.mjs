@@ -4,8 +4,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { sha256Hex } from '@kynesyslabs/dacs';
+import { contentHash, sha256Hex } from '@kynesyslabs/dacs';
 import * as installedClient from '@kynesyslabs/dacs-client';
+import { purchasedReportView } from '../public/portal/purchased-report.mjs';
+import { savedEvidenceView } from '../src/portal/saved-state-view.mjs';
+import { modelPurchaseView } from '../src/mcp/purchase-model-view.mjs';
 
 const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
@@ -203,4 +206,76 @@ test('purchase views use only the authenticated buyer and the current plan', asy
   assert.throws(() => purchases.portalOperation(a.id, a.token), missing);
   assert.equal(purchases.portalOperation(b.id, b.token).id, b.id, 'the second buyer still reads its purchase');
   assert.deepEqual([world.counters.writes, world.counters.walletRequests, world.counters.sellerRequests, owners.map(({ id }) => coordinates.get(id) ?? null)], [{}, 0, 0, [null, null]]);
+});
+
+test('cold passive portalEvidence verifies the saved original report before display limits and distinguishes too-long from mismatch', async (t) => {
+  const world = await admittedSessionWorld(t), { h } = world, { accountId, wallet } = await world.linkBuyer();
+  const { purchases, ops } = h.app.services;
+  let seq = 0;
+  const seedDelivered = (text, tamper = false) => {
+    const n = ++seq, jobId = `job-report-${n}`;
+    const { id, token } = seedHandoffPurchase(h, {
+      accountId,
+      wallet,
+      key: `report-${n}`,
+      jobId,
+      status: 'settled_verified',
+      terms: {
+        listing: { listingId: 'TEST-list', version: 1, contentHash: 'b'.repeat(64) },
+        seller: { payee: wallet, claim: 'TEST-seller' },
+        price: { amount: '1', amountOs: '1000000000' },
+        network: 'demos-testnet',
+        domain: { mode: 'public-chain-read', network: 'demos-testnet' },
+      },
+    });
+    const report = {
+      kind: 'dacs-chatgpt-plugin/devnet-purchased-report',
+      title: 'TEST delivered report',
+      producer: 'TEST seller',
+      content: { mediaType: 'text/plain; charset=utf-8', text },
+      signature: 'top-level-sig-dropped',
+    };
+    const hash = contentHash(report);
+    const saved = tamper ? { ...report, content: { ...report.content, text: `${text}!` } } : report;
+    const protocol = {
+      stage: 'delivered',
+      revision: 5,
+      delivery: {
+        status: 'delivered',
+        substrate: 'source-native-one-node-delivery',
+        deliverableRef: { anchor: { kind: 'storage-program', locator: `dacs4:deliverable:${jobId}:3` }, contentHash: hash },
+        anchorReceipt: { nativeAddress: `stor-${'a'.repeat(40)}`, substrate: 'source-native-one-node-delivery' },
+        payloadHash: hash,
+        evidencePublication: 'native-read-back',
+        report: saved,
+      },
+    };
+    h.app.db.prepare('UPDATE operations SET status = ?, state = ? WHERE id = ?')
+      .run('settled_verified', JSON.stringify({ protocol }), id);
+    return { id, token, hash };
+  };
+
+  const text1500 = 'R'.repeat(1500);
+  const ok1500 = seedDelivered(text1500);
+  const ev1500 = purchases.portalEvidence(purchases.portalOperation(ok1500.id, ok1500.token));
+  assert.equal(ev1500.protocol.delivery.report.content.text, text1500);
+  assert.equal(Object.hasOwn(ev1500.protocol.delivery.report, 'signature'), false);
+  assert.equal(purchasedReportView(ev1500.protocol).available, true);
+  assert.ok(modelPurchaseView({ protocol: ev1500.protocol }).protocol.delivery.report !== null);
+
+  const bad1500 = seedDelivered(text1500, true);
+  const evBad = purchases.portalEvidence(purchases.portalOperation(bad1500.id, bad1500.token));
+  const badView = purchasedReportView(evBad.protocol);
+  assert.equal(badView.available, false);
+  assert.equal(badView.hashMismatch, true);
+  assert.match(badView.rows.find(([k]) => k === 'Reason')[1], /do not match/);
+
+  const okLong = seedDelivered('L'.repeat(132_000));
+  const evLong = purchases.portalEvidence(purchases.portalOperation(okLong.id, okLong.token));
+  const projected = savedEvidenceView(evLong, ['protocol']).protocol;
+  assert.equal(projected.delivery.reportOmitted, 'preview');
+  const longView = purchasedReportView(projected);
+  assert.equal(longView.available, false);
+  assert.match(longView.rows.find(([k]) => k === 'Reason')[1], /too long/);
+  assert.doesNotMatch(longView.rows.find(([k]) => k === 'Reason')[1], /do not match/);
 });

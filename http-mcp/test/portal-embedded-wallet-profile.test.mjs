@@ -9,6 +9,8 @@ import { fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
 import { createApprovedPayments } from '../public/portal/approved-payment.mjs';
 import { createPaymentNotes, neverLeftWallet } from '../public/portal/payment-notes.mjs';
 import { sellerTextLine } from '../public/portal/seller-text.mjs';
+import { TP1_IDENTITY_RECORD } from '../public/portal/tp1-identity-record.mjs';
+import * as tp1Pin from '../public/portal/embedded-wallet/tp1-pin.mjs';
 
 const BRIDGE_IMPORT = "import('/portal/assets/embedded-wallet-bridge.mjs')";
 const source = readFileSync(new URL('../public/portal/portal.js', import.meta.url), 'utf8');
@@ -20,9 +22,10 @@ const tp1 = { profile: 'testnet-tp1', network: 'demos-testnet' };
 const answered = (body, status = 200) => async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status });
 
 /** Boots the page with a wallet extension present; `page.profile` answers each profile read and `opened` lists the transport of each wallet opened. */
-async function openPage() {
+async function openPage(bootProfile = answered({ writes: 'off' })) {
   const document = fakeDocument();
-  const page = { profile: answered({ writes: 'off' }), opened: [], state: () => document.getElementById('wallet-status').dataset.state,
+  const page = { profile: bootProfile, opened: [], state: () => document.getElementById('wallet-status').dataset.state,
+    text: (id) => document.getElementById(id).textContent,
     shown: (id) => !document.getElementById(id).hidden, click: (id) => document.getElementById(id).fire('click'),
     log: () => document.getElementById('log').textContent };
   const context = vm.createContext({ Node: document.constructor, document, URL, URLSearchParams, Event, setTimeout, clearTimeout, setInterval, clearInterval, createApprovedPayments, createPaymentNotes, neverLeftWallet, sellerTextLine,
@@ -32,8 +35,10 @@ async function openPage() {
     loadBridge: async () => ({ openEmbeddedWallet: async (_root, { transactionTransport }) => {
       page.opened.push(transactionTransport && { ...transactionTransport });
       return { ready: Promise.resolve(), destroy() {} };
-    } }) });
-  vm.runInContext(script, context);
+    } }),
+    loadPin: async () => tp1Pin });
+  vm.runInContext(script.replace("import('/portal/assets/embedded-wallet/tp1-pin.mjs')", 'loadPin()'), context);
+  await flush();
   await flush();
   return page;
 }
@@ -103,4 +108,40 @@ test('after a failed profile read the person can go back to the wallet extension
   await pending;
   assert.equal(page.state(), 'awaiting_wallet');
   assert.deepEqual(page.opened, []);
+});
+
+test('before wallet setup, the page shows which wallet can pay for each known server mode and never sends buyers to the extension for payments', async () => {
+  const html = readFileSync(new URL('../public/portal/index.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(html, /use the Demos wallet extension for those/i);
+  assert.match(html, /id="embedded-wallet-note"/);
+  const validTp1 = {
+    writes: 'testnet-tp1',
+    profile: 'testnet-tp1',
+    network: TP1_IDENTITY_RECORD.network,
+    chainIdentity: TP1_IDENTITY_RECORD.chainIdentity,
+    pinVersion: TP1_IDENTITY_RECORD.pinVersion,
+    rpcUrl: `${origin}/portal/api/devnet-native-wallet-rpc`,
+    bindingUrl: `${origin}/portal/api/devnet-native-wallet-binding`,
+    authorityUrl: `${origin}/portal/api/tp1/authority`,
+  };
+  const tp1Page = await openPage(answered(validTp1));
+  assert.match(tp1Page.text('wallet-network-note'), /require the pinned embedded wallet.*refuses payments from an installed wallet extension/i);
+  assert.match(tp1Page.text('embedded-wallet-note'), /require this embedded wallet for payments.*refuses payments from an installed wallet extension/i);
+  assert.doesNotMatch(tp1Page.text('embedded-wallet-note'), /SIMULATED|use the Demos wallet extension/i);
+
+  const heldPage = await openPage(answered({ writes: 'off', testnet: { profile: 'held', network: 'demos-testnet' } }));
+  assert.match(heldPage.text('wallet-network-note'), /held.*both/i);
+  assert.match(heldPage.text('embedded-wallet-note'), /held.*both/i);
+
+  const offPage = await openPage(answered({ writes: 'off' }));
+  assert.match(offPage.text('embedded-wallet-note'), /payments are not enabled/i);
+  assert.match(offPage.text('embedded-wallet-note'), /never asks an installed wallet extension to pay/i);
+
+  const simPage = await openPage(answered({ writes: 'simulated-loopback', evidenceMode: 'simulated-fixture', rpcUrl: `${origin}/portal/api/wallet-rpc`, network: 'simulated' }));
+  assert.match(simPage.text('wallet-network-note'), /SIMULATED fixture chain.*embedded wallet/i);
+  assert.match(simPage.text('embedded-wallet-note'), /SIMULATED fixture chain.*embedded wallet/i);
+
+  const badTp1 = await openPage(answered({ ...tp1, writes: 'testnet-tp1' }));
+  assert.match(badTp1.text('wallet-network-note'), /could not be verified/i);
+  assert.doesNotMatch(badTp1.text('embedded-wallet-note'), /require this embedded wallet|use the Demos wallet extension/i);
 });

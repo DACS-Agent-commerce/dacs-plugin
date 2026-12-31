@@ -847,6 +847,19 @@ function effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }) {
 // readback and seller dispatch. A held purchase's status, evidence and plan come from
 // the passive reader, and its status says so.
 // `present()` says whether the process reader is really there: it can be built and has every passive member.
+const REPORT_STAGES = new Set(['delivery-ready', 'delivered', 'awaiting-countersignature', 'completed', 'bundle-rejected']);
+function restoreVerifiedReport(result, operation) {
+  const delivery = result?.protocol?.delivery, saved = operation?.state?.protocol?.delivery, report = saved?.report;
+  const hash = delivery?.deliverableRef?.contentHash;
+  if (!delivery || typeof delivery !== 'object' || !REPORT_STAGES.has(result.protocol.stage)
+    || result.protocol.layers?.service !== 'test-report-delivered-and-verified'
+    || !/^[0-9a-f]{64}$/.test(hash ?? '') || saved?.deliverableRef?.contentHash !== hash
+    || !report || typeof report !== 'object' || Array.isArray(report)) return result;
+  try { if (contentHash(report) !== hash) return result; } catch { return result; }
+  const clean = { ...report };
+  delete clean.signature; delete clean.signatures;
+  return { ...result, protocol: { ...result.protocol, delivery: { ...delivery, report: clean } } };
+}
 function createPassiveReaders({ ops, accounts, coordinates, now, open, lookup, settled, buildReader, tokens, off, held, linkChanged, canOpenSession, admitEffect, dispatchRecheck, mayRecheckBindingChanged }) {
   const finalReads = new WeakMap();
   let reader;
@@ -932,7 +945,8 @@ function createPassiveReaders({ ops, accounts, coordinates, now, open, lookup, s
       }
       const { operation, token } = authenticated(snapshot);
       const service = sessionFor('portalEvidence', operation) ?? reader;
-      return service.portalEvidence(operation.id, token);
+      const result = service.portalEvidence(operation.id, token);
+      return service === reader ? restoreVerifiedReport(result, operation) : result;
     },
     planRunning(snapshot) {
       const { operation } = authenticated(snapshot);

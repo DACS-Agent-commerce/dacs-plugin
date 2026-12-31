@@ -4,12 +4,10 @@ A simple feature switch is a default-off `off`/`on` enum or a `0`/`1` flag.
 It may hold (refuse) one value at load time, and it has no rule that involves
 another variable. Each one is a single file, `src/switches/<ENV NAME>.switch`.
 `loadConfig` reads these files synchronously, in a fixed order, and returns each
-value under the switch's config key. Deploy tooling (`validate-package`,
-`preflight-env`, the deploy tests) merges the files into the env contract.
-Both read the files with the same parser, `src/switch-files.mjs`, taken from
-the package being checked. `validate-package` runs it in a confined child
-process (see "What validate-package runs"); `preflight-env` and the tests load
-it into their own process.
+value under the switch's config key. The external/historical deploy tooling
+(`validate-package`, `preflight-env`, the deploy tests) is not in this tree
+(`PROVENANCE.md`, "Not carried"); where used, it merges the files into the env
+contract with `src/switch-files.mjs`.
 Adding a switch therefore touches no shared line in `src/config.mjs`,
 `deploy/env-contract.json` or the operator env example
 (deploy/dacs-chatgpt.env.example), so two such PRs merge cleanly into main
@@ -135,12 +133,14 @@ binding that times out, cannot reach the node, cannot read
 listens, `/health` shows `sdkPurchases.binding` as `{ state: 'refused', code }`,
 and every purchase action answers that code until a restart.
 
-The shipped bin, only with `on`, imports the recorder subpath once before it
-reads the configuration and passes it to `loadConfig` as `recorderNamespace`.
-A client without that subpath is refused as the missing part above
-(`sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder`); any
-other import error stops the bin with its own error. With `off` it imports
-nothing.
+The shipped bin imports the recorder subpath once before it reads the
+configuration and passes it to `loadConfig` and `createApp` as
+`recorderNamespace` whether the switch is `on` or `off`. Only
+`ERR_PACKAGE_PATH_NOT_EXPORTED` is tolerated, leaving `recorderNamespace` null.
+With `on`, a client without that subpath is refused as the missing part above
+(`sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder`); with
+`off`, the recorder is optional. Any other import error stops the bin with its
+own error.
 
 With `off`, the app builds no purchase service, wallet relay, seller transport
 or listing verifier:
@@ -158,9 +158,10 @@ or listing verifier:
   (`payment_handoff`, `broadcast_reported`, `payment_uncertain`) are open when
   the server starts with `off` (paused or not, counted after
   `stopGuard.start()` so pauses saved by a start with `KILL` present are
-  included), it logs one `sdk_purchases_off_open_orders` warning with numeric
-  counts only (`paidUndelivered`, `handedOut`, `paused`; no order numbers and
-  no wallet) and adds `openOrders: { paidUndelivered, handedOut, paused }` to
+  included), it requests one `sdk_purchases_off_open_orders` warning at startup
+  (printed if `DACS_LOG_LEVEL` permits `warn`; `error` and `silent` filter it out)
+  with numeric counts only (`paidUndelivered`, `handedOut`, `paused`; no order
+  numbers and no wallet) and adds `openOrders: { paidUndelivered, handedOut, paused }` to
   `sdkPurchases` in `/health`. Paid orders with a rejected claim, evidence or
   delivery (or any stage ending in `-rejected` or `-failed`) and unpaid
   `agreement_pending` orders whose Agreement request a wallet has fetched are
@@ -199,14 +200,16 @@ Directory search, accounts, identity reads and identity actions work as usual.
   within 10 seconds. The node connection's transport authority label is
   `DACS_TP1_TRANSPORT_AUTHORITY`, a plain token the operator sets; it has no
   default. The result is kept as `services.switchOn.startupResult`.
-- If that binding fails, the server stays up. Purchase views answer as with
-  `off`, and every purchase action answers a bare `tp1_*` code until a restart:
-  `tp1_local_binding_invalid` for a missing or invalid transport authority or
-  endpoint, `tp1_authority_timeout`, `tp1_enrollment_unreadable` or
-  `tp1_enrollment_invalid`, the node's own `tp1_*` refusal, or
-  `tp1_authority_failed` when the node could not be read. The wallet report
-  answers 503 `not_configured` with that code as `details.reason`. `/health`
-  reports `binding: { state: "refused", code }`, or `{ state: "bound", recordId }`.
+- An invalid endpoint or missing/invalid transport authority stops the shipped
+  bin before it listens (`startup error: tp1_local_binding_invalid`, exit 2).
+  If the remote binding fails after the local connection is created, the server
+  stays up: purchase views answer as with `off`, and every purchase action
+  answers a bare `tp1_*` code until a restart: `tp1_authority_timeout`,
+  `tp1_enrollment_unreadable` or `tp1_enrollment_invalid`, the node's own
+  `tp1_*` refusal, or `tp1_authority_failed` when the node could not be read.
+  The wallet report answers 503 `not_configured` with that code as
+  `details.reason`. `/health` reports `binding: { state: "refused", code }`, or
+  `{ state: "bound", recordId }`.
 - After a successful binding, the purchase page and status tools can read
   saved purchases. Status and evidence use a live buyer session if one
   exists and otherwise share a read-only service.
@@ -215,8 +218,10 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - New purchase links last seven days from creation. Save or print the report
   before the link expires. Approval has its own, shorter deadline. After the
   link expires, an order whose payment is out (`payment_handoff`,
-  `broadcast_reported`, `payment_uncertain`) or that is paid with delivery
-  still open can still be read and checked. For other orders the page,
+  `broadcast_reported`, `payment_uncertain`), a paid order with delivery
+  still open, or a `settled_verified` `delivery-ready` order with a saved report
+  can still be read when the client admits it (readback only; it does not permit
+  resuming or withdrawing approval). For other orders the page,
   `get_purchase_status` and `verify_deal` return `not_found`. In
   `get_account_status`, purchases among the account's 20 most recent
   operations still show their ID, last saved status, listing, amount and
@@ -338,7 +343,7 @@ canonical JSON bytes and digest, and refuses to start with
    | `kind` | `enum`: the value is the string itself; absent means `default`; anything not in `values` (including empty) is refused with `<ENV> must be off or on` (with more values: `must be a, b or c`). `flag`: exactly `1` is `true`, anything else (absent, empty, `0`, `true`) is `false` and never refused. A flag has no `values`, and its `default` is `"0"`. |
    | `values` | Enum only: the accepted values. |
    | `default` | The value when unset. It cannot be held. |
-   | `deployValue` | The only value a deployment may use (`preflight-env` refuses any other, set or defaulted, and `validate-package` refuses a listed env example line with another value). When set, it must equal `default`, because a deployment that does not list the switch runs the default. Use `null` for no restriction. |
+   | `deployValue` | Metadata for external/historical deploy tooling (not present in this tree); it does not constrain `loadConfig`. When set in those tools, it equals `default`. Use `null` for no restriction. |
    | `held` | Optional: `{ "on": "<exact ConfigError message>" }`. The value is accepted by name but refused when config loads. |
    | `order` | Optional number. Switches are checked after the cookie keys and before identity writes, in ascending `order`, then by env name, and switches with no `order` come last. Leave it out unless an open PR's check must keep its place between two existing ones (the existing enums use 10, 20, 25, 30, 35 and 40, and the ledger flag 26; the static `DACS_COMMIT_ON_SIGNATURE` is checked after every order below 27 and before the rest). |
    | `operatorNote` | The operator documentation. Default-off switches are not listed in the env example. |
@@ -383,10 +388,11 @@ Known limits, kept on purpose:
   its feature's own tests and by `validate-package` if the env example still
   lists it.
 - `loadConfig` alone accepts a switch named like a static `env-contract.json`
-  entry: `deploy/` is not in the npm package, and `loadConfig` has no list of
-  its own static names to compare with (keeping one would be a second list to
-  maintain). `validate-package` and `preflight-env` refuse it, and the image
-  build runs `validate-package` before anything is deployed.
+  entry: `deploy/` and the external/historical `validate-package` and
+  `preflight-env` checks are not in this tree, and `http-mcp/Dockerfile` does
+  not run them. In this tree, startup validation runs through `loadConfig`,
+  `createEnabledApp` and `createApp`. To roll back opening, restart with
+  `DACS_SDK_PURCHASES=off` and `DACS_EMBEDDED_WALLET_WRITES=off`.
 
 The env names `src/config.mjs` reads are taken from its text, outside
 comments, strings and regular expressions: `env.NAME`, `env['NAME']` and

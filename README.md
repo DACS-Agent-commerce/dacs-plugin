@@ -207,17 +207,12 @@ only by hand (`workflow_dispatch`).
 Parts of this repository do not install, start or pass their tests yet, and
 nothing in it has been run against a live wallet, node or ChatGPT.
 
-- **`http-mcp/` does not start, and a plain `npm ci` fails.** Its SDK packages
-  are pinned to a candidate version that is not published yet; the CI install
-  packs the pinned SDK source and seeds a cache with its verified archives
-  (`http-mcp/docs/CI.md`). `http-mcp/src/app.mjs` and nine other
-  modules import modules that are not carried here (`http-mcp/src/dacs/` and
-  five related modules; see [`PROVENANCE.md`](PROVENANCE.md), "Not carried"),
-  so the server stops at startup with a module-not-found error. That code is
-  planned to come from the published SDK instead.
-- **About half of `http-mcp/`'s tests fail.** Their files import the modules
-  that are not carried. `npm run test:ci` runs every file under
-  `http-mcp/test/` and reports those as failures.
+- **`http-mcp/` needs the unpublished SDK archives for a plain install.** Its
+  SDK packages are pinned to an unpublished version; CI seeds a cache with the
+  verified archives (`http-mcp/docs/CI.md`). The bin and app import the pinned
+  client directly; see [`PROVENANCE.md`](PROVENANCE.md), "Not carried", for
+  files and tests retained from an earlier tree. Full test-suite status is not
+  claimed here; check the CI reports for current results.
 - **`stdio-mcp/` needs the unpublished SDK archives.** A plain registry install
   fails.
 

@@ -282,3 +282,8 @@ test('MCP source, showcase pages and quickstarts retire the old wording and the 
   assert.ok(live.note.includes(paymentText));
   assert.ok(INSTRUCTIONS.includes(paymentText));
 });
+
+test('timeout advice tells the buyer to reopen the same purchase page and use Re-check DACS steps when the node answers', () => {
+  assert.match(INSTRUCTIONS, /After a timeout or lost response, open the same purchase page again and use “Re-check DACS steps” when the node answers\./);
+  assert.doesNotMatch(INSTRUCTIONS, /After a timeout or lost response, check get_purchase_status or verify_deal\./);
+});

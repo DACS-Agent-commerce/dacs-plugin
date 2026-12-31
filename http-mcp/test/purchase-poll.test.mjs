@@ -207,11 +207,15 @@ test('a joined read keeps the successful result until its own expiry', async () 
   assert.equal(read(), null);
 });
 
-function portalRecheck(api,clock){
+function portalRecheck(api,clock,{realTimers=false}={}){
   const source=readFileSync(new URL('../public/portal/portal.js',import.meta.url),'utf8');
   const helper=source.slice(source.indexOf('async function recheckPurchase('),source.indexOf('const fragment ='));
   const waits=[];
-  const context=vm.createContext({api,setTimeout:(fn,ms)=>{waits.push(ms);clock.time+=ms;fn();}});
+  const fakeTimers={
+    setTimeout:(fn,ms)=>{if(ms<=1000){waits.push(ms);clock.time+=ms;fn();return null;}return setTimeout(fn,ms);},
+    clearTimeout:(id)=>{if(id!==null)clearTimeout(id);},
+  };
+  const context=vm.createContext({api,AbortController,...(realTimers?{setTimeout,clearTimeout}:fakeTimers)});
   vm.runInContext(helper,context);
   return{recheckPurchase:context.recheckPurchase,waits};
 }
@@ -233,9 +237,46 @@ test('portal recheck polling stops at its overall deadline with the latest pendi
   const view=await recheckPurchase('pur-fixture','secret',{onPending:()=>shown++,now:()=>clock.time});
   assert.equal(view.poll.deadlineReached,true);assert.equal(view.poll.pending,true);assert.equal(view.evidence.protocol.stage,'seller-commit-requested');
   // Each cycle is a 1 s server answer plus a 1 s pause; the default bound is 90 s.
-  assert.equal(requests.length,46);assert.equal(shown,45);assert.ok(clock.time>=90000&&clock.time<=92000,String(clock.time));
+  // No read is started once the 90 s budget reaches zero.
+  assert.equal(requests.length,45);assert.equal(shown,45);assert.equal(clock.time,90000);
   assert.ok(requests.every(r=>r.path==='/portal/api/purchase/pur-fixture/protocol/recheck'));
   const short={time:0},shortRun=portalRecheck(async()=>{short.time+=1000;return{poll:{pending:true}};},short);
   assert.equal((await shortRun.recheckPurchase('pur-fixture','secret',{deadlineMs:1500,now:()=>short.time})).poll.deadlineReached,true);
   assert.deepEqual(shortRun.waits,[500],'the final pause never runs past the deadline');
+});
+
+test('portal recheck gives a stalled read only the remaining deadline, aborts it, and never starts a read with no time left',async()=>{
+  const signals=[];let calls=0;
+  const stalled=portalRecheck(async(_path,_body,signal)=>{
+    calls++;signals.push(signal);
+    if(calls===1)return{poll:{pending:true,afterMs:1000},status:'agreement_pending',evidence:{protocol:{stage:'seller-commit-requested'}}};
+    return await new Promise(()=>{});
+  },{time:0},{realTimers:true});
+  const started=Date.now();
+  const view=await stalled.recheckPurchase('pur-fixture','secret',{deadlineMs:1150,now:()=>Date.now()});
+  const elapsed=Date.now()-started;
+  assert.equal(view.poll.deadlineReached,true);
+  assert.equal(view.poll.pending,true);
+  assert.equal(view.evidence.protocol.stage,'seller-commit-requested');
+  assert.equal(calls,2);
+  assert.equal(signals[1]?.aborted,true,'stalled read must be aborted at the remaining deadline');
+  assert.equal(signals[1]?.reason,'recheck_timeout');
+  assert.ok(elapsed>=1100&&elapsed<1600,`expected timeout near 1150ms, got ${elapsed}ms`);
+
+  let noSecondCalls=0;
+  const noSecond=portalRecheck(async()=>{noSecondCalls++;return{poll:{pending:true,afterMs:1000},status:'agreement_pending'};},{time:0},{realTimers:true});
+  const noSecondView=await noSecond.recheckPurchase('pur-fixture','secret',{deadlineMs:80,now:()=>Date.now()});
+  assert.equal(noSecondCalls,1,'never starts a read with no time left');
+  assert.equal(noSecondView.poll.deadlineReached,true);
+
+  const firstSignals=[];
+  const firstStalled=portalRecheck(async(_path,_body,signal)=>{
+    firstSignals.push(signal);
+    return await new Promise(()=>{});
+  },{time:0},{realTimers:true});
+  const firstView=await firstStalled.recheckPurchase('pur-fixture','secret',{deadlineMs:50,now:()=>Date.now()});
+  assert.equal(firstView.poll.deadlineReached,true);
+  assert.equal(firstView.poll.pending,true);
+  assert.equal(firstSignals[0]?.aborted,true);
+  assert.equal(firstSignals[0]?.reason,'recheck_timeout');
 });

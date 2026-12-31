@@ -184,8 +184,7 @@ they no longer report local seller policy budgets. MCP results label GitHub
 repository names as untrusted seller data; the GitHub-enabled listings view
 uses a new v5 URI to decode those labels for display.
 
-The existing v1 support core and local purchase engine remain in use.
-Buyer SDK adoption and browser protocol migration are deferred to a later release.
+The bin and app use the pinned `@kynesyslabs/dacs-client` package directly.
 OAuth, accounts, the embedded wallet and purchase views keep their existing flow.
 
 ## Provenance

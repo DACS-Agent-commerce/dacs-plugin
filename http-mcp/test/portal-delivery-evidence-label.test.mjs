@@ -182,3 +182,41 @@ test('portal failed status reads clear the shown report for transport, HTTP and 
   await assert.rejects(vm.runInContext('api("/portal/api/purchase/TEST/view",{})', context));
   assert.match(dom.app.innerHTML, /TEST signed report text/, 'off switch retains the original API error behavior');
 });
+
+test('source-bound protocol and receipt labels reflect saved profile, commitment and delivery stage while keeping single-node wording', () => {
+  const binding = { source: 'devnet-agreement-transport/v1' };
+  const nativeTerms = { sellerCommitment: 'dacs-chatgpt-plugin/devnet-native-seller-commitment/v1', transportBinding: binding };
+  const nativePending = {
+    ...purchase(null),
+    stage: 'payment-observed',
+    commitment: { contentHash: 'a'.repeat(64), signer: 'TEST-seller', substrate: 'source-native-one-node' },
+  };
+  const pendingText = protocolNodes(nativePending, false, binding, { directoryMode: 'public-directory-read', simulated: false }, nativeTerms).map((n) => n.text).join('\n');
+  assert.doesNotMatch(pendingText, /SIMULATED|TEST fixture/i);
+  assert.match(pendingText, /Single-node inclusion is not consensus finality/);
+  assert.match(pendingText, /native seller commitment/i);
+
+  const nativeDelivered = {
+    ...purchase({ evidencePublication: 'native-read-back', substrate: 'source-native-one-node-delivery' }),
+    stage: 'delivered',
+    commitment: { contentHash: 'a'.repeat(64), signer: 'TEST-seller', substrate: 'source-native-one-node' },
+  };
+  const deliveredText = protocolNodes(nativeDelivered, false, binding, { directoryMode: 'public-directory-read', simulated: false }, nativeTerms).map((n) => n.text).join('\n');
+  assert.doesNotMatch(deliveredText, /SIMULATED|TEST fixture|delivery.*held/i);
+  assert.match(deliveredText, /Single-node inclusion is not consensus finality/);
+  assert.match(deliveredText, /Delivery and its evidence are saved/i);
+
+  const mixedPending = {
+    ...purchase(null),
+    stage: 'payment-observed',
+    commitment: { contentHash: 'a'.repeat(64), signer: 'TEST-seller', substrate: 'simulated-fixture' },
+  };
+  const mixedText = protocolNodes(mixedPending, false, binding, { directoryMode: 'public-directory-read', simulated: true }, { transportBinding: binding }).map((n) => n.text).join('\n');
+  assert.match(mixedText, /SIMULATED/);
+  assert.doesNotMatch(mixedText, /directory.*fixture/i);
+  assert.match(mixedText, /Single-node inclusion is not consensus finality/);
+
+  const receiptSlice = source.slice(source.indexOf("el('h2', {}, t.protocol?.transportBinding ?"), source.indexOf("details([\n          ['Status', 'settled_verified']"));
+  assert.doesNotMatch(receiptSlice, /directory and seller commitment are TEST fixtures/);
+  assert.doesNotMatch(receiptSlice, /t\.protocol\?\.transportBinding \? 'Native payment observation \(mixed fixture commitment\)'/);
+});

@@ -73,6 +73,91 @@ test('DACS_SDK_PURCHASES=on opens buying when required operator settings are sup
   assert.notEqual(prepared.error, 'sdk_purchases_off');
 });
 
+test('enabled app with docs/SWITCHES.md settings and a valid test Listing reports live showcase and reaches first approval', async (t) => {
+  const { default: http } = await import('node:http');
+  const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+  const { createEnabledApp } = await import('../src/sdk/enabled-bin-startup.mjs');
+  const { prepareSwitchOnOwner } = await import('../src/sdk/switch-on.mjs');
+  const { startChainFixture } = await import('./fixtures/chain-server.mjs');
+  const { startDirectoryFixture } = await import('./fixtures/directory-server.mjs');
+  const { fixtureListing } = await import('./fixtures/listings.mjs');
+  const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
+  const { CALLBACK_ORIGIN } = await import('./helpers/harness.mjs');
+  const { tokenFrom } = await import('./helpers/flows.mjs');
+  const { noncedNode } = await import('./helpers/purchase-hold-world.mjs');
+  const { publishListing } = await import('./helpers/switch-on-world.mjs');
+
+  const chain = await startChainFixture();
+  const directory = await startDirectoryFixture();
+  t.after(() => chain.close());
+  t.after(() => directory.close());
+  const dataDir = scratchDir(t, 'open-web-journey-');
+  const server = http.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  t.after(() => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }));
+
+  const config = loadConfig({
+    DACS_PUBLIC_ORIGIN: origin,
+    DACS_ALLOW_INSECURE_LOCALHOST: '1',
+    DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
+    DACS_DATA_DIR: dataDir,
+    DACS_ALLOWED_REDIRECT_ORIGINS: CALLBACK_ORIGIN,
+    DACS_DIRECTORY_ORIGIN: directory.url,
+    DACS_SDK_PURCHASES: 'on',
+    DACS_CHAIN_RPC_URL: NODE_ORIGIN,
+    DACS_CHAIN_NETWORK: 'demos-testnet',
+    DACS_EMBEDDED_WALLET_WRITES: 'testnet-tp1',
+    DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY,
+    DACS_INTENT_APPROVAL: 'on',
+    DACS_PORTAL_AUTO_ADVANCE: 'off',
+    DACS_SHOWCASE_WALKTHROUGH: 'on',
+  }, { recorderNamespace });
+
+  const node = noncedNode();
+  const created = await createEnabledApp({
+    config,
+    recorderNamespace,
+    prepareSwitchOnOwner,
+    createApp,
+    logger: silentLogger(),
+    fetchImpl: routedFetch(node),
+  });
+  t.after(() => created.close());
+  server.on('request', created.app);
+  const h = { app: created, config, origin, mcpUrl: `${origin}/mcp`, chain, directory };
+
+  const seller = createEphemeralWallet();
+  const listing = fixtureListing(seller, { listingId: 'open-web-valid', publicEndpoint: 'https://seller.example' });
+  publishListing(h, node, seller, listing);
+
+  const showcase = await tool(h, null, 'start_showcase', {});
+  assert.equal(showcase.livePurchaseComposed, true);
+  assert.equal(showcase.choices[1].realTransactions, true);
+
+  const user = await linkedUser(h);
+  const prepared = await tool(h, user, 'prepare_purchase', {
+    listingId: listing.listingId,
+    version: listing.listingVersion,
+    seller: seller.claim,
+    idempotencyKey: 'open-web-valid-1',
+    protocol: 'dacs-sr2-wallet-agreement',
+  });
+  assert.equal(prepared.error, undefined, prepared.message);
+  assert.equal(prepared.created, true);
+  assert.equal(prepared.status, 'agreement_pending');
+  assert.ok(prepared.approvalUrl);
+
+  const start = await postJson(h, `/portal/api/purchase/${prepared.operationId}/intent/start`, {
+    token: tokenFrom(prepared.approvalUrl),
+    address: user.wallet.address,
+  });
+  assert.equal(start.status, 200, JSON.stringify(start.body));
+  assert.ok(start.body.start?.intent?.id);
+  assert.equal(start.body.start?.listing?.listingId, listing.listingId);
+  assert.deepEqual(node.reads.filter((name) => /write|send|broadcast|confirm/i.test(name)), []);
+});
+
 test('closing buying via KILL pauses new writes, keeps readback open, and removing KILL lets a paid order finish', async (t) => {
   const p = await paidPurchase(t, {
     settings: { intentApproval: 'on', portalAutoAdvance: 'off' },
