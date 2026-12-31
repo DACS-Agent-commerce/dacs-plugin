@@ -5,6 +5,7 @@
 // purchase tables: a new file is created from it, and an existing file must match it exactly before
 // anything is written.
 import { earlierPurchases, isFinished, isOpen, isRecord, sentCondition, setAside } from './older-purchases.mjs';
+import { createLogger } from '../util/log.mjs';
 import { AUTH_LIMIT, AUTH_RETENTION_MS, relayRecord, spentProofMatches } from '../wallet/relay-record.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from 'node:fs';
@@ -685,15 +686,15 @@ function prepareFile(path) {
  * code `purchase_state_schema_mismatch` for a schema that differs, and an error carrying the cause when the
  * file cannot be read.
  */
-export function openDatabase(path) {
+export function openDatabase(path, { logger = createLogger() } = {}) {
   let db;
   // After an older file was set aside, the next round starts the new one.
-  do db = openOrSetAside(path); while (!db);
+  do db = openOrSetAside(path, logger); while (!db);
   return db;
 }
 
 // Opens the file, or sets an older one aside and returns null.
-function openOrSetAside(path) {
+function openOrSetAside(path, logger) {
   if (path !== IN_MEMORY) path = prepareFile(path);
   let state = path === IN_MEMORY || statSync(path).size === 0 ? null : readState(path);
   if (!state || state.objects === 0) {
@@ -705,8 +706,11 @@ function openOrSetAside(path) {
   if (!isCurrentVersion(state.version)) {
     const { kept, unfinished } = state.unfinished?.length === 0 ? setAside(path, state.version, unfinishedIn) : state;
     if (!kept) throw new UnsupportedStateSchemaVersionError(state.version, unfinished);
-    process.stderr.write(`The app database of version ${state.version} held no unfinished purchase. The old file is kept under its new name ${JSON.stringify(kept)}, and a new database was started. ` +
-      "Accounts, wallet links and saved one-time keys start anew. The wallet's own record of payments (wallet-journal.sqlite) stays in use.\n");
+    logger.warn('older_database_set_aside', {
+      version: state.version,
+      kept,
+      message: "No unfinished purchase was found; a new database was started. Accounts, wallet links and saved one-time keys start anew. The wallet's own record of payments (wallet-journal.sqlite) stays in use.",
+    });
     return null;
   }
   if (state.difference) throw new PurchaseStateSchemaError(state.difference);

@@ -143,7 +143,7 @@ export function createPaymentSearchHandler({ config, services, principal, enable
 export function registerPaymentSearchTool(server, { config, services, principal, guard, oauth, enabled }) {
   const active = enabled === undefined ? isPaymentSearchEnabled(config) : enabled === true;
   if (!active) return false;
-  server.registerTool(PAYMENT_SEARCH_TOOL, {
+  server.registerTool('look_for_payment', {
     title: 'Look for my payment',
     description: 'Search the chain for this purchase’s payment after the purchase link has ended. Takes the purchase ID only, never asks a wallet, never reopens the purchase, and returns fixed answers.',
     inputSchema: paymentSearchInputSchema,

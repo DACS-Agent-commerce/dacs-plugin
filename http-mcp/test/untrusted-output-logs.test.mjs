@@ -354,8 +354,8 @@ test('only the listed files write to the terminal themselves', () => {
     const writes = read(folder + '/' + name).match(/\bconsole\s*[.[]|\bprocess\s*\.\s*std(?:out|err)\b/g);
     if (writes) found[folder + '/' + name] = writes.length;
   }
-  // The logger's one line, a refused setting, a directory warning, the health report and the offline tester's words about its own run.
-  assert.deepEqual(found, { 'src/util/log.mjs': 1, 'bin/dacs-chatgpt-plugin.mjs': 2, 'bin/dacs-ops-health.mjs': 4, 'bin/dacs-chatgpt-offline-test.mjs': 8 });
+  // The logger's one line, a refused setting, a directory warning, the health report, the v4 order check and the offline tester's words about its own run.
+  assert.deepEqual(found, { 'src/util/log.mjs': 1, 'bin/dacs-chatgpt-plugin.mjs': 2, 'bin/dacs-ops-health.mjs': 4, 'bin/dacs-check-v4-orders.mjs': 3, 'bin/dacs-chatgpt-offline-test.mjs': 8 });
 });
 
 test('the start script prints a fixed directory warning, matches server log rows and escapes and cuts the close error', t => {

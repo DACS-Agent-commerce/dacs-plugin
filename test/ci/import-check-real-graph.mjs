@@ -27,7 +27,7 @@ function httpReport(runRoot) {
 // Printed before the test, so that the lines are there whether it passes or fails.
 console.log(resultLabels(httpReport(process.env.DACS_IMPORT_CHECK_RUN_ROOT)).join('\n'));
 
-test('the final report of http-mcp shows a finished scan of all twelve tools and of src/app.mjs, in the same run as the stdio report', () => {
+test('the final report of http-mcp shows a finished scan of all thirteen tools and of src/app.mjs, in the same run as the stdio report', () => {
   const runRoot = process.env.DACS_IMPORT_CHECK_RUN_ROOT;
   assert.ok(runRoot !== undefined && path.isAbsolute(runRoot), 'DACS_IMPORT_CHECK_RUN_ROOT must be an absolute path');
   const [http, stdio] = ['http-mcp', 'stdio-mcp'].map((plugin) => readReport(runRoot, plugin));

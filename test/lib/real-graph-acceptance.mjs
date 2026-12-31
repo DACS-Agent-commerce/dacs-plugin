@@ -1,6 +1,6 @@
-/** The twelve tools http-mcp registers. Kept apart from the checker's configuration, so that a tool dropped there is missed here. */
+/** The thirteen tools http-mcp registers. Kept apart from the checker's configuration, so that a tool dropped there is missed here. */
 export const HTTP_TOOLS = [
-  'cancel_wallet_handoff', 'get_account_status', 'get_identities', 'get_listing', 'get_profile', 'get_purchase_status', 'prepare_purchase', 'search_agents', 'start_identity_action',
+  'cancel_wallet_handoff', 'get_account_status', 'get_identities', 'get_listing', 'get_profile', 'get_purchase_status', 'look_for_payment', 'prepare_purchase', 'search_agents', 'start_identity_action',
   'start_showcase', 'start_wallet_link', 'verify_deal',
 ];
 /** The verdicts that rest on a finished scan: the final report's status and causes, and the checker status and exit code that support them. */

@@ -74,6 +74,7 @@ export const LOG_EVENT_FIELDS = Object.freeze({
   listening: ['host', 'port', 'mcp', 'authMode'],
   shutdown: ['signal'],
   shutdown_error: ['message'],
+  older_database_set_aside: ['version', 'kept', 'message'],
 });
 /** The keys read from an object, or from each object of an array, that a listed field holds. */
 export const LOG_NESTED_FIELDS = Object.freeze({

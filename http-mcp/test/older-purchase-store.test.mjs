@@ -85,8 +85,13 @@ test('the start says what begins anew, what stays in use and where the old file 
   db.close();
   t.mock.method(process.stderr, 'write', text => { lines.push(text); return true; });
   openDatabase(path).close();
-  assert.deepEqual(lines, [`The app database of version 3 held no unfinished purchase. The old file is kept under its new name ${JSON.stringify(path + '.v3.older')}, and a new database was started. ` +
-    "Accounts, wallet links and saved one-time keys start anew. The wallet's own record of payments (wallet-journal.sqlite) stays in use.\n"]);
+  assert.equal(lines.length, 1);
+  const entry = JSON.parse(lines[0]);
+  assert.equal(entry.level, 'warn');
+  assert.equal(entry.event, 'older_database_set_aside');
+  assert.equal(entry.version, '3');
+  assert.equal(entry.kept, path + '.v3.older');
+  assert.equal(entry.message, "No unfinished purchase was found; a new database was started. Accounts, wallet links and saved one-time keys start anew. The wallet's own record of payments (wallet-journal.sqlite) stays in use.");
 });
 
 function refused(path, message = INSTRUCTION) {
