@@ -370,7 +370,7 @@ async function assembleApp(options, cleanup) {
 
   let currentShownPurchase = sdk?.shownPurchase ?? null;
   const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret, stopGuard, shownPurchase: (args) => currentShownPurchase?.(args) ?? { status: args.status } };
-  const factory = createMcpServerFactory({ config, services, logger, showcaseLivePurchase: Boolean(sdk?.startupResult?.ok && intents) });
+  const factory = createMcpServerFactory({ config, services, logger, showcaseLivePurchase: Boolean(sdk?.startupResult?.ok && intents && directory && config.embeddedWallet?.writes === 'testnet-tp1') });
   const maxRequestBodySize = 256 * 1024;
   const mcpHandler = createMcpHandler(factory, { legacy: 'stateless', maxRequestBodySize, onerror: (error) => logger.warn('mcp_protocol_error', { message: error.message }) });
   cleanup.closeMcp = () => mcpHandler.close();

@@ -113,6 +113,8 @@ test('after a failed profile read the person can go back to the wallet extension
 test('before wallet setup, the page shows which wallet can pay for each known server mode and never sends buyers to the extension for payments', async () => {
   const html = readFileSync(new URL('../public/portal/index.html', import.meta.url), 'utf8');
   assert.doesNotMatch(html, /use the Demos wallet extension for those/i);
+  assert.doesNotMatch(html, /Sign-in and wallet linking work with either wallet/i);
+  assert.match(html, /The extension supports sign-in and wallet linking\. The embedded wallet needs verified server settings before it can open\./);
   assert.match(html, /id="embedded-wallet-note"/);
   const validTp1 = {
     writes: 'testnet-tp1',
@@ -140,6 +142,8 @@ test('before wallet setup, the page shows which wallet can pay for each known se
   const simPage = await openPage(answered({ writes: 'simulated-loopback', evidenceMode: 'simulated-fixture', rpcUrl: `${origin}/portal/api/wallet-rpc`, network: 'simulated' }));
   assert.match(simPage.text('wallet-network-note'), /SIMULATED fixture chain.*embedded wallet/i);
   assert.match(simPage.text('embedded-wallet-note'), /SIMULATED fixture chain.*embedded wallet/i);
+  assert.match(simPage.text('embedded-wallet-note'), /simulate transfers\. Purchases and listing publication are off\./i);
+  assert.doesNotMatch(simPage.text('embedded-wallet-note'), /listing publication and identity changes/i);
 
   const badTp1 = await openPage(answered({ ...tp1, writes: 'testnet-tp1' }));
   assert.match(badTp1.text('wallet-network-note'), /could not be verified/i);

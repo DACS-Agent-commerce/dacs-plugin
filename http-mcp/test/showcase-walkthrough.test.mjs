@@ -99,8 +99,8 @@ test('the start page offers exactly two explicit choices, and only the live one 
   assert.match(live, /This page cannot start a purchase/);
   assert.match(live, /Not every server offers this/);
   assert.match(live, /has the live purchase setup, but not whether your account may buy/);
-  // The buyer approves one bounded purchase start and confirms the payment separately; fees are not promised to be small.
-  assert.match(live, /You approve one bounded purchase start for matching buyer-side signatures and Agreement CREATE, and confirm the payment separately in your wallet\./);
+  // The wallet asks for the proof, Start and payment separately.
+  assert.ok(live.includes('When prompted, approve the session request proof in your wallet. Approving Start allows the wallet to sign matching requests and record the Agreement, which can cost testnet DEM for storage and network fees. Confirm the price and payment fees separately in your wallet.'));
   assert.match(live, /hold enough testnet DEM for the price and transaction fees\./);
   assert.doesNotMatch(live, /each step|small fee/);
   assert.match(live, /Built-in wallet sign-in creates an account for a verified wallet/);
@@ -199,7 +199,7 @@ test('the starter choices: walkthrough never transacts; live only where live pur
     id: 'live-testnet-purchase', title: 'Make a live testnet purchase', realTransactions: true, url: null,
     startWith: ['search_agents', 'get_listing', 'prepare_purchase'],
     needs: ['sign in to the DACS app', 'a wallet set up in the DACS portal', 'testnet DEM for the price and transaction fees'],
-    note: "This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves one bounded purchase start for matching buyer-side signatures and Agreement CREATE, plus a separate payment confirmation in their wallet. Built-in wallet sign-in creates an account for a verified wallet; the operator controls whether its seller is running and which accounts may buy under an external identity provider or separate access policy (seller enrollment and redirect allowlists apply separately). A purchase can also wait for the seller's approval. The user approves each payment on the purchase page and signs it in their own wallet. The seller commitment and the transfer are read from one Demos RPC node; neither is proven final. This tool cannot tell whether this user can buy.",
+    note: "This server is configured for testnet payments. A stop or an unavailable listing can still prevent a purchase. When prompted, approve the session request proof in your wallet. Approving Start allows the wallet to sign matching requests and record the Agreement, which can cost testnet DEM for storage and network fees. Confirm the price and payment fees separately in your wallet. Built-in wallet sign-in creates an account for a verified wallet; the operator controls whether its seller is running and which accounts may buy under an external identity provider or separate access policy (seller enrollment and redirect allowlists apply separately). A purchase can also wait for the seller's approval. The user approves each payment on the purchase page and signs it in their own wallet. The seller commitment and the transfer are read from one Demos RPC node; neither is proven final. This tool cannot tell whether this user can buy.",
   });
 });
 

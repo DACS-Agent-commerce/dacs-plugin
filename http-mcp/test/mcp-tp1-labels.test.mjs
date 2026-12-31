@@ -283,7 +283,8 @@ test('MCP source, showcase pages and quickstarts retire the old wording and the 
   assert.ok(INSTRUCTIONS.includes(paymentText));
 });
 
-test('timeout advice tells the buyer to reopen the same purchase page and use Re-check DACS steps when the node answers', () => {
-  assert.match(INSTRUCTIONS, /After a timeout or lost response, open the same purchase page again and use “Re-check DACS steps” when the node answers\./);
+test('timeout advice keeps the order number and limits recovery to actions still available', () => {
+  assert.match(INSTRUCTIONS, /After a timeout or lost response, keep the order number and any transaction hash\. If the original purchase page still opens, use “Re-check DACS steps” when offered\. Sign in if needed and check get_purchase_status if available\. Otherwise treat the outcome as unknown\./);
+  assert.doesNotMatch(INSTRUCTIONS, /After a timeout or lost response, open the same purchase page again and use “Re-check DACS steps” when the node answers\./);
   assert.doesNotMatch(INSTRUCTIONS, /After a timeout or lost response, check get_purchase_status or verify_deal\./);
 });

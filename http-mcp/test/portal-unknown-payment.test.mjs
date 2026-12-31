@@ -17,9 +17,9 @@ const UNKNOWN_NOTE = `Payment outcome unknown: the wallet may have sent transact
 const UNKNOWN = `${UNKNOWN_NOTE} Use “Re-check DACS steps” to check again.`;
 const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
 const PAYMENT_UNKNOWN_SHORT = 'Payment status: unknown. Do not pay again.';
-const NOT_SENT = 'Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.';
-const NOT_SENT_TERMS = 'Nothing was sent. Nothing was paid. This payment has the same terms as a cancelled payment. You can ask to cancel this purchase. Keep your order number: TEST.';
-const NOT_SENT_CANCELLED = 'This purchase was cancelled. Nothing was sent. Nothing was paid. Keep your order number: TEST.';
+const NOT_SENT = 'The price was not sent to the seller. Recording the order may already have cost storage and network fees. You can ask to cancel this purchase. Keep your order number: TEST.';
+const NOT_SENT_TERMS = 'The price was not sent to the seller. Recording the order may already have cost storage and network fees. This payment has the same terms as a cancelled payment. You can ask to cancel this purchase. Keep your order number: TEST.';
+const NOT_SENT_CANCELLED = 'This purchase was cancelled. The price was not sent to the seller. Recording the order may already have cost storage and network fees. Keep your order number: TEST.';
 const STOPPED_UNCLEAR = 'Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: TEST.';
 const PROTOCOL_NEXT = 'Separately approve the exact native DEM debit.';
 const LANE = '["pay","TEST",7]';
@@ -90,7 +90,7 @@ function checkUnclear(h, auto, { buttons = ['Check this payment in your wallet',
   assert.match(text, /This payment may have been sent/);
   if (paymentStatus) assert.ok(text.includes(PAYMENT_UNKNOWN), text);
   assert.ok(log.includes(STOPPED_UNCLEAR), log);
-  assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid|not broadcast|refused this attempt|operator refused|Send payment from wallet|Approve exact terms/);
+  assert.doesNotMatch(text + log, /The price was not sent|Nothing was sent|Nothing was paid|not broadcast|refused this attempt|operator refused|Send payment from wallet|Approve exact terms/);
   assert.deepEqual(h.buttons(), buttons);
   assert.deepEqual(JSON.parse(h.shared.getItem('dacs:payment:TEST')), note);
 }
@@ -168,6 +168,26 @@ test('default page: a continued check answered with a running pause shows it as 
   assert.deepEqual([h.wallet, handoffs(h)], [[], 0]);
 });
 
+test('default page: a timeout before any server answer reports an unknown state instead of claiming the server is checking', async () => {
+  for (const [initial, initialView, started] of [
+    ['payment_uncertain', {}, true],
+    ['payment_uncertain', { writesSuspended: true, sellerSuspension: { id: 'TEST-pause' } }, true],
+    ['payment_handoff', { writesSuspended: true, paymentNotSent: true }, false],
+  ]) {
+    const h = open({ auto: false, initial, initialView, wallet: () => unknownOutcome });
+    h.context.recheckPurchase = async () => ({ poll: { pending: true, deadlineReached: true } });
+    await h.start();
+    await h.click('Re-check DACS steps');
+    const label = JSON.stringify({ initial, initialView, started });
+    assert.match(h.log(), /The check timed out before any answer\. The page does not know the state\./, label);
+    assert.doesNotMatch(h.log(), /Still checking|server keeps checking/i, label);
+    assert.doesNotMatch(h.text(), /Checking this payment is in progress/i, label);
+    assert.equal(h.log().includes('Do not pay again.'), started, label);
+    assert.deepEqual(h.buttons().filter((b) => b === 'Re-check DACS steps'), ['Re-check DACS steps'], label);
+    assert.deepEqual([h.wallet, handoffs(h)], [[], 0], label);
+  }
+});
+
 test('the paused payment message is reserved for an open payment outcome', async () => {
   for (const auto of [false, true]) for (const initial of ['approved', 'payment_handoff']) {
     const initialView = { writesSuspended: true, paymentNotSent: initial === 'payment_handoff' };
@@ -177,7 +197,7 @@ test('the paused payment message is reserved for an open payment outcome', async
       h.shared.setItem('dacs:payment:TEST', JSON.stringify({ nonce: 7, txHash: null }));
       await h.click('Send payment from wallet');
       assert.match(h.text(), /This payment may have been sent/);
-    } else assert.match(h.text(), /The payment was not sent/);
+    } else assert.match(h.text(), /The price was not sent to the seller/);
     assert.doesNotMatch(h.text(), /Checking this payment was paused|Send payment from wallet/);
     assert.equal(h.buttons().filter((button) => button === 'Re-check DACS steps').length, 1);
     assert.deepEqual([h.wallet, handoffs(h)], [[], 0]);
@@ -518,7 +538,7 @@ for (const auto of [false, true]) {
       await raced.start();
       await raced.click('Send payment from wallet');
       assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), otherNote);
-      assert.doesNotMatch(raced.text() + raced.log(), /Nothing was sent|Nothing was paid/);
+      assert.doesNotMatch(raced.text() + raced.log(), /The price was not sent|Nothing was sent|Nothing was paid/);
       if (otherNote.txHash) assert.ok(raced.text().includes(UNKNOWN), raced.text());
       else assert.match(raced.text(), /This payment may have been sent/);
     }
@@ -527,7 +547,7 @@ for (const auto of [false, true]) {
     const broadcast = open({ auto, shared: tabStorage(), report: reportView('broadcast_reported', { verification: null }), wallet: walletWithHistory(refusal('user_rejected')) });
     await broadcast.start();
     await broadcast.click('Send payment from wallet');
-    assert.doesNotMatch(broadcast.text() + broadcast.log(), /Nothing was sent|Nothing was paid/);
+    assert.doesNotMatch(broadcast.text() + broadcast.log(), /The price was not sent|Nothing was sent|Nothing was paid/);
     assert.ok(broadcast.log().includes(STOPPED_UNCLEAR));
 
     const blocked = open({ auto, shared: tabStorage(), handoffView: { evidence: { ...NATIVE.evidence, reportedTxHash: HASH } }, report: DIRECT_NO_TX,
@@ -563,7 +583,7 @@ for (const auto of [false, true]) {
       assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: expectedReport, ...(reply.data.hash && { txHash: HASH }), ...(auto && { walletErrorCode: 'outcome_unknown' }) }]);
       assert.equal(h.wallet.length, 1);
       assert.ok(!h.log().includes(STOPPED_UNCLEAR));
-      assert.doesNotMatch(h.text() + h.log(), /Nothing was sent|Nothing was paid/);
+      assert.doesNotMatch(h.text() + h.log(), /The price was not sent|Nothing was sent|Nothing was paid/);
       assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: reply.data.hash ?? null });
     }
     const working = tabLocks({}), failing = { request: async (name, ...rest) => {
@@ -583,7 +603,7 @@ for (const auto of [false, true]) {
     const viewOnly = open({ auto, initial: 'payment_handoff', initialView: { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN } });
     await viewOnly.start();
     assert.ok(viewOnly.text().includes(PAYMENT_UNKNOWN), viewOnly.text());
-    assert.doesNotMatch(viewOnly.text(), /Nothing was sent|Nothing was paid/);
+    assert.doesNotMatch(viewOnly.text(), /The price was not sent|Nothing was sent|Nothing was paid/);
     assert.equal(viewOnly.wallet.length, 0);
     assert.deepEqual(viewOnly.reports(), []);
 
@@ -597,7 +617,7 @@ for (const auto of [false, true]) {
     await noted.click('Check this payment in your wallet');
     assert.match(noted.log(), /has no record of this payment, .* Use “Re-check DACS steps” to check again\./);
     assert.match(noted.text(), /This payment may have been sent/);
-    assert.doesNotMatch(noted.text(), /Nothing was sent|Nothing was paid/);
+    assert.doesNotMatch(noted.text(), /The price was not sent|Nothing was sent|Nothing was paid/);
     assert.deepEqual(noted.reports(), []);
 
     // A recheck returning the real route's not_broadcast or hash_required after an unclear refusal never creates proof and keeps the warning.
@@ -610,7 +630,7 @@ for (const auto of [false, true]) {
       if (auto) {
         await unclear.click('Re-check DACS steps');
         assert.match(unclear.text(), /This payment may have been sent/, label);
-        assert.doesNotMatch(unclear.text(), /Nothing was sent|Nothing was paid/, label);
+        assert.doesNotMatch(unclear.text(), /The price was not sent|Nothing was sent|Nothing was paid/, label);
       }
     }
   });
@@ -626,7 +646,7 @@ for (const auto of [false, true]) {
     assert.match(h.text(), /This payment may have been sent/);
     assert.ok(h.log().includes(auto ? 'Checking purchase state. Nothing is signed or resent.' : 'TEST upstream_unavailable'), h.log());
     assert.ok(!h.log().includes(STOPPED_UNCLEAR));
-    assert.doesNotMatch(h.text() + h.log(), /Nothing was sent|Nothing was paid/);
+    assert.doesNotMatch(h.text() + h.log(), /The price was not sent|Nothing was sent|Nothing was paid/);
     assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: 'TEST upstream_unavailable' }]);
   });
 
@@ -648,7 +668,7 @@ for (const auto of [false, true]) {
       checkProven(h, auto, NOT_SENT_CANCELLED, { buttons: [], raw: `TEST ${code}` });
       const reloaded = open({ auto, shared, storage, initial: 'cancelled', wallet: walletWithHistory(refusal(code)) });
       await reloaded.start();
-      assert.doesNotMatch(reloaded.text(), /Nothing was sent|Nothing was paid|Send payment from wallet/);
+      assert.doesNotMatch(reloaded.text(), /The price was not sent|Nothing was sent|Nothing was paid|Send payment from wallet/);
       assert.equal(h.wallet.filter((r) => r.method === 'sendTransaction').length + reloaded.wallet.length, 1);
 
       for (const kinds of [['signing-started'], ['signed', 'confirm-started']]) {
@@ -692,7 +712,7 @@ for (const auto of [false, true]) {
     await nonNative.start();
     await nonNative.click('Send payment from wallet');
     assert.match(nonNative.log(), auto ? /Checking purchase state\. Nothing is signed or resent\./ : /TEST dropped/);
-    assert.doesNotMatch(nonNative.text() + nonNative.log(), /Nothing was sent|Nothing was paid/);
+    assert.doesNotMatch(nonNative.text() + nonNative.log(), /The price was not sent|Nothing was sent|Nothing was paid/);
 
     // When the server refuses a native payment report, the log holds the server's reason while keeping the page outcome.
     const refused = () => ({ ok: false, status: 503, data: { error: 'not_configured', message: 'the wallet report is not recorded on this server' } });
@@ -721,7 +741,7 @@ for (const auto of [false, true]) {
     const reloaded = open({ auto, shared: shared0, storage: storage0, initial: 'payment_handoff', evidence: NATIVE_NEXT,
       initialView: { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN } });
     await reloaded.start();
-    assert.doesNotMatch(reloaded.text(), /Nothing was sent|Nothing was paid/);
+    assert.doesNotMatch(reloaded.text(), /The price was not sent|Nothing was sent|Nothing was paid/);
     assert.ok(reloaded.text().includes(PAYMENT_UNKNOWN));
     assert.ok(reloaded.text().includes(PROTOCOL_NEXT), reloaded.text());
     assert.equal(reloaded.wallet.length, 0);
@@ -760,13 +780,13 @@ for (const auto of [false, true]) {
         assert.ok(!h.text().includes(PROTOCOL_NEXT), `${label} hidden while proven`);
         nextReply = contrary(h);
         await h.click('Re-check DACS steps');
-        assert.doesNotMatch(h.text(), /Nothing was sent|Nothing was paid/, label);
+        assert.doesNotMatch(h.text(), /The price was not sent|Nothing was sent|Nothing was paid/, label);
         assert.equal(h.text().split(PAYMENT_UNKNOWN_SHORT).length - 1, 1, `${label}: ${h.text()}`);
         if (restoresNext) assert.ok(h.text().includes(PROTOCOL_NEXT), `${label} restores p.next`);
         cleanup(h);
         nextReply = autoView('payment_handoff', { outcome: 'not_broadcast' }, { evidence: NATIVE_NEXT });
         await h.click('Re-check DACS steps');
-        assert.doesNotMatch(h.text(), /Nothing was sent|Nothing was paid/, `${label} stays ended`);
+        assert.doesNotMatch(h.text(), /The price was not sent|Nothing was sent|Nothing was paid/, `${label} stays ended`);
         assert.equal(h.text().split(PAYMENT_UNKNOWN_SHORT).length - 1, 1, `${label} keeps warning once`);
       }
 
@@ -797,7 +817,7 @@ for (const auto of [false, true]) {
         checkProven(ranOut, auto, NOT_SENT);
         await ranOut.click('Re-check DACS steps');
         assert.ok(ranOut.text().includes(RAN_OUT), ranOut.text());
-        assert.doesNotMatch(ranOut.text(), /Nothing was sent|Nothing was paid|Send payment from wallet|Approve exact terms/);
+        assert.doesNotMatch(ranOut.text(), /The price was not sent|Nothing was sent|Nothing was paid|Send payment from wallet|Approve exact terms/);
         assert.ok(!ranOut.text().includes(PROTOCOL_NEXT), ranOut.text());
       }
 
@@ -809,7 +829,7 @@ for (const auto of [false, true]) {
         await unsure.click('Send payment from wallet');
         assert.ok(unsure.text().includes(RAN_OUT), unsure.text());
         assert.ok(unsure.log().includes(STOPPED_UNCLEAR), unsure.log());
-        assert.doesNotMatch(unsure.text() + unsure.log(), /Nothing was sent|Nothing was paid|Send payment from wallet|Approve exact terms/, status);
+        assert.doesNotMatch(unsure.text() + unsure.log(), /The price was not sent|Nothing was sent|Nothing was paid|Send payment from wallet|Approve exact terms/, status);
       }
 
       // Moving from payment_handoff to cancelled keeps the proof and shows the cancelled text.
@@ -836,14 +856,14 @@ for (const auto of [false, true]) {
     await h.window.fire('storage', { key: 'dacs:payment:TEST', storageArea: h.storage });
     assert.ok(h.text().includes(NOT_SENT), 'other storage area is ignored');
     await h.window.fire('storage', { key: 'dacs:payment:TEST', storageArea: shared });
-    assert.doesNotMatch(h.text(), /Nothing was sent|Nothing was paid/);
+    assert.doesNotMatch(h.text(), /The price was not sent|Nothing was sent|Nothing was paid/);
     assert.match(h.text(), /This payment may have been sent/);
     assert.equal(h.text().split(PAYMENT_UNKNOWN_SHORT).length - 1, 1, h.text());
     assert.ok(h.text().includes(PROTOCOL_NEXT), 'p.next returns once proof ends');
     shared.removeItem('dacs:payment:TEST');
     await h.window.fire('storage', { key: 'dacs:payment:TEST', storageArea: shared });
     if (auto) await h.click('Re-check DACS steps');
-    assert.doesNotMatch(h.text(), /Nothing was sent|Nothing was paid/);
+    assert.doesNotMatch(h.text(), /The price was not sent|Nothing was sent|Nothing was paid/);
     assert.equal(h.text().split(PAYMENT_UNKNOWN_SHORT).length - 1, 1, h.text());
   });
 }
@@ -1016,7 +1036,7 @@ test('staged Start hooked page keeps the same proven-unsent, unclear-refusal and
   await hashlessUnknown.click('Send payment from wallet');
   assert.match(hashlessUnknown.text(), /This payment may have been sent/);
   assert.ok(hashlessUnknown.text().includes(PAYMENT_UNKNOWN), hashlessUnknown.text());
-  assert.doesNotMatch(hashlessUnknown.text() + hashlessUnknown.log(), /Nothing was sent|Nothing was paid|Send payment from wallet/);
+  assert.doesNotMatch(hashlessUnknown.text() + hashlessUnknown.log(), /The price was not sent|Nothing was sent|Nothing was paid|Send payment from wallet/);
   assert.deepEqual(hashlessUnknown.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps']);
   assert.deepEqual(JSON.parse(hashlessUnknown.shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
 });
@@ -1057,7 +1077,7 @@ for (const auto of [false, true]) {
           if (after === null) continue; // Nothing new could be read, so the page keeps what it showed and the reason.
           assert.ok(h.text().includes(expected), `${name}: ${h.text()}`);
           assert.deepEqual(h.buttons().filter((button) => [SEND, APPROVE].includes(button)), [], name);
-          assert.doesNotMatch(h.text() + h.log(), /Nothing was sent|Nothing was paid/, name);
+          assert.doesNotMatch(h.text() + h.log(), /The price was not sent|Nothing was sent|Nothing was paid/, name);
         }
       }
     }

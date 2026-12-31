@@ -209,6 +209,7 @@ test('a joined read keeps the successful result until its own expiry', async () 
 
 function portalRecheck(api,clock,{realTimers=false}={}){
   const source=readFileSync(new URL('../public/portal/portal.js',import.meta.url),'utf8');
+  const clockHelper=source.slice(source.indexOf('const viewReceivedAt ='),source.indexOf('async function signatureRead('));
   const helper=source.slice(source.indexOf('async function recheckPurchase('),source.indexOf('const fragment ='));
   const waits=[];
   const fakeTimers={
@@ -216,8 +217,8 @@ function portalRecheck(api,clock,{realTimers=false}={}){
     clearTimeout:(id)=>{if(id!==null)clearTimeout(id);},
   };
   const context=vm.createContext({api,AbortController,...(realTimers?{setTimeout,clearTimeout}:fakeTimers)});
-  vm.runInContext(helper,context);
-  return{recheckPurchase:context.recheckPurchase,waits};
+  const out=vm.runInContext(`${clockHelper}\n${helper}\n;({recheckPurchase,viewReceivedAt})`,context);
+  return{recheckPurchase:out.recheckPurchase,viewReceivedAt:out.viewReceivedAt,waits};
 }
 
 test('portal repeats only pending protocol polls at one second, shows each pending view as it arrives, and never asks the wallet',async()=>{
@@ -279,4 +280,35 @@ test('portal recheck gives a stalled read only the remaining deadline, aborts it
   assert.equal(firstView.poll.pending,true);
   assert.equal(firstSignals[0]?.aborted,true);
   assert.equal(firstSignals[0]?.reason,'recheck_timeout');
+});
+
+test('portal recheck preserves the receipt clock on every deadline copy and invents none when absent',async()=>{
+  // Path 1: now() >= deadline after a pending answer.
+  const c1={time:0};let r1;
+  r1=portalRecheck(async()=>{const v={poll:{pending:true},status:'awaiting_approval',serverNow:1234};r1.viewReceivedAt.set(v,42);c1.time+=1200;return v;},c1);
+  const v1=await r1.recheckPurchase('pur-fixture','secret',{deadlineMs:1200,now:()=>c1.time});
+  assert.equal(v1.poll.deadlineReached,true);
+  assert.equal(r1.viewReceivedAt.get(v1),42,'deadline after pending answer must preserve viewReceivedAt');
+
+  // Path 2: remaining <= 0 before starting the next read.
+  const c2={time:0};let r2,calls2=0;
+  r2=portalRecheck(async()=>{calls2++;const v={poll:{pending:true},status:'awaiting_approval',serverNow:2345};r2.viewReceivedAt.set(v,77);c2.time+=1000;return v;},c2);
+  const v2=await r2.recheckPurchase('pur-fixture','secret',{deadlineMs:1500,now:()=>c2.time});
+  assert.equal(calls2,1);
+  assert.equal(v2.poll.deadlineReached,true);
+  assert.equal(r2.viewReceivedAt.get(v2),77,'remaining<=0 copy must preserve viewReceivedAt');
+
+  // Path 3: stalled second read times out after an earlier pending answer.
+  let r3,calls3=0;
+  r3=portalRecheck(async()=>{calls3++;if(calls3===1){const v={poll:{pending:true},status:'awaiting_approval',serverNow:3456};r3.viewReceivedAt.set(v,99);return v;}return new Promise(()=>{});},{time:0},{realTimers:true});
+  const v3=await r3.recheckPurchase('pur-fixture','secret',{deadlineMs:1100,now:()=>Date.now()});
+  assert.equal(calls3,2);
+  assert.equal(v3.poll.deadlineReached,true);
+  assert.equal(r3.viewReceivedAt.get(v3),99,'timed-out copy must preserve viewReceivedAt');
+
+  // No clock on the server answer: none invented.
+  const c4={time:0};
+  const r4=portalRecheck(async()=>{c4.time+=1000;return{poll:{pending:true},status:'awaiting_approval'};},c4);
+  const v4=await r4.recheckPurchase('pur-fixture','secret',{deadlineMs:500,now:()=>c4.time});
+  assert.equal(r4.viewReceivedAt.has(v4),false,'must not invent a receipt clock');
 });

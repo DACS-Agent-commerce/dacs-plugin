@@ -604,7 +604,7 @@ for (const auto of [false, true]) {
     assert.deepEqual(replacement.calls, []);
     assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: 'TEST user_rejected', walletErrorCode: 'user_rejected' }]);
     assert.ok(!h.buttons().includes(SEND_LABEL), JSON.stringify(h.buttons()));
-    assert.match(h.text(), /Nothing was sent\. Nothing was paid\./);
+    assert.match(h.text(), /The price was not sent to the seller\. Recording the order may already have cost storage and network fees\./);
     if (auto) h.destroy();
   });
 

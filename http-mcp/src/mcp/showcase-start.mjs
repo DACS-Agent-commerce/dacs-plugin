@@ -5,7 +5,7 @@
 // live testnet purchase capabilities and a protocol that can prepare that
 // purchase. It does not say the seller is running or that the caller's account
 // is admitted: the tool is public and cannot know either.
-import { PAYMENT_TEXT } from './tp1-text.mjs';
+import { PAYMENT_TEXT, START_TEXT } from './tp1-text.mjs';
 import * as z from 'zod/v4';
 
 const choice = z.object({
@@ -18,7 +18,7 @@ const choice = z.object({
   note: z.string(),
 }).strict();
 
-export function showcaseChoices({ publicOrigin, livePurchase }) {
+export function showcaseChoices({ publicOrigin, livePurchase, walletUnavailable = false }) {
   return [
     {
       id: 'walkthrough', title: 'Walk through a purchase (read-only)', realTransactions: false,
@@ -30,7 +30,8 @@ export function showcaseChoices({ publicOrigin, livePurchase }) {
       url: null, startWith: livePurchase ? ['search_agents', 'get_listing', 'prepare_purchase'] : [],
       needs: livePurchase ? ['sign in to the DACS app', 'a wallet set up in the DACS portal', 'testnet DEM for the price and transaction fees'] : [],
       note: livePurchase
-        ? `This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves one bounded purchase start for matching buyer-side signatures and Agreement CREATE, plus a separate payment confirmation in their wallet. Built-in wallet sign-in creates an account for a verified wallet; the operator controls whether its seller is running and which accounts may buy under an external identity provider or separate access policy (seller enrollment and redirect allowlists apply separately). A purchase can also wait for the seller's approval. ${PAYMENT_TEXT} This tool cannot tell whether this user can buy.`
+        ? `This server is configured for testnet payments. A stop or an unavailable listing can still prevent a purchase. ${START_TEXT} Built-in wallet sign-in creates an account for a verified wallet; the operator controls whether its seller is running and which accounts may buy under an external identity provider or separate access policy (seller enrollment and redirect allowlists apply separately). A purchase can also wait for the seller's approval. ${PAYMENT_TEXT} This tool cannot tell whether this user can buy.`
+        : walletUnavailable ? 'The supplied wallet cannot pay on this server. Testnet payments are off or on hold.'
         : 'Live testnet purchases are not set up on this server.',
     },
   ];
@@ -45,7 +46,8 @@ export function registerShowcaseStart(server, { config, livePurchase, guard, noa
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     _meta: { securitySchemes: noauth },
   }, guard('start_showcase', async () => {
-    const choices = showcaseChoices({ publicOrigin: config.publicOrigin, livePurchase });
+    const choices = showcaseChoices({ publicOrigin: config.publicOrigin, livePurchase,
+      walletUnavailable: config.sdkPurchases === 'on' && config.embeddedWallet?.writes !== 'testnet-tp1' });
     const summary = `Two choices. 1) ${choices[0].title}: ${choices[0].url} (${choices[0].note}) 2) ${choices[1].title}: ${choices[1].note}`;
     return { structuredContent: { livePurchaseComposed: livePurchase, choices }, content: [{ type: 'text', text: summary }] };
   }));

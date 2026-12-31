@@ -610,7 +610,7 @@ for (const [page, portalAutoAdvance] of PAGES) {
     const { sent, text, labels, click } = await w.open(p, { onSend: w.stop, reply: { success: false, data: null, error: { code: 'user_rejected', message: 'TEST rejected' } } });
     await click('Send payment from wallet');
     assert.equal(sent.at(-1)[0], 'report');
-    assert.ok(text().includes(`Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: ${p.id}.`), text());
+    assert.ok(text().includes(`The price was not sent to the seller. Recording the order may already have cost storage and network fees. You can ask to cancel this purchase. Keep your order number: ${p.id}.`), text());
     assert.ok(!text().includes('same terms as a cancelled payment'), text());
     assert.deepEqual(labels(), [RECHECK]);
   });
@@ -623,20 +623,20 @@ for (const [page, portalAutoAdvance] of PAGES) {
     const logText = () => h.document.getElementById('log').text;
     await click('Send payment from wallet');
     assert.equal(sent.at(-1)[0], 'report');
-    assert.ok(text().includes(`Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: ${p.id}.`), text());
+    assert.ok(text().includes(`The price was not sent to the seller. Recording the order may already have cost storage and network fees. You can ask to cancel this purchase. Keep your order number: ${p.id}.`), text());
     assert.deepEqual(labels(), [RECHECK]);
 
     // While the stop file is still there, writes_stopped does not end the proof.
     await click(RECHECK);
-    assert.ok(text().includes('Nothing was sent. Nothing was paid.'), text());
+    assert.ok(text().includes('The price was not sent to the seller. Recording the order may already have cost storage and network fees.'), text());
     assert.deepEqual(labels(), [RECHECK]);
 
     // After removing the stop file, clicking Re-check hits payment_recovery_uncertain:
-    // the log shows the unknown-payment refusal, "Nothing was sent" is gone, and no payment is offered.
+    // the log shows the unknown-payment refusal, the unsent price text is gone, and no payment is offered.
     w.go();
     await click(RECHECK);
     assert.ok(logText().includes('It is not known whether the payment was sent. Nothing was changed. Do not pay again. Check again later.'), logText());
-    assert.ok(!text().includes('Nothing was sent') && !text().includes('Nothing was paid'), text());
+    assert.ok(!text().includes('The price was not sent') && !text().includes('Nothing was sent') && !text().includes('Nothing was paid'), text());
     assert.ok(text().includes('Payment status: unknown. Do not pay again.'), text());
     assert.doesNotMatch(text(), /Send payment from wallet|Approve exact terms/);
     assert.deepEqual(labels(), [RECHECK]);
@@ -659,7 +659,7 @@ for (const trigger of ['automatic', 'click']) {
     const logText = () => h.document.getElementById('log').text;
     await click('Send payment from wallet');
     assert.equal(sent.at(-1)[0], 'report');
-    assert.ok(text().includes(`Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: ${p.id}.`), text());
+    assert.ok(text().includes(`The price was not sent to the seller. Recording the order may already have cost storage and network fees. You can ask to cancel this purchase. Keep your order number: ${p.id}.`), text());
     assert.deepEqual(labels(), [RECHECK]);
     assert.equal(w.world.stopGuard.isSuspended(p.id), false);
 
@@ -673,7 +673,7 @@ for (const trigger of ['automatic', 'click']) {
     assert.ok(sent.some(([route]) => route === 'auto/recheck'), JSON.stringify(sent));
     assert.ok(!sent.some(([route]) => route === 'protocol/recheck'), JSON.stringify(sent));
     assert.ok(logText().includes('It is not known whether the payment was sent. Nothing was changed. Do not pay again. Check again later.'), logText());
-    assert.ok(!text().includes('Nothing was sent') && !text().includes('Nothing was paid'), text());
+    assert.ok(!text().includes('The price was not sent') && !text().includes('Nothing was sent') && !text().includes('Nothing was paid'), text());
     assert.ok(text().includes('Payment status: unknown. Do not pay again.'), text());
     assert.doesNotMatch(text(), /Send payment from wallet|Approve exact terms/);
     assert.deepEqual(labels(), [RECHECK]);
@@ -907,7 +907,7 @@ test('auto-advance page: after a check of a settled purchase is dropped, Re-chec
 });
 
 for (const [page, portalAutoAdvance] of PAGES) {
-  test(`${page} page: a /report refused with payment_recovery_uncertain ends the unsent proof so Nothing was sent never stands beside It is not known`, async (t) => {
+  test(`${page} page: a /report refused with payment_recovery_uncertain ends the unsent proof so an unsent price never stands beside It is not known`, async (t) => {
     const w = await pageWorld(t, portalAutoAdvance, page, {
       activeReport: async () => { throw new OperationError('payment_recovery_uncertain', 'TEST journal unreadable'); },
     });
@@ -918,7 +918,7 @@ for (const [page, portalAutoAdvance] of PAGES) {
     const logText = () => h.document.getElementById('log').text;
     await click('Send payment from wallet');
     assert.ok(logText().includes('It is not known whether the payment was sent. Nothing was changed. Do not pay again. Check again later.'), logText());
-    assert.ok(!text().includes('Nothing was sent') && !text().includes('Nothing was paid'), text());
+    assert.ok(!text().includes('The price was not sent') && !text().includes('Nothing was sent') && !text().includes('Nothing was paid'), text());
     assert.ok(!logText().includes('Nothing was sent') && !logText().includes('Nothing was paid'), logText());
     assert.ok(logText().includes('This payment may have been sent. Do not pay again.'), logText());
     assert.doesNotMatch(text(), /Send payment from wallet|Approve exact terms/);

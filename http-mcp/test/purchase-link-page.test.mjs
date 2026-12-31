@@ -177,7 +177,7 @@ test('a readback link explains payment and delivery checks and offers only a pla
   ]);
   view.paymentNotSent = true;
   await page.querySelector('button').fire('click');
-  assert.match(page.text, /nothing was paid/i);
+  assert.match(page.text, /the price was not sent to the seller/i);
   assert.doesNotMatch(page.text, /ask to cancel|status is unknown|report a payment automatically/i);
   delete view.paymentNotSent;
   view.evidence = { reportedTxHash: 'ab'.repeat(32), paymentMode: 'public-chain-read' };
@@ -246,7 +246,9 @@ test('a live payment page distinguishes approval expiry from later checks', asyn
   await import('../public/portal/portal.js?live');
   await flush();
   const page = document.getElementById('flow');
-  assert.match(page.text, /2030/);
+  assert.ok(page.text.includes('Link deadline: ' + new Date(view.linkExpiresAt).toLocaleString()), page.text);
+  assert.match(page.text, /You can check this payment but cannot approve it again/);
+  assert.doesNotMatch(page.text, /Approvals end/i);
   assert.match(page.text, /pending/i);
   assert.doesNotMatch(page.text, /no longer opens|clients that support/i);
   view.status = 'settled_verified';

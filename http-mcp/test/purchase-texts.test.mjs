@@ -154,15 +154,15 @@ test('portal shows a busy-before-sign sentence only for embedded testnet-tp1 bus
   };
 
   const busyNull = await runCase({ walletCode: 'busy', data: null });
-  assert.ok(busyNull.text.includes('Your wallet was busy, so it was not asked to sign this payment. Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.'), busyNull.text);
+  assert.ok(busyNull.text.includes('Your wallet was busy, so it was not asked to sign this payment. The price was not sent to the seller. Recording the order may already have cost storage and network fees. You can ask to cancel this purchase. Keep your order number: TEST.'), busyNull.text);
   assert.ok(!busyNull.buttons.includes('Send payment from wallet'), 'the page offers no second send');
 
   const busyWithData = await runCase({ walletCode: 'busy', data: { lane: '["pay","TEST",7]', state: 'held' } });
-  assert.ok(busyWithData.text.includes('Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.'), busyWithData.text);
+  assert.ok(busyWithData.text.includes('The price was not sent to the seller. Recording the order may already have cost storage and network fees. You can ask to cancel this purchase. Keep your order number: TEST.'), busyWithData.text);
   assert.ok(!busyWithData.text.includes('Your wallet was busy'), busyWithData.text);
 
   const rejected = await runCase({ walletCode: 'user_rejected', data: null });
-  assert.ok(rejected.text.includes('Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: TEST.'), rejected.text);
+  assert.ok(rejected.text.includes('The price was not sent to the seller. Recording the order may already have cost storage and network fees. You can ask to cancel this purchase. Keep your order number: TEST.'), rejected.text);
 
   const locked = await runCase({ walletCode: 'locked', data: null });
   assert.ok(locked.log.includes('This payment may have been sent.'), locked.log);

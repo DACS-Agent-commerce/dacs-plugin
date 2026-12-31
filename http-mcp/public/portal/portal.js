@@ -261,7 +261,7 @@ function detectSimulatedProfile() {
     $('portal-title').textContent = title;
     $('network-scope').textContent = 'SIMULATED offline fixture — not Demos testnet, no real funds, not ChatGPT.';
     $('wallet-network-note').textContent = 'This server uses a local SIMULATED fixture chain, not Demos testnet. A wallet extension’s network does not apply here; use the experimental embedded wallet below.';
-    $('embedded-wallet-note').textContent = `${embeddedBase} This server uses a local SIMULATED fixture chain: use this embedded wallet for simulated payments, listing publication and identity changes against that fixture.`;
+    $('embedded-wallet-note').textContent = `${embeddedBase} This server uses a local SIMULATED fixture chain. The embedded wallet can simulate transfers. Purchases and listing publication are off.`;
   })();
   return profileRead.catch(() => {});
 }
@@ -545,7 +545,7 @@ async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000
   let first = true, last = null;
   for (;;) {
     const remaining = deadline - now();
-    if (remaining <= 0) return { ...(last ?? {}), poll: { ...(last?.poll ?? {}), pending: true, deadlineReached: true } };
+    if (remaining <= 0) return copyViewClock(last, { ...(last ?? {}), poll: { ...(last?.poll ?? {}), pending: true, deadlineReached: true } });
     const body = first && resume ? { token, resume: true, ...(resumeSuspensionId ? { resumeSuspensionId } : {}) } : { token };
     first = false;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -557,10 +557,10 @@ async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000
       request,
       new Promise((resolve) => { timer = setTimeout(() => { controller?.abort('recheck_timeout'); resolve(timedOut); }, remaining); }),
     ]).finally(() => clearTimeout(timer));
-    if (view === timedOut) return { ...(last ?? {}), poll: { ...(last?.poll ?? {}), pending: true, deadlineReached: true } };
+    if (view === timedOut) return copyViewClock(last, { ...(last ?? {}), poll: { ...(last?.poll ?? {}), pending: true, deadlineReached: true } });
     last = view;
     if (!view.poll?.pending) return view;
-    if (now() >= deadline) return { ...view, poll: { ...view.poll, deadlineReached: true } };
+    if (now() >= deadline) return copyViewClock(view, { ...view, poll: { ...view.poll, deadlineReached: true } });
     onPending?.(view);
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(1000, deadline - now()))));
   }
@@ -768,13 +768,18 @@ function devnetNodes(d) {
 function nativeSourceLabels(p, evidence, termsProtocol) {
   const nativeCommit = p?.commitment?.substrate === 'source-native-one-node' || termsProtocol?.sellerCommitment === 'dacs-chatgpt-plugin/devnet-native-seller-commitment/v1';
   const fixtureCommit = p?.commitment?.substrate === 'simulated-fixture', fixtureDir = evidence?.directoryMode === 'simulated-fixture';
-  const completed = p?.stage === 'completed', evidenceSaved = p?.delivery?.evidencePublication === 'native-read-back' || p?.stage === 'delivered';
-  const deliveryReady = p?.stage === 'delivery-ready' || p?.stage === 'awaiting-countersignature';
-  const stageNote = completed ? 'Delivery and both completed copies verified.' : evidenceSaved ? 'Delivery and its evidence are saved on one node; completion remains deferred.' : deliveryReady ? 'Report delivered (delivery-ready); completion remains held.' : 'Vet, claims, delivery and completion remain held.';
-  const anchors = nativeCommit ? 'Native Agreement CREATE and native seller commitment on explicit source pin (one node, not strict finality)' : fixtureCommit ? 'Native Agreement CREATE on explicit source pin; seller commitment on SIMULATED fixture substrate (mixed, not strict finality)' : 'Native Agreement CREATE on explicit source pin; seller commitment read separately (not strict finality)';
-  const lead = nativeCommit ? 'Explicit source-pinned native Agreement, native seller commitment and DEM transport.' : fixtureCommit ? 'Explicit source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment.' : 'Explicit source-pinned native Agreement and DEM transport.';
+  const badReport = reportFailed(p?.delivery) || (p?.layers?.service !== undefined && p.layers.service !== 'test-report-delivered-and-verified');
+  const completed = p?.stage === 'completed' && !badReport, evidenceSaved = (p?.delivery?.evidencePublication === 'native-read-back' || p?.stage === 'delivered') && !badReport;
+  const deliveryReady = (p?.stage === 'delivery-ready' || p?.stage === 'awaiting-countersignature' || p?.stage === 'bundle-rejected') && !badReport;
+  const reportClaimed = badReport && (['completed', 'delivered', 'delivery-ready', 'awaiting-countersignature', 'bundle-rejected'].includes(p?.stage) || p?.delivery?.evidencePublication === 'native-read-back');
+  const copyFact = p?.layers?.completedCopies === 'both-copies-verified' ? ' Both completed copies verified.' : '';
+  const stageNote = completed ? 'Delivery and both completed copies verified.' : evidenceSaved ? 'Delivery and its evidence are saved on one node; completion is deferred.' : deliveryReady ? 'Report delivered. Both completed copies have not been verified.' : reportClaimed ? `This view cannot verify the report.${copyFact}` : 'Delivery and completion are not yet verified.';
+  const saved = [p?.agreement && 'Agreement', p?.commitment && 'seller commitment'].filter(Boolean);
+  const savedNote = saved.length ? `Saved: ${saved.join(' and ')}.` : 'See saved records below.';
+  const anchors = nativeCommit ? `Planned: native Agreement CREATE and native seller commitment on pinned source (one node). ${savedNote}` : fixtureCommit ? `Planned: native Agreement CREATE on pinned source; seller commitment on SIMULATED fixture. ${savedNote}` : `Planned: native Agreement CREATE on pinned source; separate seller commitment. ${savedNote}`;
+  const lead = nativeCommit ? 'Source-pinned native Agreement, native seller commitment and DEM transport.' : fixtureCommit ? 'Source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment.' : 'Source-pinned native Agreement and DEM transport.';
   const fixtures = fixtureDir && fixtureCommit ? '; directory and seller commitment are TEST fixtures' : fixtureDir ? '; directory is a TEST fixture' : fixtureCommit ? '; seller commitment is a TEST fixture' : nativeCommit ? ', native seller commitment' : '';
-  const tail = completed ? 'finality and human acceptance are not established. Delivery and completion verified.' : evidenceSaved ? 'finality and human acceptance are not established. Delivery evidence is saved; completion is not established.' : deliveryReady ? 'finality and human acceptance are not established. Report delivered; delivery evidence and completion are not both established.' : 'finality, delivery, completion and human acceptance are not established.';
+  const tail = completed ? 'finality and human acceptance are not established. Delivery and completion verified.' : evidenceSaved ? 'finality and human acceptance are not established. Delivery evidence is saved; completion is not established.' : deliveryReady ? 'finality and human acceptance are not established. Report delivered; both completed copies are not verified.' : reportClaimed ? `finality and human acceptance are not established. This view cannot verify the report.${copyFact}` : 'finality, delivery, completion and human acceptance are not established.';
   return { anchors, limits: `${lead} Single-node inclusion is not consensus finality. ${stageNote} Source capability is not supplied live authority or independent review.`, heading: fixtureCommit ? 'Native payment observation (mixed fixture commitment)' : 'Native payment observation (single RPC node, tuple-only)', banner: `Explicit source-pinned native Agreement and DEM transport${fixtures}. One node observed the tuple; ${tail}` };
 }
 function protocolNodes(p, showNext = true, sourceBinding = null, evidence = null, termsProtocol = null) {
@@ -1094,7 +1099,7 @@ async function purchaseFlow(id) {
     const resume = explicitRecheck && (writesSuspended || Boolean(lastSuspensionId) || heldRequest());
     explicitRecheck = false;
     // The click's pause stays saved until its check finishes. Keep the next click available if a poll fails.
-    const pendingView = resume ? view => (view.writesSuspended || writesSuspended ? copyViewClock(view, { ...view, writesSuspended: true, resumePending: Boolean(view.poll?.pending) }) : view) : view => view;
+    const pendingView = resume ? view => (view.writesSuspended || writesSuspended ? copyViewClock(view, { ...view, writesSuspended: true, resumePending: Boolean(view.poll?.pending && !view.poll?.noAnswer) }) : view) : view => view;
     let shown = '';
     const view = await recheckPurchase(id, token, { resume, resumeSuspensionId: lastSuspensionId, onPending: (pending) => {
       const next = JSON.stringify({ ...pending, poll: undefined });
@@ -1105,9 +1110,11 @@ async function purchaseFlow(id) {
     } });
     if (view.poll?.deadlineReached) {
       // Drawn before the text is logged: this view has the button, also where the pending one had none.
-      const pending = pendingView(view.status ? view : copyViewClock(lastView, { ...lastView, poll: view.poll }));
+      const unanswered = !view.status;
+      const pending = pendingView(view.status ? view : copyViewClock(lastView, { ...lastView, poll: { ...view.poll, noAnswer: true } }));
       render(pending);
-      const status = pending.writesSuspended && !pending.resumePending ? 'The check reached its time limit.' : 'Still checking the DACS steps. The server keeps checking.';
+      const started = Boolean(pending.evidence?.reportedTxHash || paymentNotes.read(id) || keptPayment || (UNKNOWN_STATUSES.has(pending.status) && pending.paymentNotSent !== true) || pending.status === 'settled_verified');
+      const status = unanswered ? `The check timed out before any answer. The page does not know the state.${started ? ' Do not pay again.' : ''}` : pending.writesSuspended && !pending.resumePending ? 'The check reached its time limit.' : 'Still checking the DACS steps. The server keeps checking.';
       const next = pending.writesSuspended && !pending.resumePending ? 'to continue' : 'to look again';
       log(`${status}${recheckShown ? ` Use “Re-check DACS steps” ${next}.` : ''}`, 'warn');
       return pending;
@@ -1369,11 +1376,11 @@ async function purchaseFlow(id) {
     unsent = { ended: true };
     render(lastView);
   };
+  const unsentPrice = 'The price was not sent to the seller. Recording the order may already have cost storage and network fees.';
   const unsentText = (status, readOnly) => {
-    const fact = 'Nothing was sent. Nothing was paid.';
     const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
-    const message = status === 'cancelled' ? `This purchase was cancelled. ${fact}`
-      : `${unsent.walletBusy ? 'Your wallet was busy, so it was not asked to sign this payment. ' : ''}${fact}${terms}${readOnly ? '' : ' You can ask to cancel this purchase.'}`;
+    const message = status === 'cancelled' ? `This purchase was cancelled. ${unsentPrice}`
+      : `${unsent.walletBusy ? 'Your wallet was busy, so it was not asked to sign this payment. ' : ''}${unsentPrice}${terms}${readOnly ? '' : ' You can ask to cancel this purchase.'}`;
     return `${message} Keep your order number: ${id}.`;
   };
   const termsRows = (view) => {
@@ -1428,7 +1435,9 @@ async function purchaseFlow(id) {
         !paid && !proven && !notSent && !ev.reportedTxHash && ['payment_handoff', 'payment_uncertain'].includes(view.status)
           ? ' With the matching wallet and network connected, this browser can report a payment automatically from a saved transaction hash.' : '')
       : view.linkExpiresAt ? el('p', { class: 'warn' }, pending
-        ? `Approvals end on ${new Date(view.linkExpiresAt).toLocaleString()}. You may still be able to check a pending payment or delivery after that. Save your report when it appears.`
+        ? `Link deadline: ${new Date(view.linkExpiresAt).toLocaleString()}. ` +
+          (paid ? '' : 'You can check this payment but cannot approve it again. ') +
+          'You may still be able to check a pending payment or delivery after that. Save your report when it appears.'
         : `This link works until ${new Date(view.linkExpiresAt).toLocaleString()}. Save or print your report before then: after that this page no longer opens.`) : null;
     if (view.paymentReview) return flow(...compact(
       el('h2', {}, 'Payment review'),
@@ -1572,7 +1581,7 @@ async function purchaseFlow(id) {
       }
     }
     const noteAt = nodes.length;
-    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status, readOnly) : `Nothing was paid. The payment was not sent, and this page will not send it.${readOnly ? '' : ' You can ask to cancel this purchase.'} Keep your order number: ${id}.`));
+    if (proven || notSent) nodes.push(el('p', { class: 'warn', role: 'alert' }, proven ? unsentText(view.status, readOnly) : `${unsentPrice} This page will not send the payment.${readOnly ? '' : ' You can ask to cancel this purchase.'} Keep your order number: ${id}.`));
     // A native payment in an unknown status offers the manual re-check click, also when paused by a stop. One that no wallet was
     // asked for, or that is proven not sent, is not unknown and offers it only while paused.
     const resumable = !readOnly && !ev.outcomeUnknown && !!ev.protocol?.nativePayment && (UNKNOWN_STATUSES.has(view.status) || (recheckingApproval && note)) && (view.writesSuspended === true || !(proven || notSent || keptPayment));
@@ -1791,7 +1800,7 @@ async function purchaseFlow(id) {
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
     if (resumable) nodes.push(...compact(
-      view.writesSuspended === true && UNKNOWN_STATUSES.has(view.status) && (!(proven || notSent) || view.poll?.pending || view.checkFailed) ? el('p', {}, view.poll?.pending && (!view.poll.deadlineReached || view.resumePending)
+      view.writesSuspended === true && UNKNOWN_STATUSES.has(view.status) && (!(proven || notSent) || view.poll?.pending || view.checkFailed) ? el('p', {}, view.poll?.pending && !view.poll.noAnswer && (!view.poll.deadlineReached || view.resumePending)
         ? 'Checking this payment is in progress. No payment is sent again.'
         : keptPayment ? 'This payment stays on this page while the purchase is paused. Use “Re-check DACS steps” to continue.'
         : `Checking this payment was paused${view.checkFailed ? '' : ' while writes were stopped'}. Use “Re-check DACS steps” to continue. No payment is sent again.`) : null,

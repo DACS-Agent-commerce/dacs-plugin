@@ -73,6 +73,25 @@ test('DACS_SDK_PURCHASES=on opens buying when required operator settings are sup
   assert.notEqual(prepared.error, 'sdk_purchases_off');
 });
 
+for (const [label, writes, directory] of [['default off', undefined, true], ['held', 'testnet-held', true], ['no directory', 'testnet-tp1', false]]) {
+  test(`a successful binding alone does not offer a showcase purchase with ${label}`, async (t) => {
+    const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+    const h = await startHarness({
+      fetchImpl: routedFetch(tp1Node()),
+      configure: config => loadConfig({ ...openingEnv(config), DACS_SHOWCASE_WALKTHROUGH: 'on',
+        DACS_EMBEDDED_WALLET_WRITES: writes, DACS_DIRECTORY_ORIGIN: directory ? config.directory.origin : undefined }, { recorderNamespace }),
+      appOptions: { recorderNamespace },
+    });
+    t.after(() => h.close());
+    assert.equal(h.app.services.switchOn.startupResult.ok, true);
+    const showcase = await tool(h, null, 'start_showcase', {});
+    assert.equal(showcase.livePurchaseComposed, false);
+    assert.equal(showcase.choices[1].realTransactions, false);
+    assert.deepEqual(showcase.choices[1].startWith, []);
+    if (directory) assert.match(showcase.choices[1].note, /wallet cannot pay/);
+  });
+}
+
 test('enabled app with docs/SWITCHES.md settings and a valid test Listing reports live showcase and reaches first approval', async (t) => {
   const { default: http } = await import('node:http');
   const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
@@ -80,8 +99,10 @@ test('enabled app with docs/SWITCHES.md settings and a valid test Listing report
   const { prepareSwitchOnOwner } = await import('../src/sdk/switch-on.mjs');
   const { startChainFixture } = await import('./fixtures/chain-server.mjs');
   const { startDirectoryFixture } = await import('./fixtures/directory-server.mjs');
-  const { fixtureListing } = await import('./fixtures/listings.mjs');
-  const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
+  const { createDelegatedSeller } = await import('./helpers/agreement-request-start.mjs');
+  const { serveSeller, assertSellerRedirected } = await import('./helpers/seller-connection.mjs');
+  const { createIntentGate } = await import('../public/portal-intent/gate.mjs');
+  const { TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD, TP1_BASE_REVISION, TP1_PROFILE_ID, TP1_PROFILE_REVISION } = await import('@kynesyslabs/dacs/wire');
   const { CALLBACK_ORIGIN } = await import('./helpers/harness.mjs');
   const { tokenFrom } = await import('./helpers/flows.mjs');
   const { noncedNode } = await import('./helpers/purchase-hold-world.mjs');
@@ -115,11 +136,21 @@ test('enabled app with docs/SWITCHES.md settings and a valid test Listing report
   }, { recorderNamespace });
 
   const node = noncedNode();
+  let admission;
+  const seller = createDelegatedSeller({ clock: { now: Date.now }, node, getAdmission: () => admission });
+  await serveSeller(t, seller.answer);
+  const { chainIdentity, pinVersion } = TP1_APPROVED_IDENTITY_RECORD;
+  const profile = { id: TP1_PROFILE_ID, revision: TP1_PROFILE_REVISION, base: TP1_BASE_REVISION, chainIdentity, pinVersion };
+  writeFileSync(join(dataDir, 'participant-enrollment.json'), JSON.stringify({ format: 'dacs-participant-enrollment/v1',
+    entries: [{ claim: seller.claim, profile, modules: TESTNET_PROFILE_TP1.tuple, evidence: 'test enrollment', revoked: false }] }), { mode: 0o600 });
   const created = await createEnabledApp({
     config,
     recorderNamespace,
     prepareSwitchOnOwner,
-    createApp,
+    createApp: options => createApp({ ...options, listingVerifierFactory(args) {
+      admission = args.admission;
+      return installedClient.createListingVerifier(args);
+    } }),
     logger: silentLogger(),
     fetchImpl: routedFetch(node),
   });
@@ -127,9 +158,8 @@ test('enabled app with docs/SWITCHES.md settings and a valid test Listing report
   server.on('request', created.app);
   const h = { app: created, config, origin, mcpUrl: `${origin}/mcp`, chain, directory };
 
-  const seller = createEphemeralWallet();
-  const listing = fixtureListing(seller, { listingId: 'open-web-valid', publicEndpoint: 'https://seller.example' });
-  publishListing(h, node, seller, listing);
+  const { listing } = seller;
+  publishListing(h, node, seller.wallet, listing);
 
   const showcase = await tool(h, null, 'start_showcase', {});
   assert.equal(showcase.livePurchaseComposed, true);
@@ -155,6 +185,33 @@ test('enabled app with docs/SWITCHES.md settings and a valid test Listing report
   assert.equal(start.status, 200, JSON.stringify(start.body));
   assert.ok(start.body.start?.intent?.id);
   assert.equal(start.body.start?.listing?.listingId, listing.listingId);
+  const { resume, intent } = start.body.start;
+  assert.equal(resume.kind, 'begin');
+  assert.equal(resume.needsProof, true);
+  const { wallet } = user, prompts = [];
+  const gate = createIntentGate({ approve(prompt) { prompts.push(prompt.method); return true; }, checkSignature: async () => true });
+  gate.attach({
+    isLocked: () => false, getPublicAccount: () => wallet,
+    async request({ method, params, effect }) {
+      if (method === 'readEffectHistory') return { success: true, data: { lane: params[0].lane, identity: null, hash: null, records: [] } };
+      assert.equal(method, 'sign');
+      assert.equal(params[0], resume.message);
+      assert.equal(await gate.approve({ method, address: wallet.address, message: params[0] }), true);
+      assert.equal(effect.approval(), true);
+      const signature = wallet.signBytes(Buffer.from(params[0])).toString('hex');
+      return { success: true, data: { signature, submitted: await effect.submit(signature) } };
+    },
+  });
+  const begun = await gate.beginProof(start.body, { start: start.body.start, fence: gate.beginStart(wallet.address),
+    submit(buyerProofSignature) {
+      assertSellerRedirected();
+      return postJson(h, `/portal/api/purchase/${prepared.operationId}/intent/begin`, {
+        token: tokenFrom(prepared.approvalUrl), intent: intent.id, buyerProofSignature,
+      });
+    } });
+  assert.deepEqual(prompts, ['approveSessionBeginProof']);
+  assert.equal(begun.status, 200, JSON.stringify(begun.body));
+  assert.ok(begun.body.delegation);
   assert.deepEqual(node.reads.filter((name) => /write|send|broadcast|confirm/i.test(name)), []);
 });
 

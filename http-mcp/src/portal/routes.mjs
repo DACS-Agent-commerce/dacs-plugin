@@ -39,6 +39,7 @@ import { assertAgreementMode } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
+import { unpaidPurchase } from '../sdk/unissued-purchase.mjs';
 import { createPaymentNotSent } from '../sdk/payment-not-sent.mjs';
 import { createRecoveryRows } from '../sdk/purchase-recovery.mjs';
 import { CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, RECORDED_PAYMENT_UNKNOWN_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, WITHDRAWN_UNKNOWN_TEXT, canReleaseRetired, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
@@ -556,6 +557,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
     ...extra,
   });
+  // The missed approval message alone is enough only before the first price approval or handoff.
+  const missedFirstApproval = ({ id: operationId, accountId, status, state }) => {
+    if (status !== 'awaiting_approval' || !state?.protocol?.agreement?.anchorReceipt || !state.protocol.commitment) return false;
+    try {
+      return !db.prepare('SELECT 1 FROM approvals WHERE operation_id = ?').get(operationId)
+        && !db.prepare('SELECT 1 FROM challenges WHERE consumed_by = ? AND purpose = ?').get(operationId, PURPOSES.APPROVE_PURCHASE)
+        && unpaidPurchase({ db, coordinates: paymentCoordinates(), signedLane, accountId, operationId });
+    } catch { return false; }
+  };
   const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, paymentUnknown, deliveryOpen, earlierVersion, nodeChanged, suspendedProof } = shown,
     answer = answerView(operation, {}, sellerIdentity, shown),
     recoveryHeld = isRecoveryHeld(operation), linkChanged = isLinkChanged(operation),
@@ -583,7 +593,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       : suspended ? suspendedPurchaseText({ ...suspendedProof, held: Boolean(shown.held), stopped })
       : canCancelRecorded ? recordedOrderHeldText({ onPage: true })
       : shown.recordedOrderEnded ? recordedOrderEndedText(operation.id) : null,
-    unknown = outcomeUnknown ? `${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, shown.timeOver, { request: shown.request, provable: shown.provable })}${!paymentUnknown && shown.request === 'anchored' ? ` ${RECORDED_PAYMENT_UNKNOWN_TEXT}` : ''}` : null,
+    warnAboutPayment = outcomeUnknown && !paymentUnknown && shown.request === 'anchored'
+      && (recoveryHeld || linkChanged || shown.held || !shown.timeOver || !missedFirstApproval(operation)),
+    unknown = !outcomeUnknown ? null : paymentUnknown ? paymentOutcomeUnknownText(operation.id)
+      : outcomeUnknownText(operation.id, shown.timeOver, { request: shown.request, provable: shown.provable })
+        + (warnAboutPayment ? ` ${RECORDED_PAYMENT_UNKNOWN_TEXT}` : ''),
     // The sentence about a changed node stands after the text of the state and never in its place. A paid purchase also names a network
     // that is not proven; an open payment names it with its payment status.
     // The client's text of an ended purchase does not stand beside an outcome that is not known.
