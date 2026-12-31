@@ -324,12 +324,32 @@ const rewriteOperationsSql = (find, replacement) => [
   'PRAGMA writable_schema = OFF',
 ];
 
-test('an existing file whose stored version text is not exactly 5 is refused with code unsupported_state_schema_version, whatever number the text parses to', (t) => {
-  for (const stored of ['3', '4', '5.0', ' 5', '5 ', '0x5', '05', '5e0', '']) {
+const OPEN_PURCHASE = [
+  "INSERT INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES ('acct-open', 'issuer', 'subject', '2026-01-01T00:00:00.000Z')",
+  "INSERT INTO operations (id, account_id, kind, idempotency_key, request_hash, status, terms, terms_hash, state, handoff_token_hash, expires_at, created_at, updated_at) VALUES ('open-order', 'acct-open', 'purchase', 'k', 'r', 'awaiting_approval', '{}', 't', '{}', 'h', '2026-01-02T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
+];
+
+test('an existing file whose stored version text is not exactly 5 is refused unless it is an earlier version with no unfinished purchases, which is set aside', (t) => {
+  for (const stored of ['5.0', ' 5', '5 ', '0x5', '05', '5e0', '']) {
     const path = alteredFile(t, 'rollback-journal', [`UPDATE meta SET value = '${stored}' WHERE key = 'schema_version'`]);
     const before = fileState(path);
     assert.throws(() => openDatabase(path), (error) => error.code === 'unsupported_state_schema_version', JSON.stringify(stored));
     assert.deepEqual(fileState(path), before, JSON.stringify(stored));
+  }
+  for (const stored of ['3', '4']) {
+    const path = alteredFile(t, 'rollback-journal', [`UPDATE meta SET value = '${stored}' WHERE key = 'schema_version'`]);
+    const before = fileState(path);
+    const db = openDatabase(path);
+    try {
+      assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '5', JSON.stringify(stored));
+    } finally {
+      db.close();
+    }
+    assert.equal(sha256(`${path}.v${stored}.older`), before[0], JSON.stringify(stored));
+    const refused = alteredFile(t, 'rollback-journal', [...OPEN_PURCHASE, `UPDATE meta SET value = '${stored}' WHERE key = 'schema_version'`]);
+    const refusedBefore = fileState(refused);
+    assert.throws(() => openDatabase(refused), (error) => error.code === 'unsupported_state_schema_version', `${stored} with open order`);
+    assert.deepEqual(fileState(refused), refusedBefore, `${stored} with open order`);
   }
 });
 
@@ -362,7 +382,8 @@ function cleanlyClosedWalFile(t, statements) {
 
 test('refusing a cleanly closed WAL-mode file for its version or its schema creates no -wal or -shm file and leaves the database file unchanged', (t) => {
   const refusals = {
-    'a different version': [["UPDATE meta SET value = '3' WHERE key = 'schema_version'"], 'unsupported_state_schema_version'],
+    'an earlier version with an open order': [[...OPEN_PURCHASE, "UPDATE meta SET value = '3' WHERE key = 'schema_version'"], 'unsupported_state_schema_version'],
+    'a later version': [["UPDATE meta SET value = '6' WHERE key = 'schema_version'"], 'unsupported_state_schema_version'],
     'a different schema': [['CREATE TABLE stray (id TEXT)'], 'purchase_state_schema_mismatch'],
     'a different user_version': [['PRAGMA user_version = 7'], 'purchase_state_schema_mismatch'],
   };

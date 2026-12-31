@@ -800,9 +800,11 @@ test('the old offline-agreement broker purpose and statement stay beside the cla
   assert.match(issue(PURPOSES.AGREEMENT_CREATE_CLAIM), /Claim this purchase's one Agreement record request/);
 });
 
-test('the delivery doc says a version 3 file from an earlier build needs a fresh data directory', () => {
-  assert.match(readFileSync(new URL('../docs/agreement-create-delivery.md', import.meta.url), 'utf8'),
-    /this version cannot open the older store\. Start it with a new\s+data directory and a fresh database\./);
+test('the delivery doc says an earlier file without unfinished purchases is set aside and one with an unfinished purchase is refused', () => {
+  const doc = readFileSync(new URL('../docs/agreement-create-delivery.md', import.meta.url), 'utf8');
+  assert.match(doc, /An earlier version's file without an unfinished purchase is set aside when no other process\s+has it open\./);
+  assert.match(doc, /A file with an unfinished purchase is refused, and the message names those purchases:/);
+  assert.match(doc, /Once every purchase is finished, start this version with the same\s+directory: it sets the older file aside\. While one cannot be finished, start this version\s+with a new data directory and a fresh database instead\./);
 });
 
 test('a saved unknown or unmatched confirmation refuses recovery without changing relay access', async t => {
