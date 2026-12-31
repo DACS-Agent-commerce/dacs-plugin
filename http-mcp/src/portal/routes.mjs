@@ -560,7 +560,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     answer = answerView(operation, {}, sellerIdentity, shown),
     recoveryHeld = isRecoveryHeld(operation), linkChanged = isLinkChanged(operation),
     deliveryReadback = shown.linkReadbackOnly && status === 'settled_verified',
-    paused = Boolean(stopGuard?.isSuspended(operation.id) || (deliveryReadback && operation.state?.protocol?.sellerSuspension)),
+    paused = Boolean((!shown.deliveryResuming && (!deliveryReadback || deliveryOpen || operation.state?.protocol?.sellerSuspension)
+      && stopGuard?.isSuspended(operation.id)) || (deliveryReadback && operation.state?.protocol?.sellerSuspension)),
     paymentStopped = (status === 'awaiting_approval' || status === 'approved') && Boolean(stopGuard?.stoppedNow()),
     expiredPause = endPurchase && paused && status === 'expired' && !outcomeUnknown && !earlierVersion && hasRunOut(operation, now),
     cancelledPause = paused && status === 'cancelled' && !outcomeUnknown && !earlierVersion && !extra.walletRelease,
@@ -683,7 +684,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const stopped = Boolean(stopGuard?.rawStopped());
     const readback = readbackOnly(operation);
     if (stopped) stopGuard.commitObservation({ operationId: operation.id, route: 'auto/recheck', cause: 'stopped' });
-    else if (readback && stopGuard?.isSuspended(operation.id)) return pausedRead(operation, req.body?.token, 'auto/recheck');
+    else if (stopGuard?.isSuspended(operation.id) && (readback || (!isLinkChanged(operation, true) && shownAs(operation, operation.status).deliveryResuming))) return pausedRead(operation, req.body?.token, 'auto/recheck');
     else stopGuard?.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
     const readOnly = stopped || sellerReview(operation.state?.protocol);
     const delivery = !readOnly && restartCheck?.delivering?.(operation.id);
@@ -1209,7 +1210,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.post('/portal/api/purchase/:id/protocol/recheck', json, readApi(async (req, _res, callClient) => {
     const operation = purchases.portalOperation(id(req), token(req));
     const readback = checkAccess(operation, 'protocol/recheck', req.body) === 'readback';
-    if (readback && stopGuard?.isSuspended(operation.id)) return pausedRead(operation, token(req), 'protocol/recheck');
+    // On a live link only the original page may follow a delivery the server has already started.
+    if (stopGuard?.isSuspended(operation.id) && (readback || (!asksToResume(req.body) && !isLinkChanged(operation, true)
+      && restartCheck?.deliveryStarted?.(operation.id) && shownAs(operation, operation.status).deliveryResuming))) {
+      return pausedRead(operation, token(req), 'protocol/recheck');
+    }
     if (req.body?.resume !== undefined && req.body.resume !== true) throw new OperationError('invalid_request', 'resume must be true when present');
     const isResume = req.body?.resume === true, sdkSuspension = operation.state?.protocol?.sellerSuspension ?? null, givenId = req.body?.resumeSuspensionId;
     let resume = null, resuming = false;

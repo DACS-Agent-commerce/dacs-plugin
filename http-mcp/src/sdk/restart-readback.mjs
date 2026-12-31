@@ -42,7 +42,7 @@ const UNVERIFIED = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'
 const COPIED = Object.entries({ operations: 'id', operation_events: 'operation_id', write_coordinates: 'operation_id' });
 
 // Reconcile the saved gap on restart and after either the page or the timer has asked the seller.
-function deliverySchedule(db, id, at, answered = false) {
+function deliverySchedule(db, id, at, { answered = false, save = true } = {}) {
   const key = 'delivery/' + id, row = db.prepare(`SELECT o.state, o.updated_at, m.value, json_extract(c.observation, '$.observation.includedAt') AS includedAt
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id LEFT JOIN meta m ON m.key = ?
     WHERE o.id = ? AND o.status = 'settled_verified' AND c.verified_at IS NOT NULL`).get(key, id);
@@ -54,7 +54,7 @@ function deliverySchedule(db, id, at, answered = false) {
   const end = review ? (Number.isSafeInteger(included) && included >= 0 ? included : firstAt) + WEEK : undefined;
   const delay = review ? HOUR : FIRST_GAP, last = answered ? at : Date.parse(row.updated_at);
   const plan = { firstAt, delay, nextAt: Math.min(end ?? Infinity, Math.max(last + delay, !answered && hourly && review ? prior.nextAt : 0)), end };
-  if (answered || prior?.nextAt !== plan.nextAt || hourly !== review) db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(key, JSON.stringify(plan));
+  if (save && (answered || prior?.nextAt !== plan.nextAt || hourly !== review)) db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(key, JSON.stringify(plan));
   return plan;
 }
 // A PID may be reused. Only a renewable claim from this format can keep another reporter out.
@@ -66,12 +66,14 @@ function reportBusy(row, at, db, key) {
   if (saved?.owner && saved.until > at + REPORT_MS) db.prepare("UPDATE meta SET value = json_set(value, '$.until', ?) WHERE key = ? AND value = ?").run(at + REPORT_MS, key, row.value);
   return Boolean(saved?.owner && saved.until > at);
 }
-export async function withPaymentReport(db, now, operation, work, finish) {
+export async function withPaymentReport(db, now, operation, work, finish, stillAllowed) {
   const { id, status } = operation, parent = paymentReports.getStore();
   if (!PAYMENT_OUT.includes(status)) return work();
   // A restart delivery enters the page gate again under its existing claim.
   if (parent?.db === db && parent.id === id && parent.restart) {
     parent.check();
+    // The session may have waited since the claim. Once asked, save the answer under that claim.
+    if (parent.stillAllowed && !parent.stillAllowed()) throw new OperationError('writes_suspended', 'delivery is no longer available');
     return work();
   }
   const key = 'report/' + id, read = db.prepare('SELECT value FROM meta WHERE key = ?');
@@ -94,13 +96,13 @@ export async function withPaymentReport(db, now, operation, work, finish) {
     } catch { /* A busy store can be retried only within the saved deadline. */ }
   }, REPORT_MS / 3);
   timer.unref?.();
-  try { return await paymentReports.run({ db, id, restart: Boolean(finish), check }, work); }
+  try { return await paymentReports.run({ db, id, restart: Boolean(finish), check, stillAllowed }, work); }
   finally {
     clearInterval(timer);
     transaction(db, () => {
       const at = now();
       if (db.prepare('DELETE FROM meta WHERE ' + OWNS_REPORT).run({ at }, key, reportOwner, attempt).changes) {
-        deliverySchedule(db, id, at, true);
+        deliverySchedule(db, id, at, { answered: true });
         finish?.();
       }
     });
@@ -151,14 +153,14 @@ function memoryJournal(entries) {
  * pause, and before records of an Agreement are written. A proven payment is saved under a new link too; the recovery gate then
  * decides about its delivery. `stopsMet()` counts the stops that this check met by `stopped`.
  */
-export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, openCreateSource, createPurchaseWalletBridge, readCreateSession, recovery, noteChainProof }, db, ops, coordinates, journal, held, deliver, now, paused, stopped, linkCurrent = () => true, busy = () => false, logger }) {
+export function createRestartCheck({ parts: { chain, openSource, verifyDealOver, openCreateSource, createPurchaseWalletBridge, readCreateSession, recovery, noteChainProof, mayDeliverRelinked }, db, ops, coordinates, journal, held, deliver, now, paused, stopped, deliveryStopped = () => false, linkCurrent = () => true, busy = () => false, logger }) {
   if (typeof paused !== 'function' || typeof stopped !== 'function') throw new TypeError('createRestartCheck requires paused and stopped functions');
   const rows = createRecoveryRows({ db, now });
   const paymentOut = db.prepare(`SELECT o.id AS operationId, o.account_id AS accountId, json_extract(o.terms, '$.buyer.wallet') AS wallet
     FROM operations o JOIN write_coordinates c ON c.operation_id = o.id WHERE o.kind = 'purchase' AND o.status IN (${PAYMENT_OUT.map(() => '?')})
     ORDER BY c.verified_at IS NOT NULL, o.updated_at DESC, o.id`);
   const claimedCreate = db.prepare("SELECT * FROM agreement_create_deliveries WHERE operation_id = ? AND state = 'claimed'");
-  const savedPause = db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
+  const savedPause = db.prepare('SELECT route FROM stop_suspensions WHERE operation_id = ? LIMIT 1');
   const termsRow = db.prepare("SELECT status, terms, terms_hash FROM operations WHERE id = ? AND kind = 'purchase'");
   const confirmedHashOf = createConfirmedHashReader({ db });
   const sameChainBinding = (operationId) => {
@@ -170,8 +172,9 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   const isNodeChanged = (operationId) => held.get(operationId) === 'recovery_binding_changed' && sameChainBinding(operationId);
   // A node-changed purchase whose payment is verified. It keeps its hold, and of all steps only its delivery check is open.
   const deliversHeld = (operationId) => isNodeChanged(operationId) && termsRow.get(operationId).status === 'settled_verified' && Boolean(coordinates.get(operationId)?.verifiedAt);
+  const interrupted = new Set();
   let stops = 0;
-  const stopMet = (operationId) => { const met = stopped(operationId); if (met) stops += 1; return met; };
+  const stopMet = (operationId) => { const met = stopped(operationId); if (met) { stops += 1; if (held.has(operationId)) interrupted.add(operationId); } return met; };
   const inFlight = new Map(), activeDeliveries = new Map(), recheckState = new Map();
   if (!savedCreates.has(held)) savedCreates.set(held, new Map());
   const pendingReleases = savedCreates.get(held);
@@ -285,38 +288,56 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
       AND json_extract(o.state, '$.protocol.delivery') IS NULL ORDER BY o.id LIMIT ?`);
   const savedSchedule = db.prepare('SELECT value FROM meta WHERE key = ?'), schedule = db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)');
   const finish = db.prepare('UPDATE meta SET value = ? WHERE key = ? AND value = ?');
-  function eligible({ operationId, accountId }) {
-    const operation = ops.get(accountId, operationId), p = operation?.state?.protocol, payment = coordinates.get(operationId);
-    return p && deliveryOpen(operation) && !p.delivery && !paymentRefused(p) && !reportBusy(savedSchedule.get('report/' + operationId), now(), db, 'report/' + operationId)
-      && payment?.verifiedAt && payment.reportedTxHash && purchaseLinkAccess(operation, now) !== null;
+  // Only the delivery of a verified payment may pass a saved stop. Keep the row for every
+  // other effect. Use the same decision for the page, the retry scan and the locked claim.
+  function canDeliver({ operationId, accountId }, retry = false) {
+    const operation = ops.get(accountId, operationId), p = operation?.state?.protocol;
+    if (!p || !deliveryOpen(operation) || p.delivery || paymentRefused(p)) return false;
+    const payment = coordinates.get(operationId);
+    if (!payment?.verifiedAt || !payment.reportedTxHash || purchaseLinkAccess(operation, now) === null || deliveryStopped()) return false;
+    if ((retry || savedPause.get(operationId)) && !linkCurrent(operationId))
+      return mayDeliverRelinked?.({ operationId, accountId, wallet: operation.terms.buyer.wallet }) === true;
+    return !held.has(operationId) || isHeld(operationId);
   }
+  const scheduleAllows = (id, prior) => !(prior?.end <= now() || (prior?.delay === HOUR && isNodeChanged(id)));
+  const deliveryResuming = target => canDeliver(target, true) && scheduleAllows(target.operationId, deliverySchedule(db, target.operationId, now(), { save: false }));
+  function eligible(target, retry) {
+    const key = 'report/' + target.operationId;
+    return canDeliver(target, retry) && !reportBusy(savedSchedule.get(key), now(), db, key);
+  }
+  // The callbacks that record a live stop run outside the write transaction. A saved
+  // row alone would short-circuit paused(), so check the live stop independently.
+  const deliveryBlocked = id => stopMet(id) || (!savedPause.get(id) && paused(id));
   let cursor = '';
   async function retryPaid(signal, limit) {
     const at = now(), batch = pending.all(cursor, new Date(at - FIRST_GAP).toISOString(), at, at, limit);
     for (const target of batch) {
       if (signal.aborted) break;
       const id = cursor = target.operationId;
-      if (busy(id) || activeDeliveries.has(id) || inFlight.has(id) || (held.has(id) && !isHeld(id))
-        || !linkCurrent(id) || !eligible(target) || blockedByStop(id) || savedPause.get(id)) continue;
-      if (held.has(id)) await check(target, signal, { retry: true });
-      else continueDelivery(target, { retry: true });
+      if (busy(id) || activeDeliveries.has(id) || inFlight.has(id)
+        || deliveryBlocked(id) || !eligible(target, true)) continue;
+      if (held.has(id) && isHeld(id)) await check(target, signal, { retry: true });
+      else continueDelivery(target, { retry: true, keepHeld: held.has(id) });
     }
     if (batch.length < limit) cursor = '';
   }
 
   // Claim under the same write lock as release. A crash leaves a bounded wait, a normal answer starts the gap on completion.
-  function release(target, { keepHeld, retry, verifiedAt }, pausedNow) {
+  function release(target, { keepHeld, retry, verifiedAt, startupPause }, pausedNow) {
     const { operationId, accountId } = target;
     const { state, revision } = rows.get(operationId);
     if (!['recovered', 'active'].includes(state) && !(state === 'recovering' && keepHeld && deliversHeld(operationId))) return null;
     if (!keepHeld && state === 'recovered') rows.advance(operationId, 'active', revision);
-    if (pausedNow || savedPause.get(operationId) || (retry && busy(operationId)) || !eligible(target)) return false;
+    if (pausedNow || (retry && busy(operationId)) || !eligible(target, retry)) return false;
     const key = 'delivery/' + operationId, prior = deliverySchedule(db, operationId, now());
-    if (prior?.end <= now() || (keepHeld && prior?.delay === HOUR)) return false;
+    if (!scheduleAllows(operationId, prior)) return false;
     if (!retry) {
+      // Only startup can finish its own paused proof inline. The timer takes page pauses and interrupted releases.
+      if (!verifiedAt && savedPause.get(operationId) && (!startupPause || !linkCurrent(operationId)
+        || (!keepHeld && interrupted.has(operationId)))) return false;
       if (prior || ops.history(operationId).some(({ type }) => type === DELIVERY_STARTED) || (verifiedAt && !keepHeld && linkCurrent(operationId))) return false;
       ops.record(operationId, DELIVERY_STARTED, {});
-    } else if (!linkCurrent(operationId) || prior?.nextAt > now() || Date.parse(ops.get(accountId, operationId).updatedAt) + FIRST_GAP > now()) return false;
+    } else if (prior?.nextAt > now() || Date.parse(ops.get(accountId, operationId).updatedAt) + FIRST_GAP > now()) return false;
     const firstAt = prior?.firstAt ?? now(), end = prior?.end;
     const delay = end ? HOUR : retry ? Math.min(MAX_GAP, 2 * (prior?.delay ?? FIRST_GAP)) : FIRST_GAP;
     const claim = JSON.stringify({ firstAt, delay, nextAt: end ? Math.min(end, now() + HOUR) : now() + MAX_GAP, end });
@@ -335,6 +356,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   async function runCheck({ operationId, accountId, wallet }, signal, { resume = false, retry = false } = {}) {
     const bindingChanged = held.get(operationId) === 'recovery_binding_changed';
     if (bindingChanged && !sameChainBinding(operationId)) return 'binding_changed';
+    const startupPause = ['startup', 'restart-readback'].includes(savedPause.get(operationId)?.route);
     const { reportedTxHash, verifiedAt } = coordinates.get(operationId);
     const confirmedHash = verifiedAt ? null : confirmedHashOf(operationId);
     const wanted = reportedTxHash ?? confirmedHash;
@@ -347,8 +369,9 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     if (!verifiedAt && !hasJournalCopy && !savedCopy) return 'no_signed_copy';
     // The client's settlement would also close another open payment of this wallet; both stay held instead.
     if (!verifiedAt && coordinates.unresolvedForSender(wallet, operationId, UNVERIFIED).length > 0) return 'another_payment_open';
+    if (stopMet(operationId)) return 'readback_only';
     if (bindingChanged) {
-      const refusal = stopMet(operationId) ? 'readback_only' : await chainRefusal(operationId, signal);
+      const refusal = await chainRefusal(operationId, signal);
       if (refusal) return refusal;
     }
     const reader = readerOf(signal, { operationId, wallet, allowUnretained: Boolean(!verifiedAt && !hasJournalCopy && savedCopy) });
@@ -365,18 +388,19 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
     const { verification } = await verifyDealOver({ db, ops, coordinates, chain: reader })(request);
     if (verification.outcome !== 'verified') return verification.outcome;
     if (signal.aborted) return 'stopped';
-    return continueDelivery({ operationId, accountId }, { keepHeld: bindingChanged, retry, verifiedAt });
+    return continueDelivery({ operationId, accountId }, { keepHeld: bindingChanged, retry, verifiedAt, startupPause });
   }
 
   function continueDelivery(target, options) {
-    const { operationId, accountId } = target, pausedNow = paused(operationId) || stopMet(operationId);
+    const { operationId, accountId } = target, pausedNow = deliveryBlocked(operationId);
     const start = transaction(db, () => release(target, options, pausedNow));
     if (start === null) return 'hold_changed';
+    interrupted.delete(operationId);
     if (!options.keepHeld) held.delete(operationId);
     recheckState.delete(operationId);
     if (start) {
       const delivery = withPaymentReport(db, now, ops.get(accountId, operationId),
-        () => deliver({ operationId, accountId }), start.finish)
+        () => deliver({ operationId, accountId }), start.finish, () => canDeliver(target, true))
         .finally(() => { if (activeDeliveries.get(operationId) === delivery) activeDeliveries.delete(operationId); });
       activeDeliveries.set(operationId, delivery);
       delivery.catch(error => logger?.warn('purchase_delivery_recheck_failed', { operationId, cause: error?.code ?? 'unknown' }));
@@ -663,7 +687,7 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   }
 
   return { check, recheck, isHeld, deliversHeld, stopsMet: () => stops, due: () => paymentOut.all(...PAYMENT_OUT).filter(({ operationId }) => isHeld(operationId)),
-    retryPaid, delivering: id => activeDeliveries.get(id), close, shutdown: () => { failureSources.delete(held); cancelVerifiers.delete(held); return close(); },
+    retryPaid, canDeliver, deliveryResuming, deliveryStarted: id => Boolean(savedSchedule.get('delivery/' + id)), delivering: id => activeDeliveries.get(id), close, shutdown: () => { failureSources.delete(held); cancelVerifiers.delete(held); return close(); },
     drain: () => Promise.race([Promise.allSettled(activeDeliveries.values()), sleep(DRAIN_MS, undefined, { ref: false })]) };
 }
 

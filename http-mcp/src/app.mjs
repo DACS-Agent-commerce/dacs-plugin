@@ -484,7 +484,6 @@ async function assembleApp(options, cleanup) {
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
     if (!sdk) currentShownPurchase = (args) => resolveShownPurchase({ ops, delivery, signedLane: passiveSignedLane, ...args, now });
     if (sdk?.restartParts) {
-      // After a new link of the wallet only the plain check of the page goes on with the delivery, so that refusal is no warning.
       const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
         .catch((error) => {
           const entry = { operationId: args.operationId, cause: error?.code ?? 'unknown' };
@@ -495,7 +494,8 @@ async function assembleApp(options, cleanup) {
       // reads and saves a payment under a new link too.
       const { linkCurrent } = createRecoveryRows({ db, now });
       const check = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
-        linkCurrent: (id) => linkCurrent(id, accounts), logger, busy: id => portalRouter?.purchaseInProgress?.(id),
+        linkCurrent: id => { try { return linkCurrent(id, accounts); } catch { return false; } }, logger, busy: id => portalRouter?.purchaseInProgress?.(id),
+        deliveryStopped: stopGuard.deliveryStopped,
         paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }),
         stopped: (id) => {
           if (!stopGuard.stoppedNow()) return false;
@@ -505,6 +505,7 @@ async function assembleApp(options, cleanup) {
       const reviews = createReturnedPaymentReview({ db, chain, now, logger });
       currentShownPurchase = args => {
         const shown = sdk.shownPurchase(args);
+        if (shown.deliveryOpen && stopGuard.isSuspended(args.operationId) && check.deliveryResuming(args)) shown.deliveryResuming = true;
         if (!reviews.found(args.operationId)) return shown;
         return { ...shown, paymentReview: paymentStatusText({ operationId: args.operationId, outcome: 'payment_to_check' }) };
       };

@@ -440,7 +440,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     const shownAs = (operation, shown = purchaseDisplay(operation), evidence) => {
       const { id, status, state, terms } = operation;
       const stopNow = () => Boolean(services.stopGuard?.stoppedNow());
-      const deliveryPaused = shown?.linkReadbackOnly && status === 'settled_verified' && Boolean(state?.protocol?.sellerSuspension || services.stopGuard?.isSuspended(id));
+      const deliveryPaused = !shown?.deliveryResuming && shown?.linkReadbackOnly && status === 'settled_verified' && Boolean(state?.protocol?.sellerSuspension || (shown.deliveryOpen && services.stopGuard?.isSuspended(id)));
       if (shown?.paymentReview) return { status, ...shown, deliveryPaused, told: { next: shown.paymentReview } };
       const projected = status === 'agreement_pending' && state?.protocol?.stage === 'agreement-signing'
         ? (evidence ?? services.purchases.portalEvidence(operation)).protocol : null;
@@ -450,7 +450,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         : shown?.earlierVersion ? { next: earlierVersionText({ canDecline: shown.status === 'agreement_pending' }) }
         : shown?.deliveryOpen || deliveryPaused ? { next: deliveryOpenText(id, { place: 'on the purchase page',
             stopped: stopNow(),
-            readOnly: shown.linkReadbackOnly, paused: deliveryPaused || Boolean(services.stopGuard?.isSuspended(id)) }) }
+            readOnly: shown.linkReadbackOnly, paused: deliveryPaused || (!shown.deliveryResuming && Boolean(services.stopGuard?.isSuspended(id))) }) }
         : !CLOSED_PURCHASE_STATUSES.has(shown?.status ?? status) && services.stopGuard?.isSuspended(id)
           ? { next: suspendedPurchaseText({ ...shown?.suspendedProof, held: Boolean(shown?.held), stopped: stopNow() }) }
           : progress.agreementSignatureUnknown ? { next: AGREEMENT_SIGNATURE_UNKNOWN }

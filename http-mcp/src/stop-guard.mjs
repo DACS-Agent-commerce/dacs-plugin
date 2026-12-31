@@ -90,6 +90,8 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   function markerPresent() {
     try { lstatSync(markerPath); return true; } catch (error) { return error?.code !== 'ENOENT'; }
   }
+  // Check disk too. A failed observation can leave a marker in another process.
+  const deliveryStopped = () => stoppedNow() || markerPresent();
   function writeMarker() {
     try { closeSync(openSync(markerPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)); }
     catch (error) { if (error?.code !== 'EEXIST') logger?.error?.('stop_suspension_marker_failed', { path: markerPath, code: error?.code ?? 'unknown' }); }
@@ -271,5 +273,5 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
       return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: false, since: null, purchases: 0 } };
     }
   }
-  return Object.freeze({ stoppedNow, rawStopped, isSuspended, isPaused, assertEffect: afterAuthorization, middleware, afterAuthorization, beginResume, checkEffect, commitObservation, noteObserved, status, start });
+  return Object.freeze({ stoppedNow, deliveryStopped, rawStopped, isSuspended, isPaused, assertEffect: afterAuthorization, middleware, afterAuthorization, beginResume, checkEffect, commitObservation, noteObserved, status, start });
 }
