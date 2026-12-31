@@ -37,17 +37,18 @@ const roles = {
   async terminalFaults(world) {
     const rows = [];
     for (const terminalFault of ['open', 'throw', 'short']) {
-      const b = openBuyer(world, { terminalFault }), { code } = await settle(b.buyer.buy({ ...b.request, ...more })), { status } = newest(world);
+      const b = openBuyer(world, { terminalFault }), before = b.operations(), { code } = await settle(b.buyer.buy({ ...b.request, ...more })), saved = b.operations() > before ? newest(world) : null;
       const again = openBuyer(world);
-      rows.push({ terminalFault, code, events: b.events, links: await Promise.all(b.links.map(statusOf)), effects: b.effects(), ended: b.touched().ended, status,
-        view: (await again.buyer.status(newest(world).id)).outcome.code });
+      rows.push({ terminalFault, code, events: b.events, links: await Promise.all(b.links.map(statusOf)), effects: b.effects(), ended: b.touched().ended, status: saved?.status ?? null,
+        view: saved && (await again.buyer.status(saved.id)).outcome.code });
     }
     return rows;
   },
-  /** The same purchase after its page could not be shown: the repeat finds it in progress. */
+  /** The same purchase after its page could not be shown. After a failed write the repeat finds it in progress; without a terminal nothing was saved, so the repeat asks. */
   async terminalRepeat(world) {
-    const b = openBuyer(world, { terminalFault: 'open' }), { code } = await settle(b.buyer.buy(b.request)), again = openBuyer(world), { value } = await settle(again.buyer.buy(b.request));
-    return { code, repeat: value.outcome.code, isSame: value.purchaseId === newest(world).id, cards: again.cards.length, operations: b.operations() };
+    const { terminalFault } = world.job, b = openBuyer(world, { terminalFault }), { code } = await settle(b.buyer.buy(b.request)), saved = b.operations();
+    const again = openBuyer(world), repeat = await settle(again.buyer.buy(b.request));
+    return { code, saved, repeat: repeat.code ?? repeat.value.outcome.code, isSame: repeat.value?.purchaseId === newest(world).id, cards: again.cards.length, operations: b.operations() };
   },
   async deadline(world) {
     const b = openBuyer(world), first = await settle(b.buyer.buy(b.request)), { expiresAt } = newest(world);
@@ -170,8 +171,12 @@ const roles = {
     // The rows of the text, put together again, are the text itself. Its hash is the last row.
     assert.equal(rows.filter(([name]) => name.startsWith('Text your wallet will sign')).slice(0, -1).map(([, line]) => line).join('\n'), message);
     assert.deepEqual(rows.at(-1), ['Text your wallet will sign, SHA-256 of the whole text', hash]);
-    assert.deepEqual([value('Seller'), value('Listing'), value('Price'), value('Payee'), value('Network'), value('Answer before')],
+    assert.deepEqual([value('Seller'), value('Listing'), value('Price'), value('Payee'), value('Network'), value('Purchase expires')],
       [terms.seller.claim, `${b.request.listingId} v${b.request.version}`, `${terms.price.amount} DEM`, terms.seller.payee, networkIdentityLabel(terms.domain), operation.expiresAt]);
+    const answerBefore = text.match(/Answer before ([0-9T:.Z-]+)\. This page closes then\./);
+    assert.ok(answerBefore, 'Start page does not show its own deadline');
+    assert.ok(Date.parse(answerBefore[1]) <= Date.parse(operation.expiresAt));
+    assert.ok(Date.parse(answerBefore[1]) <= world.fixture.clock.now() + 300_000);
     for (const line of paidWriteLines(PAID_WRITE_FEE_CEILING_OS)) assert.ok(text.includes(line), line);
     for (const [name, shown] of rows) assert.ok(text.includes(name) && text.includes(shown), name);
     return { code, last: world.readers.history(operation.id).at(-1).type, isSigned: state.protocol.sessionBegin.body !== undefined, length: message.length, effects: b.effects() };

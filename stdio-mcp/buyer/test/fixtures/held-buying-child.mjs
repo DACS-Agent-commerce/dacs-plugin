@@ -1,6 +1,8 @@
-// Asks the shipped buyer for one purchase, without any hook, and prints the activation, the refusal and how often a port was used.
-import { STDIO_PURCHASE_ACTIVATION } from '../../src/activation.mjs';
-import { createBuyerAdapter, unboundPurchasePorts } from '../../src/buyer-adapter.mjs';
+
+await import('../helpers/held-switch.mjs');
+const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
+const { createBuyerAdapter, unboundPurchasePorts } = await import('../../src/buyer-adapter.mjs');
+// Asks the buyer for one purchase while purchases are switched off, and prints the activation, the refusal and how often a port was used.
 
 let touched = 0, code = null;
 const buyer = createBuyerAdapter({

@@ -61,7 +61,7 @@ import { ConfigError } from '../config.mjs';
 import { purchaseStore, transaction } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
-import { purchaseLinkAccess } from '../operations.mjs';
+import { paymentReports, purchaseLinkAccess } from '../operations.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
 import { leaseNeverUsed } from '../wallet/lease-return.mjs';
 import { createConfirmedCopyReader, createPaymentClose, createSignedLaneReader, createSignedRelayAdmission, hasPayGrant } from '../wallet/signed-relay-admission.mjs';
@@ -847,7 +847,20 @@ function effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }) {
 // readback and seller dispatch. A held purchase's status, evidence and plan come from
 // the passive reader, and its status says so.
 // `present()` says whether the process reader is really there: it can be built and has every passive member.
-function createPassiveReaders({ ops, accounts, coordinates, now, open, lookup, settled, buildReader, tokens, off, held, linkChanged, canOpenSession, admitEffect, dispatchRecheck, mayRecheckBindingChanged }) {
+const REPORT_STAGES = new Set(['delivery-ready', 'delivered', 'awaiting-countersignature', 'completed', 'bundle-rejected']);
+function restoreVerifiedReport(result, operation) {
+  const delivery = result?.protocol?.delivery, saved = operation?.state?.protocol?.delivery, report = saved?.report;
+  const hash = delivery?.deliverableRef?.contentHash;
+  if (!delivery || typeof delivery !== 'object' || !REPORT_STAGES.has(result.protocol.stage)
+    || result.protocol.layers?.service !== 'test-report-delivered-and-verified'
+    || !/^[0-9a-f]{64}$/.test(hash ?? '') || saved?.deliverableRef?.contentHash !== hash
+    || !report || typeof report !== 'object' || Array.isArray(report)) return result;
+  try { if (contentHash(report) !== hash) return result; } catch { return result; }
+  const clean = { ...report };
+  delete clean.signature; delete clean.signatures;
+  return { ...result, protocol: { ...result.protocol, delivery: { ...delivery, report: clean } } };
+}
+function createPassiveReaders({ ops, accounts, coordinates, now, open, lookup, settled, buildReader, tokens, off, held, linkChanged, canOpenSession, admitEffect, dispatchRecheck, mayRecheckBindingChanged, claimedRelink }) {
   const finalReads = new WeakMap();
   let reader;
   function requireReader(name) {
@@ -932,7 +945,8 @@ function createPassiveReaders({ ops, accounts, coordinates, now, open, lookup, s
       }
       const { operation, token } = authenticated(snapshot);
       const service = sessionFor('portalEvidence', operation) ?? reader;
-      return service.portalEvidence(operation.id, token);
+      const result = service.portalEvidence(operation.id, token);
+      return service === reader ? restoreVerifiedReport(result, operation) : result;
     },
     planRunning(snapshot) {
       const { operation } = authenticated(snapshot);
@@ -951,16 +965,17 @@ function createPassiveReaders({ ops, accounts, coordinates, now, open, lookup, s
       const request = { accountId, operationId, token, txHash };
       let result;
       // Only the page may attach a result. A normal service can continue a signed Agreement, so the page's session is used
-      // only for a purchase that is not held, or held for a changed node with its payment verified. The recovery
+      // for an unheld purchase, a verified node change or a claimed delivery after a wallet relink. The recovery
       // gate checks the purchase's row before anything is read back, whether that session is open already or opens here. With a
       // seller transport the seller gate then refuses the call for an order without a saved seller commitment, as it does a
       // recheck. Without one only an open payment is read back, and everything else gets the refusal of the transport.
-      const bindingRecheck = attachOnly === true && held.get(operationId) === 'recovery_binding_changed' && mayRecheckBindingChanged?.({ operationId, accountId, wallet }) === true;
-      if (attachOnly === true && (!held.has(operationId) || bindingRecheck)) {
+      const plain = attachOnly === true && ((held.get(operationId) === 'recovery_binding_changed' && mayRecheckBindingChanged?.({ operationId, accountId, wallet }) === true)
+        || claimedRelink?.({ operationId, accountId, wallet }) === true);
+      if (attachOnly === true && (!held.has(operationId) || plain)) {
         const assertReadable = (record, { status }) => { if (record?.transportRefusal && !PAYMENT_OPEN_STATUSES.includes(status)) throw record.transportRefusal; };
         const current = lookup(accountId, wallet);
         assertReadable(current, initial);
-        const input = { operationId, accountId, wallet, effect: 'protocolRecheck' }, marks = bindingRecheck ? { plain: true } : undefined;
+        const input = { operationId, accountId, wallet, effect: 'protocolRecheck' }, marks = plain ? { plain: true } : undefined;
         const checkFirst = !current && canOpenSession?.(input, marks) === false;
         if (checkFirst) admitEffect(input, marks);
         const session = await open(accountId, wallet);
@@ -1239,6 +1254,11 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     && unissuedPurchase({ db, coordinates, delivery, signedLane, accountId, operationId }));
   // Whether the purchase is paid and verified, so that its delivery may be checked under a new link of the same wallet.
   const mayRecheckRelinked = args => onlyRelinked(args, () => ops.get(args.accountId, args.operationId).status === 'settled_verified' && Boolean(coordinates.get(args.operationId)?.verifiedAt));
+  const mayDeliverRelinked = args => Boolean(savedPause.get(args.operationId)) && mayRecheckRelinked(args);
+  function claimedRelink(args) {
+    const report = paymentReports.getStore();
+    return report?.restart && report.db === db && report.id === args.operationId && mayDeliverRelinked(args);
+  }
   // Whether a purchase held after a node change shares the server's proven chain and may be read back without lifting its hold.
   const termsRow = db.prepare("SELECT terms, terms_hash FROM operations WHERE id = ? AND kind = 'purchase'");
   // The result of this server's latest network check is for display only.
@@ -1309,7 +1329,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         return Boolean(row) && (accounts.walletOwner(row.wallet) !== row.account_id || accounts.walletLinkGeneration(row.wallet) !== row.binding_generation);
       } catch { return true; }
     }, canOpenSession, admitEffect,
-    dispatchRecheck: sellerGate.dispatchBuyerRecheck, mayRecheckBindingChanged }) : { readers: off, present: () => false };
+    dispatchRecheck: sellerGate.dispatchBuyerRecheck, mayRecheckBindingChanged, claimedRelink }) : { readers: off, present: () => false };
   const facade = {};
   for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive.readers[name];
   // A purchase action needs the Agreement mode before any buyer session, node read or client
@@ -1824,7 +1844,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         else unprovenChains.add(operationId);
       },
       openSource: async () => (await nativeParts.keylessEvidenceSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).evidenceSourceCapability,
-      openCreateSource, createPurchaseWalletBridge, readCreateSession,
+      openCreateSource, createPurchaseWalletBridge, readCreateSession, mayDeliverRelinked,
       recovery: { ...recoveryReaders, currentBindingDigest,
         unpaid: input => unpaidPurchase({ db, coordinates, signedLane, ...input }) },
       verifyDealOver: (stores) => createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs }).verifyDeal }),

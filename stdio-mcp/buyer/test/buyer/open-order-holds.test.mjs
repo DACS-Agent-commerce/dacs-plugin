@@ -7,7 +7,7 @@ const { OperationError } = await import('@kynesyslabs/dacs-client');
 const { plainRefusal, sayStart } = await import('../../src/outcomes.mjs');
 const order = { operationId: 'pur_0000000000000001', listingId: LISTING_ID, version: 1, payment: 'unknown' };
 const changed = () => { throw new OperationError('open_paid_order', 'open_paid_order', { openPaidOrders: [order] }); };
-const pendingText = 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.';
+const pendingText = 'This call paid nothing. The purchase could not be ended yet. To try again, call dacs_buy with this purchase ID.';
 const stoppedPendingText = `Purchases are stopped. ${pendingText}`;
 const unmatchedText = plainRefusal('purchase_held_unmatched');
 let template;

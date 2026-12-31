@@ -5,7 +5,7 @@
 //   *    /portal/*                                trusted wallet signing portal
 //   POST /mcp                                     MCP Streamable HTTP (2025 stateless + 2026 per-request)
 //
-// SDK purchases (DACS_SDK_PURCHASES) are off by default and in a deployment
+// SDK purchases (DACS_SDK_PURCHASES) are off unless the operator turns them on
 // (docs/SWITCHES.md). With the switch
 // off the app builds no purchase service, wallet relay, seller transport or
 // listing verifier. Routes and tools get a refusal object with the client
@@ -64,10 +64,10 @@ import { createStopGuard } from './stop-guard.mjs';
 import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { createRelayAccess } from './wallet/relay-access.mjs';
-import { paymentStatusText } from './sdk/purchase-refusals.mjs';
+import { PAYMENT_OPEN_STATUSES, paymentStatusText } from './sdk/purchase-refusals.mjs';
 import { createReturnedPaymentReview, createSignedLaneReader } from './wallet/signed-relay-admission.mjs';
 import { JOURNAL_LIMITS, createJournalHealth } from './wallet/relay-journal-room.mjs';
-import { shownPurchase as resolveShownPurchase } from './sdk/unsent-agreement.mjs';
+import { deliveryOpen, shownPurchase as resolveShownPurchase } from './sdk/unsent-agreement.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
 import { createLegacyPublicationService } from './legacy-publications.mjs';
@@ -129,6 +129,50 @@ function printedError(error) {
     headers: read(() => (typeof error.headers === 'object' ? { ...error.headers } : undefined)),
     stack: read(() => displayText(error.stack ?? error, REQUEST_ERROR_MAX)) || 'Error',
   });
+}
+
+// Counts open paid-undelivered and handed-out orders (paused or not) without changing any row.
+function countOffOpenOrders(db) {
+  let paidUndelivered = 0, handedOut = 0, paused = 0;
+  const handed = new Set(PAYMENT_OPEN_STATUSES);
+  const rows = db.prepare(`SELECT o.status, o.terms, o.state, s.operation_id AS stop_paused
+    FROM operations o LEFT JOIN stop_suspensions s ON s.operation_id = o.id
+    WHERE o.kind = 'purchase'
+      AND o.status IN ('payment_handoff', 'broadcast_reported', 'payment_uncertain', 'settled_verified')`).all();
+  for (const row of rows) {
+    let state = {};
+    let stateReadable = true;
+    try {
+      state = JSON.parse(row.state) ?? {};
+    } catch {
+      stateReadable = false;
+    }
+    const isPaused = Boolean(row.stop_paused) || (stateReadable && Boolean(state.protocol?.sellerSuspension));
+    if (handed.has(row.status)) {
+      handedOut++;
+      if (isPaused) paused++;
+      continue;
+    }
+    try {
+      if (!stateReadable) {
+        paidUndelivered++;
+        if (isPaused) paused++;
+        continue;
+      }
+      // Ignore sellerSuspension here only so deliveryOpen stays unchanged for its other callers.
+      const openState = state.protocol?.sellerSuspension
+        ? { ...state, protocol: { ...state.protocol, sellerSuspension: null } }
+        : state;
+      if (deliveryOpen({ status: row.status, terms: JSON.parse(row.terms), state: openState })) {
+        paidUndelivered++;
+        if (isPaused) paused++;
+      }
+    } catch {
+      paidUndelivered++;
+      if (isPaused) paused++;
+    }
+  }
+  return paidUndelivered > 0 || handedOut > 0 ? { paidUndelivered, handedOut, paused } : null;
 }
 
 const ROUTER_FACTORIES = Object.freeze({ portal: createPortalRouter, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter });
@@ -257,6 +301,8 @@ async function assembleApp(options, cleanup) {
     cleanup.stopWatching = watchClosings({ ops, rows: createRecoveryRows({ db, now }), logger });
   }
   stopGuard.start();
+  const offOpenOrders = sdk ? null : countOffOpenOrders(db);
+  if (offOpenOrders) logger.warn('sdk_purchases_off_open_orders', { paidUndelivered: offOpenOrders.paidUndelivered, handedOut: offOpenOrders.handedOut, paused: offOpenOrders.paused });
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();
   const intents = config.intentApproval === 'on';
@@ -324,7 +370,7 @@ async function assembleApp(options, cleanup) {
 
   let currentShownPurchase = sdk?.shownPurchase ?? null;
   const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret, stopGuard, shownPurchase: (args) => currentShownPurchase?.(args) ?? { status: args.status } };
-  const factory = createMcpServerFactory({ config, services, logger });
+  const factory = createMcpServerFactory({ config, services, logger, showcaseLivePurchase: Boolean(sdk?.startupResult?.ok && intents && directory && config.embeddedWallet?.writes === 'testnet-tp1') });
   const maxRequestBodySize = 256 * 1024;
   const mcpHandler = createMcpHandler(factory, { legacy: 'stateless', maxRequestBodySize, onerror: (error) => logger.warn('mcp_protocol_error', { message: error.message }) });
   cleanup.closeMcp = () => mcpHandler.close();
@@ -371,7 +417,7 @@ async function assembleApp(options, cleanup) {
       },
       // A retained delivery can have a passive recorder in either mode. Its reports do not establish eligibility.
       // With the switch on, `binding` is the startup TP-1 binding: bound with its record id, or refused with its code.
-      sdkPurchases: { switch: config.sdkPurchases, evidence: 'unavailable', ...(sdk ? { binding: sdk.bindingState } : {}) },
+      sdkPurchases: { switch: config.sdkPurchases, evidence: 'unavailable', ...(sdk ? { binding: sdk.bindingState } : {}), ...(offOpenOrders ? { openOrders: offOpenOrders } : {}) },
       sdk: SDK_PROVENANCE,
       liveness: 'This endpoint never reports chain, payment or ChatGPT installation success.',
     });
@@ -438,7 +484,6 @@ async function assembleApp(options, cleanup) {
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
     if (!sdk) currentShownPurchase = (args) => resolveShownPurchase({ ops, delivery, signedLane: passiveSignedLane, ...args, now });
     if (sdk?.restartParts) {
-      // After a new link of the wallet only the plain check of the page goes on with the delivery, so that refusal is no warning.
       const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
         .catch((error) => {
           const entry = { operationId: args.operationId, cause: error?.code ?? 'unknown' };
@@ -449,7 +494,8 @@ async function assembleApp(options, cleanup) {
       // reads and saves a payment under a new link too.
       const { linkCurrent } = createRecoveryRows({ db, now });
       const check = createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
-        linkCurrent: (id) => linkCurrent(id, accounts), logger, busy: id => portalRouter?.purchaseInProgress?.(id),
+        linkCurrent: id => { try { return linkCurrent(id, accounts); } catch { return false; } }, logger, busy: id => portalRouter?.purchaseInProgress?.(id),
+        deliveryStopped: stopGuard.deliveryStopped,
         paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }),
         stopped: (id) => {
           if (!stopGuard.stoppedNow()) return false;
@@ -459,6 +505,7 @@ async function assembleApp(options, cleanup) {
       const reviews = createReturnedPaymentReview({ db, chain, now, logger });
       currentShownPurchase = args => {
         const shown = sdk.shownPurchase(args);
+        if (shown.deliveryOpen && stopGuard.isSuspended(args.operationId) && check.deliveryResuming(args)) shown.deliveryResuming = true;
         if (!reviews.found(args.operationId)) return shown;
         return { ...shown, paymentReview: paymentStatusText({ operationId: args.operationId, outcome: 'payment_to_check' }) };
       };

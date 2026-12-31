@@ -32,7 +32,7 @@ async function movedWorld(t, options = {}) {
 }
 const shown = ({ status, body }) => [status, body.error ?? body.status, body.writesSuspended ?? null];
 
-test('after a start under the stop file with another node address the click ends the pause and reaches the delivery check each time', async (t) => {
+test('a changed node must prove the chain before a saved stop allows automatic delivery or the buyer resumes', async (t) => {
   const { p, h, moved, stop, click, paused, refused, assertHeld } = await movedWorld(t);
   stop.put();
   moved.move();
@@ -45,20 +45,22 @@ test('after a start under the stop file with another node address the click ends
 
   stop.remove();
   await until(() => p.outcomes().at(-1) === 'verified');
-  assert.deepEqual([(await p.state()).status, (await p.state()).verified, paused(), p.deliveries], ['settled_verified', true, true, []]);
+  await p.services().switchOn.routeInputs.portal.restartCheck.drain();
+  assert.deepEqual([(await p.state()).status, (await p.state()).verified, paused(), p.deliveries], ['settled_verified', true, true, [p.operationId]]);
   await refused();
-  assert.deepEqual(shown(await click()).slice(0, 2), [409, 'writes_suspended'], 'a plain click ends no pause');
+  assert.deepEqual(shown(await click()), [200, 'settled_verified', false]);
+  assert.deepEqual([p.deliveries, paused()], [[p.operationId], true], 'a plain read ends no pause and starts no second delivery');
 
   assert.deepEqual(shown(await click({ resume: true })), [200, 'settled_verified', false]);
-  assert.deepEqual([p.deliveries, paused()], [[p.operationId], false]);
+  assert.deepEqual([p.deliveries, paused()], [[p.operationId, p.operationId], false]);
   for (const given of [undefined, { resume: true }, undefined]) assert.deepEqual(shown(await click(given)), [200, 'settled_verified', false]);
-  assert.equal(p.deliveries.length, 4, 'each later click checks the delivery again');
+  assert.equal(p.deliveries.length, 5, 'each later click checks the delivery again');
   await refused();
   await assertHeld();
 
   // One more start at the same address keeps the hold and the way of the click.
   assert.equal(await p.restart(), 'verified');
-  await until(() => p.deliveries.length === 5);
+  assert.equal(p.deliveries.length, 5, 'the existing reservation survives restart');
   assert.deepEqual(shown(await click()), [200, 'settled_verified', false]);
   assert.equal(p.deliveries.length, 6);
   await refused();
@@ -91,26 +93,31 @@ test('after a first delivery check that failed, and after one more start, the cl
 
 test('two clicks at once start one delivery check', async (t) => {
   const gate = Promise.withResolvers();
-  const { p, h, moved, stop, click, paused } = await movedWorld(t, { delivery: () => gate.promise });
+  let waitForClick = false;
+  const { p, h, moved, stop, click, paused, assertHeld } = await movedWorld(t, { delivery: () => waitForClick ? gate.promise : undefined });
   t.after(gate.resolve);
   stop.put();
   moved.move();
   await p.restart();
   stop.remove();
   await until(() => p.outcomes().at(-1) === 'verified');
+  await p.services().switchOn.routeInputs.portal.restartCheck.drain();
+  assert.deepEqual([p.deliveries, paused()], [[p.operationId], true]);
+  waitForClick = true;
   const clicks = Promise.all([click({ resume: true }), click({ resume: true })]);
-  await until(() => p.deliveries.length > 0);
+  await until(() => p.deliveries.length === 2);
   for (const { status, body } of await clicks) assert.deepEqual([status, body.poll.pending], [200, true]);
   assert.equal(paused(), true, 'the pause stays saved while the client works on the click');
   gate.resolve();
   await until(() => !isPaused(h, p.operationId));
-  assert.deepEqual(p.deliveries, [p.operationId]);
+  assert.deepEqual(p.deliveries, [p.operationId, p.operationId]);
   assert.deepEqual(shown(await click()), [200, 'settled_verified', false], 'the next poll collects the outcome');
-  assert.deepEqual(p.deliveries, [p.operationId]);
+  assert.deepEqual(p.deliveries, [p.operationId, p.operationId]);
+  await assertHeld();
 });
 
 test('a click ends no pause and checks no delivery while the payment, the chain or the stop does not allow it', async (t) => {
-  const { p, h, moved, stop, click, paused, refused } = await movedWorld(t);
+  const { p, h, moved, stop, click, paused, refused, assertHeld } = await movedWorld(t);
   const { db } = h.app, included = p.node.tx;
   stop.put();
   moved.move();
@@ -127,11 +134,14 @@ test('a click ends no pause and checks no delivery while the payment, the chain 
   await p.restart();
   assert.equal((await p.state()).status, 'settled_verified');
 
+  await p.services().switchOn.routeInputs.portal.restartCheck.drain();
+  assert.deepEqual([p.deliveries, paused()], [[p.operationId], true], 'the verified restart already checked delivery once');
+
   // The node no longer proves the chain.
   const { chainIdentity } = p.node;
   p.node.chainIdentity = 'f'.repeat(64);
   await click({ resume: true });
-  assert.deepEqual([p.deliveries, paused()], [[], true]);
+  assert.deepEqual([p.deliveries, paused()], [[p.operationId], true]);
   p.node.chainIdentity = chainIdentity;
 
   // The saved terms name another chain than the server's, or no longer match their saved digest.
@@ -139,20 +149,21 @@ test('a click ends no pause and checks no delivery while the payment, the chain 
   for (const [what, changed] of [['another chain', { ...named, domain: { ...named.domain, chainIdentity: 'e'.repeat(64) } }], ['another text', { ...named, note: 'TEST' }]]) {
     h.app.db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(JSON.stringify(changed), p.operationId);
     assert.deepEqual(shown(await click({ resume: true })).slice(0, 2), [409, 'recovery_held'], what);
-    assert.deepEqual([p.deliveries, paused()], [[], true], what);
+    assert.deepEqual([p.deliveries, paused()], [[p.operationId], true], what);
   }
   h.app.db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(terms, p.operationId);
 
   // A stop is on again.
   stop.put();
   assert.deepEqual(shown(await click({ resume: true })).slice(0, 2), [409, 'writes_stopped']);
-  assert.deepEqual([p.deliveries, paused()], [[], true]);
+  assert.deepEqual([p.deliveries, paused()], [[p.operationId], true]);
   stop.remove();
   assert.deepEqual(shown(await click({ resume: true })), [200, 'settled_verified', false]);
-  assert.deepEqual([p.deliveries, paused(), db === h.app.db], [[p.operationId], false, false]);
+  assert.deepEqual([p.deliveries, paused(), db === h.app.db], [[p.operationId, p.operationId], false, false]);
 
   // Each click asks for the chain, also while the buyer session of the last one is open.
   p.node.chainIdentity = 'f'.repeat(64);
   const elsewhere = await click();
-  assert.deepEqual([elsewhere.status, elsewhere.body.verification?.outcome, p.deliveries], [200, 'chain_unproven', [p.operationId]]);
+  assert.deepEqual([elsewhere.status, elsewhere.body.verification?.outcome, p.deliveries], [200, 'chain_unproven', [p.operationId, p.operationId]]);
+  await assertHeld();
 });

@@ -4,10 +4,13 @@ import {createHash} from 'node:crypto';
 import * as fs from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {captureIntent, createKeystoreWalletActions} from '../../src/wallet.mjs';
-import {makeIntent} from './wallet-worker.mjs';
-import {LISTING} from '../helpers/admitted-inputs.mjs';
-import {heldBuyer} from '../helpers/held-buyer.mjs';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
+const {captureIntent, createKeystoreWalletActions} = await import('../../src/wallet.mjs');
+const {makeIntent} = await import('./wallet-worker.mjs');
+const {LISTING} = await import('../helpers/admitted-inputs.mjs');
+const {heldBuyer} = await import('../helpers/held-buyer.mjs');
 
 const terms = {price: {kind: 'fixed', currency: 'DEM', amount: '1'}, listingId: 'listing', version: 1,
   payee: '0x' + 'a'.repeat(64), expiresAt: 123456};

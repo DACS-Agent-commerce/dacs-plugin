@@ -1,5 +1,6 @@
 // Composed payment test world with real filesystem stop guards, separate state and keystore folders,
 // real step session opener, node transport owner, wallet journal cuts, and event tracing.
+import { linkFromWrite } from './approval-link.mjs';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -675,7 +676,7 @@ export async function createPayBarrierWorld(t, {
       };
     },
   });
-  const terminal = createApprovalTerminal({ openSync: () => 9, writeSync(_fd, link) { links.push(link); return Buffer.byteLength(link); }, closeSync() {} });
+  const terminal = createApprovalTerminal({ openSync: () => 9, writeSync(_fd, text) { links.push(linkFromWrite(text)); return Buffer.byteLength(text); }, closeSync() {} });
   const getListing = async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', authorityBasis: 'pa1-in-code' } });
 
   const beforeIdx = payDriverHook.drivers.length;

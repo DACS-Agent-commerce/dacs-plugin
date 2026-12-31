@@ -1,19 +1,22 @@
-import { session, keyless, directory } from './pty-child.test.mjs';
-import { refusal, runRole } from '../helpers/server-runs.mjs';
-import { verifiedListingTerms } from '../../src/listing-terms.mjs';
-import { plainRefusal } from '../../src/outcomes.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {fixtureOffer,offeredListing} from '../helpers/fixture-seller.mjs';
-import {heldBuyer} from '../helpers/held-buyer.mjs';
 import {execFile} from 'node:child_process';
 import {mkdtempSync,realpathSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
+const { session, keyless, directory } = await import('./pty-child.test.mjs');
+const { refusal, runRole } = await import('../helpers/server-runs.mjs');
+const { verifiedListingTerms } = await import('../../src/listing-terms.mjs');
+const { plainRefusal } = await import('../../src/outcomes.mjs');
+const {fixtureOffer,offeredListing} = await import('../helpers/fixture-seller.mjs');
+const {heldBuyer} = await import('../helpers/held-buyer.mjs');
 const NOW=1_800_000_000_000,COLD=fileURLToPath(new URL('../helpers/cold-resume-child.mjs',import.meta.url));
-/** Runs one process of a purchase with the test activation and returns what it saw. This file itself keeps the shipped hold. */
+/** Runs one process of a purchase with the test activation and returns what it saw. Purchases are switched off in this file itself. */
 async function inProcess(t,job) {
   const {stdout}=await promisify(execFile)(process.execPath,[COLD,JSON.stringify(job)],{signal:t.signal,timeout:90_000,maxBuffer:16*1024*1024,
     env:{...process.env,NODE_ENV:'test',DACS_TEST_ACTIVATION_FIXTURE:'testnet-tp1'}});

@@ -191,6 +191,7 @@ test('dacs_buy with the purchase ID alone continues via resume, refuses bad or m
     next: 'resume',
     message: null,
   });
+  const shownView = { ...JSON.parse(JSON.stringify(dummyView)), labels: { ...dummyView.labels, status: "Open the approval link to review and sign the DACS Agreement with your wallet. The seller is not paid until the seller's finalized commitment is read back and you approve the payment; recording the order has its own DEM fee. If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again." } };
 
   // 1. Registered ID-form dispatch with a test-only stand-in resume: receiver preserved, frozen {purchaseId}, zero buy/getListing.
   const calls = [], reads = [];
@@ -215,7 +216,7 @@ test('dacs_buy with the purchase ID alone continues via resume, refuses bad or m
     projectListing: async r => r,
   }));
 
-  expectResult(await call('dacs_buy', { purchaseId: validId }), JSON.parse(JSON.stringify(dummyView)), false);
+  expectResult(await call('dacs_buy', { purchaseId: validId }), shownView, false);
   assert.deepEqual(calls, [['resume', true, { purchaseId: validId }, true]]);
   assert.deepEqual(reads, [validId]);
 
@@ -253,7 +254,7 @@ test('dacs_buy with the purchase ID alone continues via resume, refuses bad or m
   }
   assert.deepEqual([calls, reads], [[], []]);
 
-  // 4. Same stops: shipped 'held' activation (the real buyer in a clean child without the test activation hook), local stop, unbound ports, and missing resume member.
+  // 4. Same stops: 'held' activation (the real buyer in a child of its own with purchases switched off), local stop, unbound ports, and missing resume member.
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
   const { stdout: heldOut } = await promisify(execFile)(process.execPath, [fileURLToPath(new URL('../helpers/held-tools-child.mjs', import.meta.url)), JSON.stringify([{ purchaseId: validId }, coords, { purchaseId: 'x' }])], { timeout: 30_000 });
@@ -313,17 +314,17 @@ test('dacs_buy with the purchase ID alone continues via resume, refuses bad or m
     buyer: latched, directoryClient: { async search() { return { listings: [] }; } },
     getListing: () => assert.fail('getListing'), projectListing: async r => r,
   }));
-  expectResult(await latchedCall('dacs_purchase_status', { purchaseId: validId }), JSON.parse(JSON.stringify(dummyView)), false);
+  expectResult(await latchedCall('dacs_purchase_status', { purchaseId: validId }), shownView, false);
   assert.equal(factoryBuilt, 0);
   calls.length = 0;
-  expectResult(await latchedCall('dacs_buy', { purchaseId: validId }), JSON.parse(JSON.stringify(dummyView)), false);
+  expectResult(await latchedCall('dacs_buy', { purchaseId: validId }), shownView, false);
   assert.equal(factoryBuilt, 1);
   assert.deepEqual(calls, [['resume', true, { purchaseId: validId }, true]]);
 
   // 6. Repeated Listing order and status never call resume.
   calls.length = 0;
-  expectResult(await call('dacs_buy', coords), JSON.parse(JSON.stringify(dummyView)), false);
-  expectResult(await call('dacs_purchase_status', { purchaseId: validId }), JSON.parse(JSON.stringify(dummyView)), false);
+  expectResult(await call('dacs_buy', coords), shownView, false);
+  expectResult(await call('dacs_purchase_status', { purchaseId: validId }), shownView, false);
   assert.deepEqual(calls.map(([m]) => m), ['buy', 'status']);
 
   // 7. No wallet mode answers wallet_mode_required for the ID form too, before input check.

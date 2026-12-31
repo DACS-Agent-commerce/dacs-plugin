@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { readApprovalLink } from '../helpers/approval-link.mjs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -18,6 +19,7 @@ const path = name => fileURLToPath(new URL(name, import.meta.url));
 const self = path(''), launcher = path('../helpers/pty-launcher.py');
 const activationHook = path('../helpers/activation-hook.mjs');
 const clientHook = path('../helpers/client-hold-hook.mjs');
+const heldSwitch = path('../helpers/held-switch.mjs');
 const server = path('../../src/server.mjs'), terminalServer = path('../helpers/terminal-server.mjs'), log = process.env.BUYER_EVENTS;
 const now = 1_800_000_000_000;
 let state;
@@ -140,7 +142,7 @@ export async function answer(url, yes = true) {
 }
 
 /**
- * Buy once over stdio, with or without a terminal, and return what was seen. With `held` the server is the shipped start. Otherwise it is
+ * Buy once over stdio, with or without a terminal, and return what was seen. With `held` the server is the shipped start with purchases switched off. Otherwise it is
  * terminal-server.mjs with a test activation, and the person at the terminal says yes. `elicit` is a client that would accept every
  * question, `duplicate` a second call while the page is open, and `delay` a client that leaves before the page is ready.
  */
@@ -164,7 +166,7 @@ async function adapterChild(events, delay) {
 async function controller({ held, detached, elicit, duplicate, delay }) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'pty-')), events = join(dir, 'events');
   fs.writeFileSync(events, '');
-  const child = held ? { coords: chainCoords, args: ['--import', self, server], env: { ...keyless(dir).env, BUYER_EVENTS: events } } : await adapterChild(events, delay);
+  const child = held ? { coords: chainCoords, args: ['--import', heldSwitch, '--import', self, server], env: { ...keyless(dir).env, BUYER_EVENTS: events } } : await adapterChild(events, delay);
   const seen = () => fs.readFileSync(events, 'utf8').trim().split('\n').filter(Boolean), { coords, env } = child;
   const client = new Client({ name: 'pipe', version: '1' }, { capabilities: elicit ? { elicitation: { form: {} } } : {} });
   const result = { elicited: 0 }, links = [];
@@ -196,11 +198,12 @@ async function controller({ held, detached, elicit, duplicate, delay }) {
       } finally { listener.close(); }
       assert.ok(ready(), 'the purchase ended before its page');
       if (!delay) {
-        const bytes = Buffer.alloc(128), url = bytes.toString('utf8', 0, fs.readSync(Number(process.env.DEMO_MASTER), bytes));
+        const url = readApprovalLink(Number(process.env.DEMO_MASTER));
         assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/a\/[\w-]{43}$/);
         links.push(url);
         if (duplicate) result.duplicate = await buy();
         assert.equal(await answer(url), 200);
+        assert.notEqual(await answer(url), 200);
       }
     }
     if (!delay) {
@@ -212,6 +215,14 @@ async function controller({ held, detached, elicit, duplicate, delay }) {
     assert.match(diagnostics, /^(dacs-buyer dacs_(buy|purchase_status): [a-z][a-z0-9_]{0,63} at call\n)*$/);
     assert.ok(!links.some(url => diagnostics.includes(url.slice(-43))));
     assert.ok(!links.some(url => JSON.stringify(result).includes(url.slice(-43))));
+    for (const url of links) {
+      assert.ok(!diagnostics.includes(url) && !JSON.stringify(result).includes(url));
+      for (const root of [dir, child.fixture.storeDir]) {
+        for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+          if (entry.isFile()) assert.ok(!fs.readFileSync(join(entry.parentPath, entry.name)).includes(url));
+        }
+      }
+    }
     console.log(JSON.stringify({ ...result, events: seen(), pages: links.length }));
   } finally {
     await client.close();

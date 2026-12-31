@@ -12,14 +12,27 @@ design.
 
 ## The flow
 
-1. **Check posture.** Call `demos_network_info`. Note the network (testnet unless
-   the user opted into mainnet), whether writes are enabled, the approval method,
-   the kill switch and the daily cap remaining. If writes are disabled, explain
-   how to enable them and stop.
+1. **Check posture.**
+   - **DACS Listing purchases (testnet only):** When the plugin is configured
+     with both `purchase-only` (`DEMOS_WALLET_MODE=purchase-only`) and
+     `keystore` (`DACS_BUYER_WALLET_MODE=keystore`), skip the legacy write check
+     and use the buyer tools directly (`dacs_search`, `dacs_get_listing`,
+     `dacs_buy`, `dacs_purchase_status`). Do **not** stop because legacy
+     writes show as disabled; `purchase-only` always disables them. A normal
+     testnet purchase asks for four decisions on local approval pages (the
+     order record already costs DEM before Pay), with further prompts possible.
+     If a reply says the daily limit is missing or too low, tell the user and
+     call `demos_onboard_set_limit` only if they want to change it (setting a
+     limit approves no payment). End this branch here; the steps below are for
+     legacy writes only.
+   - **Legacy writes (or plugins not set up for Listing purchases):** Call
+     `demos_network_info`. Note the network (testnet unless the user opted into
+     mainnet), whether writes are enabled, the approval method, the kill switch
+     and the daily cap remaining. If writes are disabled, explain how to enable
+     them and stop.
 2. **Prepare.** Call the matching prepare tool:
    - DEM transfer → `demos_tx_prepare`
    - identity link → `demos_identity_proof_payload`, then `demos_identity_attest_prepare`
-   - DACS listing discovery / buyer status → `dacs_search`, `dacs_get_listing`, `dacs_buy`, `dacs_purchase_status` (only when both `purchase-only` and `keystore` buyer modes are enabled; funded purchases remain held)
    Prepare signs **nothing** and sends nothing to the network. It checks the cap
    and allow-list, quotes the fee, and returns an approval `card` (headline +
    details) and a `prepared_id`.

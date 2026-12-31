@@ -1,3 +1,4 @@
+import { linkFromWrite } from './approval-link.mjs';
 import assert from 'node:assert/strict';
 import { createApprovalTerminal } from '../../src/approval-terminal.mjs';
 
@@ -9,7 +10,11 @@ export function createPageDouble({ readLink, unavailableAt = null } = {}) {
   latch.resolve();
   const terminal = unavailableAt === null ? undefined : createApprovalTerminal({
     openSync() { if (++opened === unavailableAt) throw Error('no terminal'); return 1; },
-    writeSync(_, link) { const next = waiting.shift(); if (next) next(link); else shown.push(link); return Buffer.byteLength(link); },
+    writeSync(_, text) {
+      const link = linkFromWrite(text), next = waiting.shift();
+      if (next) next(link); else shown.push(link);
+      return Buffer.byteLength(text);
+    },
     closeSync() {},
   });
   const nextLink = terminal ? () => new Promise(resolve => { if (shown.length) resolve(shown.shift()); else waiting.push(resolve); }) : readLink;

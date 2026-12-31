@@ -6,7 +6,7 @@ import { createAnchoredTemplate, createPayWorld, openFromTemplate, settle } from
 
 const { endingTexts, KEPT } = await import('../../src/outcomes.mjs');
 const RECORDED_HELD = 'The order was recorded. The seller was not paid. After the deadline, a request for the same Listing can end this purchase.';
-const PENDING = 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.';
+const PENDING = 'This call paid nothing. The purchase could not be ended yet. To try again, call dacs_buy with this purchase ID.';
 const ending = (id, free) => `${endingTexts(id)[1]} The order fee counts toward the daily limit for the day it was reserved. ` + (free
   ? 'The amount reserved for payment is free again. It no longer counts toward the limit for the day it was reserved.'
   : 'The amount reserved for payment still counts toward the limit for the day it was reserved.');

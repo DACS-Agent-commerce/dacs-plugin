@@ -203,6 +203,20 @@ test('earlier paid purchase from the same seller with the same price passes; equ
   });
 });
 
+test('a recorded order that missed its first price approval has no uncertain payment to report', async (t) => {
+  const w = await startToDeliveryWorld(t, { settings: MANY });
+  const order = await recordedOrder(w, 'expired-first-price');
+  w.h.app.db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 3_600_000).toISOString(), order.id);
+  const view = await w.route(order, 'view');
+  assert.equal(view.status, 200);
+  assert.match(view.body.evidence.next, /recorded on the network, but its payment was not approved in time/);
+  assert.doesNotMatch(JSON.stringify(view.body.evidence), /not known whether your wallet signed or sent/);
+  assert.equal(view.body.canDecline, undefined);
+  w.h.app.services.ops.record(order.id, 'payment_handout_ungranted');
+  const uncertain = await w.route(order, 'view');
+  assert.match(uncertain.body.evidence.next, /not known whether your wallet signed or sent this payment\. The purchase stays held\./);
+});
+
 test('expired approval window checks recorded-order proof before showing outcomeUnknown on the page view', async (t) => {
   await t.test('expired recorded order with valid proof offers decline instead of outcomeUnknown', async (sub) => {
     const w = await startToDeliveryWorld(sub, { settings: MANY });

@@ -25,7 +25,7 @@ test('the purchase tools give the local instructions for each approval and payme
       const shown = text => projectSellerOutput(tool, {status, labels: {status: text}}).labels.status;
       assert.equal(typeof shown(label), 'string');
       assert.doesNotMatch(shown(label), /cancel|verify_deal|portal/);
-      if (status === 'payment_handoff') assert.equal(shown(label), 'The payment was handed to your wallet once. Check the saved purchase status. Do not pay again.');
+      if (status === 'payment_handoff') assert.equal(shown(label), 'The payment was handed to your wallet once. Do not pay again. To check it, call dacs_buy with this purchase ID.');
       assert.ok(shown(label + '!').text.startsWith(SELLER_DATA_BEGIN));
     }
   }

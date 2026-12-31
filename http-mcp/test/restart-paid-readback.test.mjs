@@ -174,7 +174,7 @@ test('with the client package held as a whole the purchase stays held after a re
   await untouched(p, rows, journal);
 });
 
-test('a restart under the stop file changes nothing; once the file is gone, a restart verifies the paused purchase but starts no delivery, and the click goes on with it once', async (t) => {
+test('a stopped restart waits and a clean restart that proves payment starts only delivery', async (t) => {
   const p = await paidPurchase(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } }), kill = join(p.w.h.config.dataDir, 'KILL');
   const token = p.services().ops.handoffTokenFor(p.operationId), post = (path, body = {}) => postJson(p.w.h, `/portal/api/purchase/${p.operationId}/${path}`, { token, ...body });
   const paused = () => p.w.h.app.db.prepare('SELECT 1 FROM stop_suspensions WHERE operation_id = ?').get(p.operationId) !== undefined;
@@ -187,10 +187,12 @@ test('a restart under the stop file changes nothing; once the file is gone, a re
   assert.equal(await p.restart(), 'verified');
   await wait(300);
   assert.deepEqual(await told(), { status: 'settled_verified', verified: true, held: false });
-  assert.deepEqual([p.deliveries, started(p), paused()], [[], 0, true], 'the file is gone, the pause is not');
-  assert.deepEqual([(await post('protocol/recheck')).body.error, p.deliveries.length], ['writes_suspended', 0], 'protocol/recheck');
-  assert.equal((await post('protocol/recheck', { resume: true })).status, 200);
-  assert.deepEqual([p.deliveries, paused()], [[p.operationId], false]);
+  await p.services().switchOn.routeInputs.portal.restartCheck.drain();
+  assert.deepEqual([p.deliveries, started(p), paused()], [[p.operationId], 1, true]);
+  const page = await post('protocol/recheck');
+  assert.equal(page.status, 200);
+  assert.equal(page.body.writesSuspended, false);
+  assert.deepEqual([p.deliveries, paused()], [[p.operationId], true]);
   nothingAsked(p);
 });
 

@@ -5,9 +5,71 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { paidDeliveryWorld } = await import('./helpers/node-change-delivery-world.mjs');
-const { recheckClick } = await import('./helpers/node-change-world.mjs');
+const { isPaused, recheckClick, stopFile } = await import('./helpers/node-change-world.mjs');
+const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const { finished } = await import('./helpers/relinked-purchase-world.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');
+
+for (const readOnly of [false, true]) {
+  test(readOnly ? 'a read-only page hides the saved pause after automatic delivery'
+    : 'one page check resumes a paused automatic delivery and verifies its evidence', async t => {
+    const { h, world, purchase, protocol, wallets, txHash, report, shows } = await paidDeliveryWorld(t);
+    const { operationId: id, accountId } = purchase, { ops, switchOn } = h.app.services;
+    const token = ops.handoffTokenFor(id), payment = world.coordinates.get(id), stop = stopFile(h);
+    const timer = switchOn.routeInputs.portal.restartCheck;
+    const pass = async () => {
+      world.clock += 16_000;
+      await timer.retryPaid(new AbortController().signal, 20);
+      await timer.drain();
+    };
+    world.forget();
+    stop.put();
+    await pass();
+    assert.ok(isPaused(h, id));
+    assert.equal(world.sends.length, 0);
+    stop.remove();
+
+    // The timer can read the report before the node shows the delivery evidence.
+    const pending = world.readDeliveryEvidence;
+    shows();
+    world.readDeliveryEvidence = pending;
+    await pass();
+    assert.equal(protocol().stage, 'delivery-ready');
+    assert.equal(world.sends.length, 1);
+    assert.ok(isPaused(h, id));
+    if (readOnly) world.clock = Date.parse(ops.get(accountId, id).handoffExpiresAt) + 1;
+    shows();
+
+    const views = [], checks = [];
+    const page = portalHarness(null, null, { auto: false, token, fixture: ops.get(accountId, id),
+      async transport(path, options) {
+        const response = await fetch(h.origin + path, options);
+        if (path.endsWith('/view')) views.push(await response.clone().json());
+        if (path.endsWith('/protocol/recheck')) checks.push({
+          resume: JSON.parse(options.body).resume, status: response.status, view: await response.clone().json(),
+        });
+        return response;
+      } });
+    await page.start(id);
+    assert.equal(Boolean(views[0].linkReadbackOnly), readOnly);
+    assert.equal(checks.length, 0);
+    assert.ok(isPaused(h, id), 'opening the page keeps the pause');
+    const button = page.document.getElementById('flow').querySelector('[id="dacs-recheck"]');
+    assert.ok(button && !button.disabled);
+    await button.fire('click');
+    assert.equal(checks[0].status, 200, checks[0].view.error);
+    assert.equal(views[0].writesSuspended, !readOnly);
+    assert.equal(checks[0].resume, readOnly ? undefined : true);
+    assert.equal(checks.at(-1).view.writesSuspended, false);
+    assert.equal(isPaused(h, id), readOnly);
+    const stage = readOnly ? 'delivery-ready' : 'delivered';
+    assert.deepEqual([protocol().stage, checks.at(-1).view.evidence.protocol.stage], [stage, stage]);
+    assert.deepEqual(protocol().delivery.report, report);
+    assert.equal(world.sends.length, 1);
+    assert.deepEqual([payment.handoffs, payment.reportedTxHash, world.coordinates.get(id)], [1, txHash, payment]);
+    assert.deepEqual([[...world.transfers.keys()], wallets(), page.wallet], [[txHash], [0, 0, 0, 0], []]);
+  });
+}
 
 test('the page saves the delivery of a paid purchase, and the next purchase of the same buyer pays once', async t => {
   const { h, world, buyer, purchase, protocol, wallets, txHash, report, shows } = await paidDeliveryWorld(t);

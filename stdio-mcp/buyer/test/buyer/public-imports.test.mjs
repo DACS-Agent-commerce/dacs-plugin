@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import {basename} from 'node:path';
 import ts from 'typescript';
-import {heldBuyer} from '../helpers/held-buyer.mjs';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
+const {heldBuyer} = await import('../helpers/held-buyer.mjs');
 
 const source = name => new URL('../../src/' + name, import.meta.url);
 const read = url => readFileSync(url, 'utf8');

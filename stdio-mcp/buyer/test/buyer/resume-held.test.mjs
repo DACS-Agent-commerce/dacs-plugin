@@ -1,12 +1,13 @@
-// With the shipped activation a purchase is not continued, and nothing of it is read.
+// With purchases switched off a purchase is not continued, and nothing of it is read.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+await import('../helpers/held-switch.mjs');
 const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
 const { createBuyerAdapter, unboundPurchasePorts } = await import('../../src/buyer-adapter.mjs');
 const { createPayDriver } = await import('../../src/engine-pay.mjs');
 
-test('resume is refused with the shipped activation before any port is used', async () => {
+test('resume is refused while purchases are switched off, before any port is used', async () => {
   const used = [], port = name => new Proxy({}, { get: (_target, member) => (...args) => { used.push([name, member, args]); throw new Error(`${name}.${String(member)}`); } });
   const names = ['service', 'protocol', 'readers', 'savedPurchases', 'lane', 'guard', 'gates', 'journal', 'page', 'clock', 'resuming'];
   const calls = ['runStepFrame', 'resumeStartStage', 'mapPurchaseView', 'outcomeOf', 'countsToday'];
@@ -17,7 +18,7 @@ test('resume is refused with the shipped activation before any port is used', as
   assert.deepEqual(used, []);
 });
 
-test('adapter resume checks the ID and shipped activation before reading the claim mark or journal', async () => {
+test('adapter resume checks the ID and the purchase switch before reading the claim mark or journal', async () => {
   const used = [], base = unboundPurchasePorts();
   const journal = {
     ...base.journal,

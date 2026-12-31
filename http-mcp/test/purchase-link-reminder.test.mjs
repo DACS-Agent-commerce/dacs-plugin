@@ -71,7 +71,7 @@ test('the elapsed reminder reflects a local refusal with an empty payment histor
   await page.querySelectorAll('button').find(button => button.text === 'Send payment from wallet').fire('click');
   assert.deepEqual(calls, ['connect', 'sendTransaction', 'readEffectHistory'], document.getElementById('log').text);
   assert.deepEqual(checks, ['payment', 'payment']);
-  assert.match(page.text, /nothing was sent.*nothing was paid/i);
+  assert.match(page.text, /the price was not sent to the seller.*storage and network fees/i);
   assert.match(page.text, /cannot approve anything new/i);
   assert.doesNotMatch(page.text, /report a payment automatically|status is unknown|ask to cancel/i);
 });

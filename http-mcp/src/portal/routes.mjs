@@ -39,6 +39,7 @@ import { assertAgreementMode } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES } from './agreement-create-delivery.mjs';
+import { unpaidPurchase } from '../sdk/unissued-purchase.mjs';
 import { createPaymentNotSent } from '../sdk/payment-not-sent.mjs';
 import { createRecoveryRows } from '../sdk/purchase-recovery.mjs';
 import { CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, RECORDED_PAYMENT_UNKNOWN_TEXT, WITHDRAWN_SIGNED_CREATE_TEXT, WITHDRAWN_UNKNOWN_TEXT, canReleaseRetired, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
@@ -556,11 +557,21 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
     ...extra,
   });
+  // The missed approval message alone is enough only before the first price approval or handoff.
+  const missedFirstApproval = ({ id: operationId, accountId, status, state }) => {
+    if (status !== 'awaiting_approval' || !state?.protocol?.agreement?.anchorReceipt || !state.protocol.commitment) return false;
+    try {
+      return !db.prepare('SELECT 1 FROM approvals WHERE operation_id = ?').get(operationId)
+        && !db.prepare('SELECT 1 FROM challenges WHERE consumed_by = ? AND purpose = ?').get(operationId, PURPOSES.APPROVE_PURCHASE)
+        && unpaidPurchase({ db, coordinates: paymentCoordinates(), signedLane, accountId, operationId });
+    } catch { return false; }
+  };
   const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, paymentUnknown, deliveryOpen, earlierVersion, nodeChanged, suspendedProof } = shown,
     answer = answerView(operation, {}, sellerIdentity, shown),
     recoveryHeld = isRecoveryHeld(operation), linkChanged = isLinkChanged(operation),
     deliveryReadback = shown.linkReadbackOnly && status === 'settled_verified',
-    paused = Boolean(stopGuard?.isSuspended(operation.id) || (deliveryReadback && operation.state?.protocol?.sellerSuspension)),
+    paused = Boolean((!shown.deliveryResuming && (!deliveryReadback || deliveryOpen || operation.state?.protocol?.sellerSuspension)
+      && stopGuard?.isSuspended(operation.id)) || (deliveryReadback && operation.state?.protocol?.sellerSuspension)),
     paymentStopped = (status === 'awaiting_approval' || status === 'approved') && Boolean(stopGuard?.stoppedNow()),
     expiredPause = endPurchase && paused && status === 'expired' && !outcomeUnknown && !earlierVersion && hasRunOut(operation, now),
     cancelledPause = paused && status === 'cancelled' && !outcomeUnknown && !earlierVersion && !extra.walletRelease,
@@ -582,7 +593,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       : suspended ? suspendedPurchaseText({ ...suspendedProof, held: Boolean(shown.held), stopped })
       : canCancelRecorded ? recordedOrderHeldText({ onPage: true })
       : shown.recordedOrderEnded ? recordedOrderEndedText(operation.id) : null,
-    unknown = outcomeUnknown ? `${paymentUnknown ? paymentOutcomeUnknownText(operation.id) : outcomeUnknownText(operation.id, shown.timeOver, { request: shown.request, provable: shown.provable })}${!paymentUnknown && shown.request === 'anchored' ? ` ${RECORDED_PAYMENT_UNKNOWN_TEXT}` : ''}` : null,
+    warnAboutPayment = outcomeUnknown && !paymentUnknown && shown.request === 'anchored'
+      && (recoveryHeld || linkChanged || shown.held || !shown.timeOver || !missedFirstApproval(operation)),
+    unknown = !outcomeUnknown ? null : paymentUnknown ? paymentOutcomeUnknownText(operation.id)
+      : outcomeUnknownText(operation.id, shown.timeOver, { request: shown.request, provable: shown.provable })
+        + (warnAboutPayment ? ` ${RECORDED_PAYMENT_UNKNOWN_TEXT}` : ''),
     // The sentence about a changed node stands after the text of the state and never in its place. A paid purchase also names a network
     // that is not proven; an open payment names it with its payment status.
     // The client's text of an ended purchase does not stand beside an outcome that is not known.
@@ -683,7 +698,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const stopped = Boolean(stopGuard?.rawStopped());
     const readback = readbackOnly(operation);
     if (stopped) stopGuard.commitObservation({ operationId: operation.id, route: 'auto/recheck', cause: 'stopped' });
-    else if (readback && stopGuard?.isSuspended(operation.id)) return pausedRead(operation, req.body?.token, 'auto/recheck');
+    else if (stopGuard?.isSuspended(operation.id) && (readback || (!isLinkChanged(operation, true) && shownAs(operation, operation.status).deliveryResuming))) return pausedRead(operation, req.body?.token, 'auto/recheck');
     else stopGuard?.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
     const readOnly = stopped || sellerReview(operation.state?.protocol);
     const delivery = !readOnly && restartCheck?.delivering?.(operation.id);
@@ -1209,7 +1224,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.post('/portal/api/purchase/:id/protocol/recheck', json, readApi(async (req, _res, callClient) => {
     const operation = purchases.portalOperation(id(req), token(req));
     const readback = checkAccess(operation, 'protocol/recheck', req.body) === 'readback';
-    if (readback && stopGuard?.isSuspended(operation.id)) return pausedRead(operation, token(req), 'protocol/recheck');
+    // On a live link only the original page may follow a delivery the server has already started.
+    if (stopGuard?.isSuspended(operation.id) && (readback || (!asksToResume(req.body) && !isLinkChanged(operation, true)
+      && restartCheck?.deliveryStarted?.(operation.id) && shownAs(operation, operation.status).deliveryResuming))) {
+      return pausedRead(operation, token(req), 'protocol/recheck');
+    }
     if (req.body?.resume !== undefined && req.body.resume !== true) throw new OperationError('invalid_request', 'resume must be true when present');
     const isResume = req.body?.resume === true, sdkSuspension = operation.state?.protocol?.sellerSuspension ?? null, givenId = req.body?.resumeSuspensionId;
     let resume = null, resuming = false;

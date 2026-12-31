@@ -42,6 +42,7 @@ export const LOG_EVENT_FIELDS = Object.freeze({
   portal_stop_check_failed: [],
   tp1_authority_refused: ['code'],
   tp1_startup_binding_refused: ['code', 'cause'],
+  sdk_purchases_off_open_orders: ['paidUndelivered', 'handedOut', 'paused'],
   payment_handout_close_failed: ['operationId', 'cause'],
   payment_close_unavailable: ['cause'],
   payment_close_refused: ['step', 'cause'],

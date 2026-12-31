@@ -233,7 +233,7 @@ function changeFolder(root, {stop, stateDir}) {
 export async function startEntry(given) {
   const options = checkedOptions(given), scenario = scenarioOf(options.directoryScenario), root = mkdtempSync(join(tmpdir(), 'entry-')), {countsPath} = filesIn(root);
   const live = new AbortController(), purchase = Promise.withResolvers();
-  const expected = options.activation === 'none' ? [] : [{kind: 'dacs-test-activation', heldConstant: STDIO_PURCHASE_ACTIVATION, activationValue: options.activation}];
+  const expected = options.activation === 'none' ? [] : [{kind: 'dacs-test-activation', shippedValue: STDIO_PURCHASE_ACTIVATION, activationValue: options.activation}];
   let program, protocol, closing, errors = '', isRunning = false, hasPurchase = false;
   const checkActivation = () => { if (!isDeepStrictEqual(program.messages, expected)) throw new Error('the activation read back is not the one asked for'); };
 

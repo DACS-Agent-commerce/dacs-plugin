@@ -99,15 +99,20 @@ stays as it is, and its page and its status answer from the saved records. The n
 `recovery_generation_changed`, and from then on its payment is not read back from the chain. A purchase that was held with
 `recovery_readback_only` before its wallet was linked again is still read back until the next start.
 
-The plain check signs nothing with the wallet and sends nothing to the chain. It reads the node, and it may ask the seller
-for the delivery: one HTTPS request with the hash of the payment, the capability that the seller issued for the session and
-the delegation that the wallet signed when the session began. This server adds no signature; the seller signs its answer.
-The seller is asked while no final delivery is saved, with a new request as long as its answer is that the delivery is
-pending, and only within the time of the purchase's approval and over the node connection that the approval was given on.
-A restart opens a new connection. From then on, with or without a new link, a check asks the seller nothing: an answer saved
-before the restart is read back from the chain and the delivery saved, and without one the purchase stays paid with no
-delivery saved. Once the delivery and the signed records it was read from are saved, a check reads the chain and asks the
-seller for nothing. While one of those records is missing, a check may ask for it, a limited number of times.
+The plain check reads the node. It signs nothing with the wallet and sends nothing to the chain.
+With purchases on, the same check may look up a saved reply from the seller and retry the payment report over HTTPS.
+Neither request pays again. The seller signs its reply.
+New seller steps are limited to the purchase's approval deadline and require
+the durable journal, buyer, profile, node, transport authority, terms and fee
+limits to match what was saved (the app ties each buyer session to its durable
+journal). If a restart changes any of those, a check does not start new seller
+steps. After a seller commitment is saved, committed payment reporting,
+saved-answer lookup and retries can still run after the link expires.
+Delivery can remain pending even with a saved reply. The server saves delivery
+only after it verifies the signed records against the chain.
+Once the delivery and the signed records it was read from are saved, a check
+reads the chain and asks the seller for nothing. While one of those records is
+missing, a check may ask for it, a limited number of times.
 
 ## Cancel after a restart
 

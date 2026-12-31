@@ -8,8 +8,11 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
 // First, because its hooks must stand before anything loads the client.
-import {approve, awaitingApproval, createWorld, DAY, party, pay, prepare, READ_BACK, releaseGuard, report, setStage} from './purchase-world.mjs';
+const {approve, awaitingApproval, createWorld, DAY, party, pay, prepare, READ_BACK, releaseGuard, report, setStage} = await import('./purchase-world.mjs');
 
 const {createLocalPurchaseAccount} = await import('@kynesyslabs/dacs-client');
 const {foreignLock, purchaseId} = await import('./store-fixture.mjs');
@@ -101,8 +104,15 @@ test('each saved purchase is shown as saved and never as verified, on any node a
       assert.deepEqual([view.verified, view.labels.verification], [false, LABELS[address]], name);
       assert.ok([view, view.labels, view.outcome].every(Object.isFrozen), name);
       const projected = JSON.parse(JSON.stringify(view));
+      const linkTail = view.outcome.class === 'progress' && view.outcome.transportInvoked === false
+        ? ' If the link is gone, call dacs_buy with this purchase ID to check it again. A purchase that cannot go on can end 30 minutes after its start. Then buy the Listing again with new_purchase set to true.'
+        : view.outcome.class === 'held' || view.outcome.class === 'unknown'
+          ? ' If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again.'
+          : '';
       const help = {
-        awaiting_approval: 'Open the approval link to review the exact terms before you approve the payment.',
+        agreement_pending: "Open the approval link to review and sign the DACS Agreement with your wallet. The seller is not paid until the seller's finalized commitment is read back and you approve the payment; recording the order has its own DEM fee." + linkTail,
+        settled_verified: 'One node reports that your payment is on the network. That is not finality and no proof of delivery. Do not pay again. If nothing was delivered yet, call dacs_buy with this purchase ID to check again. If it stays that way, ask the seller and give them this purchase ID.',
+        awaiting_approval: 'Open the approval link to review the exact terms before you approve the payment.' + linkTail,
         approved: 'You approved the payment. Check the saved purchase status before taking any further action.',
         broadcast_reported: 'Your wallet reported a transaction. The saved purchase does not yet show whether the node included it. Do not pay again.',
         payment_uncertain: 'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.',

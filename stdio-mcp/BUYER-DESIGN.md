@@ -3,8 +3,8 @@
 This note explains who signs, who sends, what is kept, and what a restart does in
 the buyer server. [BUYER.md](BUYER.md) explains how to install and run it.
 
-**Funded purchases are closed.** `STDIO_PURCHASE_ACTIVATION` in
-`buyer/src/activation.mjs` is `held`. In keystore mode, `buyer/src/wallet-seam.mjs`
+**Purchases are open on the testnet.** `STDIO_PURCHASE_ACTIVATION` in
+`buyer/src/activation.mjs` is `testnet-tp1`. With the value `held`, `buyer/src/wallet-seam.mjs`
 refuses `start` and `purchase` with `funded_purchase_unavailable` without loading a
 key, and `dacs_buy` answers with the same code before it opens a page, a store or a
 wallet.
@@ -34,8 +34,10 @@ SDK client:  prepare ──> [guarded signer] ──> transmit ──> read back
 - **Today:** `buyer/src/server.mjs` checks the purchase switch before it asks
   `createPurchaseFactory` in `buyer/src/runtime.mjs` for the buyer adapter. The
   factory connects the adapter to the client purchase service, approval guard
-  and reservation lane. The switch is held. A status request reads the saved
-  purchase without opening the wallet or asking the node.
+  and reservation lane. The switch allows testnet purchases. A status request
+  reads the saved purchase and asks for no approval; only while its payment may
+  be out does it also ask the chain when purchases are open and preflight
+  checks pass.
 
 ## Where each check runs
 
@@ -43,8 +45,8 @@ SDK client:  prepare ──> [guarded signer] ──> transmit ──> read back
 | --- | --- | --- |
 | Pinned testnet chain | `createTestnetAdmission` (`buyer/src/admission.mjs`) | `admit` runs at keystore startup and before chain reads; `approval-guard.mjs` calls `beforeSignature` through the guard connected by the purchase factory |
 | Local human approval | `createBuyerServerFromEnv` (`buyer/src/server.mjs`), `page.mjs`, `approval-terminal.mjs` | Runs on `/dev/tty` and loopback HTTP; links live in memory |
-| Terms unchanged | `buyer/src/buyer-adapter.mjs` | Reads and checks the Listing again before the first approval page; the page shows the saved terms. Runs only once purchases open |
-| Single unresolved write and budget hold | `buyer/src/journal.mjs`, `buyer/src/reservation-lane.mjs` | Keystore mode opens journal and ledger; funded writes are held |
+| Terms unchanged | `buyer/src/buyer-adapter.mjs` | Reads and checks the Listing again before the first approval page; the page shows the saved terms |
+| Single unresolved write and budget hold | `buyer/src/journal.mjs`, `buyer/src/reservation-lane.mjs` | Keystore mode opens journal and ledger with the first purchase call |
 
 ## What is kept
 

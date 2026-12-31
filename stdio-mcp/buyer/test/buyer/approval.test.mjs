@@ -26,14 +26,16 @@ test('approval one writes the whole link to the terminal once, activates the pag
 test('a failed open, a thrown write and a short write each leave no live link, no activation and no wallet call', async () => {
   const written = ['acquire', 'prepare', 'prepared', 'write', 'cancel', 'close'];
   assert.deepEqual((await run('terminalFaults')).map(({ links, ...row }) => { assert.ok(links.every(status => status !== 200)); return row; }), [['open', ['acquire']], ['throw', written], ['short', written]]
-    .map(([terminalFault, events]) => ({ terminalFault, code: NO_TERMINAL, events, effects: 0, ended: 0, status: 'agreement_pending', view: 'purchase_in_progress' })));
-  assert.deepEqual(await run('terminalRepeat'), { code: NO_TERMINAL, repeat: 'purchase_in_progress', isSame: true, cards: 0, operations: 1 });
+    // Without a terminal the refusal comes before anything is saved. A write can only fail later, when the purchase is saved.
+    .map(([terminalFault, events]) => ({ terminalFault, code: NO_TERMINAL, events, effects: 0, ended: 0, ...terminalFault === 'open' ? { status: null, view: null } : { status: 'agreement_pending', view: 'purchase_in_progress' } })));
+  assert.deepEqual(await run('terminalRepeat', { terminalFault: 'throw' }), { code: NO_TERMINAL, saved: 1, repeat: 'purchase_in_progress', isSame: true, cards: 0, operations: 1 });
+  assert.deepEqual(await run('terminalRepeat', { terminalFault: 'open' }), { code: NO_TERMINAL, saved: 0, repeat: 'start_reached', isSame: false, cards: 1, operations: 1 });
 });
 
-test('approval one gives the real page an integer deadline equal to the stored expiry, and an elapsed or unreadable stored expiry refuses before the terminal or the page', async () => {
+test('approval one gives the real page an integer deadline equal to the stored expiry, and an elapsed or unreadable stored expiry refuses before the page and closes the terminal unused', async () => {
   // The client itself then ends the purchase: as expired when it can read that the time is over, and else as cancelled.
   assert.deepEqual(await run('deadline'), [['elapsed', 'approval_expired', 'expired'], ['past', 'approval_expired', 'expired'], ['word', 'approval_expiry_invalid', 'cancelled'], ['empty', 'approval_expiry_invalid', 'cancelled'], ['beyond', 'approval_expiry_invalid', 'cancelled']]
-    .map(([name, code, status]) => ({ name, code, events: [], effects: 0, prompts: 0, status, isReadable: true })));
+    .map(([name, code, status]) => ({ name, code, events: ['acquire', 'close'], effects: 0, prompts: 0, status, isReadable: true })));
 });
 
 test('the page handle and the terminal lease are closed after every approval outcome', async () => {
@@ -79,8 +81,8 @@ test('the first approval shows the whole text to sign, its full hash and the pai
     lengths.push(length);
   }
   assert.equal(lengths[1] - lengths[0], 64 - 'fixture-report'.length + 15);
-  assert.deepEqual(await run('unshowable'), { marked: { code: 'approval_card_invalid', message: plainRefusal('approval_card_invalid'), events: [], status: 'agreement_pending' },
-    refused: { code: 'buyer_access_closed', message: 'this wallet has no access now', events: [], status: 'agreement_pending' } });
+  assert.deepEqual(await run('unshowable'), { marked: { code: 'approval_card_invalid', message: plainRefusal('approval_card_invalid'), events: ['acquire', 'close'], status: 'agreement_pending' },
+    refused: { code: 'buyer_access_closed', message: 'this wallet has no access now', events: ['acquire', 'close'], status: 'agreement_pending' } });
 });
 
 test('hostile seller text is marked untrusted and cannot pass as an approval fact', async () => {
@@ -109,11 +111,16 @@ test('a missing, damaged or used-up daily limit refuses before the first page', 
   assert.deepEqual(Object.fromEntries(Object.entries(refused).map(([name, { code }]) => [name, code])), codes);
   for (const [name, { code, message, tool, ...rest }] of Object.entries(refused)) {
     // Only a limit that is there and readable can be used up. Then the price comes from the saved terms, so the purchase is saved, and without a page.
+    // The terminal is checked before that save, and only then.
     const saved = code === FULL ? 1 : 0;
-    assert.deepEqual(rest, { cards: 0, terminals: 0, prompts: 0, operations: saved, listing: saved, effects: 0, isUnchanged: true }, name);
+    assert.deepEqual(rest, { cards: 0, terminals: saved, prompts: 0, operations: saved, listing: saved, effects: 0, isUnchanged: true }, name);
     assert.equal(message, code === RECORD ? RECORD : plainRefusal(code), name);
     assert.deepEqual(tool, { result: { code, ...code !== RECORD && { message } }, isError: true }, name);
-    for (const word of [storeDir, '/', '.json', 'SpendCapError', 'DEMOS_']) assert.ok(!JSON.stringify([message, tool]).includes(word), `${name}: ${word}`);
+    // The fixed text names only the documented setting and file names, never a path, another file/env name, or an amount of this computer.
+    const serialized = JSON.stringify([message, tool]);
+    for (const word of [storeDir, '/', 'SpendCapError']) assert.ok(!serialized.includes(word), `${name}: ${word}`);
+    const restText = serialized.replaceAll('limits.json', '').replaceAll('DEMOS_DAILY_CAP_DEM', '').replaceAll('DEMOS_STATE_DIR', '');
+    for (const word of ['.json', 'DEMOS_']) assert.ok(!restText.includes(word), `${name}: undocumented ${word}`);
   }
   assert.equal(new Set(Object.values(codes).map(plainRefusal)).size, 4, 'two of the texts read the same');
   assert.deepEqual([enough.code, enough.cards, enough.operations], ['start_reached', 1, 1]);

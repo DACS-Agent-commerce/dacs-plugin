@@ -1,6 +1,7 @@
 // A buyer with one payment that was sent and has no result, over a scripted node, Directory and seller, for tests of what a start does with
 // it. The purchase factory, its adapter, guard, journal, ledger, store and client are the real ones. A seller command runs through the client's
 // real HTTPS connector over a scripted socket, so the client's own limits end a wait. Import this module before any module of the buyer.
+import { linkFromWrite } from './approval-link.mjs';
 import assert from 'node:assert/strict';
 import { channel } from 'node:diagnostics_channel';
 import { EventEmitter } from 'node:events';
@@ -220,14 +221,15 @@ export async function createPaymentWorld(t) {
 
   // The client's own loader takes the wallet code first, so the count comes after it.
   const keystorePath = await writeBuyerKeystore(files, nodeFetch, clock), keyUses = await countKeyUses(t), pages = [], visits = [];
-  const terminal = createApprovalTerminal({ openSync: () => 9, closeSync() {}, writeSync(_fd, link) {
+  const terminal = createApprovalTerminal({ openSync: () => 9, closeSync() {}, writeSync(_fd, text) {
+    const link = linkFromWrite(text);
     const number = pages.push(link);
     visits.push(nextTurn().then(async () => {
       await (await nativeFetch(link)).text();
       await world.onPage(number);
       await nativeFetch(`${link}/approve`, { method: 'POST', headers: { origin: new URL(link).origin } });
     }).catch(() => {}));
-    return Buffer.byteLength(link);
+    return Buffer.byteLength(text);
   } });
   const env = { DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '1000', DEMOS_STATE_DIR: stateDir,
     DEMOS_KEYSTORE: keystorePath, DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE, DEMOS_RPC_URL: RPC_URL, DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN };

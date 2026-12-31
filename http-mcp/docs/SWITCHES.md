@@ -4,12 +4,9 @@ A simple feature switch is a default-off `off`/`on` enum or a `0`/`1` flag.
 It may hold (refuse) one value at load time, and it has no rule that involves
 another variable. Each one is a single file, `src/switches/<ENV NAME>.switch`.
 `loadConfig` reads these files synchronously, in a fixed order, and returns each
-value under the switch's config key. Deploy tooling (`validate-package`,
-`preflight-env`, the deploy tests) merges the files into the env contract.
-Both read the files with the same parser, `src/switch-files.mjs`, taken from
-the package being checked. `validate-package` runs it in a confined child
-process (see "What validate-package runs"); `preflight-env` and the tests load
-it into their own process.
+value under the switch's config key. This repository does not include the deployment
+checks (`validate-package`, `preflight-env` and the deployment tests).
+The image build does not run them.
 Adding a switch therefore touches no shared line in `src/config.mjs`,
 `deploy/env-contract.json` or the operator env example
 (deploy/dacs-chatgpt.env.example), so two such PRs merge cleanly into main
@@ -47,7 +44,7 @@ run; the ledger switch has `order` 26 so that its parsed value is ready there.
 ### The SDK purchases switch
 
 `DACS_SDK_PURCHASES` (`config.sdkPurchases`) is an `off`/`on` enum. It is `off`
-by default and in a deployment (`deployValue` is `off`); `1`, `true` and an
+by default, and an operator can deploy it with `on` (`deployValue` is `null`); `1`, `true` and an
 empty value are refused. It is the plugin's own setting for running purchases
 through the SDK client's purchase service.
 
@@ -85,7 +82,7 @@ keeps relay access only for the current unlock. The native relay admits signed
 phases only through signed admission over the registered keyless relay; otherwise they return 403.
 
 With `testnet-tp1` the wallet can sign a payment. While `DACS_SDK_PURCHASES` is off,
-as shipped, every purchase is refused. The server accepts a payment only when the signed Agreement
+the default, every purchase is refused. The server accepts a payment only when the signed Agreement
 record of the same purchase is saved. A refused payment is not sent.
 
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
@@ -111,7 +108,7 @@ An enabled start looks like this. It is an example, not a deployment value:
 DACS_SDK_PURCHASES=on
 DACS_CHAIN_RPC_URL=https://demos-testnet-rpc.example.invalid
 DACS_CHAIN_NETWORK=demos-testnet
-DACS_EMBEDDED_WALLET_WRITES=testnet-held
+DACS_EMBEDDED_WALLET_WRITES=testnet-tp1
 DACS_TP1_TRANSPORT_AUTHORITY=tp1-node
 DACS_INTENT_APPROVAL=on
 DACS_PORTAL_AUTO_ADVANCE=off
@@ -135,12 +132,14 @@ binding that times out, cannot reach the node, cannot read
 listens, `/health` shows `sdkPurchases.binding` as `{ state: 'refused', code }`,
 and every purchase action answers that code until a restart.
 
-The shipped bin, only with `on`, imports the recorder subpath once before it
-reads the configuration and passes it to `loadConfig` as `recorderNamespace`.
-A client without that subpath is refused as the missing part above
-(`sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder`); any
-other import error stops the bin with its own error. With `off` it imports
-nothing.
+The shipped bin imports the recorder subpath once before it reads the
+configuration and passes it to `loadConfig` and `createApp` as
+`recorderNamespace` whether the switch is `on` or `off`. Only
+`ERR_PACKAGE_PATH_NOT_EXPORTED` is tolerated, leaving `recorderNamespace` null.
+With `on`, a client without that subpath is refused as the missing part above
+(`sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder`); with
+`off`, the recorder is optional. Any other import error stops the bin with its
+own error.
 
 With `off`, the app builds no purchase service, wallet relay, seller transport
 or listing verifier:
@@ -154,11 +153,32 @@ or listing verifier:
   routes are mounted. A well-formed request answers 409 `sdk_purchases_off`, and
   no relay capability is issued;
 - `/health` reports `sdkPurchases: { switch: "off", evidence: "unavailable" }`.
+  If paid, undelivered orders or orders whose payment was handed to a wallet
+  (`payment_handoff`, `broadcast_reported`, `payment_uncertain`) are open when
+  the server starts with `off` (paused or not, counted after
+  `stopGuard.start()` so pauses saved by a start with `KILL` present are
+  included), it requests one `sdk_purchases_off_open_orders` warning at startup
+  (printed if `DACS_LOG_LEVEL` permits `warn`; `error` and `silent` filter it out)
+  with numeric counts only (`paidUndelivered`, `handedOut`, `paused`; no order
+  numbers and no wallet) and adds `openOrders: { paidUndelivered, handedOut, paused }` to
+  `sdkPurchases` in `/health`. Paid orders with a rejected claim, evidence or
+  delivery (or any stage ending in `-rejected` or `-failed`) and unpaid
+  `agreement_pending` orders whose Agreement request a wallet has fetched are
+  not in this count. No order is changed by that start. Those orders go on only
+  after `DACS_SDK_PURCHASES=on` is set again with the same data folder, node
+  address, transport authority and fee limits. Orders counted in `paused` do
+  not go on by themselves after opening again: remove the stop file (`KILL`),
+  then click "Re-check DACS steps" on each paused order's page while its link
+  is live.
+
+To close buying by restarting with `off`, set `DACS_EMBEDDED_WALLET_WRITES=off`
+together with `DACS_SDK_PURCHASES=off`. Leaving
+`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1` with `DACS_SDK_PURCHASES=off` refuses
+startup (`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 requires DACS_SDK_PURCHASES=on`).
 
 Directory search, accounts, identity reads and identity actions work as usual.
 
-`createApp` given a configuration with `on` (test fixtures only, since
-`loadConfig` refuses it) builds the switch-on composition in
+`createApp` given a configuration with `on` builds the switch-on composition in
 `src/sdk/switch-on.mjs`:
 
 - Before it opens the database it refuses to start with `fee_ceiling_required`
@@ -179,25 +199,33 @@ Directory search, accounts, identity reads and identity actions work as usual.
   within 10 seconds. The node connection's transport authority label is
   `DACS_TP1_TRANSPORT_AUTHORITY`, a plain token the operator sets; it has no
   default. The result is kept as `services.switchOn.startupResult`.
-- If that binding fails, the server stays up. Purchase views answer as with
-  `off`, and every purchase action answers a bare `tp1_*` code until a restart:
-  `tp1_local_binding_invalid` for a missing or invalid transport authority or
-  endpoint, `tp1_authority_timeout`, `tp1_enrollment_unreadable` or
-  `tp1_enrollment_invalid`, the node's own `tp1_*` refusal, or
-  `tp1_authority_failed` when the node could not be read. The wallet report
-  answers 503 `not_configured` with that code as `details.reason`. `/health`
-  reports `binding: { state: "refused", code }`, or `{ state: "bound", recordId }`.
+- With buying on, an invalid RPC URL can stop startup with a configuration error.
+  If the client rejects the endpoint or transport authority, the server exits
+  with status 2 and reports `tp1_local_binding_invalid`.
+  If the remote binding fails after the local connection is created, the server
+  stays up: purchase views answer as with `off`, and every purchase action
+  answers a bare `tp1_*` code until a restart: `tp1_authority_timeout`,
+  `tp1_enrollment_unreadable` or `tp1_enrollment_invalid`, the node's own
+  `tp1_*` refusal, or `tp1_authority_failed` when the node could not be read.
+  The wallet report answers 503 `not_configured` with that code as
+  `details.reason`. `/health` reports `binding: { state: "refused", code }`, or
+  `{ state: "bound", recordId }`.
 - After a successful binding, the purchase page and status tools can read
   saved purchases. Status and evidence use a live buyer session if one
   exists and otherwise share a read-only service.
   Unlinking the wallet ends access to the page and verification. The account
   can still read its own status.
 - New purchase links last seven days from creation. Save or print the report
-  before the link expires. Approval has its own, shorter deadline. Without a
-  live link, the page, `get_purchase_status` and `verify_deal` return
-  `not_found`. In `get_account_status`, purchases among the account's 20 most
-  recent operations still show their ID, last saved status, listing, amount
-  and update time. The transaction hash, receipt and delivery are unavailable.
+  before the link expires. Approval has its own, shorter deadline. After the
+  link expires, an order whose payment is out (`payment_handoff`,
+  `broadcast_reported`, `payment_uncertain`), a paid order with delivery
+  still open, or a `settled_verified` `delivery-ready` order with a saved report
+  can still be read when the client admits it (readback only; it does not permit
+  resuming or withdrawing approval). For other orders the page,
+  `get_purchase_status` and `verify_deal` return `not_found`. In
+  `get_account_status`, purchases among the account's 20 most recent
+  operations still show their ID, last saved status, listing, amount and
+  update time. The transaction hash, receipt and delivery are unavailable.
 - ChatGPT's `verify_deal` only reads the saved purchase. A supplied hash must
   match the recorded hash. The read-only service has no transfer reader, so
   the observation is unavailable. It cannot confirm or settle a payment.
@@ -277,7 +305,7 @@ Directory search, accounts, identity reads and identity actions work as usual.
   a session for a lane read or page recheck grants no relay access.
   Lease release returns 403. Signed phases return 403 unless signed admission
   was built over the registered keyless relay.
-  With the shipped switch value `off`, the native paths stay unmounted.
+  With the default `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).
@@ -315,7 +343,7 @@ canonical JSON bytes and digest, and refuses to start with
    | `kind` | `enum`: the value is the string itself; absent means `default`; anything not in `values` (including empty) is refused with `<ENV> must be off or on` (with more values: `must be a, b or c`). `flag`: exactly `1` is `true`, anything else (absent, empty, `0`, `true`) is `false` and never refused. A flag has no `values`, and its `default` is `"0"`. |
    | `values` | Enum only: the accepted values. |
    | `default` | The value when unset. It cannot be held. |
-   | `deployValue` | The only value a deployment may use (`preflight-env` refuses any other, set or defaulted, and `validate-package` refuses a listed env example line with another value). When set, it must equal `default`, because a deployment that does not list the switch runs the default. Use `null` for no restriction. |
+   | `deployValue` | The switch reader requires this to be `null` or equal to `default`. It does not force that value at startup. |
    | `held` | Optional: `{ "on": "<exact ConfigError message>" }`. The value is accepted by name but refused when config loads. |
    | `order` | Optional number. Switches are checked after the cookie keys and before identity writes, in ascending `order`, then by env name, and switches with no `order` come last. Leave it out unless an open PR's check must keep its place between two existing ones (the existing enums use 10, 20, 25, 30, 35 and 40, and the ledger flag 26; the static `DACS_COMMIT_ON_SIGNATURE` is checked after every order below 27 and before the rest). |
    | `operatorNote` | The operator documentation. Default-off switches are not listed in the env example. |
@@ -360,10 +388,10 @@ Known limits, kept on purpose:
   its feature's own tests and by `validate-package` if the env example still
   lists it.
 - `loadConfig` alone accepts a switch named like a static `env-contract.json`
-  entry: `deploy/` is not in the npm package, and `loadConfig` has no list of
-  its own static names to compare with (keeping one would be a second list to
-  maintain). `validate-package` and `preflight-env` refuse it, and the image
-  build runs `validate-package` before anything is deployed.
+  entry. Startup runs `loadConfig` and `createApp`. Only buying with
+  `DACS_SDK_PURCHASES=on` uses `createEnabledApp` to check the connection
+  settings before calling `createApp`. To turn buying off, restart with
+  `DACS_SDK_PURCHASES=off` and `DACS_EMBEDDED_WALLET_WRITES=off`.
 
 The env names `src/config.mjs` reads are taken from its text, outside
 comments, strings and regular expressions: `env.NAME`, `env['NAME']` and

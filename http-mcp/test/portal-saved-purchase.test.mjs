@@ -161,7 +161,7 @@ const SAVED_STATES = {
   'the mark of the client, its request row lost': { unreadable: true, protocol: { ...SIGNED, walletAnchorClaimed: true } },
   'the order record found on the chain': { recorded: true, protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT }, request: { state: 'claimed' } },
   'the order record found, its request row lost': { recorded: true, protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT } },
-  'the order record found, the payment to approve': { recorded: true, status: 'awaiting_approval', protocol: COMMITTED, request: { state: 'claimed' } },
+  'the order record found, the payment to approve': { recorded: true, firstApproval: true, status: 'awaiting_approval', protocol: COMMITTED, request: { state: 'claimed' } },
   'the payment to approve, no order record saved': { recorded: true, status: 'awaiting_approval', protocol: SIGNED },
 };
 
@@ -238,11 +238,12 @@ test('each saved state of an open purchase reads expired after its window only w
         for (const text of [late.text, ...chat.map((answer) => answer.text)]) assert.ok(!text.includes('It is not known whether'), text);
         return;
       }
-      const { recorded = false } = SAVED_STATES[name], sentence = (recorded ? RECORDED : OVER)(over.id);
+      const { recorded = false, firstApproval = false } = SAVED_STATES[name], sentence = (recorded ? RECORDED : OVER)(over.id);
       assert.ok(late.text.includes(sentence), late.text);
       if (recorded) {
         const wallet = 'It is not known whether your wallet signed or sent a payment for it. Do not start or pay it a second time.';
-        const page = `${sentence} Check again later. ${wallet}`, message = `${sentence} Check it again on its page.`;
+        const page = `${sentence} Check again later.${firstApproval && !restarted ? '' : ' ' + wallet}`;
+        const message = `${sentence} Check it again on its page.`;
         assert.equal(body.evidence.next, page);
         assert.equal(chat[0].recoveryHeld, restarted);
         assert.deepEqual(chat.map(answer => answer.next), [restarted ? `${message} ${wallet}` : message, message]);

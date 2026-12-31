@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Node, fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
 
 import * as installed from '@kynesyslabs/dacs-client';
@@ -52,8 +54,15 @@ async function closingResult(t, { chat = false, paid = true, paused = false, ver
   assert.equal(coordinates.reportHash(id, hash), true);
   assert.equal(coordinates.recordObservation(id, { txHash: hash, chainMode: 'public-chain-read',
     observation: { txHash: hash, blockNumber: 7654321, includedAt, amountOs: terms.price.amountOs } }, verified), true);
+  // The server's own retry loop asks for a verified delivery that is due. Here only the call under test may finish the purchase.
+  if (!paused) h.app.db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('delivery/' + id, JSON.stringify({ firstAt: time, delay: 300_000, nextAt: time + 8 * 86400000 }));
   time += 7 * 86400000;
-  if (paused === true) h.app.services.stopGuard.commitObservation({ operationId: id });
+  // `true`: the operator's stop is active. `lifted`: only the row that the stop saved is left, and the delivery goes on.
+  if (paused === true) writeFileSync(join(h.config.dataDir, 'KILL'), 'stop');
+  if (paused === true || paused === 'lifted') {
+    h.app.services.stopGuard.commitObservation({ operationId: id });
+    assert.deepEqual([h.app.services.stopGuard.isSuspended(id), h.app.services.stopGuard.deliveryStopped()], [true, paused === true]);
+  }
   if (paused === 'seller') assert.equal(h.app.services.stopGuard.isSuspended(id), false);
   if (chat) return toolRaw(h, user, 'verify_deal', { operationId: id });
   if (paused) {
@@ -91,11 +100,25 @@ test('a settled closing answer shows the block but needs saved verification for 
   assert.equal(chat.structuredContent.evidence.receipt, null);
 });
 
+const PAUSED_READBACK = 'Delivery is paused. This link can only read the saved status.';
+
 test('a paused paid purchase explains read-only delivery in chat', async t => {
   const answer = await closingResult(t, { chat: true, paused: true });
   assert.ok(!answer.isError, JSON.stringify(answer.content));
   assert.match(answer.content[0].text, /delivery is paused.*link can only read/i);
+  assert.ok(answer.content[0].text.includes(PAUSED_READBACK));
   assert.doesNotMatch(answer.content[0].text, /go on with|recheck a pending|report a payment/i);
+});
+
+test('after the stop is lifted the page and chat of a paid readback link no longer call the delivery paused', async t => {
+  const view = await closingResult(t, { paused: 'lifted' });
+  assert.deepEqual([view.linkReadbackOnly, view.writesSuspended, view.sellerSuspension], [true, false, null]);
+  assert.equal(view.evidence.protocol.next, `Paid. We are still telling the seller. Do not pay again. Keep your order number: ${view.id}.`);
+  const chat = await closingResult(t, { chat: true, paused: 'lifted' });
+  assert.ok(!chat.isError, JSON.stringify(chat.content));
+  assert.match(chat.content[0].text, /The delivery is still open\. Do not pay again\..*Check again on the purchase page to read the delivery status\./);
+  assert.match(chat.content[0].text, /You cannot approve anything new with this link\./);
+  assert.doesNotMatch(chat.content[0].text, /paused|go on with|recheck a pending|report a payment/i);
 });
 
 test('the page and chat describe a saved seller pause or stop guard on a paid readback link', async t => {
@@ -104,6 +127,7 @@ test('the page and chat describe a saved seller pause or stop guard on a paid re
     assert.equal(view.linkReadbackOnly, true);
     assert.equal(Boolean(view.sellerSuspension), paused === 'seller');
     assert.match(view.evidence.protocol.next, /delivery is paused.*link can only read/i);
+    assert.ok(view.evidence.protocol.next.includes(PAUSED_READBACK));
   }
   const chat = await closingResult(t, { chat: true, paused: 'seller' });
   assert.ok(!chat.isError, JSON.stringify(chat.content));
@@ -153,7 +177,7 @@ test('a readback link explains payment and delivery checks and offers only a pla
   ]);
   view.paymentNotSent = true;
   await page.querySelector('button').fire('click');
-  assert.match(page.text, /nothing was paid/i);
+  assert.match(page.text, /the price was not sent to the seller/i);
   assert.doesNotMatch(page.text, /ask to cancel|status is unknown|report a payment automatically/i);
   delete view.paymentNotSent;
   view.evidence = { reportedTxHash: 'ab'.repeat(32), paymentMode: 'public-chain-read' };
@@ -222,7 +246,9 @@ test('a live payment page distinguishes approval expiry from later checks', asyn
   await import('../public/portal/portal.js?live');
   await flush();
   const page = document.getElementById('flow');
-  assert.match(page.text, /2030/);
+  assert.ok(page.text.includes('Link deadline: ' + new Date(view.linkExpiresAt).toLocaleString()), page.text);
+  assert.match(page.text, /You can check this payment but cannot approve it again/);
+  assert.doesNotMatch(page.text, /Approvals end/i);
   assert.match(page.text, /pending/i);
   assert.doesNotMatch(page.text, /no longer opens|clients that support/i);
   view.status = 'settled_verified';

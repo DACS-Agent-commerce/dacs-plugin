@@ -6,8 +6,11 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { BUYER_APPROVAL_ORIGIN, PURCHASE_TOOL_NAMES, registerPurchaseTools } from '../../src/purchase-tools.mjs';
-import { connectTools, expectResult, expectSharedRegistration, watchRegistrations } from '../helpers/tool-client.mjs';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
+const { BUYER_APPROVAL_ORIGIN, PURCHASE_TOOL_NAMES, registerPurchaseTools } = await import('../../src/purchase-tools.mjs');
+const { connectTools, expectResult, expectSharedRegistration, watchRegistrations } = await import('../helpers/tool-client.mjs');
 
 const DIRECTORY = 'https://directory.invalid', refused = { code: 'buyer_operation_refused' };
 const coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'a'.repeat(64) };

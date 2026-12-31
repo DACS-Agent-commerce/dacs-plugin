@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { WALLET_RELEASE_STATES, deliveryOpenText, outcomeUnknownText, purchaseEndedText, walletReleaseText } from '../src/sdk/purchase-refusals.mjs';
 
 separateConnections();
@@ -403,11 +404,19 @@ test('a verified payment with open delivery shows the limits of a status check o
     approval: w.h.app.db.prepare('SELECT * FROM approvals WHERE operation_id = ?').all(operationId),
     journal: await clientJournal.entries(), operation: saved(), history: ops.history(operationId),
   });
-  for (const [access, expiresAt, paused = false] of [
-    ['active', Date.now() + 60_000], ['ended', Date.now() - 1], ['unknown', null], ['paused', Date.now() - 1, true],
+  // The marker of a stop that could not be saved keeps every delivery back, like the stop file. `lifted` keeps only the saved row.
+  const marker = join(w.h.config.dataDir, 'KILL.unrecorded');
+  for (const [access, expiresAt, pause] of [
+    ['active', Date.now() + 60_000], ['ended', Date.now() - 1], ['unknown', null], ['paused', Date.now() - 1, 'active'], ['lifted', Date.now() - 1, 'lifted'],
   ]) await t.test(access, async () => {
+    const paused = pause === 'active';
     saveProtocol({ ...protocol, sessionCommandCapability: expiresAt === null ? null : { ...protocol.sessionCommandCapability, expiresAt } });
-    if (paused) stopGuard.commitObservation({ operationId, route: 'protocol/recheck', cause: 'stopped' });
+    if (paused) {
+      stopGuard.commitObservation({ operationId, route: 'protocol/recheck', cause: 'stopped' });
+      writeFileSync(marker, '');
+    }
+    if (pause === 'lifted') unlinkSync(marker);
+    assert.deepEqual([stopGuard.isSuspended(operationId), stopGuard.deliveryStopped()], [Boolean(pause), paused]);
     const before = await effects();
     const page = await postJson(w.h, `/portal/api/purchase/${operationId}/view`, { token });
     const chat = await toolRaw(w.h, p.buyer.user, 'get_purchase_status', { operationId });

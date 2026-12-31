@@ -11,7 +11,7 @@ import { isDeepStrictEqual } from 'node:util';
 const isHeld = process.env.DACS_TEST_SELLER_SWITCH === 'held';
 Object.assign(process.env, { NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1', DACS_TEST_FACTORY_SWITCH: isHeld ? 'held' : 'open',
   DACS_TEST_CLIENT_STATE_FILE: fileURLToPath(new URL('./dacs/purchase-admission-state.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))) });
-if (!isHeld) await import('../helpers/activation-hook.mjs');
+await import(isHeld ? '../helpers/held-switch.mjs' : '../helpers/activation-hook.mjs');
 // This one comes before the world, whose own double of the whole connector then stays out.
 const network = await import('../helpers/seller-connector-hook.mjs');
 await import('../helpers/client-hold-hook.mjs');

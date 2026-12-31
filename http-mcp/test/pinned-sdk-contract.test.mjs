@@ -323,9 +323,9 @@ test('the final listing read after the nonce checks the price before handing out
   assert.deepEqual(effects(), before);
 });
 
-test('the admitted pin keeps the paid path unmounted with the shipped switch off', async t => {
+test('the admitted pin keeps the paid path unmounted with the switch off, its default', async t => {
   const setting = SWITCHES.find(s => s.env === 'DACS_SDK_PURCHASES');
-  assert.deepEqual([setting.default, setting.deployValue], ['off', 'off']);
+  assert.deepEqual([setting.default, setting.deployValue], ['off', null]);
   const calls = [];
   const trap = () => { calls.push('purchase'); assert.fail('unexpected SDK effect'); };
   const h = await startHarness({ appOptions: { purchaseClientNamespace: { ...client, createPurchaseService: trap, createProtocolPurchases: trap } } });

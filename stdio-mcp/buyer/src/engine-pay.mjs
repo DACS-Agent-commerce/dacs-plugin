@@ -8,7 +8,7 @@ import { isClaimRefusal } from './claim-mark.mjs';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { approvalBinding, closeOpenApprovals, operationIsOver, paidContentMatches, previewBehind, repeatsPreview } from './approval-records.mjs';
 import { isArchivedEntry, withMoved } from './journal.mjs';
-import { CLOCK_HELD_TEXT, endingOf, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, hasPaymentBinding, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HELD_HANDOFF_TEXT, isRecheckStage, KEPT, KEPT_AMOUNT_TEXT, orderOnHold, PAYMENT_EXPIRED_TEXT, plainRefusal, recheckReason, recordedOrderHeldView, recordedOrderView, sayOrderHold, sayPaymentRetry, SHORT_WINDOW, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
+import { CLOCK_HELD_TEXT, endingOf, expiredPaymentText, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT, hasPaymentBinding, HEIGHT_REFUSED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HELD_HANDOFF_TEXT, isRecheckStage, KEPT, KEPT_AMOUNT_TEXT, orderOnHold, plainRefusal, recheckReason, recordedOrderHeldView, recordedOrderView, sayOrderHold, sayPaymentRetry, SHORT_WINDOW, UNCONFIRMED, UNSIGNED_PAYMENT_TEXT } from './outcomes.mjs';
 import { assertShownText, feeCeilingLine, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, purchaseLabels, renewedApprovalCard, wholeTextRows } from './page.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { deliveryDue, deliveryPending } from './delivery-readback.mjs';
@@ -332,7 +332,7 @@ export function createPayDriver({
       if (saved.isOut && !before.isOut && asked.has(purchaseId)) asked.set(purchaseId, previous);
       if (saved.isOut || result.view.message === HELD_HANDOFF_TEXT || ['writes_stopped', 'purchase_held_unmatched'].includes(result.view.outcome.code)) return result;
       const text = reason === 'approval_expired'
-        ? PAYMENT_EXPIRED_TEXT + ' ' + (result.confirmedCancellation ? result.view.message : UNSIGNED_PAYMENT_TEXT)
+        ? (result.confirmedCancellation ? expiredPaymentText(result.view.message, result.view.outcome.code) : expiredPaymentText(UNSIGNED_PAYMENT_TEXT))
         : message(result.confirmedCancellation);
       return { ...result, view: withCause(result.view, reason, text) };
     }
@@ -342,8 +342,11 @@ export function createPayDriver({
     const capMsg = reason === 'purchase_charge_cap' ? PAYMENT_FEES_ROSE_TEXT : undefined;
     // No claim stands here, so nothing was signed, also when the purchase itself could not be ended.
     // A purchase whose records do not match and a settled one keep their own answer.
-    const ended = (view, text) => view.outcome.code === 'purchase_held_unmatched' || view.status === 'settled_verified' ? view
-      : withCause(view, reason, (reason === 'approval_expired' ? PAYMENT_EXPIRED_TEXT + ' ' : '') + (text ?? view.message ?? UNSIGNED_PAYMENT_TEXT));
+    const ended = (view, text, ending) => {
+      if (view.outcome.code === 'purchase_held_unmatched' || view.status === 'settled_verified') return view;
+      const message = text ?? view.message ?? UNSIGNED_PAYMENT_TEXT;
+      return withCause(view, reason, reason === 'approval_expired' ? expiredPaymentText(message, ending) : message);
+    };
     try { await guard.closeBinding(owner, { purchaseId, approval: 2, reason }); } catch (closeErr) {
       return { view: ended(mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: closeErr }), openMsg ?? capMsg) };
     }
@@ -355,7 +358,7 @@ export function createPayDriver({
       await closeOpenApprovals({ guard, journal }, owner, { purchaseId, reason });
       renewed.delete(purchaseId);
       const view = mapPurchaseView(after, { historyMark: mark });
-      return { confirmedCancellation: true, view: ended(view, view.message === HELD_HANDOFF_TEXT ? undefined : capMsg ?? staleMsg) };
+      return { confirmedCancellation: true, view: ended(view, view.message === HELD_HANDOFF_TEXT ? undefined : capMsg ?? staleMsg, view.outcome.code) };
     }
     const clientResult = cancelErr ?? (cancelRes?.cancelled === false && after.status === 'payment_uncertain' ? new OperationError('payment_uncertain', 'payment_uncertain') : new OperationError(reason, reason));
     return { view: ended(mapPurchaseView(after, { historyMark: mark, clientResult }), openMsg) };

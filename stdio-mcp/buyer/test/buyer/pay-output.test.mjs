@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createAnchoredTemplate, createPayWorld, DEM, LISTING_ID, openFromTemplate } from '../helpers/pay-world.mjs';
 import { connectTools, expectResult } from '../helpers/tool-client.mjs';
 
-const { OperationError, PURCHASE_STATUS_HELP, SellerRefusedError } = await import('@kynesyslabs/dacs-client');
+const { OperationError, SellerRefusedError } = await import('@kynesyslabs/dacs-client');
 const { projectBuyerListing } = await import('../../src/listing.mjs');
 const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
 const { endingTexts, FEE_CHANGED_OPEN_TEXT, FEE_CHANGED_TEXT } = await import('../../src/outcomes.mjs');
@@ -121,7 +121,7 @@ test('a paid purchase returns the reviewed view fields in both tool forms and re
   assert.equal(view.stage, savedOp.state.protocol.stage ?? null);
   assert.deepEqual(view.approvals, { 1: 'approved', 2: 'approved' });
   assert.equal(view.labels.network, `genesis ${savedOp.terms.domain.chainIdentity}`);
-  assert.equal(view.labels.status, PURCHASE_STATUS_HELP.settled_verified);
+  assert.equal(view.labels.status, 'One node reports that your payment is on the network. That is not finality and no proof of delivery. Do not pay again. If nothing was delivered yet, call dacs_buy with this purchase ID to check again. If it stays that way, ask the seller and give them this purchase ID.');
   assert.equal(view.next, 'none');
   assert.equal(view.message, null);
   assert.equal(world.node.broadcasts, 2);

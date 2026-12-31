@@ -113,7 +113,7 @@ test('paid delivery advice names the saved payment in both forms of the purchase
       assert.equal(Object.hasOwn(shown, 'transactionHash'), valid);
       if (valid) assert.equal(shown.transactionHash, txHash);
       for (const tool of VIEW_TOOLS) {
-        expectResult(await call(tool, { purchaseId: PID }), structuredClone(shown));
+        expectResult(await call(tool, { purchaseId: PID }), helped(shown));
         if (!valid) assert.ok(!Object.hasOwn(projectSellerOutput(tool, { ...shown, transactionHash: txHash }), 'transactionHash'));
         assert.ok(!Object.hasOwn(projectSellerOutput(tool, { ...shown, status: 'payment_uncertain', transactionHash: HASH }), 'transactionHash'));
       }
@@ -123,7 +123,7 @@ test('paid delivery advice names the saved payment in both forms of the purchase
       const saved = answer();
       assert.equal(saved.outcome.class, 'unknown');
       assert.match(saved.message, /seller refused this delivery request/);
-      expectResult(await call('dacs_purchase_status', { purchaseId: PID }), structuredClone(saved));
+      expectResult(await call('dacs_purchase_status', { purchaseId: PID }), helped(saved));
     }
     delete operation.state.protocol.sellerSuspension;
     settled.data = { txHash: HASH };
@@ -137,7 +137,7 @@ test('paid delivery advice names the saved payment in both forms of the purchase
       assert.equal(shown.outcome.code, result.code);
       assert.equal(shown.message, message);
       assert.ok(!Object.hasOwn(shown, 'transactionHash'));
-      expectResult(await call('dacs_buy', { purchaseId: PID }), structuredClone(shown));
+      expectResult(await call('dacs_buy', { purchaseId: PID }), helped(shown));
     }
     clientResult = undefined;
   }
@@ -156,12 +156,13 @@ test('the answer for a held purchase names no command while the command cannot o
   const refusal = at => Object.assign(Error('words of the store'), { code: 'purchase_reconciliation_incomplete', step: at });
   for (const [tool, args] of [['dacs_buy', { listingId: 'report', version: 1, seller: SELLER }], ['dacs_purchase_status', { purchaseId: PID }]]) {
     [step, thrown] = ['unmatched-reservation', undefined];
-    expectResult(await call(tool, args), { ...structuredClone(view(operation)), outcome: { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null }, next: 'none', message: HELD_TEXT });
+    const unmatched = view(operation);
+    expectResult(await call(tool, args), { ...structuredClone(unmatched), labels: { ...unmatched.labels, status: localHelp.agreement_pending + LINK_CHECK_ONLY }, outcome: { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null }, next: 'none', message: HELD_TEXT });
     thrown = refusal('unmatched-reservation');
     expectResult(await call(tool, args), { code: 'purchase_held_unmatched', message: HELD_TEXT }, true);
     // A purchase held at another step keeps its own answer.
     [step, thrown] = ['anchor-readback-unavailable', undefined];
-    expectResult(await call(tool, args), { ...structuredClone(view(operation)), outcome: { class: 'progress', code: 'purchase_in_progress', retry: 'none', transportInvoked: false }, next: 'none', message: null });
+    expectResult(await call(tool, args), { ...helped(view(operation)), outcome: { class: 'progress', code: 'purchase_in_progress', retry: 'none', transportInvoked: false }, next: 'none', message: null });
     thrown = refusal('anchor-readback-unavailable');
     expectResult(await call(tool, args), { code: 'purchase_reconciliation_incomplete' }, true);
   }
@@ -310,7 +311,7 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal(Object.hasOwn(OUTWARD_REFUSALS, 'purchase_allowlist_invalid'), true);
   assert.equal(OUTWARD_REFUSALS.purchase_allowlist_invalid, null);
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 33);
+  assert.equal(fixedEntries.length, 35);
   // Claim instructions belong to a local refusal. Even a marked purchase view must suppress them.
   const claimRefusals = new Set(['purchase_files_older', 'purchase_claim_mark_failed']);
   for (const code of claimRefusals) {
@@ -318,7 +319,7 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
     assert.equal(fixedRefusalText(code, { code }), OUTWARD_REFUSALS[code]);
     assert.equal(fixedRefusalText(code, { code, status: 409 }), null);
   }
-  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'open_paid_order', 'open_paid_order_unknown', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
+  const stepSafe = new Set(['approval_terminal_unavailable', 'journal_locked', 'keystore_address_unavailable', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'open_paid_order', 'open_paid_order_unknown', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_settings_missing', 'purchase_store_busy', 'purchase_wallet_blocked']);
   const beforeApprovalCodes = new Set(['approval_record_full', 'approval_archive_full', 'payment_clock_unavailable', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_charge_cap', 'approval_card_invalid', 'seller_not_admitted', 'seller_check_unavailable']);
   const transports = [true, null, undefined, false];
   for (const [code, text] of fixedEntries) {
@@ -639,13 +640,38 @@ const LISTING_REASONS = [...new Set([...resultCodes('dacs_get_listing').filter(c
   ...computedCodes('listing.mjs'), 'directory_unavailable', 'funded_purchase_unavailable'])];
 const DIRECTORY_CAUSES = words('required invalid mismatch').map(name => 'directory_origin_' + name).concat(words('timeout network_failed http_status redirect_refused content_type_invalid encoding_invalid json_invalid response_too_large list_oversize listing_not_found listing_ambiguous response_invalid cause_unknown').map(name => 'directory_' + name));
 const localHelp = {
+  agreement_pending: "Open the approval link to review and sign the DACS Agreement with your wallet. The seller is not paid until the seller's finalized commitment is read back and you approve the payment; recording the order has its own DEM fee.",
   awaiting_approval: 'Open the approval link to review the exact terms before you approve the payment.',
+  settled_verified: 'One node reports that your payment is on the network. That is not finality and no proof of delivery. Do not pay again. If nothing was delivered yet, call dacs_buy with this purchase ID to check again. If it stays that way, ask the seller and give them this purchase ID.',
   approved: 'You approved the payment. Check the saved purchase status before taking any further action.',
-  payment_handoff: 'The payment was handed to your wallet once. Check the saved purchase status. Do not pay again.',
+  payment_handoff: 'The payment was handed to your wallet once. Do not pay again. To check it, call dacs_buy with this purchase ID.',
   broadcast_reported: 'Your wallet reported a transaction. The saved purchase does not yet show whether the node included it. Do not pay again.',
   payment_uncertain: 'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.',
 };
-const expectedHelp = text => localHelp[Object.keys(PURCHASE_STATUS_HELP).find(key => PURCHASE_STATUS_HELP[key] === text)] ?? text;
+const LINK_GONE = ' If the link is gone, call dacs_buy with this purchase ID to check it again. A purchase that cannot go on can end 30 minutes after its start. Then buy the Listing again with new_purchase set to true.';
+const LINK_OVERDUE_FIRST = ' If the link is gone and its 30 minutes are over, call dacs_buy for the same Listing; that ends it when the records prove nothing was sent. Then buy the Listing again with new_purchase set to true.';
+const LINK_CHECK_ONLY = ' If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again.';
+/** A view as a tool shows it: with the instructions of this server. */
+function helped(view) { return { ...structuredClone(view), labels: { ...view.labels, status: expectedHelp(view.labels.status, view) } }; }
+const expectedHelp = (text, view) => {
+  const key = Object.keys(PURCHASE_STATUS_HELP).find(name => PURCHASE_STATUS_HELP[name] === text);
+  if (!key || !Object.hasOwn(localHelp, key)) return text;
+  if (key !== 'agreement_pending' && key !== 'awaiting_approval') return localHelp[key];
+  const outClass = view?.outcome?.class;
+  const postCreate = ['agreement-anchored', 'seller-committed', 'payment-observed', 'payment-evidenced', 'native-payment-evidence-held', 'delivery-ready', 'delivered', 'delivery-rejected', 'completed'].includes(view?.stage);
+  const unsent = outClass === 'progress' && view.outcome.transportInvoked === false
+    && ['agreement_pending', 'awaiting_approval'].includes(view.status)
+    && !postCreate
+    && view.approvals?.[1] !== 'approved' && view.approvals?.[2] !== 'approved';
+  const overdueFirst = outClass === 'unknown'
+    && view.status === 'agreement_pending'
+    && view.outcome.code === 'purchase_in_progress'
+    && view.outcome.transportInvoked === false
+    && (view.stage === undefined || view.stage === null || view.stage === 'identity')
+    && !postCreate
+    && view.approvals?.[1] === 'open' && view.approvals?.[2] === 'none';
+  return localHelp[key] + (unsent ? LINK_GONE : overdueFirst ? LINK_OVERDUE_FIRST : outClass === 'held' || outClass === 'unknown' ? LINK_CHECK_ONLY : '');
+};
 const STATUSES = [...Object.keys(PURCHASE_STATUS_HELP), 'order_recorded_never_paid'], FLAG = [[true, false], ['true', 1]], COUNT = [[0, 7], [-1, 1.5, '0']];
 const APPROVAL_STATES = [words('none open approved'), ['given', true, HOSTILE]], REASONS = [LISTING_REASONS, ['listing_ineligible', 'directory_timeout', ...CHECK_NAMES, HOSTILE]];
 const VIEW_RULES = {
@@ -830,4 +856,113 @@ test('the largest answer that a tool gives fits one message of the stdio transpo
   assert.deepEqual(reader.readMessage(), message);
   show.give(page(count + 1));
   expectResult(await show.call('dacs_search', {}), { code: SELLER_OUTPUT_REFUSED }, true);
+});
+
+test('approval-link help advises buying again only when nothing was handed to the wallet', () => {
+  const baseAgreement = localHelp.agreement_pending;
+  const baseAwaiting = localHelp.awaiting_approval;
+  const viewWith = (overrides) => ({
+    purchaseId: PID,
+    status: 'agreement_pending',
+    stage: 'identity',
+    approvals: { 1: 'open', 2: 'none' },
+    outcome: { class: 'progress', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false },
+    labels: { network: NETWORK_LABEL, status: PURCHASE_STATUS_HELP.agreement_pending },
+    next: 'resume',
+    message: null,
+    ...overrides,
+  });
+
+  // Never-sent purchase: proven nothing handed to the wallet -> LINK_GONE allowed.
+  for (const tool of VIEW_TOOLS) {
+    assert.equal(projectSellerOutput(tool, viewWith({})).labels.status, baseAgreement + LINK_GONE, tool);
+    assert.equal(projectSellerOutput(tool, viewWith({
+      status: 'awaiting_approval',
+      labels: { network: NETWORK_LABEL, status: PURCHASE_STATUS_HELP.awaiting_approval },
+    })).labels.status, baseAwaiting + LINK_GONE, tool);
+
+    // Held purchase: look up with purchase ID and do not buy again.
+    const held = projectSellerOutput(tool, viewWith({
+      outcome: { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null },
+    })).labels.status;
+    assert.equal(held, baseAgreement + LINK_CHECK_ONLY, tool);
+    assert.doesNotMatch(held, /buy the Listing again|new_purchase/);
+
+    // Unknown purchase: look up with purchase ID and do not buy again.
+    const unknown = projectSellerOutput(tool, viewWith({
+      status: 'awaiting_approval',
+      stage: 'seller-committed',
+      approvals: { 1: 'approved', 2: 'open' },
+      outcome: { class: 'unknown', code: 'unavailable', retry: 'none', transportInvoked: null },
+      labels: { network: NETWORK_LABEL, status: PURCHASE_STATUS_HELP.awaiting_approval },
+    })).labels.status;
+    assert.equal(unknown, baseAwaiting + LINK_CHECK_ONLY, tool);
+    assert.doesNotMatch(unknown, /buy the Listing again|new_purchase/);
+
+    // Unknown overdue purchase with no first approval and nothing issued: say to call dacs_buy for the same Listing to end it.
+    for (const stage of ['identity', null, undefined]) for (const retry of ['none', 'resume']) {
+      const overdue = projectSellerOutput(tool, viewWith({
+        stage,
+        outcome: { class: 'unknown', code: 'purchase_in_progress', retry, transportInvoked: false },
+      })).labels.status;
+      assert.equal(overdue, baseAgreement + LINK_OVERDUE_FIRST, `${tool}:${stage}:${retry}`);
+    }
+
+    // The same with the view that the server itself makes of saved purchases, one millisecond before and at the end of their time.
+    const end = Date.parse('2030-01-01T00:30:00.000Z'), asked = [{ type: 'created' }, { type: 'agreement_pending' }, { type: 'protocol_seller_session_begin_requested' }];
+    const savedStatus = (now, { history = asked, protocol = {} } = {}) => projectSellerOutput(tool, createPurchaseViewMapper({ readers: { history: () => history }, guard: { reapproval: () => null },
+      guards: { effectsStoppedReason: () => null }, clock: { now: () => now }, handoffTtlMs: 86_400_000, outcomeOf, heldStep: () => null })({
+      id: PID, status: 'agreement_pending', createdAt: new Date(end - 1_800_000).toISOString(), expiresAt: new Date(end).toISOString(),
+      terms: { domain: 'genesis:' + 'b'.repeat(64) }, state: { protocol: { stage: 'identity', ...protocol } },
+    })).labels.status;
+    assert.equal(savedStatus(end - 1), baseAgreement + LINK_GONE, tool);
+    assert.equal(savedStatus(end), baseAgreement + LINK_OVERDUE_FIRST, tool);
+    // Whatever may have left this computer, a payment above all, keeps "Do not buy again."
+    for (const saved of [{ history: [...asked, { type: 'protocol_wallet_anchor_intent' }] }, { history: [...asked, { type: 'payment_handoff' }] }, { history: null },
+      { protocol: { nativePaymentLaneIssued: true } }, { protocol: { sessionBegin: { body: {} } } }]) {
+      assert.equal(savedStatus(end, saved), baseAgreement + LINK_CHECK_ONLY, `${tool}:${JSON.stringify(saved)}`);
+    }
+
+    // Every other unknown agreement_pending view keeps "Do not buy again."
+    for (const otherUnknown of [
+      { outcome: { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: null } },
+      { outcome: { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: true } },
+      { outcome: { class: 'unknown', code: 'purchase_in_progress', retry: 'none', transportInvoked: null } },
+      { outcome: { class: 'unknown', code: 'unavailable', retry: 'resume', transportInvoked: false } },
+      { stage: 'agreement-signing', outcome: { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false } },
+      { stage: 'agreement-anchored', outcome: { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false } },
+      { approvals: { 1: 'approved', 2: 'none' }, outcome: { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false } },
+      { approvals: { 1: 'open', 2: 'open' }, outcome: { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false } },
+      { approvals: { 1: 'open', 2: 'approved' }, outcome: { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false } },
+      { approvals: { 1: 'none', 2: 'none' }, outcome: { class: 'unknown', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false } },
+    ]) {
+      const kept = projectSellerOutput(tool, viewWith(otherUnknown)).labels.status;
+      assert.equal(kept, baseAgreement + LINK_CHECK_ONLY, tool);
+      assert.doesNotMatch(kept, /buy the Listing again|new_purchase/);
+    }
+
+    // Paid purchase: never gets buy-again advice even if carrying an approval-link label.
+    const paid = projectSellerOutput(tool, viewWith({
+      status: 'settled_verified',
+      stage: 'completed',
+      approvals: { 1: 'approved', 2: 'approved' },
+      outcome: { class: 'result', code: 'settled_verified', retry: 'none', transportInvoked: true },
+      labels: { network: NETWORK_LABEL, status: PURCHASE_STATUS_HELP.awaiting_approval },
+    })).labels.status;
+    assert.equal(paid, baseAwaiting, tool);
+    assert.doesNotMatch(paid, /buy the Listing again|new_purchase/);
+
+    // Progress without proof that nothing was sent or past Approval 1 / Approval 2: no LINK_GONE.
+    for (const unproved of [
+      { outcome: { class: 'progress', code: 'purchase_in_progress', retry: 'none', transportInvoked: null } },
+      { stage: 'agreement-anchored' },
+      { stage: 'seller-committed' },
+      { approvals: { 1: 'approved', 2: 'none' } },
+      { approvals: { 1: 'open', 2: 'approved' } },
+    ]) {
+      const shown = projectSellerOutput(tool, viewWith(unproved)).labels.status;
+      assert.equal(shown, baseAgreement, tool);
+      assert.doesNotMatch(shown, /buy the Listing again|new_purchase/);
+    }
+  }
 });

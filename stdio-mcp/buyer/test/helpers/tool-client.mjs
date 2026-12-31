@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
-/** Connect a client to `server`. Both close with the test. Returns `call(name, args)`. */
-export async function connectTools(t, server, options) {
-  const [host, peer] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 'buyer-test', version: '1' });
+/** Connect a client to `server`. Both close with the test. Returns `call(name, args)`. With `onElicit` the client says that it can ask its person, and each question calls it. */
+export async function connectTools(t, server, options, onElicit) {
+  const [host, peer] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 'buyer-test', version: '1' }, onElicit && { capabilities: { elicitation: {} } });
+  if (onElicit) client.setRequestHandler(ElicitRequestSchema, onElicit);
   t.after(async () => { await client.close(); await server.close(); });
   await server.connect(host);
   await client.connect(peer);

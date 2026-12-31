@@ -88,7 +88,6 @@ const payment = { revision: 1, route: DACS_SELLER_HTTP_PATHS.payments };
 const stops = [
   ['stop', w => { w.stopped = true; }],
   ['pause', w => { w.paused = true; }],
-  ['stored pause', (w, id) => w.db.prepare("INSERT INTO stop_suspensions VALUES (?, ?, 'stopped', 'restart-readback')").run(id, new Date(w.now()).toISOString())],
   ['seller suspension', (w, id) => w.protocol(id, { sellerSuspension: { id: 'pause' } })],
   ['signed refusal', (w, id) => w.protocol(id, { delegatedCommandHandoffs: { request: { ...payment, refusal: { status: 403, error: 'refused' } } } })],
   ['signed rejection', (w, id) => w.protocol(id, { delegatedCommandHandoffs: { request: { ...payment, answer: { result: { answer: { status: 'rejected' } } } } } })],
@@ -110,6 +109,28 @@ for (const [name, stop] of stops) test(name === 'access ended' ? 'reports contin
   w.advance(600_000);
   await w.pass();
   assert.deepEqual(w.reports.map(r => r.operationId), name === 'access ended' ? [id, id, id] : [id]);
+});
+
+test('a saved operator pause permits only an eligible delivery, on its original schedule', async t => {
+  const w = world(t), id = w.paid(), unverified = w.paid(false);
+  w.advance(15_000);
+  await w.pass();
+  const pause = w.db.prepare("INSERT INTO stop_suspensions VALUES (?, ?, 'stopped', 'restart-readback')");
+  for (const order of [id, unverified]) pause.run(order, new Date(w.now()).toISOString());
+  w.advance(29_999);
+  await w.pass();
+  assert.deepEqual(w.reports.map(r => r.operationId), [id]);
+  w.advance(1);
+  w.stopped = true;
+  await w.pass();
+  w.stopped = false;
+  w.relinked = true;
+  await w.pass();
+  assert.equal(w.reports.length, 1);
+  w.relinked = false;
+  await w.pass();
+  assert.deepEqual(w.reports.map(r => r.operationId), [id, id]);
+  assert.equal(w.db.prepare('SELECT count(*) AS n FROM stop_suspensions').get().n, 2);
 });
 
 test('one slow order does not block the other and an overlapping pass cannot repeat it', async t => {

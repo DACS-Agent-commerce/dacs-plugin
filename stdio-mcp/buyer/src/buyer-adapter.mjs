@@ -9,7 +9,7 @@ import { savedApprovalSection, withMoved } from './journal.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { CAN_CONTINUE, DELIVERY_LINK_ENDED, DELIVERY_REFUSED, DELIVERY_REQUEST_REFUSED, deliveryAdvice, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, hasPaymentBinding, HEIGHT_REFUSED_TEXT, HELD_HANDOFF_TEXT, HELD_HANDOFF_UNREADABLE_TEXT, isClientAnswer, isOwnCheck, KEPT, limitRefusal, markDuplicateListing, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, PAID_CALL_FAILED, PAID_CALL_STOPPED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, UNSIGNED_PAYMENT_TEXT, withKept } from './outcomes.mjs';
+import { CAN_CONTINUE, DELIVERY_LINK_ENDED, DELIVERY_REFUSED, DELIVERY_REQUEST_REFUSED, deliveryAdvice, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, hasPaymentBinding, HEIGHT_REFUSED_TEXT, HELD_HANDOFF_TEXT, HELD_HANDOFF_UNREADABLE_TEXT, isClientAnswer, isOwnCheck, KEPT, limitRefusal, markDuplicateListing, nameKept, nameOpenStart, NEW_LINK, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, PAID_CALL_FAILED, PAID_CALL_STOPPED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, UNSIGNED_PAYMENT_TEXT, withKept } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, HELD_HANDOFF_LABEL, HELD_HANDOFF_UNREADABLE_LABEL, openPaidOrderCard, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { isClaimRefusal, withClaimMark } from './claim-mark.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
@@ -62,15 +62,24 @@ const noTerminal = () => new OperationError('approval_terminal_unavailable', 'ap
 /**
  * Ask a person about one `{card, expiresAt}` on a page of its own and resolve 'approved', 'declined' or 'expired'. Everything else, a stop
  * included, refuses. The receiver holds `{page, terminal, guards, clock}`. The link goes to the terminal once and works only after that.
+ * When `preacquiredLease` is supplied, it is used instead of acquiring a second lease and closed here on every exit.
  */
-export async function showDecisionPage(request) {
-  const { page, terminal, guards, clock } = this, expiresAt = decisionDeadlineMs(request?.expiresAt, clock), { card } = request;
-  if (!isCard(card)) refuse('buyer_operation_refused');
-  const lease = orRefuse(() => terminal.acquire(), noTerminal);
+export async function showDecisionPage(request, preacquiredLease) {
+  const { page, terminal, guards, clock } = this;
+  let expiresAt;
+  try {
+    expiresAt = decisionDeadlineMs(request?.expiresAt, clock);
+    if (!isCard(request?.card)) refuse('buyer_operation_refused');
+  } catch (error) {
+    if (preacquiredLease) orElse(() => preacquiredLease.close());
+    throw error;
+  }
+  const { card } = request;
+  const lease = preacquiredLease ?? orRefuse(() => terminal.acquire(), noTerminal);
   let handle, answer, failure;
   try {
     try { handle = await page.prepare({ card, expiresAt, stopped: stopGuard(() => guards.effectsStopped()) }); } catch (error) { throw pageFailure(error); }
-    orRefuse(() => lease.write(handle.url), noTerminal);
+    orRefuse(() => lease.write(`\n${handle.url}\n`), noTerminal);
     orRefuse(() => handle.activate(), pageFailure);
     answer = await pageAnswer(handle.decision);
   } catch (error) { failure = error; }
@@ -412,7 +421,11 @@ const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreemen
 const KEPT_REFUSALS = Object.freeze({ agreementBeginAccept: ({ sessionBegin }) => sessionBegin?.refusal, agreementDelegation: ({ sessionDelegation }) => sessionDelegation?.bootstrapRefusal,
   agreementIdentityAccept: ({ sessionDelegation }) => sessionDelegation?.identityRefusal });
 const LOCAL_START_REFUSALS = new WeakSet(), expiredSaves = new WeakMap();
-const unsentText = (code, isLocal) => isLocal && Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : UNSENT_ENDED;
+function unsentText(code, isLocal, ending) {
+  if (!isLocal || !Object.hasOwn(UNSENT_TEXTS, code)) return UNSENT_ENDED;
+  const released = ending.reservation === 'released' || ending.reservation === 'none';
+  return UNSENT_TEXTS[code] + (code === 'approval_expired' && released ? NEW_LINK : '');
+}
 /** Fixed Start-step sentences allowed for a projected view state, each also with KEPT behind it. Local-only refusal sentences require a locally produced view. */
 export function startOwnTexts({ code, view, source } = {}) {
   if (!view) return [];
@@ -428,7 +441,7 @@ export function startOwnTexts({ code, view, source } = {}) {
   }
   if (!view.isPostCreate && !view.ending && view.outcomeClass === 'refused' && (view.status === 'cancelled' || view.status === 'expired')) {
     out.push(UNSENT_ENDED);
-    if (LOCAL_START_REFUSALS.has(source) && view.retry === 'explicit-new' && Object.hasOwn(UNSENT_TEXTS, code)) out.push(UNSENT_TEXTS[code]);
+    if (LOCAL_START_REFUSALS.has(source) && view.retry === 'explicit-new' && Object.hasOwn(UNSENT_TEXTS, code)) out.push(unsentText(code, true, source.diagnostics));
   }
   return out.flatMap(text => [text, `${text} ${KEPT}`]);
 }
@@ -791,7 +804,7 @@ function createStart({ accountId, service, submitOrder, readers, guard, guards, 
     if (!ending) return view.outcome.class === 'progress' && view.status === 'awaiting_approval' ? view : withLedger(view);
     if (!ending.ended || !clientResult || view.outcome.code === 'purchase_held_unmatched') return Object.freeze({ ...withLedger(view), diagnostics: ending });
     const outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: isLocal ? null : true });
-    const endedView = Object.freeze({ ...withLedger({ ...view, message: unsentText(code, isLocal) }), outcome, next: 'none', diagnostics: ending });
+    const endedView = Object.freeze({ ...withLedger({ ...view, message: unsentText(code, isLocal, ending) }), outcome, next: 'none', diagnostics: ending });
     if (isLocal) LOCAL_START_REFUSALS.add(endedView);
     return endedView;
   }
@@ -1076,11 +1089,11 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
   }
 
   /** One local decision for exactly the list shown. Only the client stores the answer. */
-  async function askOrders(operationId, card, expiresAt, orders, check) {
+  async function askOrders(operationId, card, expiresAt, orders, check, takeLease) {
     for (let round = 0; round < 3; round++) {
       const reviewed = structuredClone(orders);
       const question = openPaidOrderCard(card, reviewed);
-      const answer = await pages.showDecisionPage({ card: question.card, expiresAt });
+      const answer = await pages.showDecisionPage({ card: question.card, expiresAt }, takeLease?.());
       if (answer !== 'approved') return answer;
       if (question.card.ordersOmitted) return 'declined';
       check();
@@ -1098,7 +1111,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
   }
 
   /** Show the first approval and resolve its answer. The person sees the whole text that the wallet signs first. */
-  async function askFirst(operation, { listingId, version }, orders) {
+  async function askFirst(operation, { listingId, version }, orders, takeLease) {
     const { id: operationId, terms: { seller, price, buyer } } = operation, { offering, seller: shown } = operation.state.protocol.listing;
     gates.payee(operation);
     const expiresAt = decisionDeadlineMs(approvalDeadlineMs(operation), clock);
@@ -1113,7 +1126,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     try {
       const prompt = wholeTextRows('Text your wallet will sign', message);
       const facts = [['Approval', 'Start'], ['Seller', seller.claim], ['Listing', `${listingId} v${version}`], ['Price', `${price.amount} DEM`], ['Payee', seller.payee],
-        ['Network', purchaseLabels(operation).network], ['Answer before', operation.expiresAt], ...paidWriteLines(PAID_WRITE_FEE_CEILING_OS).map(line => ['Costs besides the price', line])];
+        ['Network', purchaseLabels(operation).network], ['Purchase expires', operation.expiresAt], ...paidWriteLines(PAID_WRITE_FEE_CEILING_OS).map(line => ['Costs besides the price', line])];
       card = {
         headline: `START the purchase of ${listingId}`, rows: [...facts.flatMap(([label, value]) => wholeTextRows(label, value).slice(0, -1)), ...prompt], digest: prompt.at(-1)[1],
         untrusted: [['Title', offering.title], ['Description', offering.description], ['Seller name', shown.displayName]].flatMap(([label, text]) => text ? untrustedRows(label, text) : []),
@@ -1121,7 +1134,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     } catch (error) { throw beforeApproval(error); }
     // The code is the same when the deadline has passed before the page and when the page's time runs out before its link works.
     try {
-      return await askOrders(operationId, card, expiresAt, orders, () => assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage));
+      return await askOrders(operationId, card, expiresAt, orders, () => assertShownText(card, readers.operation(operationId).state.protocol.sessionBegin?.buyerProofMessage), takeLease);
     } catch (error) { throw error?.code === 'approval_expired' ? new DeadlineRefused(error.code, error.code) : beforeSigning(error); }
   }
 
@@ -1298,6 +1311,9 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
         }
       }
       if (isKnown && (PAYMENT_OUT.includes(known.status) || (!isJustOpened && (known.status === 'superseded' || deliveryDue(known, () => historyOf(readers, known.id), clock.now()))))) await recheckPayment(known.id);
+      let firstLease = null;
+      const takeFirstLease = () => { const lease = firstLease; firstLease = null; return lease; };
+      const closeFirstLease = () => { if (firstLease) { const lease = firstLease; firstLease = null; orElse(() => lease.close()); } };
       if (!isKnown) {
         if (guard.paymentClockReady() !== true) throw beforeApproval(new OperationError('payment_clock_unavailable', 'payment_clock_unavailable'));
         requirePassword();
@@ -1314,36 +1330,43 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
         await gates.cost().catch(error => { throw beforeApproval(error); });
         // A purchase that does not fit is refused before it is saved. The saved price is compared again before the page.
         if (price && !isAnotherOpen()) requireRoom(price.amountOs);
+        // Check for a controlling terminal before saving so a missing terminal leaves no open purchase behind.
+        firstLease = orRefuse(() => terminal.acquire(), noTerminal);
       }
-      // The key was free a moment ago, so a conflict now is another process with the same request: read what it saved, once.
-      const { operation: { id }, created, openPaidOrders } = await prepare().catch(async error => { if (isKnown) throw error; if (error?.code !== 'idempotency_conflict') await endEarlier(error); return prepare(); })
-        .catch(async error => { throw await withOpenStart(error); });
-      const operation = readers.operation(id);
-      if (!created) {
-        if (operation.status === 'agreement_pending') gates.payee(operation);
-        if (operation.status === 'awaiting_approval' && asking.has(operation.id) && approvalDeadlineMs(operation) > clock.now()) {
-          return Object.freeze({ ...mapPurchaseView(operation), outcome: Object.freeze({ class: 'progress', code: 'purchase_in_progress', retry: GO_ON, transportInvoked: null }), next: GO_ON });
-        }
-        // The saved status does not say whether the person declined or did not answer, so both get one code that is true either way.
-        // Only a yes reserves an amount, so a purchase that has one in the ledger, freed or not, shows how it ended.
-        const isEnded = ['cancelled', 'expired'].includes(operation.status), unread = await mayBeReserved(operation);
-        const view = (isEnded && !hasDebit(id, () => true, unread) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? await mapWithBinding(operation);
-        return nameKept(view, isKept(id, unread));
-      }
-      createdHere.add(id);
-      let answer;
+      let id, created, openPaidOrders, operation, answer;
       try {
-        const supportsOrders = typeof service.acknowledgePaidOrders === 'function';
-        demand(supportsOrders ? Array.isArray(openPaidOrders) : openPaidOrders === undefined, 'open_paid_order_unknown');
-        answer = await askFirst(operation, request, openPaidOrders ?? []);
-      } catch (error) {
-        const listRefused = ['open_paid_order_unknown', 'open_paid_order'].includes(error?.code) && !isSellerAnswer(error);
-        const ended = error instanceof DeadlineRefused || listRefused ? await endPurchase(id, error.code) : null;
-        if (ended && (error.code === 'approval_expired' || ended.status === 'agreement_pending')) return ended;
-        // Once something may have left, the answer is a view and never a refusal.
-        const left = leftView(id, error);
-        if (left) return left;
-        throw error;
+        // The key was free a moment ago, so a conflict now is another process with the same request: read what it saved, once.
+        ({ operation: { id }, created, openPaidOrders } = await prepare().catch(async error => { if (isKnown) throw error; if (error?.code !== 'idempotency_conflict') await endEarlier(error); return prepare(); })
+          .catch(async error => { throw await withOpenStart(error); }));
+        operation = readers.operation(id);
+        if (!created) {
+          closeFirstLease();
+          if (operation.status === 'agreement_pending') gates.payee(operation);
+          if (operation.status === 'awaiting_approval' && asking.has(operation.id) && approvalDeadlineMs(operation) > clock.now()) {
+            return Object.freeze({ ...mapPurchaseView(operation), outcome: Object.freeze({ class: 'progress', code: 'purchase_in_progress', retry: GO_ON, transportInvoked: null }), next: GO_ON });
+          }
+          // The saved status does not say whether the person declined or did not answer, so both get one code that is true either way.
+          // Only a yes reserves an amount, so a purchase that has one in the ledger, freed or not, shows how it ended.
+          const isEnded = ['cancelled', 'expired'].includes(operation.status), unread = await mayBeReserved(operation);
+          const view = (isEnded && !hasDebit(id, () => true, unread) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? await mapWithBinding(operation);
+          return nameKept(view, isKept(id, unread));
+        }
+        createdHere.add(id);
+        try {
+          const supportsOrders = typeof service.acknowledgePaidOrders === 'function';
+          demand(supportsOrders ? Array.isArray(openPaidOrders) : openPaidOrders === undefined, 'open_paid_order_unknown');
+          answer = await askFirst(operation, request, openPaidOrders ?? [], takeFirstLease);
+        } catch (error) {
+          const listRefused = ['open_paid_order_unknown', 'open_paid_order'].includes(error?.code) && !isSellerAnswer(error);
+          const ended = error instanceof DeadlineRefused || listRefused ? await endPurchase(id, error.code) : null;
+          if (ended && (error.code === 'approval_expired' || ended.status === 'agreement_pending')) return ended;
+          // Once something may have left, the answer is a view and never a refusal.
+          const left = leftView(id, error);
+          if (left) return left;
+          throw error;
+        }
+      } finally {
+        closeFirstLease();
       }
       if (answer?.held) return answer.held;
       if (answer !== 'approved') return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');

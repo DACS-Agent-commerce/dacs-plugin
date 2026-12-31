@@ -1,5 +1,6 @@
 // One buyer that runs both Start and Pay for tests: the installed client, wallet and bridge, real store, journal, ledger, lane,
 // guard, reconciliation, page and shipped Pay driver captured via pay-driver-hook.mjs, over a signed seller and scripted node.
+import { linkFromWrite } from './approval-link.mjs';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -410,7 +411,7 @@ export async function createPayWorld(t, {
       return { url: handle.url, decision: handle.decision, cancel: handle.cancel, activate() { handle.activate(); shown.visit = visit(links.at(-1), shown).catch(error => { shown.error = error; handle.cancel(); }); } };
     },
   });
-  const terminal = createApprovalTerminal({ openSync: () => 9, writeSync(fd, link) { links.push(link); return Buffer.byteLength(link); }, closeSync() {} });
+  const terminal = createApprovalTerminal({ openSync: () => 9, writeSync(fd, text) { links.push(linkFromWrite(text)); return Buffer.byteLength(text); }, closeSync() {} });
   const rail = { authorityBasis: 'pa1-in-code' };
   const { getListing } = traced('host', { getListing: async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', ...rail } }) });
   doubles.change = (name, made) => keyless && name === 'createPurchaseService' ? traced('service', made) : made;

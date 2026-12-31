@@ -373,14 +373,14 @@ test('the fixed texts of a Start and the wallet codes reach the client as our ow
       // The release frees both amounts, and only one that is not saved leaves the sentence about them.
       for (const [before, more] of [[undefined, ''], [isUnfreed, ` ${KEPT}`]]) {
         await assertOwn((await runStart(t, { onAnchor: () => 'deny', before })).view, 'approval_declined', `You declined the order record. ${unsent}${more}`);
-        await assertOwn((await runStart(t, { onAnchor(world) { world.advance(300_001); return 'leave'; }, before })).view, 'approval_expired', `The time to answer ran out, so the order record was not sent to the network. Nothing was paid.${more}`);
+        await assertOwn((await runStart(t, { onAnchor(world) { world.advance(300_001); return 'leave'; }, before })).view, 'approval_expired', `The time to answer ran out, so the order record was not sent to the network. Nothing was paid.${more || ' Ask again for a new link.'}`);
       }
       const closed = await runStart(t, { onAnchor(world, page) { page.handle.cancel(); return 'leave'; } });
       await assertOwn(closed.view, 'buyer_operation_refused', `The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet. ${freeFrom(closed.operation.expiresAt)} ${KEPT}`);
     },
     async 'a recorded order, and an ended purchase that is asked for again'() {
       const recorded = await runStart(t, { before(world) { world.seller.refuse('/dacs/v1/commitments', REFUSAL); } });
-      await assertOwn(recorded.view, 'agreement_pending', `The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. Nothing is paid. ${KEPT}`);
+      await assertOwn(recorded.view, 'agreement_pending', `The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. The seller has not been paid; the order record has its own DEM fee. ${KEPT}`);
       const { world, id } = await unopened(CLOSED, isUnfreed);
       await assertOwn((await world.buy()).value, 'cancelled_unpaid', `Purchase ${id} was cancelled before its order was recorded. Nothing was paid. ${KEPT}`, { anyState: true });
     },

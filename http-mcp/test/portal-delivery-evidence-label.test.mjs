@@ -182,3 +182,133 @@ test('portal failed status reads clear the shown report for transport, HTTP and 
   await assert.rejects(vm.runInContext('api("/portal/api/purchase/TEST/view",{})', context));
   assert.match(dom.app.innerHTML, /TEST signed report text/, 'off switch retains the original API error behavior');
 });
+
+test('source-bound protocol and receipt labels reflect saved profile, commitment and delivery stage while keeping single-node wording', () => {
+  const binding = { source: 'devnet-agreement-transport/v1' };
+  const nativeTerms = { sellerCommitment: 'dacs-chatgpt-plugin/devnet-native-seller-commitment/v1', transportBinding: binding };
+  const nativePending = {
+    ...purchase(null),
+    stage: 'payment-observed',
+    commitment: { contentHash: 'a'.repeat(64), signer: 'TEST-seller', substrate: 'source-native-one-node' },
+  };
+  const pendingText = protocolNodes(nativePending, false, binding, { directoryMode: 'public-directory-read', simulated: false }, nativeTerms).map((n) => n.text).join('\n');
+  assert.doesNotMatch(pendingText, /SIMULATED|TEST fixture/i);
+  assert.match(pendingText, /Single-node inclusion is not consensus finality/);
+  assert.match(pendingText, /native seller commitment/i);
+
+  const nativeDelivered = {
+    ...purchase({ evidencePublication: 'native-read-back', substrate: 'source-native-one-node-delivery' }),
+    stage: 'delivered',
+    commitment: { contentHash: 'a'.repeat(64), signer: 'TEST-seller', substrate: 'source-native-one-node' },
+  };
+  const deliveredText = protocolNodes(nativeDelivered, false, binding, { directoryMode: 'public-directory-read', simulated: false }, nativeTerms).map((n) => n.text).join('\n');
+  assert.doesNotMatch(deliveredText, /SIMULATED|TEST fixture|delivery.*held/i);
+  assert.match(deliveredText, /Single-node inclusion is not consensus finality/);
+  assert.match(deliveredText, /Delivery and its evidence are saved/i);
+
+  const mixedPending = {
+    ...purchase(null),
+    stage: 'payment-observed',
+    commitment: { contentHash: 'a'.repeat(64), signer: 'TEST-seller', substrate: 'simulated-fixture' },
+  };
+  const mixedText = protocolNodes(mixedPending, false, binding, { directoryMode: 'public-directory-read', simulated: true }, { transportBinding: binding }).map((n) => n.text).join('\n');
+  assert.match(mixedText, /SIMULATED/);
+  assert.doesNotMatch(mixedText, /directory.*fixture/i);
+  assert.match(mixedText, /Single-node inclusion is not consensus finality/);
+
+  const receiptView = (protocol, directoryMode) => ({
+    status: 'settled_verified',
+    terms: { protocol: nativeTerms, price: { amount: '1', amountOs: '1000000000' }, seller: { payee: 'TEST-payee' }, buyer: { wallet: 'TEST-buyer' }, listing: { listingId: 'TEST-listing', version: 1 } },
+    evidence: { protocol, directoryMode, receipt: { verifiedAt: 1, txHash: 'c'.repeat(64) } },
+  });
+  const renderer = purchaseRenderer(true);
+  const nativeReceipt = renderer.render(receiptView(nativeDelivered, 'public-directory-read'));
+  assert.match(nativeReceipt, /<h2>Native payment observation \(single RPC node, tuple-only\)<\/h2>/);
+  assert.match(nativeReceipt, /Delivery evidence is saved; completion is not established\./);
+  assert.doesNotMatch(nativeReceipt, /directory is a TEST fixture|directory and seller commitment are TEST fixtures/i);
+
+  const simDirReceipt = renderer.render(receiptView(nativeDelivered, 'simulated-fixture'));
+  assert.match(simDirReceipt, /<h2>Native payment observation \(single RPC node, tuple-only\)<\/h2>/);
+  assert.match(simDirReceipt, /directory is a TEST fixture/);
+  assert.doesNotMatch(simDirReceipt, /directory and seller commitment are TEST fixtures/);
+
+  const mixedReceipt = renderer.render(receiptView(mixedPending, 'public-directory-read'));
+  assert.match(mixedReceipt, /<h2>Native payment observation \(mixed fixture commitment\)<\/h2>/);
+  assert.match(mixedReceipt, /seller commitment is a TEST fixture/);
+  assert.doesNotMatch(mixedReceipt, /directory is a TEST fixture|directory and seller commitment are TEST fixtures/);
+
+  const bothSimReceipt = renderer.render(receiptView(mixedPending, 'simulated-fixture'));
+  assert.match(bothSimReceipt, /directory and seller commitment are TEST fixtures/);
+});
+
+test('source-bound anchors distinguish planned records from saved records and never claim an unread commitment', () => {
+  const binding = { source: 'devnet-agreement-transport/v1' };
+  const nativeTerms = { sellerCommitment: 'dacs-chatgpt-plugin/devnet-native-seller-commitment/v1', transportBinding: binding };
+  const render = (p, terms = nativeTerms) => protocolNodes(p, false, binding, { directoryMode: 'public-directory-read', simulated: false }, terms).map((n) => n.text).join('\n');
+  const agr = { hash: 'b'.repeat(64), payee: 'TEST-payee', price: { amount: '1', amountOs: '1000000000' } };
+  const com = { contentHash: 'a'.repeat(64), signer: 'TEST-seller', substrate: 'source-native-one-node' };
+
+  const none = render({ ...purchase(null), stage: 'identity' });
+  assert.match(none, /Planned: native Agreement CREATE and native seller commitment.*No order record is saved yet\./);
+  assert.doesNotMatch(none, /Saved:|read separately/i);
+
+  const onlyAgr = render({ ...purchase(null), stage: 'agreement-anchored', agreement: agr });
+  assert.match(onlyAgr, /Saved: Agreement\./);
+  assert.doesNotMatch(onlyAgr, /Saved: Agreement and seller commitment|read separately/i);
+
+  const separateNone = render({ ...purchase(null), stage: 'identity' }, { transportBinding: binding });
+  assert.match(separateNone, /Planned: native Agreement CREATE on pinned source; separate seller commitment\. No order record is saved yet\./);
+  assert.doesNotMatch(separateNone, /read separately/i);
+
+  const both = render({ ...purchase(null), stage: 'payment-observed', agreement: agr, commitment: com });
+  assert.match(both, /Saved: Agreement and seller commitment\./);
+});
+
+test('source-bound stage notes stay true for pending, awaiting-countersignature, and bundle-rejected states', () => {
+  const binding = { source: 'devnet-agreement-transport/v1' };
+  const nativeTerms = { sellerCommitment: 'dacs-chatgpt-plugin/devnet-native-seller-commitment/v1', transportBinding: binding };
+  const render = (p) => protocolNodes(p, false, binding, { directoryMode: 'public-directory-read', simulated: false }, nativeTerms).map((n) => n.text).join('\n');
+
+  const pending = render({ ...purchase(null), stage: 'payment-observed' });
+  assert.match(pending, /Delivery and completion are not yet verified\./);
+  assert.doesNotMatch(pending, /Vet, claims, delivery and completion remain held/i);
+
+  for (const stage of ['awaiting-countersignature', 'bundle-rejected']) {
+    const shown = render({ ...purchase({ evidencePublication: 'pending-readback' }), stage });
+    assert.match(shown, /Report delivered\. Both completed copies have not been verified\./, stage);
+    assert.doesNotMatch(shown, /\(delivery-ready\)|Vet, claims, delivery and completion remain held/i, stage);
+  }
+});
+
+test('source-bound limits and banner refuse positive report claims when the report fails verification or service is unverified', () => {
+  const binding = { source: 'devnet-agreement-transport/v1' };
+  const nativeTerms = { sellerCommitment: 'dacs-chatgpt-plugin/devnet-native-seller-commitment/v1', transportBinding: binding };
+  const { nativeSourceLabels } = vm.runInNewContext(
+    `${slice('const reportFailed =', 'const nextText =')}${slice('function nativeSourceLabels(', 'function protocolNodes(')}; ({ nativeSourceLabels })`,
+    {},
+  );
+  const bad = [
+    ['completed', { evidencePublication: 'native-read-back', reportOmitted: 'hash-mismatch' }, { service: 'test-report-delivered-and-verified', completedCopies: 'both-copies-verified' }],
+    ['delivered', { evidencePublication: 'native-read-back', reportOmitted: 'hash-mismatch' }, { service: 'test-report-delivered-and-verified', completedCopies: 'not-exchanged' }],
+    ['delivery-ready', null, { service: 'test-report-delivered-and-verified', completedCopies: 'not-exchanged' }],
+    ['awaiting-countersignature', { evidencePublication: 'pending-readback', reportOmitted: 'hash-mismatch' }, { service: 'test-report-delivered-and-verified', completedCopies: 'not-exchanged' }],
+    ['bundle-rejected', { evidencePublication: 'pending-readback', reportOmitted: 'hash-mismatch' }, { service: 'test-report-delivered-and-verified', completedCopies: 'not-exchanged' }],
+    ['delivery-ready', { evidencePublication: 'pending-readback' }, { service: 'not-delivered', completedCopies: 'not-exchanged' }],
+  ];
+  for (const [stage, delivery, extraLayers] of bad) {
+    const p = { ...purchase(delivery), stage, layers: { ...purchase(delivery).layers, ...extraLayers } };
+    const labels = nativeSourceLabels(p, { directoryMode: 'public-directory-read' }, nativeTerms);
+    for (const text of [labels.limits, labels.banner]) {
+      assert.match(text, /This view cannot verify the report\./, `${stage}: ${text}`);
+      assert.doesNotMatch(text, /Report delivered|Delivery and its evidence are saved|Delivery and completion verified|Delivery evidence is saved/i, `${stage}: ${text}`);
+      if (extraLayers.completedCopies === 'both-copies-verified') assert.match(text, /Both completed copies verified\./i, `${stage}: ${text}`);
+    }
+    assert.match(labels.banner, /One node observed the tuple;/, stage);
+  }
+  for (const reportOmitted of ['preview', 'too-long']) {
+    const p = { ...purchase({ evidencePublication: 'native-read-back', reportOmitted }), stage: 'completed', layers: { ...purchase(null).layers, completedCopies: 'both-copies-verified' } };
+    const labels = nativeSourceLabels(p, { directoryMode: 'public-directory-read' }, nativeTerms);
+    assert.match(labels.limits, /Delivery and both completed copies verified\./, reportOmitted);
+    assert.match(labels.banner, /Delivery and completion verified\./, reportOmitted);
+  }
+});

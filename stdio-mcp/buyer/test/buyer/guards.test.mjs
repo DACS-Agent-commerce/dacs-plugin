@@ -7,8 +7,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wire';
-import {STDIO_PURCHASE_ACTIVATION} from '../../src/activation.mjs';
-import {bindStdioTestnet, createGuards} from '../../src/guards.mjs';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
+const {STDIO_PURCHASE_ACTIVATION} = await import('../../src/activation.mjs');
+const {bindStdioTestnet, createGuards} = await import('../../src/guards.mjs');
 
 function workspace(t) {
   const root = fs.mkdtempSync(join(tmpdir(), 'guards-'));
@@ -165,7 +168,7 @@ const buyer = fileURLToPath(new URL('../..', import.meta.url));
 const hook = fileURLToPath(new URL('../helpers/activation-hook.mjs', import.meta.url));
 function activationChild(options, env, program) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['--input-type=module', '-e', program, '--', '--activation=testnet-tp1'], {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', program, '--', '--activation=held'], {
       cwd: buyer, timeout: 15_000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
       env: {...process.env, NODE_OPTIONS: '', ...env, OPTIONS: JSON.stringify(options)},
     });
@@ -182,28 +185,28 @@ function activationChild(options, env, program) {
 const inspectActivation = `
   import {STDIO_PURCHASE_ACTIVATION} from './src/activation.mjs';
   import {createGuards} from './src/guards.mjs';
-  const guards = createGuards({...JSON.parse(process.env.OPTIONS), activation: 'testnet-tp1'});
+  const guards = createGuards({...JSON.parse(process.env.OPTIONS), activation: 'held'});
   process.stdout.write(JSON.stringify([STDIO_PURCHASE_ACTIVATION, guards.effectsStopped(), guards.effectsStoppedReason()]));
 `;
 
 test('the activation constant cannot be changed by an option, an environment variable or an argument', async t => {
-  assert.equal(STDIO_PURCHASE_ACTIVATION, 'held');
-  const child = await activationChild(workspace(t), {STDIO_PURCHASE_ACTIVATION: 'testnet-tp1'}, inspectActivation);
+  assert.equal(STDIO_PURCHASE_ACTIVATION, 'held', 'the value of this file');
+  const child = await activationChild(workspace(t), {STDIO_PURCHASE_ACTIVATION: 'held'}, inspectActivation);
   assert.equal(child.status, 0, child.stderr);
-  assert.deepEqual(JSON.parse(child.stdout), ['held', true, 'plugin_held']);
+  assert.deepEqual(JSON.parse(child.stdout), ['testnet-tp1', false, null], 'the package ships with purchases on');
 });
 
-test('a test-only activation preload reaches a child and leaves the shipped default held', async t => {
+test('a test-only activation preload reaches a child and leaves the shipped default on', async t => {
   const options = workspace(t);
-  const env = {NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1', NODE_OPTIONS: `--import="${hook}"`};
-  const active = await activationChild(options, env, inspectActivation);
-  assert.equal(active.status, 0, active.stderr);
-  assert.deepEqual(active.messages, [{kind: 'dacs-test-activation', heldConstant: 'held', activationValue: 'testnet-tp1'}]);
-  assert.deepEqual(JSON.parse(active.stdout), ['testnet-tp1', false, null]);
+  const env = {NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'held', NODE_OPTIONS: `--import="${hook}"`};
+  const off = await activationChild(options, env, inspectActivation);
+  assert.equal(off.status, 0, off.stderr);
+  assert.deepEqual(off.messages, [{kind: 'dacs-test-activation', shippedValue: 'testnet-tp1', activationValue: 'held'}]);
+  assert.deepEqual(JSON.parse(off.stdout), ['held', true, 'plugin_held']);
   const normal = await activationChild(options, {}, inspectActivation);
   assert.equal(normal.status, 0, normal.stderr);
   assert.deepEqual(normal.messages, []);
-  assert.deepEqual(JSON.parse(normal.stdout), ['held', true, 'plugin_held']);
+  assert.deepEqual(JSON.parse(normal.stdout), ['testnet-tp1', false, null]);
   for (const change of [{NODE_ENV: 'production'}, {DACS_TEST_ACTIVATION_FIXTURE: 'other'}]) {
     const refused = await activationChild(options, {...env, ...change}, inspectActivation);
     assert.equal(refused.status, 1);

@@ -16,7 +16,7 @@ export async function checkPurchase(t, scenario) {
   const [code, signal] = await once(child, 'close');
   assert.equal(code, 0, [signal, Buffer.concat(output).toString()].join('\n'));
   assert.deepEqual(messages, [
-    { kind: 'dacs-test-activation', heldConstant: 'held', activationValue: 'testnet-tp1' },
+    { kind: 'dacs-test-activation', shippedValue: 'testnet-tp1', activationValue: 'testnet-tp1' },
     'purchase checks complete',
   ]);
 }

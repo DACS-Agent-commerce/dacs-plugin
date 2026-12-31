@@ -1,4 +1,4 @@
-// DACS_SDK_PURCHASES (src/switches/DACS_SDK_PURCHASES.switch): the plugin's own purchase switch is an off/on enum that is off by default and in a deployment.
+// DACS_SDK_PURCHASES (src/switches/DACS_SDK_PURCHASES.switch): the plugin's own purchase switch is an off/on enum that is off by default. A deployment may turn it on.
 // loadConfig refuses `on` unless intent approval is on, the chain RPC is a remote https node, every named SDK purchase part is in the client namespace, and the network is demos-testnet.
 // The installed bin boots with the switch off here; test/sdk-purchases-bin.test.mjs runs it with the switch on.
 import test from 'node:test';
@@ -59,13 +59,13 @@ test('the TP-1 node endpoint is the chain RPC root as the client accepts it: htt
   assert.throws(() => tp1EndpointFromConfig({ chain: null }), (error) => error.code === 'tp1_local_binding_invalid', 'no chain RPC at all');
 });
 
-test('DACS_SDK_PURCHASES is off by default and its deploy value is off', () => {
+test('DACS_SDK_PURCHASES is off by default, and a deployment may turn it on', () => {
   const s = entry();
   assert.ok(s, 'the switch file exists');
   assert.equal(s.kind, 'enum');
   assert.deepEqual([...s.values], ['off', 'on']);
   assert.equal(s.default, 'off');
-  assert.equal(s.deployValue, 'off');
+  assert.equal(s.deployValue, null);
   assert.equal(s.configKey, 'sdkPurchases');
   assert.deepEqual(s.held, {}, 'on is a deploy setting, not a held value');
   assert.equal(loadConfig(base).sdkPurchases, 'off');

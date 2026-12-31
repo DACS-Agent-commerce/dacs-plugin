@@ -1,10 +1,12 @@
-import { cli, directory, keyless, session } from './pty-child.test.mjs';
+import { answer, cli, directory, keyless, session } from './pty-child.test.mjs';
+import { linkFromWrite } from '../helpers/approval-link.mjs';
 import { PAGE, refusal, runRole, SEAM, sharedRole } from '../helpers/server-runs.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
@@ -25,10 +27,10 @@ function refused(cause) {
   };
 }
 
-test("an unavailable controlling terminal refuses before approval registration and wallet access", async t => {
+test("an unavailable controlling terminal refuses before saving a purchase, approval registration and wallet access", async t => {
   const h = await cli({ detached: true });
-  assert.deepEqual(h.buy.structuredContent, { code: unavailable });
-  assert.deepEqual(h.events, ['eof', '{"operations":1,"effects":0}']);
+  assert.deepEqual(h.buy.structuredContent, { code: unavailable, message: plainRefusal(unavailable) });
+  assert.deepEqual(h.events, ['eof', '{"operations":0,"effects":0}']);
   const { createApprovalTerminal } = await import(moduleUrl);
   const { createBuyerServer } = await import('../../src/server.mjs');
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -49,15 +51,15 @@ test("an unavailable controlling terminal refuses before approval registration a
   const result = await buy({ listingId: 'report', version: 1, seller });
   assert.deepEqual([opens, registrations, walletCalls], [2, 0, 0]);
   assert.equal(result.isError, true);
-  assert.deepEqual(result.structuredContent, { code: unavailable });
-  assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify({ code: unavailable }) }]);
+  assert.deepEqual(result.structuredContent, { code: unavailable, message: plainRefusal(unavailable) });
+  assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify({ code: unavailable, message: plainRefusal(unavailable) }) }]);
   await server.close();
 });
 
 test("a failed or short terminal write makes no live bearer registration and zero wallet calls", async () => {
   const rows = await unanswered();
   for (const fault of ['short', 'throw']) {
-    assert.deepEqual([rows[fault].answer, rows[fault].events], [refusal(unavailable), PAGE.filter(event => event !== 'activate')]);
+    assert.deepEqual([rows[fault].answer, rows[fault].events], [refusal(unavailable, { message: plainRefusal(unavailable) }), PAGE.filter(event => event !== 'activate')]);
     dead(rows[fault]);
   }
   const { createApprovalTerminal } = await import(moduleUrl);
@@ -111,6 +113,42 @@ test('approval links are written only to the controlling terminal', async () => 
   assert.equal(h.pages, 1);
   assert.doesNotMatch(JSON.stringify(h), /\/a\/|https?:|bearer/i);
 });
+
+test('withApprovalTerminal writes one complete link on its own line before activation and accepts one answer', async t => {
+  const { createApprovalTerminal, withApprovalTerminal } = await import(moduleUrl);
+  const { createPageApproval } = await import('../../src/page.mjs');
+  const page = createPageApproval(), writes = [];
+  t.after(() => page.close());
+  const terminal = createApprovalTerminal({
+    openSync: () => 7,
+    writeSync(_fd, text) { writes.push(text); return Buffer.byteLength(text); },
+    closeSync() {},
+  });
+  let link, reply;
+  const request = async () => {
+    const hold = await page.prepare({ card: { headline: 'A page', digest: 'd'.repeat(64), rows: [] }, expiresAt: Date.now() + 10_000 });
+    return { ...hold, activate() {
+      assert.equal(writes.length, 1);
+      link = linkFromWrite(writes[0]);
+      assert.ok(link === hold.url);
+      hold.activate();
+      reply = answer(link);
+    } };
+  };
+  assert.equal(await withApprovalTerminal(terminal, Object.assign(request, { signal: new AbortController().signal })), true);
+  assert.equal(writes.length, 1);
+  assert.equal(await reply, 200);
+  assert.notEqual(await answer(link), 200);
+});
+
+test('no approval link is kept in a file, which every program of the same user could read and approve with', async t => {
+  const { createApprovalTerminal } = await import(moduleUrl), dir = directory(t), calls = [];
+  const lease = createApprovalTerminal({ openSync: path => { calls.push(path); return 9; }, writeSync: (_fd, value) => Buffer.byteLength(value), closeSync() {}, linkDir: dir }).acquire();
+  lease.write(text);
+  assert.deepEqual([calls, readdirSync(dir)], [['/dev/tty'], []]);
+  lease.close();
+  assert.doesNotMatch(readFileSync(moduleUrl, 'utf8'), /writeFile|rename|mkdir|unlink/);
+});
 test('a rejected or aborted page preparation closes the lease without writing', async t => {
   const { 'no page': rejected } = await unanswered();
   assert.deepEqual([rejected.answer, rejected.events, rejected.links], [CLOSED, ['acquire', 'prepare', 'close'], []]);
@@ -153,7 +191,7 @@ test('each approval needs a finished terminal write and a local decision before 
 test('a purchase through the server calls the page approval before each wallet call', async () => {
   const { approved, open } = await unanswered();
   assert.deepEqual([approved.answer, approved.events, approved.links.length], [SEAM, PAGE, 1]);
-  assert.deepEqual([open.answer, open.events, open.links], [refusal(unavailable), ['acquire'], []]);
+  assert.deepEqual([open.answer, open.events, open.links], [refusal(unavailable, { message: plainRefusal(unavailable) }), ['acquire'], []]);
   for (const row of [approved, open]) dead(row);
 });
 test('declined/cancelled Approval 1 [false] cannot call wallet', async () => {
@@ -227,5 +265,5 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
   const { spent, enough } = await runRole(t, 'limits');
   const spentCode = 'purchase_budget_cap_exceeded', usedUp = refusal(spentCode, { message: plainRefusal(spentCode) });
   const line = code => [`dacs-buyer dacs_buy: ${code} at call\n`];
-  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 0, effects: 0, log: line(spentCode) }, { answer: SEAM, cards: 1, terminals: 1, effects: 0, log: line('start_reached') }]);
+  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 1, effects: 0, log: line(spentCode) }, { answer: SEAM, cards: 1, terminals: 1, effects: 0, log: line('start_reached') }]);
 });

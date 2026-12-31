@@ -424,7 +424,7 @@ test('33w-31: one Approval 2 question per purchase (repeated call, concurrent ca
   });
 });
 
-test('33w-32: buying stays off without activation hook (STDIO_PURCHASE_ACTIVATION === held)', () => {
+test('33w-32: buying is refused while STDIO_PURCHASE_ACTIVATION is held', () => {
   const child = fileURLToPath(new URL('../fixtures/held-buying-child.mjs', import.meta.url));
   const out = execFileSync(process.execPath, [child], { encoding: 'utf8', env: { ...process.env, DACS_TEST_ACTIVATION_FIXTURE: '' } });
   assert.deepEqual(JSON.parse(out.trim()), { activation: 'held', code: 'funded_purchase_unavailable', touched: 0 });

@@ -20,7 +20,8 @@ explicit choices:
 
 **Payment:** with `DACS_SDK_PURCHASES` on, a purchase goes on to payment after
 the seller commitment is read back and the buyer approves it in the wallet. The
-shipped switch is off. A node's `validation_data` does not establish independent
+shipped switch is off by default; an operator can set it on. A node's
+`validation_data` does not establish independent
 finality, so neither the commitment nor the payment is called final. There is no
 injectable callback that can authorize native payment.
 
@@ -84,7 +85,7 @@ are retired and refuse startup.
 
 The MCP instructions describe TP-1 testnet only. With `DACS_SDK_PURCHASES`
 off, `prepare_purchase` says purchases are not enabled. With it on, the
-tool accepts the optional `dacs-sr2-wallet-agreement` protocol. The user
+tool requires the `dacs-sr2-wallet-agreement` protocol. The user
 approves each payment in their own wallet, and neither the seller commitment nor
 the transfer is proven final.
 
@@ -93,11 +94,13 @@ the transfer is proven final.
 - **live-testnet-purchase:** `url: null`, `realTransactions` equals
   `livePurchaseComposed`. When it is true, `startWith` names the three
   purchase tools, `needs` lists sign-in, a portal wallet and testnet DEM, and
-  `note` says that the operator controls
-  whether its seller is running and which accounts may buy, may admit only
-  its own test accounts, that a purchase can wait for the seller's approval,
-  and that the tool cannot tell whether this user can buy. Otherwise the note
-  says live purchases are not set up on this server.
+  `note` says that built-in wallet sign-in creates an account for a verified
+  wallet, while the operator controls whether its seller is running and which
+  accounts may buy under an external identity provider or separate access
+  policy (seller enrollment and redirect allowlists apply separately), that a
+  purchase can wait for the seller's approval, and that the tool cannot tell
+  whether this user can buy. Otherwise the note says that the supplied wallet
+  cannot pay on this server, or that live purchases are not set up.
 
 `livePurchaseComposed` says what the app was built with, nothing more. It
 does not show that the seller is running or that the caller's account is
@@ -105,7 +108,8 @@ admitted; the tool is public (`noauth`) and cannot know either. In the
 built-in operator the app is only served after the seller is attached and the
 operator is listening, but another composition could serve it earlier.
 
-The tool reads only `config.publicOrigin` and that composition flag. It needs
+The tool reads only `config.publicOrigin`, the purchase and wallet settings and
+that composition flag. It needs
 no account, prepares, signs and sends nothing, and leaves the database
 unchanged. Its module imports only `zod`.
 
@@ -132,8 +136,9 @@ unchanged. Its module imports only `zod`.
   starter tool reports the setup, not whether an account may buy.
 - "Verified" means what one testnet node reports: not a finality proof, an
   independent audit, business identity or service quality.
-- The live choice says that the operator decides which accounts may buy. It
-  does not promise what happens to an account that isn't admitted.
+- The live choice explains built-in wallet sign-in and that an external
+  identity provider or separate access policy may limit sign-in. It does not
+  promise what happens to an account that isn't admitted.
 - The RFQ example is bilateral (one buyer, one seller), as in v0.1; a buyer
   comparing agents runs a separate exchange with each. Multi-quote RFQ is
   deferred to v0.2 (DACS-3 §8.8).

@@ -1346,7 +1346,7 @@ test('a fee limit refusal is answered with its own code and not as an unknown ou
 test('the page distinguishes a refusal before signing from a lost confirmation and a refused broadcast', async (t) => {
   const TERMS_HASH = 'a'.repeat(64);
   const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
-  const NOT_SENT = 'Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: purchase.';
+  const NOT_SENT = 'The price was not sent to the seller. Recording the order may already have cost storage and network fees. You can ask to cancel this purchase. Keep your order number: purchase.';
   const STOPPED_UNCLEAR = 'Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: purchase.';
   const NATIVE = { protocol: { stage: 'agreement-anchored', nativePayment: {} } };
   const phaseCount = (events, name) => events.filter((event) => event === name).length;
@@ -1425,7 +1425,7 @@ test('the page distinguishes a refusal before signing from a lost confirmation a
         assert.deepEqual(reports, [{ token: 'TEST', walletError: reply.error.message, walletErrorCode: 'payment_cancelled' }], label);
         assert.match(text, /This payment may have been sent/, text);
         assert.ok(log.includes(STOPPED_UNCLEAR), log);
-        assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid/, label);
+        assert.doesNotMatch(text + log, /The price was not sent|Nothing was sent|Nothing was paid/, label);
         assert.deepEqual(buttons, ['Check this payment in your wallet'], label);
         assert.deepEqual(shared.notes(), ['dacs:payment:purchase'], label);
       } else {
@@ -1438,7 +1438,7 @@ test('the page distinguishes a refusal before signing from a lost confirmation a
         assert.deepEqual(reports, [{ token: 'TEST', walletError: unknown, txHash: w.signed.hash }], label);
         assert.ok(text.includes(expected), text);
         assert.equal(text.includes('“Re-check DACS steps”'), label === 'confirm', text);
-        assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid/, label);
+        assert.doesNotMatch(text + log, /The price was not sent|Nothing was sent|Nothing was paid/, label);
         assert.ok(!log.includes(STOPPED_UNCLEAR), log);
         assert.deepEqual(buttons, label === 'confirm' ? ['Re-check DACS steps'] : [], label);
         assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:purchase')), { nonce: 1, txHash: w.signed.hash }, label);
@@ -1505,10 +1505,10 @@ test('a browser that clears wallet storage mid-send or lacks strict durability k
         assert.equal(reply.error.code, expectedCode, `${label} (${serverName})`);
         assert.equal(w.inputs.length, signed ? 1 : 0, `${label} (${serverName})`);
         if (signed) {
-          assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid/, `${label} (${serverName})`);
+          assert.doesNotMatch(text + log, /The price was not sent|Nothing was sent|Nothing was paid/, `${label} (${serverName})`);
           assert.match(text + log, /may have been sent|may have sent|Do not pay again/, `${label} (${serverName})`);
         } else {
-          assert.match(text, /Nothing was sent\. Nothing was paid\. You can ask to cancel this purchase\./, `${label} (${serverName})`);
+          assert.match(text, /The price was not sent to the seller\. Recording the order may already have cost storage and network fees\. You can ask to cancel this purchase\./, `${label} (${serverName})`);
           assert.doesNotMatch(text + log, /may have been sent|Do not pay again/, `${label} (${serverName})`);
         }
       } finally {
@@ -1526,7 +1526,7 @@ test('a browser that clears wallet storage mid-send or lacks strict durability k
     const { reply, text, log } = await runPage(w, DIRECT);
     assert.equal(reply.error.code, 'eb_durability_unavailable');
     assert.equal(w.inputs.length, 0);
-    assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid/);
+    assert.doesNotMatch(text + log, /The price was not sent|Nothing was sent|Nothing was paid/);
     assert.match(text + log, /may have been sent|Do not pay again/);
   } finally {
     w.restore();
@@ -1536,7 +1536,7 @@ test('a browser that clears wallet storage mid-send or lacks strict durability k
 test('the page keeps the warning for unreadable records, same-lane concurrency and fence timeouts, and says nothing was sent when another tab works on another purchase', async (t) => {
   const TERMS_HASH = 'a'.repeat(64);
   const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
-  const NOT_SENT = 'Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: purchase.';
+  const NOT_SENT = 'The price was not sent to the seller. Recording the order may already have cost storage and network fees. You can ask to cancel this purchase. Keep your order number: purchase.';
   const NATIVE = { protocol: { stage: 'agreement-anchored', nativePayment: {} } };
   const DIRECT = { status: 'payment_handoff', verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN };
   const holdPhases = (w, ...names) => {
@@ -1598,7 +1598,7 @@ test('the page keeps the warning for unreadable records, same-lane concurrency a
     const text = page.text(), log = page.log();
     assert.match(text, /This payment may have been sent/, label);
     assert.ok(text.includes(PAYMENT_UNKNOWN), `${label}: ${text}`);
-    assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid|Send payment from wallet/, label);
+    assert.doesNotMatch(text + log, /The price was not sent|Nothing was sent|Nothing was paid|Send payment from wallet/, label);
     assert.deepEqual(page.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps'], label);
     assert.deepEqual(JSON.parse(page.shared.getItem('dacs:payment:purchase')), { nonce: 1, txHash: null }, label);
   }

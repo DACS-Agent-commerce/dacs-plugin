@@ -1,6 +1,7 @@
 // Real-factory purchase start tests: createPurchaseFactory -> factory.get() -> adapter.buy() through Approval 1,
 // the authenticated seller exchange, the CREATE approval page, broadcast/readback and seller commitment, with every
 // member of dacsProtocol built by the factory itself. Also covers client disconnect and stopWithClient wiring.
+import { linkFromWrite } from '../helpers/approval-link.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
@@ -340,7 +341,8 @@ async function createFactoryWorld(t, {
   const links = [...saved?.links ?? []], visits = [];
   const terminal = createApprovalTerminal({
     openSync: () => 9,
-    writeSync(_fd, link) {
+    writeSync(_fd, text) {
+      const link = linkFromWrite(text);
       links.push(link);
       const kind = links.length === 1 ? 'start' : 'anchor';
       // Visit once the link is active on the next tick.
@@ -352,7 +354,7 @@ async function createFactoryWorld(t, {
         }
       }).catch(() => {});
       visits.push(visit);
-      return Buffer.byteLength(link);
+      return Buffer.byteLength(text);
     },
     closeSync() {},
   });

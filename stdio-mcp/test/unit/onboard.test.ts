@@ -16,6 +16,7 @@ import { withKeystoreLock } from '../../src/keystore-lock.js';
 import { decryptKeystore, writeKeystore, type KeystoreFile } from '../../src/keystore.js';
 import type { ProofFetcher, WalletFactory } from '../../src/onboard.js';
 import { defaultProofFetcher } from '../../src/server.js';
+import { SpendLedger } from '../../src/spend.js';
 
 async function approvedFund(h: Awaited<ReturnType<typeof harness>>) {
  const p=await h.call('demos_onboard_fund');
@@ -340,6 +341,58 @@ test('onboard limit: a full disk is not reported as a damaged limit file, and th
   assert.match((await http(url + '/approve', 'POST', { limit: '3' })).body, /3 DEM/);
   assert.equal(h.ledger.userLimitOs(), 3_000_000_000n);
   await h.approval!.stop();
+});
+
+const BUYING = { ...NO_KEY, DEMOS_WALLET_MODE: 'purchase-only', DACS_BUYER_WALLET_MODE: 'keystore' };
+const toolNames = async (h: Awaited<ReturnType<typeof harness>>) => (await h.client.listTools()).tools.map((t) => t.name);
+
+test('onboard limit in the mode that buys: the same page saves it, nothing else is offered, and it approves no payment', async () => {
+  for (const writes of ['1', '0']) {
+    const h = await harness({ ...BUYING, DEMOS_MCP_ENABLE_WRITES: writes, DEMOS_DAILY_CAP_DEM: '200' }, { approval: true, walletFactory: factory() });
+    const names = await toolNames(h);
+    assert.deepEqual(names.filter((n) => n.startsWith('demos_onboard_')).sort(), ['demos_onboard_set_limit', 'demos_onboard_status']);
+    assert.deepEqual(names.filter((n) => /_prepare$|^demos_tx_submit$/.test(n)), [], 'no tool that signs or sends');
+    const purchaseLedger = new SpendLedger(join(h.config.stateDir, 'buyer.purchase-budget'), h.config.dailyCapOs, undefined, h.config.stateDir);
+    assert.throws(() => purchaseLedger.checkPurchase(0n, 'purchase'), { limitCode: 'purchase_limit_missing' });
+    const before = (await h.call('demos_onboard_status')).json.next;
+    assert.deepEqual([before.step, before.tool], ['set daily limit', 'demos_onboard_set_limit']);
+
+    const r = await h.call('demos_onboard_set_limit');
+    assert.deepEqual([r.isError, r.json.status, r.json.proposed_daily_limit_dem, r.json.note], [false, 'awaiting_human_on_local_page', 100, undefined]);
+    assert.equal(h.ledger.userLimitOs(), null, 'the call alone saves nothing');
+    const url = h.channel.last().approveUrl!, page = (await http(url, 'GET')).body;
+    for (const row of ['<td>saved now</td><td>not set</td>', '<td>maximum allowed here</td><td>200 DEM (operator cap)</td>', 'it approves no payment; each purchase still asks for its own approvals']) assert.ok(page.includes(row), row);
+    assert.match((await http(url + '/approve', 'POST', { limit: '201' })).body, /cannot exceed/);
+    assert.equal(h.ledger.userLimitOs(), null, 'a refused amount saves nothing');
+    assert.match((await http(url + '/approve', 'POST', { limit: '150' })).body, /150 DEM<\/b>\. No payment was approved\./);
+    assert.equal(h.ledger.userLimitOs(), 150_000_000_000n);
+    purchaseLedger.checkPurchase(0n, 'purchase');
+    assert.deepEqual([h.wallet.signs, h.wallet.prepares, h.wallet.broadcasts.length, h.ledger.spentToday()], [0, 0, 0, 0n]);
+    const after = (await h.call('demos_onboard_status')).json;
+    assert.deepEqual([after.steps.spending_limit_dem, after.next.step], ['150', 'purchase-only wallet']);
+    assert.match(after.next.say, /each purchase asks for its own approvals/);
+    await h.approval!.stop();
+  }
+});
+
+test('onboard limit in the mode that buys: a no saves nothing, and the plugin default of 10 DEM is named as too low', async () => {
+  const h = await harness(BUYING, { approval: true, walletFactory: factory() });
+  const r = await h.call('demos_onboard_set_limit', { daily_limit_dem: 100 });
+  assert.equal(r.json.proposed_daily_limit_dem, 10);
+  assert.match(r.json.note, /^The operator cap of 10 DEM is too low for a purchase\. Raise it first: DEMOS_DAILY_CAP_DEM /);
+  const url = h.channel.last().approveUrl!;
+  assert.ok((await http(url, 'GET')).body.includes('The operator cap of 10 DEM is too low for a purchase.'));
+  await http(url + '/deny', 'POST', {});
+  await http(url + '/approve', 'POST', { limit: '10' });
+  assert.equal(h.ledger.userLimitOs(), null);
+  await h.approval!.stop();
+});
+
+test('onboard limit: with only one of the two wallet modes the server keeps the tools it had', async () => {
+  const fenced = await harness({ ...BUYING, DACS_BUYER_WALLET_MODE: 'off' });
+  assert.ok(!(await toolNames(fenced)).includes('demos_onboard_set_limit'));
+  const usual = await harness({ ...BUYING, DEMOS_WALLET_MODE: 'off' });
+  assert.equal((await toolNames(usual)).filter((n) => n === 'demos_onboard_set_limit').length, 1);
 });
 
 test('onboard ready card and optional 1 DEM self-payment through the normal approval flow', async () => {

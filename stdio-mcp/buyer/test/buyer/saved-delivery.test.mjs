@@ -81,6 +81,8 @@ test('one saved handle prepares the link lookup once and status shows the same v
   assert.deepEqual([stored.transactionHash, live.transactionHash], [hash, hash]);
   assert.equal(stored.message, live.message);
   assert.match(stored.message, /paid.*time.*seller.*purchase ID and transaction hash.*Do not pay again/);
-  expectResult(await call('dacs_buy', {purchaseId: id}), structuredClone(live));
-  expectResult(await call('dacs_purchase_status', {purchaseId: id}), structuredClone(stored));
+  const shownLabel = 'One node reports that your payment is on the network. That is not finality and no proof of delivery. Do not pay again. If nothing was delivered yet, call dacs_buy with this purchase ID to check again. If it stays that way, ask the seller and give them this purchase ID.';
+  const withLabel = view => ({...structuredClone(view), labels: {...view.labels, status: shownLabel}});
+  expectResult(await call('dacs_buy', {purchaseId: id}), withLabel(live));
+  expectResult(await call('dacs_purchase_status', {purchaseId: id}), withLabel(stored));
 });

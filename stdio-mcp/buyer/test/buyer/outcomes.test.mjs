@@ -300,18 +300,19 @@ test('each plain refusal has its text and no raw error', () => {
     approval_expired: `The time to answer ran out. That is not an approval. ${nothing}`,
     approval_declined: `You declined. ${nothing}`,
     approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
-    purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${nothing}`,
-    purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${nothing}`,
-    purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${nothing}`,
+    purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. In the plugin, demos_onboard_set_limit opens a page where you set it. With the separate buyer server, save your daily amount in the file limits.json in the state folder (DEMOS_STATE_DIR), as the buyer guide shows under "Set the daily limit". A limit approves no payment. You were not asked to approve anything. ${nothing}`,
+    purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. Move the file limits.json out of the state folder (DEMOS_STATE_DIR) and set the limit again: in the plugin on the page that demos_onboard_set_limit opens, with the separate buyer server as the buyer guide shows under "Set the daily limit". You were not asked to approve anything. ${nothing}`,
+    purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. A purchase first holds its price and up to about 39 DEM more. Try again on the next UTC day, or raise the limit that is too low: DEMOS_DAILY_CAP_DEM, which needs a restart, or the saved amount. In the plugin, demos_onboard_set_limit opens a page for the saved amount. With the separate buyer server, change it in limits.json. Raising a limit approves no payment. You were not asked to approve anything. ${nothing}`,
     approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${nothing}`,
     seller_not_admitted: `This seller is not admitted on the test network yet, so no purchase can start. You were not asked to approve anything. ${nothing}`,
     seller_check_unavailable: `The seller could not be checked, so no purchase was started. You can try again. You were not asked to approve anything. ${nothing}`,
     approval_prompt_mismatch: `The text to sign is not the text you were shown. ${nothing}`,
     keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
+    approval_terminal_unavailable: 'The approval link could not be shown, because this server has no terminal. Start the app that runs it from a terminal window and try again. Without your approval nothing is paid.',
     keystore_address_unavailable: 'Your keystore could not be found or read, or it shows no public address. Check the path in DEMOS_KEYSTORE, or make a wallet first if you have not set it, and restart the server. The refused step opened no wallet and sent nothing.',
   };
-  // This text speaks only of the refused step, so it needs no mark.
-  const always = ['keystore_passphrase_unavailable'];
+  // These texts speak only of the refused step, so they need no mark.
+  const always = ['approval_terminal_unavailable', 'keystore_address_unavailable', 'keystore_passphrase_unavailable'];
   for (const [code, text] of Object.entries(texts)) assert.equal(plainRefusal(code), text);
   for (const code of ['another_code', 'toString', '__proto__', '', undefined, null, {}]) assert.equal(plainRefusal(code), null);
 
@@ -329,7 +330,7 @@ test('each plain refusal has its text and no raw error', () => {
   assert.equal(saved({ history: events(...START) }).view({ clientResult: marked('approval_declined'), historyMark: 3 }).message, texts.approval_declined);
 
   assert.deepEqual(toolRefusal(new OperationError('another_code', 'the seller wrote this')), { code: 'another_code' });
-  for (const code of ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required', 'testnet_admission_refused', 'approval_terminal_unavailable']) {
+  for (const code of ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required', 'testnet_admission_refused']) {
     assert.deepEqual(toolRefusal(Object.assign(Error('the seller wrote this'), { code })), { code });
   }
   assert.deepEqual(toolRefusal(Object.assign(Error('the seller wrote this'), { code: 'keystore_passphrase_unavailable' })), { code: 'keystore_passphrase_unavailable', message: texts.keystore_passphrase_unavailable });

@@ -352,7 +352,7 @@ for (const warning of ['not sent', 'wallet note', 'unknown', 'payment status']) 
     if (warning === 'unknown') view.evidence = { outcomeUnknown: true, next: 'Do not pay again.' };
     if (warning === 'payment status') view.paymentStatus = 'Do not pay again.';
     const text = await render(t, view, warning === 'wallet note' ? JSON.stringify({ nonce: 7, txHash: null }) : null);
-    assert.match(text, warning === 'not sent' ? /The payment was not sent/ : warning === 'wallet note' ? /This payment may have been sent/ : /Do not pay again/);
+    assert.match(text, warning === 'not sent' ? /The price was not sent to the seller/ : warning === 'wallet note' ? /This payment may have been sent/ : /Do not pay again/);
     assert.doesNotMatch(text, /Approve exact terms|payment time cannot be read|prepare a new/i);
   });
 }

@@ -82,11 +82,11 @@ for (const [code, empty] of [['relay_access_denied', true], ['relay_access_denie
     assert.deepEqual(reports, [{ token: 'TEST', walletError: code === 'relay_access_denied' ? guidance : 'TEST wallet response', walletErrorCode: code }]);
     assert.ok(!flow.text.includes(send));
     if (empty) {
-      assert.match(flow.text, /Nothing was sent\. Nothing was paid\./);
+      assert.match(flow.text, /The price was not sent to the seller\. Recording the order may already have cost storage and network fees\./);
       assert.deepEqual(localStorage.notes(), []);
     } else {
       assert.match(log.text, /This payment may have been sent\. Do not pay again\./);
-      assert.doesNotMatch(flow.text + log.text, /Nothing was sent|Nothing was paid/);
+      assert.doesNotMatch(flow.text + log.text, /The price was not sent|Nothing was sent|Nothing was paid/);
       assert.deepEqual(JSON.parse(localStorage.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
     }
     assert.equal((flow.text + log.text).split(guidance).length - 1, code === 'relay_access_denied' ? 1 : 0, log.text);

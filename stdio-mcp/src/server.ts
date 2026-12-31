@@ -475,6 +475,7 @@ export function createServer(deps: Deps): McpServer {
   const stopRequested = () => killSwitchEngaged(config.stateDir) || markerPresent(path.join(config.stateDir, 'STOP'));
 
   // Onboarding ("bring your agent to Demos"): status always; the page-based steps only when writes are allowed.
+  // The mode that buys keeps one of them, the page that sets the daily limit.
   registerOnboardTools(server, {
     config,
     guard,

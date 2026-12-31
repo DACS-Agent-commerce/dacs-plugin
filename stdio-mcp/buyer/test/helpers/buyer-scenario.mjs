@@ -102,7 +102,7 @@ const roles = {
   async race(world) {
     const b = openBuyer(world), { code = null, value } = await settle(b.buyer.buy(b.request));
     // A process that met the lock can be done before the other one has saved anything.
-    return { code: code ?? value.outcome.code, id: value?.purchaseId ?? null, cards: b.cards.length, terminals: b.touched().terminals, effects: b.effects(), saved: b.operations() ? newest(world).id : null };
+    return { code: code ?? value.outcome.code, id: value?.purchaseId ?? null, cards: b.cards.length, terminals: b.touched().terminals, closed: b.events.filter(event => event === 'close').length, links: b.links.length, effects: b.effects(), saved: b.operations() ? newest(world).id : null };
   },
   /** A conflict of the key while the purchase is being saved, as another process causes it. The client passes the error on. */
   async conflicts(world) {
@@ -563,12 +563,12 @@ const roles = {
     const repeatMeta = { operationsDelta: s.b.operations() - opsBeforeBuy, effects: s.b.effects(), cards: s.b.cards.length };
 
     // Another held step leaves durable views alone.
-    const otherSteps = {}, stripError = obj => Object.fromEntries(Object.entries(obj).filter(([k]) => k !== 'isError'));
+    const otherSteps = {};
     for (const step of ['run-incomplete', 'orphan-settlement', 'retry-exhausted', 'payment-readback-unavailable', 'anchor-readback-unavailable']) {
       const map = mapperOf(world, s.b, { heldStep: () => step });
-      otherSteps[step] = { aSame: JSON.stringify(map(world.readers.operation(idA))) === JSON.stringify(stripError(preA.answer)),
-        cSame: JSON.stringify(map(world.readers.operation(idC))) === JSON.stringify(stripError(preC.answer)),
-        dSame: JSON.stringify(map(world.readers.operation(idD))) === JSON.stringify(stripError(preD.answer)),
+      otherSteps[step] = { aView: map(world.readers.operation(idA)),
+        cView: map(world.readers.operation(idC)),
+        dView: map(world.readers.operation(idD)),
         eView: map(world.readers.operation(idE)) };
     }
 

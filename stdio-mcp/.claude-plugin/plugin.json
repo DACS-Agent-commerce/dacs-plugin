@@ -38,7 +38,7 @@
     "buyer_wallet_mode": {
       "type": "string",
       "title": "Buyer wallet mode",
-      "description": "Use keystore with purchase-only for buyer settings. Funded purchases remain off.",
+      "description": "Use keystore with purchase-only to buy on the testnet. A purchase asks for four decisions on local pages on this computer.",
       "default": "off"
     },
     "directory_origin": {
@@ -68,7 +68,7 @@
     "enable_writes": {
       "type": "boolean",
       "title": "Enable wallet writes",
-      "description": "Off by default. When on, generic transfers and identity attestations become available (and the buyer tools remain gated by both wallet modes and their held activation). Each generic write is prepared unsigned and runs only after you approve it on a local approval page (link sent to you out-of-band), with a one-time code as fallback.",
+      "description": "Off by default. Required for both modes: with wallet_mode=purchase-only, generic transfers and identity attestations stay disabled and this enables testnet DACS purchases when buyer_wallet_mode=keystore is also set. Otherwise, generic writes become available (testnet generic writes are refused in this release; mainnet requires allow_mainnet). Each generic write is prepared unsigned and runs only after you approve it on a local approval page (link sent out-of-band), with a one-time code as fallback.",
       "default": false
     },
     "keystore_path": {

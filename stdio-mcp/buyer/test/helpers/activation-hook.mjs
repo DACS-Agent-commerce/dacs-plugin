@@ -1,5 +1,5 @@
 import {registerHooks} from 'node:module';
-import {STDIO_PURCHASE_ACTIVATION as heldConstant} from '../../src/activation.mjs';
+import {STDIO_PURCHASE_ACTIVATION as shippedValue} from '../../src/activation.mjs';
 
 /** Selects a test activation for this process and rejects non-test or unknown selections. */
 export function registerActivationFixture() {
@@ -18,5 +18,5 @@ export function registerActivationFixture() {
 registerActivationFixture();
 if (process.send) {
   const {STDIO_PURCHASE_ACTIVATION: activationValue} = await import('../../src/activation.mjs');
-  process.send({kind: 'dacs-test-activation', heldConstant, activationValue});
+  process.send({kind: 'dacs-test-activation', shippedValue, activationValue});
 }
