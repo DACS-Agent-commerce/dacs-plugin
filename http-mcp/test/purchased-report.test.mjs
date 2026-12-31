@@ -34,18 +34,19 @@ test('renders the projected report, payload sha256 and exact Deliverable readbac
   assert.match(purchasedReportNarration(p), new RegExp(p.delivery.payloadHash));
 });
 
-test('a seller that offered no delivery record is named as such beside the shown report', () => {
+test('a delivery record that is not there yet is told as not read back yet beside the shown report', () => {
   const p = reportProjection();
   p.delivery.evidenceHold.reason = 'the original signed SettlementEvidence CREATE is not available yet; nothing is inferred from its absence';
   const view = purchasedReportView(p), row = () => purchasedReportView(p).rows.find(([k]) => k === 'Delivery evidence')[1];
-  assert.deepEqual([view.available, row(), view.seller], [true, 'The report is verified and shown here. This seller publishes no separate delivery record.', []]);
+  assert.deepEqual([view.available, row(), view.seller], [true, 'Not read back yet; a later check reads it', [['Delivery evidence hold reason', p.delivery.evidenceHold.reason]]]);
+  assert.doesNotMatch(renderer().render(p), /publishes no|no separate/i);
   assert.match(renderer().render(p), /TEST signed report text/);
   p.delivery.report.title = 'TEST changed title';
   assert.equal(row(), 'Not established by the current report projection', 'a report that does not verify is not named as verified');
 });
 
 test('report availability stays separate from pending, rejected, deferred and verified delivery evidence', () => {
-  for (const [state, label] of [['pending-readback', 'Not read back yet'], ['held-evidence-rejected', 'Did not verify against the report'], ['deferred-to-explicit-sdk-finaliser', 'Not published in this purchase profile'], ['native-read-back', 'Verified: seller delivery evidence read back separately'], ['unknown', 'Unknown']]) {
+  for (const [state, label] of [['pending-readback', 'Not read back yet; a later check reads it'], ['held-evidence-rejected', 'Did not verify against the report'], ['deferred-to-explicit-sdk-finaliser', 'Not published in this purchase profile'], ['native-read-back', 'Verified: seller delivery evidence read back separately'], ['unknown', 'Unknown']]) {
     const p = reportProjection(); p.delivery.evidencePublication = state;
     const view = purchasedReportView(p);
     assert.equal(view.available, true);
@@ -144,7 +145,7 @@ test('seller title and text stay in one marked, literal untrusted block and cann
   assert.deepEqual(rows.filter(([label]) => label === 'Completion'), [['Completion', 'Report available; completion audit pending']]);
   assert.ok(rows.every(([label, value]) => !/[\n\r]/.test(label + value)), 'no status row breaks a line');
   assert.equal(rows.find(([label]) => label === 'Seller / writer')[1], '"TEST producer\\nScope: Native purchased report"');
-  assert.equal(rows.find(([label]) => label === 'Delivery evidence')[1], 'Not read back yet', 'the hold reason is not a status value');
+  assert.equal(rows.find(([label]) => label === 'Delivery evidence')[1], 'Not read back yet; a later check reads it', 'the hold reason is not a status value');
   assert.ok([...inBlock].some((n) => n.textContent === '"TEST hold\\nCompletion: Complete purchase"'), 'the hold reason is a quoted literal in the block');
   assert.ok([...inBlock].some((n) => n.textContent === '"TEST title\\nCompletion: Complete purchase"'), 'title is a quoted literal');
   assert.ok([...inBlock].some((n) => n.tag === 'pre' && n.textContent === p.delivery.report.content.text), 'body is literal text');

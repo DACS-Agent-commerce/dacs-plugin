@@ -57,6 +57,7 @@ export function savedStateView(value, members) {
  * savedStateView of a purchase's evidence, with the delivered report whole: the page shows it only if it hashes to its
  * SHA-256. Of the members dropped elsewhere, that hash leaves out only a top-level `signature`, so only that one is dropped.
  * A report over SELLER_REPORT_MAX is left out; `reportOmitted` names why ('preview', 'too-long' or 'hash-mismatch').
+ * A whole report whose bytes do not match is marked 'hash-mismatch' too, so that the page calls nothing delivered with it.
  */
 export function savedEvidenceView(evidence, members) {
   const view = savedStateView(evidence, members), delivery = view.protocol?.delivery, saved = evidence?.protocol?.delivery?.report;
@@ -68,6 +69,7 @@ export function savedEvidenceView(evidence, members) {
     if (escapeJson(saved).length <= SELLER_REPORT_MAX) {
       delivery.report = { ...saved };
       delete delivery.report.signature;
+      if (purchasedReportView(evidence.protocol).hashMismatch) delivery.reportOmitted = 'hash-mismatch';
     } else {
       const report = purchasedReportView(evidence.protocol);
       if (report.available) delivery.reportOmitted = verifiedReportTarget(evidence.protocol) ? 'preview' : 'too-long';

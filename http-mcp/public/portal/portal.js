@@ -719,18 +719,13 @@ const EVIDENCE_TEXT = {
   'held-evidence-rejected': 'Did not verify against the delivered report',
   'deferred-to-explicit-sdk-finaliser': 'Not published in this purchase profile',
 };
-// The client's reason when the seller offered no signed delivery record at all, as the packaged seller command never does.
-// Any other reason is about a record that did not read back, and only that one is worth another check.
-const NO_DELIVERY_RECORD = 'the original signed SettlementEvidence CREATE is not available yet';
-const NO_DELIVERY_RECORD_TEXT = 'This seller publishes no separate delivery record.';
-const noDeliveryRecord = (delivery) => delivery?.evidencePublication === 'pending-readback' && String(delivery.evidenceHold?.reason ?? '').startsWith(NO_DELIVERY_RECORD);
-// "Delivered" stands only with a report that verified.
+// "Delivered", and that a report verifies, stand only with a report that verified.
 const reportFailed = (delivery) => !delivery || delivery.reportOmitted === 'hash-mismatch';
 const serviceText = (p) => (p.layers.service === 'test-report-delivered-and-verified' && reportFailed(p.delivery) ? 'Not confirmed: there is no report that verifies' : LAYER_TEXT.service[p.layers.service]);
-// The client's next step promises to read the record again; for such a seller the page says that there is none.
-const nextText = (p) => (noDeliveryRecord(p.delivery) ? p.next.replace("The seller's delivery evidence has not read back yet (delivery.evidenceHold); verify_deal re-checks it.", NO_DELIVERY_RECORD_TEXT) : p.next);
+// The first sentence of the client's next step when it says that the report verifies.
+const REPORT_VERIFIES = /^(?:The (?:purchased )?report|Payment evidence and the delivered test report)\b.*?\bverif(?:y|ies)\b[^.]*\.\s*/;
+const nextText = (next, p) => (next && p && reportFailed(p.delivery) ? next.replace(REPORT_VERIFIES, 'There is no report that verifies. ') : next);
 function deliveryEvidenceText(delivery) {
-  if (noDeliveryRecord(delivery)) return `${reportFailed(delivery) ? '' : 'The report is verified. '}${NO_DELIVERY_RECORD_TEXT}`;
   const text = EVIDENCE_TEXT[delivery?.evidencePublication] ?? 'Unknown';
   return delivery?.evidenceHold?.reason ? `${text} (${sellerTextLine(delivery.evidenceHold.reason)})` : text;
 }
@@ -772,7 +767,7 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
     p.lastAttempt && p.lastAttempt.outcome !== 'verified' && p.lastAttempt.outcome !== 'anchored' && p.lastAttempt.outcome !== 'accepted' && p.lastAttempt.outcome !== 'ready'
       ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.causeCode ? ` (${p.lastAttempt.causeCode})` : ''}.${p.lastAttempt.reason ? ' Its saved reason is not shown, because the seller or the operator may have written it.' : ''}`)
       : null,
-    showNext && p.next ? el('p', {}, sellerTextLine(nextText(p))) : null,
+    showNext && p.next ? el('p', {}, sellerTextLine(nextText(p.next, p))) : null,
   ].filter(Boolean);
 }
 
@@ -1387,7 +1382,7 @@ async function purchaseFlow(id) {
       : view.linkReadbackOnly ? el('p', { class: 'warn' },
         'You cannot approve anything new with this link. ',
         paid && (writesSuspended || view.sellerSuspension) ? 'Payment verified. The pending delivery is paused. This link can only read the saved status.'
-          : paid ? ev.next ?? 'Payment verified. Save your report when it appears.'
+          : paid ? nextText(ev.next, ev.protocol) ?? 'Payment verified. Save your report when it appears.'
           : 'Use “Re-check DACS steps” to check the payment.',
         !paid && !proven && !notSent && !ev.reportedTxHash && ['payment_handoff', 'payment_uncertain'].includes(view.status)
           ? ' With the matching wallet and network connected, this browser can report a payment automatically from a saved transaction hash.' : '')
@@ -1549,7 +1544,7 @@ async function purchaseFlow(id) {
         ...(ev.includedAt ? [['Included at', new Date(ev.includedAt).toLocaleString()]] : []),
         ...(ev.paymentMode ? [['Payment evidence', modeText(ev.paymentMode)]] : []),
       ]));
-      if (ev.next) nodes.push(el('p', {}, ev.next));
+      if (ev.next) nodes.push(el('p', {}, nextText(ev.next, ev.protocol)));
     } else if (view.linkReadbackOnly) {
       if (!paid && !proven && !notSent) nodes.push(el('p', { class: 'warn' }, 'Payment status is unknown. Do not pay again.'));
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ...(ev.paymentMode ? [['Payment evidence', modeText(ev.paymentMode)]] : [])]));
@@ -1750,7 +1745,7 @@ async function purchaseFlow(id) {
       if (view.sellerSuspension && !resumable) nodes.push(recheckAction());
     } else {
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ['Payment evidence', modeText(ev.paymentMode)]]));
-      nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
+      nodes.push(el('p', {}, nextText(ev.next, ev.protocol) ?? 'Nothing more to do here. Check status in ChatGPT.'));
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
     if (resumable) nodes.push(...compact(

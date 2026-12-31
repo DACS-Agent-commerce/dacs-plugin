@@ -78,8 +78,8 @@ const legacy = {
   // The page carries the lost-permission sentence itself.
   // Show the saved next step while the seller checks a verified payment.
   // After the approval the page shows the server's own refusal over the fee limit.
-  // It says when a delivery is not confirmed yet, and when the seller publishes no separate delivery record.
-  'portal.js': 'a1b7e4adaba61734d74c331b5e56a748627f167c39f4bc6fb0c677942d4340eb',
+  // It says when a delivery is not confirmed yet, names a missing delivery record as not read back yet, and says that a report verifies only when it did.
+  'portal.js': 'c213966dd92c589fc8bb9d68fbd237ee36d2256a41caa343adffa146362b5281',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
