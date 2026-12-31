@@ -285,6 +285,10 @@ export function loadConfig(env = process.env, { clientNamespace, recorderNamespa
   const demAmountEncoding = env.DACS_DEM_AMOUNT_ENCODING || 'os-string';
   if (!['os-string', 'dem-number'].includes(demAmountEncoding)) throw new ConfigError('DACS_DEM_AMOUNT_ENCODING must be os-string (post denomination fork) or dem-number');
 
+  // This server doesn't keep these purchase limits yet. It must not start as if it did. An empty value sets no limit.
+  const unkept = ['DEMOS_RECIPIENT_ALLOWLIST', 'DACS_MAX_PURCHASE_OS', 'DACS_DAILY_SPEND_CAP_OS', 'DACS_DAILY_SPEND_WINDOW_MS'].find((name) => env[name]?.trim());
+  if (unkept) throw new ConfigError(`${unkept} is not supported by this server yet and would limit nothing; remove it to start the server`);
+
   const config = {
     publicOrigin,
     mcpUrl: `${publicOrigin}/mcp`,
@@ -336,6 +340,8 @@ export function loadConfig(env = process.env, { clientNamespace, recorderNamespa
     walletExtensionProbeOwnerAccount: env.DACS_WALLET_EXTENSION_PROBE_OWNER_ACCOUNT || null,
     intentApproval,
     commitOnSignature: commitOnSignature === 'on',
+    // The search for a payment of a two-sided purchase stays closed until its switch is built.
+    twoSidedPaymentSearch: false,
     embeddedWallet: Object.freeze(embeddedWallet),
     embeddedWalletTestnet: Object.freeze(embeddedWalletTestnet),
     rateLimitPerMinute: parseInteger('DACS_RATE_LIMIT_PER_MINUTE', env.DACS_RATE_LIMIT_PER_MINUTE, 600, { min: 10, max: 100000 }),

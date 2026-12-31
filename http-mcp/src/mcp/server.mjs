@@ -22,6 +22,7 @@ import { AGREEMENT_SIGNATURE_UNKNOWN, agreementProgress } from '../portal/start-
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, CURRENT_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
+import { registerPaymentSearchTool } from './payment-search.mjs';
 import { MODEL_COPY_ENTRIES_MAX, isUnconfirmedPayment, sellerContentForModel, sellerData, escapeJson, SELLER_DATA_INSTRUCTIONS, VERIFY_OUTCOMES, modelErrorMessage, modelBuyerFunding, modelSellerIdentity, priceForSummary, priceForAccount } from './seller-content.mjs';
 import { purchasedReportNarration, purchasedReportView } from '../../public/portal/purchased-report.mjs';
 import { modelPurchaseView } from './purchase-model-view.mjs';
@@ -544,26 +545,53 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         : PURCHASES_OFF_TEXT,
       inputSchema: z.object({ listingId, version: z.number().int().min(1), seller: claim, idempotencyKey, walletAddress: walletAddress.optional(),
         protocol: z.enum([AGREEMENT_MODE]).describe('TP-1 testnet Agreement approved in the user’s wallet') }).strict(),
-      outputSchema: purchaseOut.extend({ created: z.boolean(), walletRelease }),
+      outputSchema: purchaseOut.extend({ created: z.boolean(), walletRelease, warning: z.string().nullable().optional(), waiting: z.string().nullable().optional() }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       _meta: { securitySchemes: oauth(SCOPES.PURCHASES_WRITE), ui: { resourceUri: statusResourceUri }, 'openai/outputTemplate': statusResourceUri },
     }, guard('prepare_purchase', async (args, ctx) => {
       const { account, denied } = principal(ctx, SCOPES.PURCHASES_WRITE);
       if (denied) return denied;
-      const r = await services.purchases.prepare({ accountId: account.id, ...args, walletAddress: args.walletAddress?.toLowerCase() });
-      const shown = shownAs(r.operation), evidence = services.purchases.portalEvidence(r.operation), out = { ...summarize(r.operation, r.approvalUrl, evidence.paymentMode, shown, evidence), created: r.created, ...releaseOf(r), ...(config.sellerIdentities === 'on' ? { sellerIdentity: modelSellerIdentity(await services.sellerIdentities.read(r.operation.terms.seller.claim)) } : {}) };
+      let r;
+      try {
+        r = await services.purchases.prepare({ accountId: account.id, ...args, walletAddress: args.walletAddress?.toLowerCase() });
+      } catch (error) {
+        const code = error?.code ?? error?.details?.code;
+        if (code === 'ADMISSION-NOT-LISTED' || code === 'ADMISSION-OTHER-VERSION') {
+          const link = services.sellerOffers ? `${config.publicOrigin}/portal/seller/${services.sellerOffers.link({ accountId: account.id, listing: `${args.listingId}@v${args.version}` })}` : null;
+          const sentence = error?.message || (code === 'ADMISSION-OTHER-VERSION' ? 'You added this seller for another version of this program.' : 'This seller is not on your own list.');
+          const msg = `${sentence} Nothing was started.${link ? ` ${link}` : ''}`;
+          return { isError: true, content: text(msg), structuredContent: { error: code, message: msg, ...(link ? { sellerLink: link } : {}) } };
+        }
+        if (code === 'ADMISSION-LISTED-TWICE' || code === 'ADMISSION-LIST-UNREADABLE') {
+          const sentence = error?.message || (code === 'ADMISSION-LISTED-TWICE' ? 'This seller is on your own list twice. Remove it and add it once.' : "Your own list couldn't be read.");
+          return { isError: true, content: text(sentence), structuredContent: { error: code, message: sentence } };
+        }
+        if (code === 'REQUIREMENT-AGE-NOT-OFFERED') {
+          const agesUrl = `${config.publicOrigin}/portal/credential-ages`;
+          const sentence = error?.message || 'That credential age cannot be offered.';
+          const msg = `${sentence} Nothing was started. ${agesUrl}`;
+          return { isError: true, content: text(msg), structuredContent: { error: code, message: msg, credentialAgesUrl: agesUrl } };
+        }
+        throw error;
+      }
+      const shown = shownAs(r.operation), evidence = services.purchases.portalEvidence(r.operation);
+      const isTwoSided = r.operation.terms?.protocol?.partyCheck === 'two-sided';
+      const warning = isTwoSided || r.waiting != null ? (shown.told?.next ?? null) : undefined;
+      const waiting = isTwoSided || r.waiting != null ? (r.waiting ?? null) : undefined;
+      const out = { ...summarize(r.operation, r.approvalUrl, evidence.paymentMode, shown, evidence), created: r.created, ...releaseOf(r), ...(warning !== undefined ? { warning, waiting } : {}), ...(config.sellerIdentities === 'on' ? { sellerIdentity: modelSellerIdentity(await services.sellerIdentities.read(r.operation.terms.seller.claim)) } : {}) };
       // Text follows the persisted status: a replay of an existing purchase
       // never re-invites approval or payment.
-      let text;
+      let summaryText;
       out.next += nodeNotice(shown);
-      if (shown.told || shown.nodeChanged) text = `Existing purchase ${out.operationId}: ${out.next}`;
-      else if (out.status === 'awaiting_approval') text = `${r.created ? 'Prepared' : 'Existing purchase, still'} awaiting approval (not approved, not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}. Approve in your wallet: ${r.approvalUrl}`;
-      else if (out.protocol?.profile === 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1' && out.protocol.stage === 'agreement-anchored') text = `Existing Agreement anchored. This does not establish payment or completion. ${out.next}`;
-      else if (out.protocol?.storageGap) text = `DACS Agreement storage held: both parties signed, but the Agreement was not stored (protocol.storageGap says why). No storage approval or broadcast was issued; payment and completion remain held. ${out.next}`;
-      else if (out.status === 'agreement_pending' && !r.operation.state?.protocol?.signatures && shown.agreementSigningRevision !== undefined) text = `${r.created ? 'Prepared' : 'Existing'} DACS purchase awaiting the Agreement (not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}, job ${out.protocol?.jobId}. Review and sign the Agreement in your wallet: ${r.approvalUrl}`;
-      else if (out.status === 'agreement_pending') text = `${r.created ? 'Prepared' : 'Existing'} DACS purchase awaiting the Agreement (not paid). Review the saved purchase at ${r.approvalUrl}`;
-      else text = `Existing purchase ${out.operationId} is ${out.status}: ${out.next}${out.approvalUrl ? ` Continue at: ${out.approvalUrl}` : ''}`;
-      return purchaseResult(out, text + releaseText(r) + sellerIdentityText(out.sellerIdentity));
+      if (shown.told || shown.nodeChanged) summaryText = `Existing purchase ${out.operationId}: ${out.next}`;
+      else if (out.status === 'awaiting_approval') summaryText = `${r.created ? 'Prepared' : 'Existing purchase, still'} awaiting approval (not approved, not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}. Approve in your wallet: ${r.approvalUrl}`;
+      else if (out.protocol?.profile === 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1' && out.protocol.stage === 'agreement-anchored') summaryText = `Existing Agreement anchored. This does not establish payment or completion. ${out.next}`;
+      else if (out.protocol?.storageGap) summaryText = `DACS Agreement storage held: both parties signed, but the Agreement was not stored (protocol.storageGap says why). No storage approval or broadcast was issued; payment and completion remain held. ${out.next}`;
+      else if (out.status === 'agreement_pending' && !r.operation.state?.protocol?.signatures && shown.agreementSigningRevision !== undefined) summaryText = `${r.created ? 'Prepared' : 'Existing'} DACS purchase awaiting the Agreement (not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}, job ${out.protocol?.jobId}. Review and sign the Agreement in your wallet: ${r.approvalUrl}`;
+      else if (out.status === 'agreement_pending') summaryText = `${r.created ? 'Prepared' : 'Existing'} DACS purchase awaiting the Agreement (not paid). Review the saved purchase at ${r.approvalUrl}`;
+      else summaryText = `Existing purchase ${out.operationId} is ${out.status}: ${out.next}${out.approvalUrl ? ` Continue at: ${out.approvalUrl}` : ''}`;
+      const agesLine = isTwoSided ? `\nHow old a credential check may be, for new purchases: ${config.publicOrigin}/portal/credential-ages` : '';
+      return purchaseResult(out, summaryText + releaseText(r) + sellerIdentityText(out.sellerIdentity) + agesLine);
     }));
 
     server.registerTool('get_purchase_status', {
@@ -702,6 +730,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       return ok({ operationId: id, status: shown.status, cancelled: r.cancelled, ...releaseOf(r) }, shown.paymentReview ?? (summary + releaseText(r)));
     }));
     if (config.showcaseWalkthrough === 'on') registerShowcaseStart(server, { config, livePurchase: showcaseLivePurchase, guard, noauth });
+    registerPaymentSearchTool(server, { config, services, principal, guard, oauth });
     return server;
   };
 }

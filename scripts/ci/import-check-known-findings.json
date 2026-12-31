@@ -348,6 +348,14 @@
     },
     {
       "plugin": "http-mcp",
+      "file": "src/mcp/payment-search.mjs",
+      "kind": "computed-member-read",
+      "detail": "PAYMENT_SEARCH_ANSWERS[outcome]",
+      "count": 1,
+      "reason": "answer of the fixed table PAYMENT_SEARCH_ANSWERS for a search outcome; an own name of the table is required first"
+    },
+    {
+      "plugin": "http-mcp",
       "file": "src/mcp/purchase-model-view.mjs",
       "kind": "computed-member-read",
       "detail": "v[key]",
@@ -585,6 +593,14 @@
       "detail": "REFUSALS[code]",
       "count": 1,
       "reason": "text or value taken from the fixed table REFUSALS, after a check that it has the code"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/purchase-resume.mjs",
+      "kind": "computed-member-read",
+      "detail": "REFUSALS[code]",
+      "count": 1,
+      "reason": "text of the fixed table REFUSALS for a refusal code; an own name of the table is required first"
     },
     {
       "plugin": "http-mcp",
