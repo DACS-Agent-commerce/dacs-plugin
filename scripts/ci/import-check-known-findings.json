@@ -41,6 +41,15 @@
       "plugin": "http-mcp",
       "rule": "handler-does-not-reach-client",
       "file": ".",
+      "detail": "look_for_payment",
+      "count": 1,
+      "cause": "The handler in src/mcp/payment-search.mjs asks the injected services.purchases.protocolRecheck, which reaches @kynesyslabs/dacs-client; the static tracer does not follow an injected service. The tool is registered only when the payment search is switched on.",
+      "removal": "Retire the entry when the checker traces injected service ports across the composition root or http-mcp declares non-direct handler rules."
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "handler-does-not-reach-client",
+      "file": ".",
       "detail": "start_identity_action",
       "count": 1,
       "cause": "Delegates to injected services.identityActions.start; src/identities.mjs uses @kynesyslabs/dacs parseCciRecord and imports NotConfiguredError from @kynesyslabs/dacs-client, which the static tracer cannot follow through injected service parameters.",
