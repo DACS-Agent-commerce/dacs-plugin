@@ -951,7 +951,8 @@ test('plain page: after the time limit of a pending read on a non-paused native 
   });
   const { h, text, labels, click } = opened;
   h.context.Date = class extends Date { static now() { return fakeNow; } };
-  h.context.setTimeout = (fn, ms = 0) => { fakeNow += ms; return setImmediate(fn); };
+  // Only the waits between two reads are shortened. The 90 second limit of one read stays a real timer, which its answer clears.
+  h.context.setTimeout = (fn, ms = 0) => { if (ms > 60000) return setTimeout(fn, ms).unref(); fakeNow += ms; return setImmediate(fn); };
   const logText = () => h.document.getElementById('log').text;
   await click('Send payment from wallet');
   assert.ok(logText().includes('Use “Re-check DACS steps” to look again.'), logText());
@@ -987,7 +988,7 @@ test('plain page: when a resuming click is answered pending and the stop file re
       }
     },
   });
-  h.context.setTimeout = (fn) => setImmediate(fn);
+  h.context.setTimeout = (fn, ms = 0) => (ms > 60000 ? setTimeout(fn, ms).unref() : setImmediate(fn));
   assert.deepEqual(labels(), [RECHECK]);
   const beforeClick = sent.length;
   await click(RECHECK);
