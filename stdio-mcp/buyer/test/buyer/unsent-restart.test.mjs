@@ -126,7 +126,7 @@ test('a process that stops at the open page of the order record leaves both amou
   for (const { structuredContent: { purchaseId, status, message, labels } } of await restart(askAll(w, id))) {
     assert.deepEqual([purchaseId, status, message], [id, 'agreement_pending', unclaimedText(end)]);
     assert.doesNotMatch(message, SAYS_FREED);
-    assert.match(labels.status, /Nothing is paid until/);
+    assert.match(labels.status, /The seller is not paid until the seller's finalized commitment is read back and you approve the payment; recording the order has its own DEM fee\./);
   }
   assert.equal(isBeforeEnd(), true);
   assert.deepEqual(heldFor(w, id), stopped, 'nothing is freed before the end');

@@ -41,6 +41,6 @@ test('BUYER.md says that the approval link is only in the terminal, and what hap
   assert.match(doc, /repaint/i);
   assert.match(doc, /The link is kept nowhere else/);
   assert.match(doc, /nothing is paid without your approval/);
-  assert.match(doc, /so the assistant cannot approve for you/);
+  assert.match(doc, /The plugin does not put the link in a tool result, so the assistant cannot\s+approve for you through tool output/);
   assert.doesNotMatch(doc, /approval-link/);
 });

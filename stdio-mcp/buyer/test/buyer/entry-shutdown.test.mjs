@@ -4,9 +4,10 @@ import { chmodSync, statSync } from 'node:fs';
 import { test } from 'node:test';
 import { coords, startDoubles, startSellerDouble } from '../helpers/entry-observation/doubles.mjs';
 import { beginBuy, purchaseEndedBefore, startEntry } from '../helpers/entry-observation/entry-child.mjs';
+import { OUTWARD_REFUSALS } from '../../src/seller-output.mjs';
 
 const ORDER = ['factory-close-start', 'factory-close-settled', 'transport-close-start', 'transport-close-settled', 'done'];
-const REFUSED = { code: 'buyer_operation_refused' }, FAILED_LINE = 'Buyer shutdown failed', BAD_PIN = { DACS_TEST_ENTRY_BAD_PIN: '1' };
+const REFUSED = { code: 'buyer_operation_refused' }, NO_NODE_KEY = { code: 'purchase_settings_missing', message: OUTWARD_REFUSALS.purchase_settings_missing }, FAILED_LINE = 'Buyer shutdown failed', BAD_PIN = { DACS_TEST_ENTRY_BAD_PIN: '1' };
 const purchaseId = 'pur_' + 'a'.repeat(16), requests = { 'a Listing': coords, 'a purchase ID alone': { purchaseId } };
 const ordered = events => events.filter(name => ORDER.includes(name));
 const linesWith = (text, words) => text.split('\n').filter(line => line.includes(words));
@@ -37,10 +38,10 @@ async function endedInOrder(child, doubles, { exit = 0, events = ORDER } = {}) {
   return end;
 }
 
-/** A purchase call that a real factory refuses at the pin, after everything before the pin was good. */
+/** A purchase call that a real factory refuses at the pin, after everything before the pin was good. The answer names the setting. */
 async function refusedAtThePin(child) {
   const answer = await child.call('dacs_buy', coords), seen = await child.snapshot();
-  assert.deepEqual([answer.isError, answer.structuredContent], [true, REFUSED]);
+  assert.deepEqual([answer.isError, answer.structuredContent], [true, NO_NODE_KEY]);
   assert.equal(seen.factories.length, 1);
   assert.deepEqual([seen.factories[0].badPinRefused, seen.factories[0].built, seen.factories[0].closeCalls], [true, false, 0]);
   assert.ok(seen.factories[0].getCalls >= 1);
