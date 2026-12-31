@@ -706,7 +706,7 @@ async function linkFlow() {
 const LAYER_TEXT = {
   transfer: { 'observed-by-one-rpc-tuple-only': 'Observed by one RPC node (tuple-only; finality not established)', 'not-observed': 'Not observed' },
   dacsPurchase: { 'payment-evidence-verified': 'Evidenced: seller-signed DACS-4 payment evidence verified at its canonical address for your transaction, block and amount', 'not-evidenced': 'Not evidenced yet' },
-  service: { 'test-report-delivered-and-verified': 'Delivered: the test report verifies on chain', 'not-delivered': 'Not delivered yet' },
+  service: { 'test-report-delivered-and-verified': 'Delivered: the test report verifies on chain', 'not-delivered': 'Not delivered yet', 'not-confirmed': 'Paid, delivery not confirmed yet' },
   completedCopies: { 'both-copies-verified': 'Both completed DACS-5 copies verified (yours and the seller\'s)', 'not-exchanged': 'Not exchanged yet' },
   humanAcceptance: { 'not-recorded': 'Not recorded: your counter-signature records protocol completion, not satisfaction with the service' },
 };
@@ -719,6 +719,12 @@ const EVIDENCE_TEXT = {
   'held-evidence-rejected': 'Did not verify against the delivered report',
   'deferred-to-explicit-sdk-finaliser': 'Not published in this purchase profile',
 };
+// "Delivered", and that a report verifies, stand only with a report that verified.
+const reportFailed = (delivery) => !delivery || delivery.reportOmitted === 'hash-mismatch';
+const serviceText = (p) => (p.layers.service === 'test-report-delivered-and-verified' && reportFailed(p.delivery) ? 'Not confirmed: there is no report that verifies' : LAYER_TEXT.service[p.layers.service]);
+// The first sentence of the client's next step when it says that the report verifies.
+const REPORT_VERIFIES = /^(?:The (?:purchased )?report|Payment evidence and the delivered test report)\b.*?\bverif(?:y|ies)\b[^.]*\.\s*/;
+const nextText = (next, p) => (next && p && reportFailed(p.delivery) ? next.replace(REPORT_VERIFIES, 'There is no report that verifies. ') : next);
 function deliveryEvidenceText(delivery) {
   const text = EVIDENCE_TEXT[delivery?.evidencePublication] ?? 'Unknown';
   return delivery?.evidenceHold?.reason ? `${text} (${sellerTextLine(delivery.evidenceHold.reason)})` : text;
@@ -745,7 +751,7 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
   const layers = [
     ['Transfer', LAYER_TEXT.transfer[p.layers.transfer]],
     ['DACS purchase', LAYER_TEXT.dacsPurchase[p.layers.dacsPurchase]],
-    ['Service', LAYER_TEXT.service[p.layers.service]],
+    ['Service', serviceText(p)],
     ...(p.delivery ? [['Delivery evidence', deliveryEvidenceText(p.delivery)]] : []),
     ['Completed bundle', LAYER_TEXT.completedCopies[p.layers.completedCopies]],
     ['Human acceptance', LAYER_TEXT.humanAcceptance[p.layers.humanAcceptance]],
@@ -761,7 +767,7 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
     p.lastAttempt && p.lastAttempt.outcome !== 'verified' && p.lastAttempt.outcome !== 'anchored' && p.lastAttempt.outcome !== 'accepted' && p.lastAttempt.outcome !== 'ready'
       ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.causeCode ? ` (${p.lastAttempt.causeCode})` : ''}.${p.lastAttempt.reason ? ' Its saved reason is not shown, because the seller or the operator may have written it.' : ''}`)
       : null,
-    showNext && p.next ? el('p', {}, sellerTextLine(p.next)) : null,
+    showNext && p.next ? el('p', {}, sellerTextLine(nextText(p.next, p))) : null,
   ].filter(Boolean);
 }
 
@@ -1376,7 +1382,7 @@ async function purchaseFlow(id) {
       : view.linkReadbackOnly ? el('p', { class: 'warn' },
         'You cannot approve anything new with this link. ',
         paid && (writesSuspended || view.sellerSuspension) ? 'Payment verified. The pending delivery is paused. This link can only read the saved status.'
-          : paid ? ev.next ?? 'Payment verified. Save your report when it appears.'
+          : paid ? nextText(ev.next, ev.protocol) ?? 'Payment verified. Save your report when it appears.'
           : 'Use “Re-check DACS steps” to check the payment.',
         !paid && !proven && !notSent && !ev.reportedTxHash && ['payment_handoff', 'payment_uncertain'].includes(view.status)
           ? ' With the matching wallet and network connected, this browser can report a payment automatically from a saved transaction hash.' : '')
@@ -1538,7 +1544,7 @@ async function purchaseFlow(id) {
         ...(ev.includedAt ? [['Included at', new Date(ev.includedAt).toLocaleString()]] : []),
         ...(ev.paymentMode ? [['Payment evidence', modeText(ev.paymentMode)]] : []),
       ]));
-      if (ev.next) nodes.push(el('p', {}, ev.next));
+      if (ev.next) nodes.push(el('p', {}, nextText(ev.next, ev.protocol)));
     } else if (view.linkReadbackOnly) {
       if (!paid && !proven && !notSent) nodes.push(el('p', { class: 'warn' }, 'Payment status is unknown. Do not pay again.'));
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ...(ev.paymentMode ? [['Payment evidence', modeText(ev.paymentMode)]] : [])]));
@@ -1549,9 +1555,7 @@ async function purchaseFlow(id) {
       const notice = ev.next ?? (view.walletHeld ? 'This paused purchase has expired. This purchase still holds your wallet.' : 'This paused purchase has expired.');
       const actionText = view.canDecline
         ? (view.walletHeld ? ' Choose “No, end this purchase” to request release.' : '')
-        : view.writesStopped && view.purchaseHeld ? ' You cannot end this expired purchase while writes are stopped and purchases are on hold.'
-        : view.writesStopped ? ' You cannot end this expired purchase while writes are stopped.'
-        : ' You cannot end this expired purchase while purchases are on hold.';
+        : ' You cannot end this expired purchase while writes are stopped.';
       nodes.push(el('p', { class: 'warn', role: 'alert' }, notice + actionText));
       if (view.canDecline) nodes.push(decline());
     } else
@@ -1717,7 +1721,8 @@ async function purchaseFlow(id) {
         needAgreementTime(view);
         log('Sign the exact purchase terms in your wallet.');
         const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post })
-          .catch((error) => { throw unanswered ? Object.assign(error, { signatureSent: true, viewRead: unanswered.viewRead }) : held ?? error; });
+          // The server's refusal over the fee limit is an answer: no payment was handed out, and the buyer reads why.
+          .catch((error) => { throw unanswered?.code === 'write-fee-cap' ? unanswered : unanswered ? Object.assign(error, { signatureSent: true, viewRead: unanswered.viewRead }) : held ?? error; });
         const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
         log('Approval recorded.', 'ok');
         await payHanded(next, checked, checkedAddress);
@@ -1740,7 +1745,7 @@ async function purchaseFlow(id) {
       if (view.sellerSuspension && !resumable) nodes.push(recheckAction());
     } else {
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ['Payment evidence', modeText(ev.paymentMode)]]));
-      nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
+      nodes.push(el('p', {}, nextText(ev.next, ev.protocol) ?? 'Nothing more to do here. Check status in ChatGPT.'));
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
     if (resumable) nodes.push(...compact(

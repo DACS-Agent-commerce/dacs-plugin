@@ -1,6 +1,5 @@
 // What a purchase with another startup binding needs before its payment is read back: saved terms that fit their digest and name the
 // server's chain, and a node that proves this chain now. And what a click that resumes needs before a proven payment is saved.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

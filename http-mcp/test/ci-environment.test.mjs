@@ -65,7 +65,7 @@ test('CI runs the whole suite, browser files included, in the digest-pinned cont
   assert.match(digest, /^sha256:[a-f0-9]{64}$/, 'the container is pinned by digest');
   assert.ok(workflow.includes(`echo "- container: ${container[1]}"`), 'the runner record names the same container');
 
-  assert.doesNotMatch(workflow, /seller|DACS_SELLER_INTEROP_REFERENCE/i, 'no seller-reference env, checkout, cache path or install');
+  assert.doesNotMatch(workflow, /seller-reference|DACS_SELLER_INTEROP_REFERENCE|seller-interop/i, 'no seller-reference env, checkout, cache path or install');
   assert.equal((workflow.match(/uses: actions\/checkout@/g) ?? []).length, 3, 'one checkout in each of the three jobs');
   assert.doesNotMatch(workflow, /^\s*repository:/m, 'each of this repository');
   assert.match(workflow, /cache-dependency-path: \|\n {12}http-mcp\/package-lock\.json\n {12}http-mcp\/wallet-build\/package-lock\.json\n/);

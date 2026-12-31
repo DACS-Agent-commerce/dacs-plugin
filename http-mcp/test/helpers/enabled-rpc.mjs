@@ -2,13 +2,11 @@
 // simulated chain/directory fixtures. Strips `x-dacs-simulation` only inside
 // this test adapter for forwarded read-only fixture responses; supplies no
 // live testnet evidence and must never be imported by `src/`.
-import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { loadConfig } from '../../src/config.mjs';
-import { purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OBSERVATIONS_DIR = join(HERE, '..', 'fixtures', 'tp1-observations');
@@ -19,7 +17,6 @@ const OBSERVATION_FILES = Object.freeze({
   'genesis-string-zero': 'genesis-string-zero.json',
   network: 'network.json',
 });
-const PURCHASE_HOLD_FILE = join(HERE, '..', '..', 'src', 'sdk', 'purchase-hold.mjs');
 
 export const RECORDED_RPC_ORIGIN = 'https://rpc.recorded.invalid';
 // Cross-checked literal of the reviewed TP-1 block-two hash (not exported by the package entry).
@@ -146,17 +143,6 @@ export function enabledConfig(settings = {}) {
     DACS_MAX_PURCHASE_STARTS_PER_ACCOUNT_PER_HOUR: '23',
     ...settings,
   }, { recorderNamespace });
-}
-
-/**
- * Asserts that the running purchase-hold state matches the shipped source file
- * on disk, failing if the test-only hold lift was imported in a shipped-form file.
- */
-export function assertShippedForm() {
-  const source = readFileSync(PURCHASE_HOLD_FILE, 'utf8');
-  const shippedHeld = /^const PURCHASE_PATH_HELD = true;$/m.test(source);
-  const runningHeld = Boolean(purchasePathHeld?.());
-  assert.equal(runningHeld, shippedHeld, 'shipped-form test must not run with the purchase hold lifted');
 }
 
 /**

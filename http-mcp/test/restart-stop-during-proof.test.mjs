@@ -24,7 +24,6 @@ function restart(t, world, id, answers) {
       } };
     },
   };
-  assert.equal(parts.pathHeld(), true);
   const check = createRestartCheck({ parts, db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal,
     held: new Map([[id, 'recovery_binding_changed']]), deliver: async (target) => deliveries.push(target), now: Date.now,
     paused: () => false, stopped: () => { const seen = stop; stop = false; return seen; } });
@@ -49,7 +48,7 @@ test('a brief stop during network proof counts once and the next pass reads the 
   assert.deepEqual(outcomes, ['readback_only', 'verified']);
   assert.deepEqual(atStop, [before, [], true]);
   assert.deepEqual([proofs, check.stopsMet(), notes], [['stop', 'prove'], 1, [[p.operationId, true]]]);
-  assert.deepEqual([(await p.state()).verified, check.isHeld(p.operationId), deliveries, p.node.sent], [true, true, [], []]);
+  assert.deepEqual([(await p.state()).verified, check.isHeld(p.operationId), deliveries, p.node.sent], [true, true, [{ operationId: p.operationId, accountId: p.accountId }], []]);
 });
 
 test('a paid recheck distinguishes a stop during proof from an unavailable or proven network', async (t) => {
@@ -65,7 +64,7 @@ test('a paid recheck distinguishes a stop during proof from an unavailable or pr
   assert.deepEqual([check.stopsMet(), notes], [2, [[id, true], [id, false]]]);
   assert.equal(await check.recheck(op), null);
   assert.deepEqual(notes, [[id, true], [id, false], [id, true]]);
-  assert.deepEqual([await p.state(), check.isHeld(id), deliveries, p.node.sent], [paid, true, [], []]);
+  assert.deepEqual([await p.state(), check.isHeld(id), deliveries, p.node.sent], [paid, true, [{ operationId: id, accountId: p.accountId }], []]);
 });
 
 test('a stop during network proof on CREATE resume keeps the claimed request and its journal on hold', async (t) => {

@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transport } from './helpers/signed-transport-calls.mjs';
-await import('./helpers/lift-purchase-hold.mjs');
 const { signedWorld, createFlow } = await import('./helpers/signed-relay-world.mjs');
 
 const grantOf = (s, relay) => s.w.db.prepare('SELECT lease_hash FROM signed_relay_grants WHERE capability_hash=?').get(relay.capabilityHash);

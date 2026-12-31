@@ -194,7 +194,6 @@ test('a hashed pass on an unleased CREATE grant keeps the purchase locked across
     accountId: ACCOUNT_ID,
     wallet: w.wallet.address,
     now: w.clock.now,
-    pathHeld: () => false,
     stopped: () => false,
   });
   assert.deepEqual(release, { state: 'stays-locked', purchaseId: OPERATION_ID });
@@ -212,7 +211,6 @@ test('a hashed pass on an unleased CREATE grant keeps the purchase locked across
     accountId: ACCOUNT_ID,
     wallet: w.wallet.address,
     now: w.clock.now,
-    pathHeld: () => false,
     stopped: () => false,
   });
   assert.deepEqual(cancelRelease, { state: 'stays-locked', purchaseId: OPERATION_ID });
@@ -227,7 +225,7 @@ test('a hashed pass on an unleased CREATE grant keeps the purchase locked across
   const delivery2 = createAgreementCreateDelivery({
     db: db2,
     starts: createStartIntents({ purchases: { status: () => ({ operation: ops2.get(ACCOUNT_ID, OPERATION_ID), history: [] }) }, accounts: { walletOwner: () => ACCOUNT_ID }, now: nowAt }),
-    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false },
+    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false },
     signedLane: signedLane2,
     now: nowAt,
   });

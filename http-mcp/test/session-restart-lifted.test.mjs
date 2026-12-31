@@ -1,10 +1,9 @@
-// Buyer sessions across a restart with the purchase hold lifted in this process: the recovery gate refuses a held
+// Buyer sessions across a restart: the recovery gate refuses a held
 // purchase before any session is opened, a purchase made after the restart opens its session over the reopened journal
 // and meets the earlier purchase's retained lane record, and a claimed CREATE delivery seeded through the real stores
 // stays claimed and held after the restart.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const { canonicalize } = await import('@kynesyslabs/dacs');
 const { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } = await import('@kynesyslabs/dacs-client');

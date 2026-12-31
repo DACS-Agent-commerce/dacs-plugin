@@ -1,5 +1,4 @@
 // Delivery-open wording on the portal view and chat tool under stop file and saved pause states.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';

@@ -1,4 +1,4 @@
-// A purchase Start over HTTP against the listening app with the purchase hold lifted in this process only: what it answers, what
+// A purchase Start over HTTP against the listening app: what it answers, what
 // it reads and saves, and what a second, an invalid and a refused Start leave as they were. Real: the app, its routes, the
 // installed client, its wallet journal and its seller connector. The node is scripted, the Listing's verifier is the shared
 // boot's, and every call to a seller is counted and refused.
@@ -8,7 +8,6 @@ import { installSellerConnectorHooks } from './helpers/seller-connector-scope.mj
 
 // Both change modules while they load, so everything that loads the client or the app comes after them.
 const sellerConnector = await installSellerConnectorHooks();
-await import('./helpers/lift-purchase-hold.mjs');
 
 const installedClient = await import('@kynesyslabs/dacs-client');
 const { PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS } = await import('../src/sdk/activation-seams.mjs');

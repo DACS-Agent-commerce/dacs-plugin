@@ -1,11 +1,9 @@
 // After a restart the purchases whose payment may be out are read back once, against the signed copy in the wallet journal. The
-// app, the client and the journal are the real ones; the node is scripted. The hold of the purchase path is lifted here, so that a
-// delivery can start; restart-paid-readback-held.test.mjs restarts with it standing.
+// app, the client and the journal are the real ones; the node is scripted.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import './helpers/lift-purchase-hold.mjs';
 
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
 const { RESTART_BOUNDS, createRestartCheck, startRestartReadback } = await import('../src/sdk/restart-readback.mjs');

@@ -3,7 +3,6 @@
 // hold, which is lifted in this process.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
 const { SIGNED_HASH, deliveryWorld, serveDelivery, signedClaim, signedHistory } = await import('./helpers/create-delivery-world.mjs');

@@ -12,9 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_CHAIN_IDENTITIES, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { renderedMessage } = await import('./helpers/model-report.mjs');
 const { evidenceApp, claimEvidence, retirementNodeDouble } = await import('./helpers/create-evidence-world.mjs');
 const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES } = await import('../public/portal/agreement-create-limits.mjs');

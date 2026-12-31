@@ -3,7 +3,6 @@
 // signature, no confirmation or broadcast post and no send, before and after a restart.
 import { purchaseCheck } from './helpers/purchase-wallet.mjs';
 import { portalEffect } from './helpers/wallet-check.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirectDriver } from './helpers/create-journal-driver.mjs';

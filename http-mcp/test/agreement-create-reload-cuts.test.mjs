@@ -1,7 +1,6 @@
 // A new purchase page and a new wallet session after a cut at the Agreement CREATE signature or at its result report:
 // reload alone is passive, a repeated forward Start only reads the purchase without claiming, signing or sending again,
 // and a recovery Start reads the saved history and checks the purchase once.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirectDriver } from './helpers/create-journal-driver.mjs';

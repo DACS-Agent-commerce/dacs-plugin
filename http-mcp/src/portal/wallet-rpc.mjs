@@ -39,7 +39,6 @@ import { BOUNDED_DEADLINE_MS, withDeadline } from '../../public/portal/embedded-
 import { JOURNAL_FULL_CODE, JOURNAL_FULL_MESSAGE, JOURNAL_FULL_RELAY_CAUSE } from '../wallet/relay-journal-room.mjs';
 import { PAYMENT_WINDOW_ENDED, PAYMENT_WINDOW_ENDED_MESSAGE } from '../wallet/signed-relay-admission.mjs';
 import { sameWallet } from '../wallet/signed-relay-request.mjs';
-import { purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { tp1ProfileAnswer } from './tp1-authority.mjs';
 
 const PROFILE_PATH = '/portal/api/embedded-wallet/profile';
@@ -166,8 +165,8 @@ function embeddedProfileAnswer(config) {
 // Retained readback and lease return survive expiry. The keyless route refuses lease release before selecting a view; a fixed
 // registered transport still takes it. Bind, signature, broadcast claims and execute are refused 403 unless the router has
 // signed admission and the registered
-// transport. Then each one is admitted once at its turn in the purchase's queue and sent to that transport in the same tick;
-// the purchase hold refuses them first. Bodies are capped at 64 KiB, except a live Agreement CREATE grant on
+// transport. Then each one is admitted once at its turn in the purchase's queue and sent to that transport in the same tick.
+// Bodies are capped at 64 KiB, except a live Agreement CREATE grant on
 // DEVNET_NATIVE_RPC_PATH while writes are open (up to 200 KiB, AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES);
 // failures are never 502/503/504, never retried, and never logged with a capability.
 // With a resolver, as the app mounts it, it also answers the embedded-wallet profile route; with a fixed transport, only
@@ -337,11 +336,10 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
     });
   }
 
-  // A signed call: the hold, the stop check, the exact Origin, the account proof and a live capability before the queue; the proof,
+  // A signed call: the stop check, the exact Origin, the account proof and a live capability before the queue; the proof,
   // the stop check and the capability again, then admission once at the turn (it burns the authentication), then `send` in the same tick.
   // A stop throws RelayStopped; every other refusal before the send is RelayAccessError. A proof lost after it drops the answer and leaves the outcome unknown, never refused.
   async function signedRelayed(req, res, { wallet, phase }, admitSigned, send) {
-    if (purchasePathHeld()) throw Object.assign(new RelayAccessError(), { causeCode: 'purchase_path_held' });
     // Asked once before the queue, on the RPC path before the body is read, and again at the turn.
     if (req.writesStopped ?? isStopped()) throw new RelayStopped();
     if (req.get('origin') !== config.publicOrigin) throw new RelayAccessError();
@@ -475,7 +473,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   // owned by this request's account and wallet. Uses up, admits and saves nothing; full checks run after parsing.
   // While writes are stopped it reads no account and answers false. signedRelayed takes this answer of the stop.
   async function allowsLargeCreateRpc(req, res) {
-    if (!signedAdmission || typeof signedAdmission.hasLiveCreateGrant !== 'function' || purchasePathHeld()) return false;
+    if (!signedAdmission || typeof signedAdmission.hasLiveCreateGrant !== 'function') return false;
     req.writesStopped = isStopped();
     if (req.writesStopped || req.get('origin') !== config.publicOrigin) return false;
     const identity = req.get('identity');

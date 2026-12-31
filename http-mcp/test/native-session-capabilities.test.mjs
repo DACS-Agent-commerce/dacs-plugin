@@ -1,5 +1,4 @@
-// The native inputs of a buyer session and the unpaid prepare they open, in the shipped server: the purchase hold stands in
-// every test here, so a purchase can be prepared and nothing after that can run.
+// The native inputs of a buyer session and the unpaid prepare they open, in the shipped server.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -11,10 +10,8 @@ import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-cli
 import * as installedNodeWallet from '@kynesyslabs/dacs-client/node-wallet';
 import * as installedReceipts from '@kynesyslabs/dacs-client/dacs/sr2-receipts';
 import { PURCHASE_LIMITS } from '../src/config.mjs';
-import { NATIVE_SESSION_PARTS, PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS, readActivationSeams } from '../src/sdk/activation-seams.mjs';
+import { NATIVE_SESSION_PARTS, readActivationSeams } from '../src/sdk/activation-seams.mjs';
 import { BUYER_MANDATE_CAP_OS, checkNativeInputs, createNativeSessionCapabilities } from '../src/sdk/native-session-capabilities.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
-import * as composition from '../src/sdk/switch-on.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { fixtureListing } from './fixtures/listings.mjs';
 import { DECLARATIONS, NATIVE_FUNCTIONS, SELLER, SELLER_ENDPOINT, admittedSessionWorld, sessionProtocolClient, verifiedListing } from './helpers/admitted-session.mjs';
@@ -22,10 +19,8 @@ import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser, tool, toolRaw } from './helpers/flows.mjs';
 import { paymentApproval, paymentWorld } from './helpers/payment-approval.mjs';
 import { assertListingPayable, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
-import { START_ROUTES, startBody } from './helpers/start-routes.mjs';
-import { NODE_ORIGIN, accountOf, postJson, prepareArgs, recordingClient, recoveryRow } from './helpers/switch-on-world.mjs';
+import { NODE_ORIGIN, accountOf, postJson, prepareArgs, recoveryRow } from './helpers/switch-on-world.mjs';
 
-const HELD = { code: 'purchase_path_held', message: 'the paid purchase path is held, so this purchase action is refused' };
 // Room for the further open purchases some tests make for one buyer.
 const ROOM = { purchaseLimits: { ...PURCHASE_LIMITS, maxUnpaidPerAccount: 4, maxUnpaidPerWallet: 4 } };
 const PROTOCOL_MEMBERS = ['closePayment', 'demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport', 'signedLane', 'walletAgreement'];
@@ -442,7 +437,7 @@ test('a prepared purchase is held before session reconstruction after restart', 
   await world.restart();
   const row = recoveryRow(world.h, operationId), before = await effects(world), saved = purchaseRows(world);
   const made = [world.captured.native.length, world.captured.sources.length, world.captured.protocols.length], reads = world.node.reads.length;
-  for (const name of ['agreementIdentity', 'approve', 'protocolRecheck']) await assert.rejects(world.h.app.services.purchases[name]({ operationId, token: tokenOf(approvalUrl) }), HELD, name);
+  for (const name of ['agreementIdentity', 'approve', 'protocolRecheck']) await assert.rejects(world.h.app.services.purchases[name]({ operationId, token: tokenOf(approvalUrl) }), { code: 'recovery_held' }, name);
   assert.deepEqual([world.captured.native.length, world.captured.sources.length, world.captured.protocols.length], made, 'no session was built');
   assert.equal(world.node.reads.length, reads);
   assert.deepEqual([recoveryRow(world.h, operationId), await effects(world), purchaseRows(world)], [row, before, saved]);
@@ -601,40 +596,7 @@ test('a repeated paid prepare returns the same purchase and builds nothing new',
   assert.equal(databaseRows(world.h.app.db), rows);
 });
 
-test('a portal purchase action on a prepared purchase stays held before any listing check or client action', async (t) => {
-  const recorder = recordingClient(), world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: recorder.purchaseClientNamespace } }), { purchases } = world.h.app.services;
-  const buyers = [await world.linkBuyer(), await world.linkBuyer()];
-  for (const buyer of buyers) Object.assign(buyer, await world.openSession(buyer));
-  const verified = world.verifierCalls.length, before = await effects(world), rows = purchaseRows(world);
-  for (const { accountId, wallet, prepared, approvalUrl } of buyers) {
-    const args = { operationId: prepared.id, token: tokenOf(approvalUrl), address: wallet };
-    const page = await postJson(world.h, `/portal/api/purchase/${prepared.id}/challenge`, { token: args.token, address: wallet });
-    assert.deepEqual([page.status, page.body.error], [409, HELD.code]);
-    await assert.rejects(purchases.issueApprovalChallenge(args), HELD);
-    const saved = databaseRows(world.h.app.db), row = recoveryRow(world.h, prepared.id);
-    assert.deepEqual([row.state, row.revision], ['active', 1], 'the row that prepare saved');
-    for (const action of SESSION_BEGIN_ACTIONS) {
-      for (const named of [accountId, 'another']) {
-        await assert.rejects(composition.invokeBuyerBegin(purchases, { accountId: named, wallet, action, args }), HELD, `${action}: the hold answers before the buyer is compared`);
-        assert.deepEqual([recoveryRow(world.h, prepared.id), databaseRows(world.h.app.db)], [row, saved], `${action}: nothing was reserved`);
-      }
-    }
-  }
-  assert.equal(world.verifierCalls.length, verified, 'no Listing was verified');
-  assert.deepEqual([...new Set(recorder.calls.filter(({ reader }) => !reader).map(({ name }) => name))], ['prepare'], "no session service was asked for a later action");
-  assert.deepEqual([await effects(world), purchaseRows(world)], [before, rows]);
-
-  // The begin entry belongs to the exact facade of a running composition.
-  const { accountId, wallet, prepared, approvalUrl } = buyers[0];
-  const request = { accountId, wallet, action: 'agreementBeginRequest', args: { operationId: prepared.id, token: tokenOf(approvalUrl), address: wallet } };
-  for (const handle of [{ ...purchases }, Object.freeze({}), null, undefined]) await assert.rejects(composition.invokeBuyerBegin(handle, request), TypeError);
-  await world.close();
-  await assert.rejects(composition.invokeBuyerBegin(purchases, request), TypeError);
-  assert.equal(world.verifierCalls.length, verified);
-});
-
-test("a correct, verified testnet DEM Listing can be prepared once and stays unpaid, and one that also accepts an unknown rail is refused by the client", async (t) => {
-  assert.equal(purchasePathHeld(), true);
+test('the installed SDK prepares a testnet DEM Listing and still refuses one with a rail it does not know', async (t) => {
   const world = await verifiedListingWorld(t), { h, node, origins, listing, unknownRail } = world, { purchases } = h.app.services;
   await assertListingPayable(world);
   const user = await linkedUser(h), signatures = t.mock.method(user.wallet, 'signHex').mock, args = { ...prepareArgs(h, user), ...listing };
@@ -644,46 +606,15 @@ test("a correct, verified testnet DEM Listing can be prepared once and stays unp
   assert.match(refused.details.checks.find(({ ok }) => !ok).detail, /unknown-rail/);
   const purchase = () => h.app.db.prepare("SELECT * FROM operations WHERE kind = 'purchase'").all();
   assert.equal(purchase().length, 0);
-  const { operation, approvalUrl } = await purchases.prepare(args);
+  const { operation } = await purchases.prepare(args);
   assert.deepEqual(purchase().map(({ id, status }) => [id, status]), [[operation.id, 'agreement_pending']]);
-  const rows = databaseRows(h.app.db), before = node.reads.length;
-  const later = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare');
-  assert.equal(later.length, 18);
-  for (const name of later) await assert.rejects(purchases[name]({ operationId: operation.id, token: tokenOf(approvalUrl) }), HELD, name);
-  assert.equal(databaseRows(h.app.db), rows, 'no later action wrote a row');
-  assert.equal(node.reads.length, before);
   assert.deepEqual(node.reads.filter((name) => /write|send|broadcast|confirm/i.test(name)), []);
   assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no seller request');
   assert.deepEqual([signatures.callCount(), countRows(h, 'relay_capabilities'), countRows(h, 'agreement_create_deliveries')], [0, 0, 0]);
 });
 
-test('Start and Pay are both refused while purchases are held, and nothing is signed or sent', async (t) => {
-  const world = await admittedSessionWorld(t, { settings: { intentApproval: 'on' } }), buyer = await world.linkBuyer(), { ops, switchOn } = world.h.app.services;
-  const signatures = ['signHex', 'signBytes'].map((name) => t.mock.method(buyer.user.wallet, name).mock);
-  const { prepared, approvalUrl } = await world.openSession(buyer), rows = databaseRows(world.h.app.db), before = await effects(world);
-  const holder = { token: tokenOf(approvalUrl), address: buyer.wallet }, signed = signatures.map((mock) => mock.callCount());
-  const post = (step, body = holder) => postJson(world.h, `/portal/api/purchase/${prepared.id}/${step}`, body);
-  // A complete body on each of the six Start routes stops at the hold, before any client step or reservation. Each request reads the purchase once before it, for a link that has ended.
-  const reads = t.mock.method(ops, 'getByHandoff').mock, entered = world.captured.protocols.length, row = recoveryRow(world.h, prepared.id);
-  assert.deepEqual([row.state, row.revision], ['active', 1], 'the row that prepare saved');
-  for (const [index, step] of START_ROUTES.entries()) {
-    const answer = await post(step, startBody(step, holder));
-    assert.deepEqual([answer.status, answer.body.error, membersIn(answer.body, ['start', 'agreement', 'delegation', 'identity', 'delivery'])], [409, HELD.code, []], step);
-    assert.deepEqual([reads.callCount(), switchOn.starts.current(prepared.id), recoveryRow(world.h, prepared.id)], [index + 1, null, row], step);
-    assert.deepEqual([databaseRows(world.h.app.db), await effects(world), signatures.map((mock) => mock.callCount())], [rows, before, signed], step);
-  }
-  assert.equal(world.captured.protocols.length, entered);
-  for (const step of ['agreement/identity', 'handoff']) {
-    const answer = await post(step);
-    assert.deepEqual([answer.status, answer.body.error], [409, HELD.code], step);
-    assert.deepEqual(membersIn(answer.body, ['start', 'signRequest', 'payload', 'relayAccess']), [], step);
-  }
-  assert.deepEqual([databaseRows(world.h.app.db), await effects(world), signatures.map((mock) => mock.callCount())], [rows, before, signed]);
-});
-
-test('a purchase prepared while the purchase path is held caused no signature, wallet request, broadcast, seller request or payload, and each of the other eighteen purchase actions on it is refused', async (t) => {
-  assert.equal(purchasePathHeld(), true);
-  const world = await admittedSessionWorld(t, { settings: { intentApproval: 'on' } }), { h } = world, { purchases } = h.app.services;
+test('preparing a purchase causes no signature, wallet request, broadcast, seller request or payload', async (t) => {
+  const world = await admittedSessionWorld(t, { settings: { intentApproval: 'on' } }), { h } = world;
   const [first, second] = [await world.linkBuyer(), await world.linkBuyer()];
   const signatures = [first, second].map(({ user }) => t.mock.method(user.wallet, 'signHex').mock), before = await effects(world);
   const prepared = await prepare(world, first);
@@ -699,38 +630,19 @@ test('a purchase prepared while the purchase path is held caused no signature, w
   const now = await effects(world);
   for (const [name, value] of Object.entries(before)) assert.deepEqual(now[name], value, `preparing changed ${name}`);
   assert.deepEqual(signatures.map((mock) => mock.callCount()), [0, 0], 'signatures');
-
-  // Every later action, on the service and over the saved CREATE route: refused before the recovery gate can reserve anything.
-  const later = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare'), rows = databaseRows(h.app.db);
-  const made = [world.captured.native.length, world.captured.sources.length, world.node.reads.length];
-  assert.equal(later.length, 18);
-  const args = { operationId: prepared.operation.id, token: tokenOf(prepared.approvalUrl), address: first.wallet };
-  for (const name of later) {
-    await assert.rejects(purchases[name](args), HELD, name);
-    assert.equal(databaseRows(h.app.db), rows, `${name}: a row changed`);
-  }
-  const create = await postJson(h, `/portal/api/purchase/${args.operationId}/agreement-create/challenge`, { token: args.token, start: 'start' });
-  assert.deepEqual([create.status, create.body.error], [409, HELD.code]);
-  assert.equal(databaseRows(h.app.db), rows);
-  assert.deepEqual([world.captured.native.length, world.captured.sources.length, world.node.reads.length], made, 'no session opened');
-  assert.deepEqual([await effects(world), signatures.map((mock) => mock.callCount())], [before, [0, 0]]);
 });
 
-test("while the purchase path is held the page's automatic recheck of a prepared purchase only reads, with this server's own protocol and purchase service", async (t) => {
+test("after a restart the page's automatic recheck of a prepared purchase only reads, with this server's own protocol and purchase service", async (t) => {
   let rechecks = 0;
   const purchaseClientNamespace = sessionProtocolClient(installedClient, { recheck: async (operation) => { rechecks += 1; return operation; } });
   const world = await admittedSessionWorld(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' }, appOptions: { purchaseClientNamespace } });
   const { prepared, approvalUrl } = await world.openSession(await world.linkBuyer()), before = await effects(world), rows = purchaseRows(world);
   const post = () => postJson(world.h, `/portal/api/purchase/${prepared.id}/auto/recheck`, { token: tokenOf(approvalUrl) });
+  await world.restart();
   for (let read = 0; read < 2; read += 1) {
     const { status, body } = await post();
     assert.deepEqual([status, body.error, body.verification?.outcome], [200, undefined, 'readback_only']);
   }
-  assert.equal(rechecks, 0, 'recheck calls');
-  assert.deepEqual([await effects(world), purchaseRows(world)], [before, rows]);
-  await world.restart();
-  const { status, body } = await post();
-  assert.deepEqual([status, body.error, body.verification?.outcome], [200, undefined, 'readback_only']);
   assert.equal(rechecks, 0, 'recheck calls after the restart');
   assert.deepEqual([await effects(world), purchaseRows(world)], [before, rows]);
 });
@@ -820,7 +732,6 @@ async function runIsolatedChild(relativePath, expectedTitle) {
 }
 
 test('a paid prepare with a signed fixture offer pins that seller and keeps the resolver empty before begin dispatch', async () => {
-  assert.equal(purchasePathHeld(), true, 'parent file keeps the purchase hold closed');
   await runIsolatedChild(
     './helpers/native-session-seller-case.mjs',
     'a paid prepare with a signed fixture offer pins that seller and keeps the resolver empty before begin dispatch',
@@ -828,7 +739,6 @@ test('a paid prepare with a signed fixture offer pins that seller and keeps the 
 });
 
 test('the private begin entry refuses missing, switched-off, copied and closing purchase facades before dispatch or seller contact', async () => {
-  assert.equal(purchasePathHeld(), true, 'parent file keeps the purchase hold closed');
   await runIsolatedChild(
     './helpers/begin-entry-refusals-case.mjs',
     'begin entry refuses missing, switched-off, copied and closing facades before dispatch or seller contact',

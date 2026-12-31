@@ -13,9 +13,7 @@ import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OFFLINE_AGREEMENT_MODE } from '@kynesyslabs/dacs-client';
 import * as installedNodeWallet from '@kynesyslabs/dacs-client/node-wallet';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { loadConfig } = await import('../src/config.mjs');
 const { createApp } = await import('../src/app.mjs');
 const { createLogger } = await import('../src/util/log.mjs');

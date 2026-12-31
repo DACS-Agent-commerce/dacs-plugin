@@ -1,7 +1,6 @@
 // End-to-end fresh Start from the purchase page's button through the real Start routes, real Agreement creation stage,
 // real stores, simulated TP-1 node and simulated delegated seller to payment eligibility, followed by a second purchase on
 // the same wallet over the released lane record. No payment is approved or signed.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

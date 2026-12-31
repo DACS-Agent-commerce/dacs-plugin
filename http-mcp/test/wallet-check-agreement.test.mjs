@@ -1,7 +1,6 @@
 // The server's check right before the wallet is asked to sign the Agreement, over the real routes with the installed purchase client:
 // what a pause, a lost answer and an error leave behind, how a repeat goes on, and two tabs of one purchase. Each case counts what the
 // wallet was asked for.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

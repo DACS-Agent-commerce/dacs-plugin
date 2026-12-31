@@ -2,7 +2,6 @@
 // client. The client makes every plan here: the test writes the purchase and its anchor intent in the client's own form, because
 // the facade reaches the bridge only after a real seller has answered, and then calls the session's own bridge.
 //
-// Import ./lift-purchase-hold.mjs, or the file's own load hook, before this module.
 import assert from 'node:assert/strict';
 import { createPublicKey, verify } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -161,16 +160,16 @@ function saveAnchor(w, buyer, purchase, walletAnchor, event, data) {
  *
  * `read` names the nonce read that fails: `handoff` (the default) leaves a prepared plan, `plan` leaves none, and null fails none,
  * so the plan is issued and the real delivery stores its request. `beforeRequest(purchase)` runs once before the wallet is asked.
- * `fenced` expects the client's refusal `wallet-fenced` and saves it as the client does. `held` is for a closed purchase hold: the
- * buyer's session is open already. Returns the purchase with its `plan()`.
+ * `fenced` expects the client's refusal `wallet-fenced` and saves it as the client does. Returns the purchase
+ * with its `plan()`.
  */
-export async function strandedAgreement(w, buyer, { purchase, read = 'handoff', beforeRequest, fenced = false, held = false, ...options } = {}) {
+export async function strandedAgreement(w, buyer, { purchase, read = 'handoff', beforeRequest, fenced = false, ...options } = {}) {
   purchase ??= await openPurchase(w, buyer, options);
   const { jobId, artifact } = purchase, logicalAddress = fixedPriceAgreementLogicalAddress(jobId), agreementHash = contentHash(artifact);
   const input = { logicalAddress, artifact, writer: buyer.user.wallet.claim, artifactKind: 'Agreement', jobId, receiptContentHash: agreementHash };
   saveAnchor(w, buyer, purchase, input, ANCHOR_INTENT, { logicalAddress, agreementHash });
   // The open purchase refuses its release, but the call opens the buyer's session.
-  await assert.rejects(w.retire(buyer, purchase), { code: held ? 'purchase_path_held' : 'invalid_state' });
+  await assert.rejects(w.retire(buyer, purchase), { code: 'invalid_state' });
   const bridge = w.bridgeOf(buyer, purchase);
   w.nonces.pass = { handoff: 1, plan: 0 }[read] ?? Infinity;
   w.hooks.beforeWalletRequest = beforeRequest && (() => beforeRequest(purchase));

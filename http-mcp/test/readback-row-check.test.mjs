@@ -2,7 +2,6 @@
 // anything is read back, both with a session that is already open and with one that this check opens.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 
 const { databaseRows } = await import('./helpers/database-rows.mjs');

@@ -1,6 +1,5 @@
 // A real server process ends itself with SIGKILL at each point of a payment handout. What was saved then decides alone: what the
 // reader says, whether the payment can still go out, and whether a cancel frees the wallet, before and after a restart.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -1,7 +1,6 @@
 // Payments in the world of declined-payment-world.mjs that reach their handout on another way than its own `handedOut`, and what
 // the purchase page and the chat then say.
 //
-// Import ./lift-purchase-hold.mjs before this module.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';

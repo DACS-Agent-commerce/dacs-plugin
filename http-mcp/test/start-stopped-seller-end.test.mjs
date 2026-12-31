@@ -67,10 +67,10 @@ for (const stop of [true, false]) test('Start checks a saved seller end with HTT
     api: (run, checks) => ({ run, ...checks }), address: value => value, answerView: (row, extra) => extra, stopGuard,
   });
   const params = { id }, startBody = { address: wallet, token };
-  assert.throws(() => handlers.start.beforeRead({ body: startBody }), { code: 'purchase_path_held' });
+  handlers.start.beforeRead({ body: startBody });
   const { start } = await handlers.start.run({ params, startBody });
   const step = { token, intent: start.intent.id };
-  assert.throws(() => handlers.delegation.beforeRead({ body: step }), { code: 'purchase_path_held' });
+  handlers.delegation.beforeRead({ body: step });
   await assert.rejects(handlers.delegation.run({ params, startBody: step }), stop
     ? { code: 'writes_stopped' } : { name: SellerRefusedError.name, code: end.code, status: end.status });
   // Both paths check the current record. Only a running step also reads the seller's answer.

@@ -9,7 +9,7 @@ import { sellerData } from './seller-content.mjs';
 import { PURCHASES_OFF_TEXT } from './tp1-text.mjs';
 
 // Refusals whose whole message is this server's own fixed text (src/sdk/purchase-hold.mjs).
-const FIXED_REFUSALS = new Set(['purchase_path_held', 'agreement_mode_required']);
+const FIXED_REFUSALS = new Set(['agreement_mode_required']);
 
 const hasMessage = value => typeof value === 'string' && value.trim().length > 0;
 

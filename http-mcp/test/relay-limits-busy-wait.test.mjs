@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import http from 'node:http';
 import express from 'express';
-await import('./helpers/lift-purchase-hold.mjs');
 const { canonicalize } = await import('@kynesyslabs/dacs');
 const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
 const clientNamespace = await import('@kynesyslabs/dacs-client');

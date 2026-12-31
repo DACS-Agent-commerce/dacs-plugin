@@ -1,4 +1,3 @@
-import './helpers/lift-purchase-hold.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -116,13 +115,13 @@ test('the verified journal grants no authority after a change, while waiting for
   const claim = history.find(e => e.type === 'protocol_wallet_anchor_claimed');
   const save = p => db.prepare("UPDATE operations SET state=json_set(state,'$.protocol',json(?)) WHERE id=?").run(JSON.stringify(p), id);
   const changeClaim = data => db.prepare('UPDATE operation_events SET data=? WHERE operation_id=? AND seq=?').run(JSON.stringify(data), id, claim.seq);
-  async function refused(name, { beforeLock, beforeRead, restore = () => {}, pathHeld = false } = {}) {
+  async function refused(name, { beforeLock, beforeRead, restore = () => {} } = {}) {
     let locks = 0, paused = false, linked = true, reads = 0, fault;
     const holds = new Map([[id, hold]]), revision = rec().revision;
     const base = switchOn.restartParts;
     const check = createRestartCheck({ db, ops, coordinates, held: holds, deliver: assert.fail, now: Date.now,
       paused: () => paused, stopped: () => false, linkCurrent: () => linked,
-      parts: { ...base, pathHeld: () => pathHeld, async readCreateSession(...args) {
+      parts: { ...base, async readCreateSession(...args) {
         reads++;
         try { const result = await base.readCreateSession(...args); if (!result) fault = 'session unavailable'; return result; }
         catch (error) { fault = error.code ?? error.name; throw error; }
@@ -149,7 +148,6 @@ test('the verified journal grants no authority after a change, while waiting for
     assert.deepEqual(w.protocol(order), original, name);
     assert.deepEqual(w.effects(), effects, name);
   }
-  await refused('path held', { pathHeld: true });
   for (const [name, edit] of [
     ['missing signature', p => delete p.signatures],
     ['session', p => delete p.sessionBegin],

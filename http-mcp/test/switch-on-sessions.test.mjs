@@ -4,9 +4,7 @@
 // origin. A proven session reaches the client's own operation checks.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
 const { contentHash } = await import('@kynesyslabs/dacs');
 const client = await import('@kynesyslabs/dacs-client');
@@ -356,7 +354,6 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
   assert.deepEqual([state, revision], ['active', 1], 'the admitted recheck reserved its ids once');
 });
 
-// The hold is lifted here: as shipped, these routes answer it before they look up a purchase.
 test('a wrong link stops the three delivery routes at the purchase lookup, with no buyer session, relay capability or CREATE event', async (t) => {
   const { h, observe } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const user = await linkedUser(h), buyer = { accountId: accountOf(h, user), wallet: user.wallet.address };
@@ -376,7 +373,6 @@ test('a wrong link stops the three delivery routes at the purchase lookup, with 
   for (const table of ['relay_capabilities', 'agreement_create_events']) assert.equal(h.app.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table);
 });
 
-// The hold is lifted here too: as shipped, the Start routes answer it before they look up a purchase.
 test('a wrong link stops the recheck and the six Start routes at the purchase lookup, with no Start, buyer session, relay capability or write', async (t) => {
   const { h, observe } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const user = await linkedUser(h), address = user.wallet.address, buyer = { accountId: accountOf(h, user), wallet: address };
@@ -618,7 +614,7 @@ test('a wallet unlinked while the page binds prevents verification', async t => 
   for (const expire of [false, true]) await revokeDuringBinding(t, true, expire);
 });
 
-// The page's own calls to verifyDeal, with the hold lifted: as shipped they read through the process reader and open no session.
+// The page's own calls to verifyDeal.
 // Each order has a saved seller commitment, because without one the seller gate first verifies its Listing.
 async function pageWorld(t) {
   const session = { verifyDeal: async (_, { operationId, txHash }) => ({ operation: w.ops.get(w.accountId, operationId), verification: { outcome: txHash } }) };

@@ -7,7 +7,7 @@ import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from '@model
 import * as z from 'zod/v4';
 import { SCOPES } from '../auth/scopes.mjs';
 import { classifyToolError } from './error-classifier.mjs';
-import { G3_VET_LABEL, HELD_PAYMENT_TEXT, PURCHASES_OFF_TEXT, TP1_INSTRUCTION_LINES } from './tp1-text.mjs';
+import { G3_VET_LABEL, PAYMENT_TEXT, PURCHASES_OFF_TEXT, TP1_INSTRUCTION_LINES } from './tp1-text.mjs';
 import { NotConfiguredError, OperationError, purchaseNext } from '@kynesyslabs/dacs-client';
 import { showcaseProgress } from './showcase-progress.mjs';
 import { showcaseProgressForModel } from './showcase-model.mjs';
@@ -15,7 +15,7 @@ import { IDENTITY_NOTE, IDENTITY_KINDS, IDENTITY_READ_LIMITS, IDENTITY_WRITE_SCO
 import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
 import { linkProofCode, linkToken, paymentTimeView } from '../portal/routes.mjs';
-import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
+import { AGREEMENT_MODE } from '../sdk/purchase-hold.mjs';
 import { CHAIN_UNPROVEN_READ_TEXT, CHAIN_UNPROVEN_TEXT, NODE_CHANGED_TEXT, PAYMENT_OPEN_STATUSES, RECORDED_PAYMENT_UNKNOWN_TEXT, WALLET_RELEASE_STATES, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, recordedOrderEndedText, recordedOrderHeldText, suspendedPurchaseText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { AGREEMENT_SIGNATURE_UNKNOWN, agreementProgress } from '../portal/start-disposition.mjs';
@@ -439,23 +439,23 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     // of one from an earlier version, and of a paid one whose delivery is open: no tool here goes on with a delivery.
     const shownAs = (operation, shown = purchaseDisplay(operation), evidence) => {
       const { id, status, state, terms } = operation;
-      const held = purchasePathHeld(), stopNow = () => !held && Boolean(services.stopGuard?.stoppedNow());
+      const stopNow = () => Boolean(services.stopGuard?.stoppedNow());
       const deliveryPaused = shown?.linkReadbackOnly && status === 'settled_verified' && Boolean(state?.protocol?.sellerSuspension || services.stopGuard?.isSuspended(id));
       if (shown?.paymentReview) return { status, ...shown, deliveryPaused, told: { next: shown.paymentReview } };
       const projected = status === 'agreement_pending' && state?.protocol?.stage === 'agreement-signing'
         ? (evidence ?? services.purchases.portalEvidence(operation)).protocol : null;
       const progress = agreementProgress(state?.protocol, { status, ...shown, jobId: terms?.protocol?.jobId ?? null,
         stage: projected?.stage, revision: projected?.revision, history: services.ops?.history && (() => services.ops.history(id)) });
-      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ held, canDecline: false })} ` : ''}${shown.paymentUnknown ? paymentOutcomeUnknownText(id) : outcomeUnknownText(id, shown.timeOver, { request: shown.request, chat: true, provable: shown.provable })}` }
-        : shown?.earlierVersion ? { next: earlierVersionText({ held, canDecline: shown.status === 'agreement_pending' }) }
-        : shown?.deliveryOpen || deliveryPaused ? { next: deliveryOpenText(id, { place: 'on the purchase page', held,
+      const told = shown?.outcomeUnknown ? { next: `${shown.earlierVersion ? `${earlierVersionText({ canDecline: false })} ` : ''}${shown.paymentUnknown ? paymentOutcomeUnknownText(id) : outcomeUnknownText(id, shown.timeOver, { request: shown.request, chat: true, provable: shown.provable })}` }
+        : shown?.earlierVersion ? { next: earlierVersionText({ canDecline: shown.status === 'agreement_pending' }) }
+        : shown?.deliveryOpen || deliveryPaused ? { next: deliveryOpenText(id, { place: 'on the purchase page',
             stopped: stopNow(),
-            readOnly: shown.linkReadbackOnly, paused: deliveryPaused || (!held && Boolean(services.stopGuard?.isSuspended(id))) }) }
+            readOnly: shown.linkReadbackOnly, paused: deliveryPaused || Boolean(services.stopGuard?.isSuspended(id)) }) }
         : !CLOSED_PURCHASE_STATUSES.has(shown?.status ?? status) && services.stopGuard?.isSuspended(id)
-          ? { next: suspendedPurchaseText({ ...shown?.suspendedProof, held: held || Boolean(shown?.held), stopped: stopNow() }) }
+          ? { next: suspendedPurchaseText({ ...shown?.suspendedProof, held: Boolean(shown?.held), stopped: stopNow() }) }
           : progress.agreementSignatureUnknown ? { next: AGREEMENT_SIGNATURE_UNKNOWN }
           : shown?.delivery === 'waiting' && progress.agreementSignatureSaved && state.protocol.walletAnchorClaimed === true && projected?.next ? { next: projected.next }
-          // After anchoring, verify_deal must still explain the independent commitment finality hold.
+          // After anchoring, verify_deal must still say what the purchase waits for.
           : progress.advice && !['seller-committed', 'agreement-anchored'].includes(state.protocol.stage) ? { next: progress.advice } : null;
       return { status, ...shown, deliveryPaused, told, agreementSigningRevision: progress.agreementSigningRevision };
     };
@@ -540,7 +540,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     server.registerTool('prepare_purchase', {
       title: 'Prepare a DEM testnet purchase',
       description: config.sdkPurchases === 'on'
-        ? `TP-1 testnet only. Re-verify a fixed-price DEM listing and bind the Agreement terms. The user approves signatures and Agreement CREATE in their own wallet. ${HELD_PAYMENT_TEXT}`
+        ? `TP-1 testnet only. Re-verify a fixed-price DEM listing and bind the Agreement terms. The user approves signatures and Agreement CREATE in their own wallet. ${PAYMENT_TEXT}`
         : PURCHASES_OFF_TEXT,
       inputSchema: z.object({ listingId, version: z.number().int().min(1), seller: claim, idempotencyKey, walletAddress: walletAddress.optional(),
         protocol: z.enum([AGREEMENT_MODE]).describe('TP-1 testnet Agreement approved in the user’s wallet') }).strict(),
@@ -592,7 +592,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       // that the price was not paid. The records are read again after the journal.
       const provable = view => Boolean(view.outcomeUnknown && !view.paymentUnknown && !view.clientHeld && !view.earlierVersion && !view.nodeChanged
         && r.recoveryHeld === true && view.recordedOrderCancelable && typeof view.canCancelRecorded === 'function' && !view.suspended
-        && !services.stopGuard?.stoppedNow() && !services.stopGuard?.isSuspended(id) && !purchasePathHeld());
+        && !services.stopGuard?.stoppedNow() && !services.stopGuard?.isSuspended(id));
       let shown = shownAs(r.operation), endedOrderProven = false;
       if (provable(shown) && await shown.canCancelRecorded(r.operation.terms?.buyer?.wallet).catch(() => false)) {
         shown = shownAs(r.operation);
@@ -632,7 +632,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         const notice = nodeNotice(shown).trim();
         const canCancelRecorded = endedOrderProven || !notice && Boolean(shown.recordedOrderCancelable && typeof shown.canCancelRecorded === 'function'
           && !shown.outcomeUnknown && !shown.suspended
-          && !services.stopGuard?.stoppedNow() && !services.stopGuard?.isSuspended(id) && !purchasePathHeld()
+          && !services.stopGuard?.stoppedNow() && !services.stopGuard?.isSuspended(id)
           && await shown.canCancelRecorded(r.operation.terms?.buyer?.wallet).catch(() => false));
         const heldNext = notice
           || (canCancelRecorded ? recordedOrderHeldText()
@@ -670,7 +670,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const out = { ...summarize(r.operation, null, r.verification?.chainMode, shown, evidence, r.verification?.unconfirmedPayment), verification: r.verification ?? {} };
       const stage = r.operation.state?.protocol?.stage;
       if (!shown.told && (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage)))) {
-        out.next = HELD_PAYMENT_TEXT;
+        out.next = out.status === 'awaiting_approval' ? 'The purchase waits for the user to approve the payment on the purchase page.'
+          : 'The seller commitment is not read back yet. Check again; do not pay outside the purchase page.';
       }
       out.next += lockedText(r.operation) + nodeNotice(shown, out.verification);
       if (shown.paymentReview) return statusResult(out, shown);

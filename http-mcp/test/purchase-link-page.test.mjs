@@ -5,6 +5,7 @@ import { Node, fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
 import * as installed from '@kynesyslabs/dacs-client';
 import { OperationError } from '../src/operations.mjs';
 import { linkedUser, toolRaw } from './helpers/flows.mjs';
+import { paymentCalls, withCommitment } from './helpers/committed-purchase.mjs';
 import { postJson, purchaseArgs, saveRow, switchOnHarness } from './helpers/switch-on-world.mjs';
 
 const hash = 'ab'.repeat(32), commitment = 'cd'.repeat(32), includedAt = Date.UTC(2025, 6, 8);
@@ -19,7 +20,7 @@ async function closingResult(t, { chat = false, paid = true, paused = false, ver
       if (!row || row.status === 'payment_failed' || row.state.protocol.stage === 'delivered') throw new OperationError('not_found', 'operation not found');
       return row;
     }
-    return { ...installed.createPurchaseService(options), portalOperation,
+    const service = { ...installed.createPurchaseService(options), portalOperation,
       ...(paused && !chat ? { status(accountId, id, token) {
         const operation = portalOperation(id, token);
         assert.equal(operation.accountId, accountId);
@@ -34,11 +35,12 @@ async function closingResult(t, { chat = false, paid = true, paused = false, ver
         return { operation: ops.get(row.accountId, id), verification: { outcome: paid ? 'verified' : 'execution_failed' } };
       },
     };
+    return Object.assign(service, paymentCalls(options, { portalOperation, read: args => service.verifyDeal(args) }));
   } };
   const { h } = await switchOnHarness(t, { appOptions: { now, purchaseClientNamespace }, settings: { showcaseLedger: true, portalAutoAdvance: 'on' } });
   const user = await linkedUser(h);
   const { ops, coordinates } = h.app.services;
-  const input = purchaseArgs(h, user, { at: time });
+  const input = withCommitment(purchaseArgs(h, user, { at: time }), time);
   input.state.protocol.stage = paid ? 'payment-evidenced' : 'seller-committed';
   if (paused === 'seller') input.state.protocol.sellerSuspension = { id: 'pause', cause: 'seller_stopped', at: new Date(time).toISOString() };
   const { operation: { id, accountId, terms }, handoffToken: token } = ops.createIdempotent({ ...input, status: paid ? 'settled_verified' : 'broadcast_reported' });

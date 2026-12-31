@@ -1,5 +1,4 @@
 // The app behind a loopback TLS proxy that is its public origin, and a purchase page there whose buyer wallet is signed in.
-// A file that needs the purchase hold lifted imports ./lift-purchase-hold.mjs first and loads this module after it.
 import assert from 'node:assert/strict';
 import { pageFetch, startLoopbackHttpsProxy } from './loopback-https-proxy.mjs';
 import { prepareArgs, prepareRefused, switchOnHarness } from './switch-on-world.mjs';

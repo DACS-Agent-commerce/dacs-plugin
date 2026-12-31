@@ -1,11 +1,10 @@
 // The shipped composition with both protections of a buyer session: a wallet linked again ends the session made for its old
 // link, and every purchase action that can reach a seller passes the seller gate, while an Agreement CREATE that was already
 // signed is only read back. The app, its sessions, gate, delivery store, relay and journal are the real ones; the node, the
-// Listing verifier and the client's recheck are stand-ins. It looks behind the purchase hold, which is lifted in this process.
+// Listing verifier and the client's recheck are stand-ins.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import './helpers/lift-purchase-hold.mjs';
 
 const { canonicalize } = await import('@kynesyslabs/dacs');
 const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');

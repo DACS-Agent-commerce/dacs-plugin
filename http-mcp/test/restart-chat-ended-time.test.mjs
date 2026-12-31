@@ -1,6 +1,5 @@
 // The chat's answer after a restart for a recorded order whose time to approve is over: it follows the saved records and the wallet
 // journal, as the purchase page does.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';

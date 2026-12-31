@@ -4,7 +4,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 
 const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');

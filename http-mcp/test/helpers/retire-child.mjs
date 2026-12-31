@@ -14,7 +14,7 @@ const db = openDatabase(process.argv[2]), accounts = createAccountService({ db, 
 const ops = createOperationStore({ db, handoffSecret: 'TEST-'.repeat(8) }), starts = createStartIntents({ purchases: null, accounts });
 let asked;
 const die = () => { process.kill(process.pid, 'SIGKILL'); for (;;) { /* the signal ends this process */ } };
-const delivery = createAgreementCreateDelivery({ db, starts, signedLane, gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false,
+const delivery = createAgreementCreateDelivery({ db, starts, signedLane, gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null,
   endRetired(purchase) {
     const ended = endRetired({ ...purchase, ops, signedLane, now: Date.now });
     if (asked.dies === 'inside') die();

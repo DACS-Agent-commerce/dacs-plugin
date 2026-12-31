@@ -79,8 +79,8 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   };
   const accounts = createAccountService({ db, builtinIssuer: PUBLIC_ORIGIN, now: clock.now });
   const starts = createStartIntents({ purchases, accounts, now: clock.now });
-  const gateState = { on: true, cause: null, stopped: false, held: false };
-  const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held,
+  const gateState = { on: true, cause: null, stopped: false };
+  const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped,
     endRetired: endGate({ db, ops, now: clock.now }) };
   const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: signedLane ?? createSignedLaneReader({ db }), now: clock.now });
   const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now });

@@ -1,6 +1,5 @@
 // The Agreement signature that the wallet kept, at the sign step of a later Start: it meets the pause, the stop, the withdrawal and the
 // wait for the other calls of the purchase as a new signature does. The purchase client is the installed one behind the mounted routes.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

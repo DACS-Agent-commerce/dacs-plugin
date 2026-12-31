@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { payable, sendCreate, sendPayment, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { gatedRelay, until } = await import('./helpers/gated-relay.mjs');
 

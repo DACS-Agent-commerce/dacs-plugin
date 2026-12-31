@@ -1,6 +1,6 @@
 // Stop-file guards on all six staged Start routes, buyerClick signal on stage 1 (including G10 runStart),
 // failed-admission suspension preservation, and post-await late-stop barriers (F1, F9, F10, F24-F28; T1, T8, C2, C6).
-// Imports staged-start-world.mjs first to lift the purchase hold in this process and hook the private begin import.
+// Imports staged-start-world.mjs first to hook the private begin import.
 import { refused, stagedWorld, until } from './helpers/staged-start-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -619,8 +619,8 @@ test('a clicked Start removes a saved pause only when accepted, and keeps it on 
   {
     const s = await stopStagedWorld(t);
     await s.suspendPurchase('start');
-    s.world.points['agreementBeginRequest:entry'] = () => { throw new OperationError('purchase_path_held', 'held'); };
-    assert.deepEqual(refused(await s.world.start({ buyerClick: true })), [409, 'purchase_path_held']);
+    s.world.points['agreementBeginRequest:entry'] = () => { throw new OperationError('recovery_held', 'held'); };
+    assert.deepEqual(refused(await s.world.start({ buyerClick: true })), [409, 'recovery_held']);
     assert.equal(s.suspendRow().length, 1, 'refused intent/start keeps pause row');
     assert.deepEqual(refused(await s.world.start()), SUSPENDED, 'automatic intent/start still suspended');
     delete s.world.points['agreementBeginRequest:entry'];

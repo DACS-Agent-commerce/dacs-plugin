@@ -3,9 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { registerHooks } from 'node:module';
 import { canonicalize } from '@kynesyslabs/dacs';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { sha256Hex } = await import('../src/util/ids.mjs');
 const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_BEGIN_ACTIONS } = await import('../src/sdk/activation-seams.mjs');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');

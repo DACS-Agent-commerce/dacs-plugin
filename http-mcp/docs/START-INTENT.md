@@ -167,8 +167,7 @@ is not refused this way: `start` answers how it ended or its recovery. A signed
 is still awaited. A Start whose answer was lost is not repeated: a new Start reads
 the saved steps and goes on from the last one. The records live in memory, so
 after a restart of the server a purchase whose first step is saved gets no new
-Start here. All six need the parts of a server with SDK purchases on and stop at
-the purchase hold before the purchase is read.
+Start here. All six need the parts of a server with SDK purchases on.
 
 Once the Agreement is signed and its CREATE request is saved, the request waits
 for the wallet to fetch it. Until then `sign` asked again and “Re-check DACS

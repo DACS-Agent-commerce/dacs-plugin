@@ -9,7 +9,6 @@ import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import './helpers/lift-purchase-hold.mjs';
 
 const { openDatabase } = await import('../src/store/database.mjs');
 const { DELIVERY_STARTED } = await import('../src/sdk/restart-readback.mjs');

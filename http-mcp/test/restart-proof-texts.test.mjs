@@ -1,6 +1,5 @@
 // What the texts of a held or paused purchase say about its Agreement request and its payment: "no" only when the records that decide
 // a release of the wallet say so, and "not known" for every record that is missing, damaged or in doubt.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';

@@ -2,7 +2,6 @@
 // transaction of its own, then checks the close again in the transaction that frees the wallet. Real server processes end by
 // SIGKILL before and after the client's claim on the payment, between the lease and its answer, and between the close and the
 // free. A table then sets each sign that keeps the wallet held, alone, over copies of one such payment.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';

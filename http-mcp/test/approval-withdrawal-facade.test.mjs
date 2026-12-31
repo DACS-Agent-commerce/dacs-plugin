@@ -1,8 +1,7 @@
-// The shipped composition behind the purchase hold, which is lifted in this process: its own facade refuses the approval and the
+// The shipped composition: its own facade refuses the approval and the
 // payment of a withdrawn purchase, and its own sessions decide how long a seller session may run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const { contentHash } = await import('@kynesyslabs/dacs');
 const installedClient = await import('@kynesyslabs/dacs-client');

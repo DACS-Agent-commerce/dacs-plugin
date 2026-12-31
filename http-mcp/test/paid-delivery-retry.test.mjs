@@ -2,7 +2,6 @@
 // for an unsigned 408, then a confirmed delivery. No page is opened to drive the next check.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 
 const { paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
 

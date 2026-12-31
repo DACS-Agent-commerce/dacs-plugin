@@ -1,7 +1,6 @@
 // The signed lane reader returns 'unknown' for a payment handed out without a payment grant, and payment grants require
 // an in-process single-use proof created before the handoff. Cancel, report, the purchase page and a second handoff all
 // follow this one reader so an unknown lane never frees a wallet, never ends a purchase and never offers to pay again.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';

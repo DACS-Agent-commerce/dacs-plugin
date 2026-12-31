@@ -91,6 +91,8 @@ export function purchasedReportView(protocol, error = null) {
   ], seller: error ? [] : seller([['Last attempt reason', protocol?.lastAttempt?.reason]]) };
   const native = nativeReport && d.substrate === 'source-native-one-node-delivery'
     && typeof d.anchorReceipt?.nativeAddress === 'string' && !/fixture|simulated/i.test(d.anchorReceipt?.substrate ?? '');
+  // A record that is not there yet does not show that the seller publishes none, so the view names the later check.
+  const later = d.evidencePublication === 'pending-readback' ? '; a later check reads it' : '';
   const evidence = {
     'native-read-back': 'Verified: seller delivery evidence read back separately',
     'pending-readback': 'Not read back yet',
@@ -99,7 +101,7 @@ export function purchasedReportView(protocol, error = null) {
   }[d.evidencePublication] ?? (fixture && d.evidenceRef ? 'Verified in the SIMULATED fixture only' : 'Unknown');
   return { available: true, title: r.title, text, hash: ref.contentHash, artifact: reportCanonicalJson(r), rows: [
     ['Report availability', 'Available: report payload verified on delivery readback'],
-    ['Delivery evidence', `${fixture ? 'SIMULATED fixture: ' : ''}${evidence}`],
+    ['Delivery evidence', `${fixture ? 'SIMULATED fixture: ' : ''}${evidence}${later}`],
     ['Scope', fixture ? 'SIMULATED fixture report; not a real market report or native purchase'
       : native ? 'Native purchased report; one-node inclusion, finality not established' : 'Demo report; native delivery scope not established'],
     ['SHA-256 (Deliverable report payload)', ref.contentHash],

@@ -159,11 +159,11 @@ test('a claimed Agreement offers No only with saved retirement and permission', 
   assert.deepEqual(requests.map(([action]) => action), ['view', ...Array(3).fill('protocol/recheck')]);
 });
 
-test('a stopped expiry names the purchase hold and the expiry even without a wallet hold or next step', async t => {
+test('a stopped expiry names the stop and the expiry even without a wallet hold or next step', async t => {
   const { flow, button } = await openPage(t, {
-    status: 'expired', writesSuspended: true, canDecline: false, writesStopped: true, purchaseHeld: true, walletHeld: false,
+    status: 'expired', writesSuspended: true, canDecline: false, writesStopped: true, walletHeld: false,
   }, assert.fail);
-  assert.match(flow.text, /This paused purchase has expired.*writes are stopped.*purchases are on hold/);
+  assert.match(flow.text, /This paused purchase has expired.*while writes are stopped/);
   assert.doesNotMatch(flow.text, /still holds your wallet/);
   assert.equal(button('dacs-decline'), null);
 });

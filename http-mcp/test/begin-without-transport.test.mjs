@@ -2,7 +2,6 @@
 // the purchase's recovery row is asked, so nothing is reserved or saved.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 
 const installedClient = await import('@kynesyslabs/dacs-client');

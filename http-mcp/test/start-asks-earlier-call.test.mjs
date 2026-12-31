@@ -1,6 +1,5 @@
 // Start asks the delivery store whether an earlier call of this purchase is still running within its time limit.
 // A slow call holds back a new Start without replacing it; a call that never ends stops holding after askWaitMs on the store's clock.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -85,7 +84,7 @@ async function makeWorld(t, { askWaitMs = 30_000 } = {}) {
   });
   delivery = createAgreementCreateDelivery({
     db, starts, signedLane: createSignedLaneReader({ db }), now: () => clock.at, askWaitMs,
-    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false },
+    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false },
   });
   const router = createPortalRouter({
     config: { publicOrigin: 'https://portal.example', intentApproval: 'on', portalAutoAdvance: 'off' },

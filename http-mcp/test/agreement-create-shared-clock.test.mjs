@@ -1,6 +1,5 @@
 // Through public/portal-intent/start.mjs, the intent gate, the Agreement stage and runStart receive the exact
 // same clock function, and moving Date.now once moves both the stage and the gate at the real challenge expiry.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';

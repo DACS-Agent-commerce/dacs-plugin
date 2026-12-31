@@ -1,6 +1,5 @@
 // A click that resumes a held purchase is bound to the wallet link that it came under: every path that saves asks for the link again
 // after its last wait. The new link comes at each turn of the event loop in which the check can still wait.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as turn } from 'node:timers/promises';

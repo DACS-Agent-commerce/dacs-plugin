@@ -1,5 +1,4 @@
-// Exercise the enabled app's passive relay with the installed client and a single scripted node. These cases look behind the
-// purchase hold; purchase-hold.test.mjs covers the hold itself.
+// Exercise the enabled app's passive relay with the installed client and a single scripted node.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -50,8 +49,7 @@ const observations = registerHooks({
     return loaded;
   },
 });
-// The buyer sessions here are behind the purchase hold. Lift it after the hooks above, since lifting loads the client.
-await import('./helpers/lift-purchase-hold.mjs');
+// The client is loaded after the hooks above.
 const { canonicalize } = await import('@kynesyslabs/dacs');
 const client = await import('@kynesyslabs/dacs-client');
 const { createKeylessAgreementTransport, keylessAgreementProfile, isDevnetAgreementTransport } = await import('@kynesyslabs/dacs-client/node-wallet');

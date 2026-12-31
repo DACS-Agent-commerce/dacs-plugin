@@ -251,10 +251,10 @@ test('Start matches the plan rejection to the open session and a new recorded at
       api: (run, checks) => ({ run, ...checks }), address: value => value, answerView: (operation, extra) => extra,
     });
     const params = { id: row.id }, token = 'TEST';
-    assert.throws(() => steps.start.beforeRead({ body: { address: wallet, token } }), { code: 'purchase_path_held' });
+    steps.start.beforeRead({ body: { address: wallet, token } });
     const { start } = await steps.start.run({ params, startBody: { address: wallet, token } });
     const startBody = { token, intent: start.intent.id };
-    assert.throws(() => steps.context.beforeRead({ body: startBody }), { code: 'purchase_path_held' });
+    steps.context.beforeRead({ body: startBody });
     await assert.rejects(steps.context.run({ params, startBody }), error => {
       const tool = classifyToolError(error);
       assert.deepEqual([tool.code, tool.message, tool.cause], kind === 'new' ? ['seller_refused', refused, expired] : [expired, fixed, undefined], kind);

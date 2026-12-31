@@ -1,7 +1,6 @@
 // What `/health` says of the wallet journal, and how often it reads it. A decision about a purchase reads the journal each time.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { deliveryWorld } = await import('./helpers/create-delivery-world.mjs');
 const { saveRow } = await import('./helpers/more-buyers.mjs');

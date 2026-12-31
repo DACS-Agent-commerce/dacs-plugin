@@ -3,7 +3,6 @@
 // is cancelled. Over the enabled app with the installed client.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 
 const client = await import('@kynesyslabs/dacs-client');

@@ -1,5 +1,4 @@
 // The installed client receives the seller's unsigned reply after the session ends.
-import './helpers/lift-purchase-hold.mjs';
 import { MINUTE } from './helpers/seller-composition-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

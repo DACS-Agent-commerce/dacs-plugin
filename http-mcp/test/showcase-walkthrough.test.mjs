@@ -137,9 +137,9 @@ test('the walkthrough covers five stages in order and an honest illustrative rec
 // that make livePurchaseComposed true without claiming any is the only one.
 test('the pages and the quickstart scope Verify to the live flow and name the live entry points', () => {
   const index = page('index.html'), walk = page('walkthrough.html');
-  assert.ok(index.includes('The shipped live testnet flow holds before payment because independent finality of the seller commitment is not established.'));
-  assert.ok(walk.includes("Here is what each stage does, including the current payment hold and the later gated stages."));
-  assert.ok(walk.includes('<dt>In this live testnet flow today</dt>\n      <dd>The shipped composition holds before payment and cannot reach a report. If a separately authenticated composition passes that gate and reaches delivery, the report is available with the completion audit pending; Verify is not implemented in this profile yet.</dd>'));
+  assert.ok(index.includes('The shipped live testnet flow pays only after you approve it in your wallet; independent finality of the seller commitment is not established.'));
+  assert.ok(walk.includes("Here is what each stage does."));
+  assert.ok(walk.includes('<dt>In this live testnet flow today</dt>\n      <dd>When a purchase reaches delivery, the report is available with the completion audit pending; Verify is not implemented in this profile yet.</dd>'));
   assert.ok(walk.includes("The built-in operator's report is configured demonstration content plus a purchase-specific settlement reference."));
   for (const html of [index, walk]) assert.doesNotMatch(html, /not implemented in this app|fixed demonstration text/i);
   const quickstart = readFileSync(new URL('../docs/SHOWCASE-QUICKSTART.md', import.meta.url), 'utf8').replace(/\s+/g, ' ');
@@ -147,7 +147,7 @@ test('the pages and the quickstart scope Verify to the live flow and name the li
     'both source-owned CLI launchers are retired in v2.',
     'Both demo launchers are retired and refuse startup.',
     '`livePurchaseComposed` says what the app was built with, nothing more.',
-    'The shipped live testnet flow holds before payment until independent commitment finality is established.',
+    'The shipped live testnet flow pays only after the buyer approves it; independent commitment finality is not established.',
     "The built-in operator's report is configured demonstration content plus a purchase-specific settlement reference.",
   ]) assert.ok(quickstart.includes(statement), statement);
   assert.doesNotMatch(quickstart, /\bonly (shipped )?(entry point|composition)\b|is the only shipped|Verify \(DACS-5\) is not implemented,/);
@@ -198,7 +198,7 @@ test('the starter choices: walkthrough never transacts; live only where live pur
     id: 'live-testnet-purchase', title: 'Make a live testnet purchase', realTransactions: true, url: null,
     startWith: ['search_agents', 'get_listing', 'prepare_purchase'],
     needs: ['sign in to the DACS app', 'a wallet set up in the DACS portal', 'testnet DEM for the price and transaction fees'],
-    note: "This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves each buyer-side signature and transaction in their wallet. The operator controls whether its seller is running and which accounts may buy, and may admit only its own test accounts; a purchase can also wait for the seller's approval. Payment is held because independent commitment finality is unavailable. This tool cannot tell whether this user can buy.",
+    note: "This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves each buyer-side signature and transaction in their wallet. The operator controls whether its seller is running and which accounts may buy, and may admit only its own test accounts; a purchase can also wait for the seller's approval. The user approves each payment on the purchase page and signs it in their own wallet. The seller commitment and the transfer are read from one Demos RPC node; neither is proven final. This tool cannot tell whether this user can buy.",
   });
 });
 

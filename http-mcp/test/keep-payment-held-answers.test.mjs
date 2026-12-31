@@ -1,6 +1,5 @@
 // Answers of cancel when a payment stays held, hits an unproven cancel trigger with a recorded signature lease,
 // or changes status between the client call and the store lock.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as installedClient from '@kynesyslabs/dacs-client';

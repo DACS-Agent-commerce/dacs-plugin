@@ -1,6 +1,6 @@
 // The signed relay's test world: one buyer's purchase (deliveryWorld), the signed relay admission, the installed client's keyless
 // signed relay over a node double, and the native router with both signed options. The buyer wallet signs its own transactions
-// and RPC authentication; the server holds no key. A test whose signed phases must pass the purchase hold lifts it first.
+// and RPC authentication; the server holds no key.
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';

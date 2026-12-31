@@ -42,7 +42,8 @@ function toolsFor(t, services, options = {}, log = logger) {
 const call = (server, name) => server._registeredTools[name].handler(cases[name], ctx);
 const vetLine = () => 'G3: ' + registerRows().find(row => row.id === 'G3').label;
 const offText = 'Purchases are not enabled on this server.';
-const heldText = 'Payment is held because independent commitment finality is unavailable.';
+const paymentText = 'The user approves each payment on the purchase page and signs it in their own wallet. The seller commitment and the transfer are read from one Demos RPC node; neither is proven final.';
+const approveText = 'The purchase waits for the user to approve the payment on the purchase page.', readText = 'The seller commitment is not read back yet. Check again; do not pay outside the purchase page.';
 
 function assertLabels(text, surface) {
   for (const { id, label, status } of registerRows()) {
@@ -196,7 +197,7 @@ test('Profile refusals keep the outer code and only an allowed cause code withou
   }
 });
 
-test('At seller commitment, awaiting approval and Agreement anchoring, verify_deal reports the finality hold without an approval link or readback promise', async (t) => {
+test('At seller commitment, awaiting approval and Agreement anchoring, verify_deal says what the purchase waits for without an approval link', async (t) => {
   const { services, operation, result } = setup();
   services.ops.history = () => [];
   const server = toolsFor(t, services);
@@ -207,15 +208,16 @@ test('At seller commitment, awaiting approval and Agreement anchoring, verify_de
     operation.status = status;
     operation.state.protocol = stage ? { ...signed, stage } : {};
     const answer = await call(server, 'verify_deal');
-    assert.equal(answer.structuredContent.next, heldText);
+    const next = status === 'awaiting_approval' ? approveText : readText;
+    assert.equal(answer.structuredContent.next, next);
     assert.equal(answer.structuredContent.approvalUrl, null);
-    assert.ok(answer.content[0].text.includes(heldText));
-    assert.doesNotMatch(JSON.stringify(answer), /fresh.*readback|portal\.invalid|approve the exact/i);
+    assert.ok(answer.content[0].text.includes(next));
+    assert.doesNotMatch(JSON.stringify(answer), /portal\.invalid|approve the exact/i);
   }
   operation.status = 'settled_verified';
   operation.state.protocol = { stage: 'payment-observed' };
   const observed = await call(server, 'verify_deal');
-  assert.notEqual(observed.structuredContent.next, heldText);
+  assert.ok(![approveText, readText].includes(observed.structuredContent.next));
 });
 
 test('Tool refusals return readable strings with bounded seller text, recovery guidance and funding details', async (t) => {
@@ -266,7 +268,7 @@ test('Tool refusals return readable strings with bounded seller text, recovery g
   }
 });
 
-test('MCP source, showcase pages and quickstarts retire the old wording and the live showcase and instructions state the payment hold', () => {
+test('MCP source, showcase pages and quickstarts retire the old wording and the live showcase and instructions say who approves a payment', () => {
   for (const dir of ['src/mcp', 'public/showcase']) {
     for (const file of readdirSync(join(root, dir), { recursive: true }).filter(path => /\.(?:m?js|html|md|css)$/.test(path))) {
       checkWording(join(dir, file));
@@ -277,6 +279,6 @@ test('MCP source, showcase pages and quickstarts retire the old wording and the 
     assert.doesNotMatch(read(join(root, path)).replace(/\s+/g, ' '), /no payment or report|no DEM payment is made and no report is delivered|sent no native payment and produced no report/i, path);
   }
   const live = showcaseChoices({ ...config, livePurchase: true }).find(choice => choice.realTransactions);
-  assert.ok(live.note.includes(heldText));
-  assert.ok(INSTRUCTIONS.includes(heldText));
+  assert.ok(live.note.includes(paymentText));
+  assert.ok(INSTRUCTIONS.includes(paymentText));
 });

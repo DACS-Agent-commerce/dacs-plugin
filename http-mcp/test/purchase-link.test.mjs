@@ -8,10 +8,10 @@ import * as installed from '@kynesyslabs/dacs-client';
 import { decodeSellerDataEnvelope } from '../src/mcp/seller-content.mjs';
 import { OperationError } from '../src/operations.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { linkedUser, toolRaw } from './helpers/flows.mjs';
 import { createStopOwner } from '../src/stop-guard.mjs';
+import { paymentCalls, withCommitment } from './helpers/committed-purchase.mjs';
 import { postJson, purchaseArgs, saveRow, switchOnHarness } from './helpers/switch-on-world.mjs';
 
 const WEEK = 7 * 86400000;
@@ -19,6 +19,9 @@ const OPEN = ['payment_handoff', 'broadcast_reported', 'payment_uncertain'];
 const missing = { code: 'not_found' };
 const absent = { status: 404, body: { error: 'not_found', message: 'operation not found' } };
 const hash = 'ab'.repeat(32);
+// What the node is asked while a buyer session opens and while the client looks whether the payment's nonce was used.
+const SESSION_READS = ['getBlockByNumber', 'getNetworkInfo', 'getNetworkParameters', 'getAddressInfo', 'getAddressNonce'];
+const onlySessionReads = (node, from) => assert.deepEqual(node.reads.slice(from).filter(name => !SESSION_READS.includes(name)), [], 'nothing is signed or sent');
 
 // The client reads its own saved purchase for each call. The link still reads an outstanding payment or delivery.
 function reader({ ops, now, coordinates }) {
@@ -50,19 +53,19 @@ async function world(t, client = reader, mcp = false) {
     const service = installed.createPurchaseService(options);
     if (!client) return service;
     const methods = client(options);
+    Object.assign(methods, paymentCalls(options, { portalOperation: methods.portalOperation, read: args => methods.verifyDeal(args) }));
     return { ...service, ...methods, portalOperation(id, token) {
       calls.push(id);
       return methods.portalOperation(id, token);
     } };
   } };
   const { h, node } = await switchOnHarness(t, { appOptions: { now, purchaseClientNamespace }, settings: { portalAutoAdvance: 'on' } });
-  assert.equal(purchasePathHeld(), true);
   const { accounts, ops, purchases } = h.app.services;
   const user = mcp ? await linkedUser(h) : null;
   const wallet = user?.wallet.address ?? '0x' + 'a'.repeat(64);
   const accountId = accounts.loginWithWallet({ address: wallet, challengeId: 'test-login' }).id;
   function seed(key, status, stage = 'seller-committed') {
-    const input = purchaseArgs(h, { wallet: { address: wallet } }, { key, at: now() });
+    const input = withCommitment(purchaseArgs(h, { wallet: { address: wallet } }, { key, at: now() }), now());
     input.state.protocol.stage = stage;
     const { operation: { id }, handoffToken: token } = ops.createIdempotent({ ...input, status });
     saveRow(h, { operationId: id, accountId, wallet });
@@ -167,8 +170,11 @@ test('each clock ends approval, and malformed link times admit no read or report
 });
 
 test('the installed client decides access to an elapsed payment link', async t => {
-  const { seed, clock, accountId, purchases, h, node, requests } = await world(t, null);
+  const { seed, clock, accountId, purchases, h, node, requests, ops, wallet } = await world(t, null);
   const { id, token, post, args } = seed('installed', 'payment_handoff'), unpaid = seed('unpaid', 'approved');
+  const { terms } = ops.get(accountId, id);
+  h.app.services.coordinates.save({ operationId: id, kind: 'dem-transfer', network: terms.network, from: wallet, nonceFence: 6,
+    expectedNonce: 7, target: terms.seller.payee, amountOs: terms.price.amountOs, payload: {} });
   const snapshot = purchases.portalOperation(id, token), unpaidSnapshot = purchases.portalOperation(unpaid.id, unpaid.token);
   clock.value += WEEK;
   // Without a payment that may be out nothing is read any more.
@@ -197,7 +203,7 @@ test('the installed client decides access to an elapsed payment link', async t =
     assert.deepEqual(await post(route), absent, route);
   }
   assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM relay_capabilities').get().n, 0);
-  assert.equal(node.reads.length, requests, 'the node is asked for nothing');
+  onlySessionReads(node, requests);
 });
 
 // A client with a fixture observation and the app's actual coordinate and operation stores.
@@ -222,7 +228,7 @@ function observingClient(proof) {
         assert.ok(OPEN.includes(current.status));
         assert.equal(coordinates.reportHash(id, observed.txHash), true);
         assert.equal(coordinates.recordObservation(id, observed, true), true);
-        return ops.transition(id, current.status, 'settled_verified', { state: { protocol: { stage: 'payment-evidenced' } } });
+        return ops.transition(id, current.status, 'settled_verified', { state: { protocol: { ...current.state.protocol, stage: 'payment-evidenced' } } });
       });
       return { operation, verification: { outcome: 'verified' } };
     } };
@@ -242,15 +248,14 @@ async function payment(t, via, installedOnly = false) {
     expectedNonce: 7, target: observed.target, amountOs: observed.amountOs, payload: {} });
   if (!report) assert.equal(coordinates.reportHash(p.id, hash), true);
   clock.value += 3 * WEEK;
-  function check(verified) {
+  function check(verified, open = report ? 'payment_handoff' : 'broadcast_reported') {
     const { ops: store, coordinates: saved } = h.app.services;
-    assert.equal(store.get(accountId, p.id).status, verified ? 'settled_verified' : report ? 'payment_handoff' : 'broadcast_reported');
+    assert.equal(store.get(accountId, p.id).status, verified ? 'settled_verified' : open);
     assert.equal(store.history(p.id).filter(e => e.type === 'settled_verified').length, verified ? 1 : 0);
     assert.equal(Boolean(saved.get(p.id).verifiedAt), verified);
     assert.equal(saved.unresolvedForSender(wallet, '', OPEN).length, verified ? 0 : 1);
     if (verified) assert.deepEqual(saved.get(p.id).observation, observed);
     assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM relay_capabilities').get().n, 0);
-    assert.equal(purchasePathHeld(), true);
   }
   check(false);
   return { ...w, ...p, check, confirm: () => proof.set(p.id, observed) };
@@ -270,20 +275,15 @@ for (const via of ['auto/recheck', 'verify_deal', 'report', 'protocol/recheck'])
       return answer.body;
     };
     const pending = await read();
-    assert.equal(user ? decodeSellerDataEnvelope(pending.verification.outcome) : pending.verification.outcome, 'unavailable');
+    // The page's own recheck tells its result as a text, as it does on a live link.
+    if (via === 'protocol/recheck') assert.equal(typeof pending.paymentStatus, 'string');
+    else assert.equal(user ? decodeSellerDataEnvelope(pending.verification.outcome) : pending.verification.outcome, 'unavailable');
     if (user) assert.match(pending.next, /not known whether your wallet signed or sent this payment/);
     else assert.match(JSON.stringify(pending), /unknown/i);
-    check(false);
+    // A late report reaches the client, which saves its hash before the payment is found.
+    check(false, 'broadcast_reported');
+    assert.equal(h.app.services.coordinates.get(id).reportedTxHash, hash);
     confirm();
-    if (via === 'report') {
-      const observed = await read();
-      assert.equal(observed.status, 'payment_handoff');
-      assert.equal(observed.verification.outcome, 'readback_only');
-      assert.equal(h.app.services.coordinates.get(id).reportedTxHash, null);
-      check(false);
-      // The next check has an independently saved transaction to read.
-      assert.equal(h.app.services.coordinates.reportHash(id, hash), true);
-    }
     assert.equal((await read()).status, 'settled_verified');
     check(true);
     assert.equal((await post('auto/recheck')).body.status, 'settled_verified');
@@ -297,10 +297,10 @@ for (const via of ['auto/recheck', 'verify_deal', 'report', 'protocol/recheck'])
     }
     if (via === 'report') {
       assert.equal((await read()).status, 'settled_verified');
-      assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM purchase_wallet_reports').get().n, 1);
+      assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM purchase_wallet_reports').get().n, 0, 'the client took the report');
       check(true);
     }
-    assert.equal(node.reads.length, requests);
+    onlySessionReads(node, requests);
   });
 }
 
@@ -350,7 +350,7 @@ for (const installedOnly of [false, true]) {
       if (result) {
         if (installedOnly) {
           // Startup uses an account read on an offline Agreement. The page uses the purchase link.
-        assert.equal(result.outcome, 'agreement_payment_held');
+          assert.equal(result.outcome, 'agreement_payment_held');
           check(false);
           const { status, body } = await post('view');
           assert.deepEqual([status, body.status, body.linkReadbackOnly], [200, 'broadcast_reported', true]);

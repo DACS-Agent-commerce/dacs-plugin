@@ -1,6 +1,5 @@
 // The page side of one Agreement CREATE over the app's real routes: a scripted TP-1 node, a signed-in page with its gate and
 // wallet session, and purchases whose Start is approved and whose request waits for the page.
-import './lift-purchase-hold.mjs';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 
@@ -361,10 +360,11 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
     return { id, token, liveStart, draft, plan, input, feeCeilingOs, bundle, generatedAt, vetRefs: { buyer: buyerVetRef, seller: sellerVetRef } };
   }
 
-  // A seeded purchase whose Start is approved and whose Agreement is checked in this driver's gate.
+  // A seeded purchase whose Start is approved and whose Agreement is checked in this driver's gate. The Start approves
+  // `approvedCeilingOs`, or the limit of the request itself without one.
   async function seedApproved(options) {
     const { id, token, liveStart, draft, plan, input, feeCeilingOs, bundle, generatedAt, vetRefs } = await seedPurchase(options);
-    const intent = await buildIntent({ ...input, paidWriteFeeCeilingOs: feeCeilingOs });
+    const intent = await buildIntent({ ...input, paidWriteFeeCeilingOs: options?.approvedCeilingOs ?? feeCeilingOs });
     const binding = { id, wallet: address, termsHash: input.view.termsHash, contentHash: input.view.terms.listing.contentHash };
     const startHandle = gate.beginStart(address, async (step, message, details) => {
       const signature = { ...binding, step, message, ...details }, sentAt = clock.now();

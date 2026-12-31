@@ -1,7 +1,6 @@
 // Which purchases the room of the relay's wallet journal is kept for: a prepared one until its time ends, a begun one until it is closed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { payable, routes, sendCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { furtherBuyer, prepareMany, saveRow } = await import('./helpers/more-buyers.mjs');
 const { saveSessionEnd } = await import('./helpers/session-end.mjs');

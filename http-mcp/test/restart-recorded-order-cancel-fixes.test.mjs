@@ -2,7 +2,6 @@
 // wallet journal entries, exactly one complete CREATE eb record set, repeated cancels on page and chat (including under
 // other hold causes), handout mark refusal after cancel or withdrawal, authenticated lookup in paymentProof, and lane
 // lock agreement in cancelHeld.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';

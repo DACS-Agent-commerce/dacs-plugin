@@ -1,6 +1,5 @@
 // The shared purchase fixture sends the Agreement CREATE and hands out the payment.
 // From there the page wallet, buyer's cancel, relay, journal and page routes are the app's own.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

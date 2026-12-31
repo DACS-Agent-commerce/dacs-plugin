@@ -1,7 +1,6 @@
 // Room in the wallet journal through the enabled app's own `prepare`, with the installed client.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { releaseWorld, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
 const { prepareMany } = await import('./helpers/more-buyers.mjs');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');

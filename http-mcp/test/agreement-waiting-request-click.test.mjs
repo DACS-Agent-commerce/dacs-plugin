@@ -1,5 +1,4 @@
 // The page can fetch an authorized request once. An authorization refusal keeps the saved request with the server.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

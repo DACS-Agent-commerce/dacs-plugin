@@ -23,7 +23,7 @@ Point the tunnel at `publicOrigin` (for example `cloudflared tunnel --url http:/
 
 ## What ChatGPT sees
 
-When the app is composed with the Devnet Agreement transport plus native seller commitment and delivery, the MCP instructions and `prepare_purchase` description state that purchases are real fixed-price DEM purchases on Demos Devnet, and `prepare_purchase` defaults to protocol `dacs-sr2-wallet-agreement`. Other builds keep the default "real testnet payment is held" wording and no default protocol.
+When the app is composed with the Devnet Agreement transport plus native seller commitment and delivery, the MCP instructions and `prepare_purchase` description state that purchases are real fixed-price DEM purchases on Demos Devnet, and `prepare_purchase` defaults to protocol `dacs-sr2-wallet-agreement`. Other builds keep the default wording and no default protocol.
 
 Access tokens are bound to the MCP resource, so OIDC userinfo could only answer 401; ChatGPT treated that as a failed connection. Userinfo is not enabled or advertised. OAuth errors (`oauth_error`), refused bearer tokens (`mcp_bearer_refused`) and each tool's outcome (`mcp_tool`) are logged with codes, scopes and result only, never token values, arguments or bodies.
 

@@ -1,5 +1,4 @@
 // The hash that the page's wallet reports for a purchase that is held because the server's node address was changed on the same chain.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

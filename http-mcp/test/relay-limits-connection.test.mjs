@@ -1,7 +1,6 @@
 // The node connection of the signed relay while a client leaves, and while a call of its lease is under way.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { payable, sendCreate, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { gatedRelay, turns, until } = await import('./helpers/gated-relay.mjs');
 

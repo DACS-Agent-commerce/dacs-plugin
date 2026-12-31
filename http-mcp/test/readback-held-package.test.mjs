@@ -3,7 +3,6 @@
 // and every active action is refused with profile_not_admitted without changing saved rows.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 
 const { setAdmission } = await import('./helpers/purchase-admission-double.mjs');

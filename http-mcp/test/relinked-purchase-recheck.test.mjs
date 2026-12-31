@@ -1,7 +1,6 @@
 // Which check of a paid purchase passes after its wallet was linked to the same account again, over the enabled app with the
 // installed client: the plain check of the delivery alone. A resume, which ends a saved pause, and an attach, which puts a payment
 // hash on the purchase, are asked for beside it. Nothing in this world answers for a seller.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

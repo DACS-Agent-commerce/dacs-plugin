@@ -1,10 +1,6 @@
 // The admitted-session test world: the enabled app over the fake TP-1 node with its real durable wallet journal,
 // recorders around the client's protocol factory, the node-wallet keyless source, the wallet bridge and the evidence
 // recorder, and a signed fixture Listing whose seller endpoint is the origin https://seller.example.
-//
-// It never lifts the purchase hold. openSession prepares a purchase, which needs no lift. A claimed delivery seed throws
-// while the hold stands in the process, so a file that needs one imports ./lift-purchase-hold.mjs first and loads this
-// module after it.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
@@ -18,7 +14,7 @@ import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
 import { canonicalWithPreserved, createLaneView, walletLane } from '../../src/portal/agreement-create-lane.mjs';
 import { checkNativeInputs } from '../../src/sdk/native-session-capabilities.mjs';
-import { AGREEMENT_PROFILE, purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
+import { AGREEMENT_PROFILE } from '../../src/sdk/purchase-hold.mjs';
 import { sha256Hex } from '../../src/util/ids.mjs';
 import { fixtureListing } from '../fixtures/listings.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
@@ -30,7 +26,6 @@ import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 // The client exports no subpath for its stop record, so it is loaded by file next to the package entry.
 const { bindHostStop } = await import(new URL('./host-stop.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
 
-const HOLD_STANDS = 'this step needs the hold lifted in this test process';
 /** The seller's public endpoint in the fixture Listing: an origin with no path. */
 export const SELLER_ENDPOINT = 'https://seller.example';
 /** The fixture seller and its signed Listing; the buyer's wallet is never the seller's. */
@@ -381,7 +376,6 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
      */
     async seedPurchase({ accountId, wallet, status = 'agreement_pending', claimedDelivery } = {}) {
       if (![undefined, false, true].includes(claimedDelivery)) throw new TypeError('claimedDelivery is true or false');
-      if (claimedDelivery && purchasePathHeld()) throw new Error(HOLD_STANDS);
       const { ops, switchOn } = h.app.services;
       const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
       const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: `seed-${++seeded}`, request: { seeded },

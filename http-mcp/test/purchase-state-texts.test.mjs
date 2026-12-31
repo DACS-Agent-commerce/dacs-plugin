@@ -1,6 +1,5 @@
 // What the purchase page and the chat say of a purchase whose node was changed or that is paused. The sentence about the node stands
 // beside the text of the state. The text of a pause follows the status that is shown and says when a stop is on.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -1,8 +1,6 @@
 // Stop-file guards on Agreement CREATE seams (challenge, claim, pass, resume), mixed CREATE evidence
 // journal and result routes, late-stop rollback and out-of-transaction suspension commit across
 // removal and restart (F1, F9, F10, F19-F22, F24-F26; T1, T8, T13-T16, T19, T20, C2, C6).
-// Lifts the purchase hold in this process via the existing test helper.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -193,7 +191,7 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
   assert.equal(okPass.status, 200);
   assert.ok(okPass.body.relayAccess?.capability);
 
-  // Explicit CREATE routes on a paused purchase keep the pause row when refused (closed hold, expired/closed delivery, duplicate claim) and remove it only when accepted.
+  // Explicit CREATE routes on a paused purchase keep the pause row when refused (held after a restart, expired/closed delivery, duplicate claim) and remove it only when accepted.
   {
     const c = await serveCreateWithStop(t);
     await c.w.send();
@@ -205,14 +203,15 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
       assert.equal(c.rows().length, 1);
     };
     await suspend();
-    c.w.gates.pathHeld = () => true;
-    assert.deepEqual((await c.post('challenge', { token: 'purchase', start: s1.id })).body.error, 'purchase_path_held');
+    c.w.gates.recoveryHeld = () => true;
+    assert.deepEqual((await c.post('challenge', { token: 'purchase', start: s1.id })).body.error, 'recovery_held');
     assert.equal(c.rows().length, 1, 'held challenge keeps pause row');
-    assert.deepEqual((await c.post('claim', { token: 'purchase', challengeId: 'c', signature: 's', feeCeilingOs: '1000' })).body.error, 'purchase_path_held');
+    assert.deepEqual((await c.post('claim', { token: 'purchase', challengeId: 'c', signature: 's', feeCeilingOs: c.w.delivery.forOperation('purchase').feeCeilingOs })).body.error, 'recovery_held');
     assert.equal(c.rows().length, 1, 'held claim keeps pause row');
-    assert.deepEqual((await c.post('resume', { token: 'purchase', start: s1.id })).body.error, 'purchase_path_held');
-    assert.equal(c.rows().length, 1, 'held resume keeps pause row');
-    c.w.gates.pathHeld = () => false;
+    // This Start is no recovery Start, and a resume asks for that first.
+    assert.deepEqual((await c.post('resume', { token: 'purchase', start: s1.id })).body.error, 'start_not_recovery');
+    assert.equal(c.rows().length, 1, 'refused resume keeps pause row');
+    c.w.gates.recoveryHeld = () => false;
 
     // Challenge refusal after bindStart (e.g. challenge issuance failure) must not remove the pause row.
     const origIssue = c.w.challenges.issue;

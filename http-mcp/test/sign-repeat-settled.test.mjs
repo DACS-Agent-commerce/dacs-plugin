@@ -1,6 +1,5 @@
 // A purchase whose Agreement CREATE is on the chain goes on to its payment, whichever way the server is asked about the CREATE again.
 // The purchase client is the installed one behind the mounted routes.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

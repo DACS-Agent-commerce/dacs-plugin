@@ -3,7 +3,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import { separateConnections } from './fixtures/purchase-record.mjs';
-import './helpers/lift-purchase-hold.mjs';
 
 separateConnections();
 const { openPurchase, releaseWorld, bindStart, strandedAgreement, ANCHOR_INTENT, ANCHOR_NOT_ISSUED } = await import('./helpers/stranded-agreement.mjs');

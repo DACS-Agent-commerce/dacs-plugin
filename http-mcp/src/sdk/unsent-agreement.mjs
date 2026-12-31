@@ -175,8 +175,7 @@ export function endRetired({ ops, signedLane, accountId, operationId, now, missi
  * itself, and `stopped` is asked before `end`, so that purchase stays as it was for a later pass. Returns null, or a frozen
  * `{ state, purchaseId }`, with `provable: true` beside `record-unreadable` as in `endAgreement`. A refusal never throws.
  */
-export async function releaseUnsentAgreement({ act, end, retireFetched = async () => false, delivery, signedLane, ops, accountId, wallet, now, pathHeld, stopped }) {
-  if (pathHeld()) return null;
+export async function releaseUnsentAgreement({ act, end, retireFetched = async () => false, delivery, signedLane, ops, accountId, wallet, now, stopped }) {
   let unread = null, purchaseId = null;
   const tell = (state, provable = false) => Object.freeze({ state: state === 'may-have-been-sent' && !canBeProven(delivery, purchaseId) ? 'stays-locked' : state, purchaseId, ...(provable ? { provable: true } : {}) });
   try {

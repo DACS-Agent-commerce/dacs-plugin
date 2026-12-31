@@ -1,7 +1,6 @@
 // A buyer's approval withdrawal also covers the Agreement CREATE delivery record: nothing new is stored, bound, claimed,
 // passed, granted or admitted after withdrawal, while a record claimed before withdrawal stays readable and held, and an
 // unfetched withdrawn purchase still ends and frees its wallet.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';

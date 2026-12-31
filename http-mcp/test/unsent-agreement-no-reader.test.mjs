@@ -50,7 +50,6 @@ test('without a signed-lane reader nothing ends and nothing is freed', async (t)
       accountId: ACCOUNT,
       wallet: WALLET,
       now,
-      pathHeld: () => false,
       stopped: () => false,
     });
     assert.deepEqual(released, { state: 'record-unreadable', purchaseId: PURCHASE });

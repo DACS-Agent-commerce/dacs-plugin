@@ -1,7 +1,6 @@
 // The room counted for a transaction beside the rows that its relay calls write into the wallet journal.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-await import('./helpers/lift-purchase-hold.mjs');
 const { createRequest, finish, issue, lane, payable, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 const { CREATE_NATIVE_TX_BYTES, CREATE_TX_EB_BYTES, JOURNAL_LIMITS, NATIVE_ROWS_PER_TX, ROWS_PER_TX, checkJournalRoom } = await import('../src/wallet/relay-journal-room.mjs');
 

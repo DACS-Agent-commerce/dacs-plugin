@@ -3,7 +3,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import './helpers/lift-purchase-hold.mjs';
 
 const { paidPurchase } = await import('./helpers/paid-readback-world.mjs');
 const { postJson } = await import('./helpers/switch-on-world.mjs');

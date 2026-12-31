@@ -5,9 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
-import './helpers/lift-purchase-hold.mjs';
 
-// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
 const { deliveryWorld, hashOf, installedProtocol } = await import('./helpers/create-delivery-world.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');

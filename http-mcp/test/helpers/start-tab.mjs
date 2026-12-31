@@ -1,7 +1,6 @@
 // One browser tab with its own wallet and gate on the world of installed-start-world.mjs: a click on Start runs the page's own steps
 // over the world's real routes. Several tabs of one purchase can run side by side.
 //
-// Import ./lift-purchase-hold.mjs and installed-start-world.mjs before this module.
 import { sha256Hex } from '@kynesyslabs/dacs';
 import { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD } from '../../public/portal/seller-session-delegation.mjs';
 import { ebSign, ebTransmit } from '../../public/portal/embedded-wallet/effect-boundary.mjs';

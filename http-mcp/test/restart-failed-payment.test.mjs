@@ -235,7 +235,7 @@ function restartServer(w, parts = w.reads) {
   const unused = () => assert.fail('unexpected chain read');
   const chain = { ...parts.chain, rpcOrigin: 'https://node.test/', readStorageProgram: unused, getAddressBalance: unused,
     getTransactionFees: unused, findTransferAtNonce: unused };
-  const check = createRestartCheck({ ...options, paused: () => false, parts: { ...parts, chain, pathHeld: () => true,
+  const check = createRestartCheck({ ...options, paused: () => false, parts: { ...parts, chain,
     verifyDealOver: () => async () => ({ verification: { outcome: 'unverified' } }) } });
   const cancel = createRestartCancel({ ...options, journalOf: () => w.journal, currentBindingDigest: () => w.state.binding,
     closePayment: () => w.closePayment, payerNonce: parts.chain.getAddressNonce });

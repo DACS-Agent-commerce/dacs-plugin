@@ -1,6 +1,5 @@
 // A handed-out payment whose wallet reports another transaction's hash together with a wallet error keeps that hash as
 // evidence only, through the enabled app and POST /portal/api/purchase/:id/report.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

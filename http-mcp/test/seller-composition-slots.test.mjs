@@ -1,6 +1,6 @@
 // Buyer sessions with a seller transport: the gate every seller action passes, the slot that builds a session's protocol, and
 // the delegated seller route. The parts under test are private to src/sdk/switch-on.mjs and no route reaches them yet, so the
-// world composes them behind the shipped purchase holds; the last test checks those holds on the shipped composition.
+// world composes them; the last test checks what the shipped composition hands on of them.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AsyncResource } from 'node:async_hooks';
@@ -565,7 +565,7 @@ test('seller action preflight stops at the purchase approval deadline', async (t
 });
 
 // The real client, protocol, gate and page route; the recovery gate and the open path are stand-ins, checked in the session tests.
-test("after the lift the page's automatic recheck makes no start, no approval and no payment handout, whatever the purchase's state", async (t) => {
+test("the page's automatic recheck makes no start, no approval and no payment handout, whatever the purchase's state", async (t) => {
   const world = await sellerComposition(t, { automaticRecheck: true });
   const { db } = world;
   const rows = (table, columns = '*') => db.prepare(`SELECT ${columns} FROM ${table}`).all();
@@ -717,7 +717,7 @@ test('delegated seller commands never request a buyer session signer', async (t)
   });
 });
 
-test('the shipped composition holds both begin steps before a buyer session opens', async (t) => {
+test('the shipped composition hands neither begin step to a route or tool, and its begin entry takes no other action', async (t) => {
   const { linkedUser } = await import('./helpers/flows.mjs');
   const { accountOf, seedHandoffPurchase, switchOnHarness } = await import('./helpers/switch-on-world.mjs');
   let factoryCalls = 0;
@@ -728,8 +728,6 @@ test('the shipped composition holds both begin steps before a buyer session open
   const { dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary: boundary } = sellerSessionParts.get(h.app.services.purchases);
   for (const action of ['agreementBeginRequest', 'agreementBeginAccept']) {
     assert.equal(Object.hasOwn(h.app.services.purchases, action), false, 'no route or tool can reach it');
-    await assert.rejects(dispatchBuyerBegin({ ...buyer, action, args: { operationId, token } }), { code: 'purchase_path_held' });
-    check(0);
   }
   await assert.rejects(dispatchBuyerBegin({ ...buyer, action: 'agreementIdentity', args: { operationId, token } }), TypeError);
   check(0);

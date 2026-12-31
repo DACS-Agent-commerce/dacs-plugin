@@ -1,4 +1,4 @@
-// What a buyer is shown of a purchase that is already saved, with SDK purchases on and the paid purchase path held as shipped:
+// What a buyer is shown of a purchase that is already saved, with SDK purchases on:
 // the purchase page's view, its ledger and the two status tools. helpers/saved-purchase.mjs saves the purchases, so nothing
 // here shows that one can be prepared. The node is a scripted double on an .invalid origin.
 import test from 'node:test';
@@ -10,9 +10,9 @@ import { decodeSellerDataEnvelope } from '../src/mcp/seller-content.mjs';
 import { OperationError } from '../src/operations.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
-import { assertShippedForm } from './helpers/enabled-rpc.mjs';
 import { linkedUser, toolRaw } from './helpers/flows.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { withCommitment } from './helpers/committed-purchase.mjs';
 import { signedPageAgreement } from './helpers/purchase-page-agreement.mjs';
 import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 import { savedPurchase } from './helpers/saved-purchase.mjs';
@@ -20,7 +20,6 @@ import { saveSessionEnd } from './helpers/session-end.mjs';
 import { postJson, purchaseArgs, recordingClient, saveRow, switchOnHarness } from './helpers/switch-on-world.mjs';
 
 separateConnections();
-assertShippedForm();
 
 const HOUR_MS = 3_600_000;
 const hoursFromNow = (hours) => new Date(Date.now() + hours * HOUR_MS).toISOString();
@@ -44,8 +43,8 @@ async function savedWorld(t, env = {}) {
   };
 }
 
-test('a saved purchase is shown only to its own open link, and a cancelled or elapsed one is shown as that while nothing is saved', async (t) => {
-  const { h, user, post, save, stored, effects } = await savedWorld(t);
+test('a saved purchase is shown only to its own open link, a cancelled one is shown as that, and reading an elapsed one saves its expiry alone', async (t) => {
+  const { h, post, save, stored, effects } = await savedWorld(t);
   const own = save({ key: 'own' }), other = save({ key: 'other' }), lapsed = save({ key: 'lapsed', handoffExpiresAt: hoursFromNow(-1) });
   const cancelled = save({ key: 'cancelled', status: 'cancelled' }), elapsed = save({ key: 'elapsed', approvalExpiresAt: hoursFromNow(-1) });
   assert.deepEqual([own, cancelled, elapsed].map((purchase) => stored(purchase).status), ['agreement_pending', 'cancelled', 'agreement_pending'], 'as saved');
@@ -63,15 +62,12 @@ test('a saved purchase is shown only to its own open link, and a cancelled or el
     const { status, body } = await post(purchase, 'view');
     assert.deepEqual([status, body.id, body.linkExpiresAt], [200, purchase.id, purchase.operation.handoffExpiresAt], name);
     shown[name] = [body.status, body.canDecline];
+    if (name !== 'elapsed') assert.deepEqual(effects(), before, `reading ${name} changes and starts nothing`);
   }
   assert.deepEqual(shown, { own: ['agreement_pending', true], cancelled: ['cancelled', undefined], elapsed: ['expired', undefined] });
-  assert.equal(stored(elapsed).status, 'agreement_pending', 'the read saves no expiry');
-
-  for (const purchase of [cancelled, elapsed]) {
-    const refused = await post(purchase, 'challenge', { address: user.wallet.address });
-    assert.deepEqual([refused.status, refused.body.error], [409, 'purchase_path_held'], 'no approval is offered while the path is held');
-  }
-  assert.deepEqual(effects(), before);
+  assert.equal(stored(elapsed).status, 'expired', 'no wallet fetched its request, so the read saves the expiry');
+  const sent = ({ signatures, transactions, nonce }) => ({ signatures, transactions, nonce });
+  assert.deepEqual(sent(effects()), sent(before), 'and signs and sends nothing');
 });
 
 test('a saved purchase past its approval window reads expired in the view and in its ledger, with its own history', async (t) => {
@@ -88,12 +84,12 @@ test('a saved purchase past its approval window reads expired in the view and in
     const { showcaseProgress: ledger } = body;
     return { page: body.status, ledger: ledger.status, negotiate: stageOf(ledger, 'Negotiate').state, history: stageOf(ledger, 'Settle').evidence.filter((row) => row.label === 'handoff_refused').map((row) => row.reason) };
   };
-  assert.deepEqual(await read(elapsed), { page: 'expired', ledger: 'expired', negotiate: 'expired', history: ['TEST the elapsed purchase'] });
   const pending = await read(open);
+  assert.deepEqual(effects(), before, 'reading the open purchase saves nothing');
+  assert.deepEqual(await read(elapsed), { page: 'expired', ledger: 'expired', negotiate: 'expired', history: ['TEST the elapsed purchase'] });
   assert.deepEqual([pending.page, pending.ledger, pending.history], ['agreement_pending', 'agreement_pending', ['TEST the open purchase']]);
   assert.notEqual(pending.negotiate, 'expired', 'the control still has its approval window');
-  assert.equal(stored(elapsed).status, 'agreement_pending');
-  assert.deepEqual(effects(), before);
+  assert.equal(stored(elapsed).status, 'expired', 'no wallet fetched its request, so the read saves the expiry');
 });
 
 test('a purchase whose payment is unclear is never shown as unpaid, failed or expired, and three reads of it save nothing', async (t) => {
@@ -204,8 +200,12 @@ test('each saved state of an open purchase reads expired after its window only w
     if (restarted) await h.restart();
     for (const name of Object.keys(SAVED_STATES)) await t.test(`${name}${restarted ? ', after a restart' : ''}`, async () => {
       if (!restarted) seeded.set(name, [seed(name, hoursFromNow(1)), seed(name, hoursFromNow(-1))]);
-      const [open, over] = seeded.get(name), rows = databaseRows(h.app.db), early = await read(open), late = await read(over);
+      const [open, over] = seeded.get(name), rows = databaseRows(h.app.db), early = await read(open);
       assert.equal(databaseRows(h.app.db), rows, 'reading saves nothing');
+      const late = await read(over);
+      // The first read after the end saves the expiry of a purchase whose request no wallet fetched, and nothing else saves.
+      if (SAVED_STATES[name].unfetched) assert.equal(h.app.services.ops.get(over.operation.accountId, over.id).status, 'expired');
+      else assert.equal(databaseRows(h.app.db), rows, 'reading saves nothing');
       const { status = 'agreement_pending', request, unreadable } = SAVED_STATES[name];
       assert.deepEqual([early.body.status, early.body.evidence.outcomeUnknown, ...early.chat.map(({ status }) => status)], [open.status, unreadable, open.status, open.status], 'before the end');
       if (unreadable) {
@@ -255,7 +255,7 @@ test('each saved state of an open purchase reads expired after its window only w
       }
       assert.doesNotMatch(late.text, /shows the result once the server finds it on the chain/i);
       assert.deepEqual(late.buttons, ['Re-check DACS steps'], 'nothing to sign, approve, send or end');
-      assert.doesNotMatch(late.text, /expired|new purchase|nothing was|not paid|review and sign|approve DEM/i);
+      assert.doesNotMatch(late.text, /expired|new purchase|nothing was (?!ended)|not paid|review and sign|approve DEM/i);
       for (const { text, next, approvalUrl, protocol } of chat) {
         for (const told of [text, next]) { assert.ok(told.includes(sentence), told); assert.doesNotMatch(told, /shows the result once the server finds it on the chain/i); }
         assert.equal(approvalUrl, null);
@@ -266,25 +266,46 @@ test('each saved state of an open purchase reads expired after its window only w
 });
 
 test('with the automatic page a purchase whose outcome is unknown asks for no signature', async (t) => {
-  const { h } = await switchOnHarness(t, { settings: { intentApproval: 'off', portalAutoAdvance: 'on' } });
-  const user = await linkedUser(h, 'dacs.account.read dacs.purchases.write'), seen = {};
+  // The page's check of a purchase with a saved commitment, answered with the purchase as it is saved.
+  const checks = [], { purchaseClientNamespace } = recordingClient({ session: { verifyDeal: async (_method, args) => {
+    checks.push(args.attachOnly);
+    return { operation: h.app.services.ops.get(args.accountId, args.operationId), verification: { outcome: 'no_transaction_reported' } };
+  } } });
+  const { h } = await switchOnHarness(t, { settings: { intentApproval: 'off', portalAutoAdvance: 'on' }, appOptions: { purchaseClientNamespace } });
+  const user = await linkedUser(h, 'dacs.account.read dacs.purchases.write'), seen = {}, committed = {};
   for (const hours of [1, -1]) {
-    // A diagnostic recheck omits signing material. The open control is still at identity.
-    // The elapsed purchase had a signed plan and a fetched request before its window closed.
+    // The payment of a committed purchase waits for its approval, and in the second purchase the time for that is over.
+    const at = Date.parse(hoursFromNow(hours)) - HOUR_MS, args = purchaseArgs(h, user, { key: `committed ${hours}`, at, jobId: generateCanonicalJobId({ timestamp: at }) });
+    Object.assign(args.state.protocol, signedPageAgreement(user.wallet, args), COMMITTED);
+    const { operation, handoffToken: token } = h.app.services.ops.createIdempotent({ ...withCommitment(args, at), status: 'awaiting_approval' }), { id } = operation;
+    const ids = saveRow(h, { operationId: id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet });
+    saveRequest(h, { id, operation, ...ids }, { state: 'claimed' });
+    saveSessionEnd(h.app.db, id);
+    committed[hours] = [];
+    for (const route of ['view', 'auto/recheck']) {
+      const { status, body } = await postJson(h, `/portal/api/purchase/${id}/${route}`, { token });
+      committed[hours].push([status, body.status, body.evidence?.outcomeUnknown, body.autoAdvance?.requiresSignature]);
+    }
+  }
+  assert.deepEqual(committed, { 1: Array(2).fill([200, 'awaiting_approval', undefined, true]), '-1': Array(2).fill([200, 'awaiting_approval', true, false]) });
+  assert.deepEqual(checks, [true, true], 'the check reached the client once for each');
+  for (const hours of [1, -1]) {
+    // Before the seller committed, a check goes on only with a Listing that verifies, and this one does not. The open control is
+    // still at identity. The elapsed purchase had a signed plan and a fetched request before its window closed.
     const at = Date.parse(hoursFromNow(hours)) - HOUR_MS, fetched = hours < 0;
     const args = purchaseArgs(h, user, { key: `auto ${hours}`, at, jobId: fetched ? generateCanonicalJobId({ timestamp: at }) : undefined });
     if (fetched) Object.assign(args.state.protocol, signedPageAgreement(user.wallet, args), { walletAnchorClaimed: true });
     const { operation, handoffToken: token } = h.app.services.ops.createIdempotent({ ...args, status: 'agreement_pending' }), { id } = operation;
     const ids = saveRow(h, { operationId: id, accountId: operation.accountId, wallet: operation.terms.buyer.wallet });
     if (fetched) saveRequest(h, { id, operation, ...ids }, { state: 'claimed' }, true);
-    // The page opens with the first and then keeps asking the second.
-    seen[hours] = [];
-    for (const route of ['view', 'auto/recheck']) {
-      const { body } = await postJson(h, `/portal/api/purchase/${id}/${route}`, { token });
-      seen[hours].push([body.status, body.evidence?.outcomeUnknown, body.autoAdvance?.requiresSignature]);
-    }
+    const ask = async (route) => (await postJson(h, `/portal/api/purchase/${id}/${route}`, { token })).body, view = ({ status, evidence, autoAdvance }) => [status, evidence?.outcomeUnknown, autoAdvance?.requiresSignature];
+    const first = view(await ask('view')), refused = await ask('auto/recheck');
+    assert.equal(refused.error, 'listing_not_transactable');
+    assert.deepEqual(view(await ask('view')), first, 'the refused check changed nothing');
+    seen[hours] = first;
   }
-  assert.deepEqual(seen, { 1: Array(2).fill(['agreement_pending', undefined, true]), '-1': Array(2).fill(['agreement_pending', true, false]) });
+  assert.deepEqual(seen, { 1: ['agreement_pending', undefined, true], '-1': ['agreement_pending', true, false] });
+  assert.equal(checks.length, 2);
 });
 
 test('a refused status read is answered as that refusal, never with the stored status', async (t) => {

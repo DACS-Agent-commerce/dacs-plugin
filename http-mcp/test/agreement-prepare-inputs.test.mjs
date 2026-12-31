@@ -5,7 +5,6 @@ import { call, isInputRejection, ok } from './helpers/overnight-acceptance-flows
 import { assertListingPayable, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
 import { publishListing } from './helpers/switch-on-world.mjs';
 import { fixtureListing } from './fixtures/listings.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 
 test('OA-N5b prepare_purchase: short key, unknown listing, reused key and self-purchase are refused; the valid control prepares', async t => {
   const world = await verifiedListingWorld(t), { h, node, listing } = world;
@@ -19,7 +18,6 @@ test('OA-N5b prepare_purchase: short key, unknown listing, reused key and self-p
   const prepare = changes => call(h, buyer, 'prepare_purchase', { ...args, ...changes });
   const saved = () => h.app.db.prepare("SELECT id FROM operations WHERE kind = 'purchase'").all().map(row => row.id);
   const recovery = () => h.app.db.prepare('SELECT operation_id FROM purchase_session_recovery').all().map(row => row.operation_id);
-  assert.equal(purchasePathHeld(), true);
   assert.ok(isInputRejection(await prepare({ idempotencyKey: 'short' })));
   assert.equal((await prepare({ listingId: 'absent' })).code, 'listing_not_transactable');
   assert.equal((await prepare({ version: 2 })).code, 'listing_not_transactable');

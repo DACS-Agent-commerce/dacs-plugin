@@ -1,4 +1,3 @@
-import './helpers/lift-purchase-hold.mjs';
 import assert from 'node:assert/strict';
 import { separateConnections } from './fixtures/purchase-record.mjs';
 

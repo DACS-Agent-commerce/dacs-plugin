@@ -7,7 +7,6 @@
 //
 // With `stop` null the process answers, writes the answer and ends. `granted: false` serves the portal without a signed
 // admission, which gives a payment out without a grant.
-import './lift-purchase-hold.mjs';
 import { writeSync } from 'node:fs';
 const client = await import('@kynesyslabs/dacs-client');
 const { createAccountService } = await import('../../src/accounts.mjs');

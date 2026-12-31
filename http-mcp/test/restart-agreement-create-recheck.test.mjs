@@ -8,7 +8,6 @@ import { unlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { json } from 'node:stream/consumers';
-import './helpers/lift-purchase-hold.mjs';
 
 const { canonicalize, contentHash } = await import('@kynesyslabs/dacs');
 const { createPurchaseWalletBridge } = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');

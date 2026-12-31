@@ -1,7 +1,6 @@
 // Targeted checks for recorded-order restart cancel: earlier paid purchases from the same seller with the same price,
 // expired approval windows on the page view, signed eb rows of unknown kind, real finished sr2/wallet and sr2/adapter rows,
 // view gating before reading the whole journal without caching, and negative guards on repeated decline and paymentProof.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import express from 'express';

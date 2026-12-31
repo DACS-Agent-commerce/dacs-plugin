@@ -2,7 +2,6 @@
 // Agreement CREATE, saves it with the purchase, and returns the stage's outcome. The journal is bound per purchase and only after
 // the claim was saved.
 import { createEffect } from './helpers/wallet-check.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirectDriver } from './helpers/create-journal-driver.mjs';

@@ -1,6 +1,6 @@
 // The Start routes of a wallet purchase, row by row: what each answer carries, what each body may hold, and what a request finds
 // when the purchase, the wallet or the Start changed before or during its client step. The world is
-// test/helpers/staged-start-world.mjs; it lifts the purchase hold in this process.
+// test/helpers/staged-start-world.mjs.
 import { JOB, MINUTE, refusal, refused, SECRET, stagedWorld, until } from './helpers/staged-start-world.mjs';
 import { planFor } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
@@ -171,7 +171,7 @@ test('the base pass route accepts a Start record marked for recovery and refuses
   const world = await stagedWorld(t), now = () => world.clock.at;
   await world.start();
   world.saveThrough('signatures');
-  const delivery = createAgreementCreateDelivery({ db: world.db, starts: world.starts, now, signedLane: createSignedLaneReader({ db: world.db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
+  const delivery = createAgreementCreateDelivery({ db: world.db, starts: world.starts, now, signedLane: createSignedLaneReader({ db: world.db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null } });
   const relayAccess = createRelayAccess({ db: world.db, now });
   const { mintRelay: grantRelay } = testCreateAdmission({ db: world.db, relayAccess, accounts: world.accounts, delivery, now });
   const mintRelay = () => grantRelay(world.id, world.record().expiresAt);

@@ -1,11 +1,8 @@
 // A payment the wallet stopped, from the page's report to the buyer's cancel and the next purchase, over the enabled app. The
 // wallet is freed only on saved proof. Every doubt keeps it held.
-import './helpers/lift-purchase-hold.mjs';
 import { transport } from './helpers/signed-transport-calls.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 
 const { declinedPaymentWorld, NETWORK_INFO } = await import('./helpers/declined-payment-world.mjs'), { toolRaw } = await import('./helpers/flows.mjs');
 const { verifiedOffer } = await import('./helpers/admitted-session.mjs'), { recordOf } = await import('./helpers/payment-close-world.mjs');
@@ -40,8 +37,6 @@ async function assertReleasedByCancel(w, a, code, dialogs) {
 }
 
 test('a declined payment is cancelled and the same wallet pays its next purchase once', async (t) => {
-  const held = spawnSync(process.execPath, [fileURLToPath(new URL('./helpers/read-purchase-hold.mjs', import.meta.url))], { encoding: 'utf8' });
-  assert.equal(held.stdout, 'true\n', `only this process lifts the hold: ${held.stderr}`);
   const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
   assert.deepEqual((await w.pay(a, { fails: { step: 'dialog', code: 'user_rejected' } })).refused, ['dialog', null, 'user_rejected']);
   const b = await assertReleasedByCancel(w, a, 'user_rejected', 1), { hash, refused } = await w.pay(b);

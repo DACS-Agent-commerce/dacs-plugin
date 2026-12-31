@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { readShard, shareOf } from '../../http-mcp/scripts/run-test-files.mjs';
+import { dealOf, discover, readShard, shareOf } from '../../http-mcp/scripts/run-test-files.mjs';
 import { candidateArchiveName, checkSdkInput } from '../../scripts/ci/sdk-input.mjs';
 import { REDIRECT_DEADLINE_MS, delayedRedirect, malformedLocators, redirectCases } from '../lib/buyer-archive-cases.mjs';
 import { createFetchPlan, makeBuyerArchiveBundle, makeTgz, withOneByteChanged } from '../lib/buyer-fetch-double.mjs';
@@ -316,6 +316,35 @@ test('the archive script checks the lock\'s commit and the required commits on t
   assert.throws(() => assertSourceCheckedFirst(script.replace("['fetch', SDK_REPOSITORY", "['fetch', '--depth', '1', SDK_REPOSITORY")), 'a shallow fetch');
   const required = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-required-commits.json'), 'utf8'));
   assert.ok(required.some(({ why }) => why === 'relay option of the transport facade'), 'the pin must hold the relay authorization option');
+});
+
+/** Asserts that each shard prepares the seller's SDK before the test user is set up, gives it to that user and names it to the tests. */
+function assertSellerSdk(workflow) {
+  const steps = stepsOf(jobsOf(workflow)['web-tests']);
+  const build = steps.map(commandOf).indexOf('node ../scripts/ci/seller-sdk.mjs "$RUNNER_TEMP/http-mcp-seller-sdk" "${{ matrix.shard }}" 4');
+  const [user, run] = [stepIndex(steps, 'name: Prepare the test user'), stepIndex(steps, 'npm run test:shard')];
+  assert.ok(build >= 0 && build < user && user < run, 'built, handed to the test user, tested');
+  assert.doesNotMatch(steps[build], /^\s*(?:if|continue-on-error):/m, 'the step itself decides which shard needs the seller');
+  assert.match(steps[user], /^ {10}if \[ -d "\$RUNNER_TEMP\/http-mcp-seller-sdk" \]; then chown -R 1001:1001 "\$RUNNER_TEMP\/http-mcp-seller-sdk"; fi$/m);
+  assert.match(steps[run], /^ {12}export DACS_SDK_SOURCE_DIR="\$RUNNER_TEMP\/http-mcp-seller-sdk"$/m);
+}
+
+test('the shard with the real-seller tests builds the public SDK at the commit of the lock, and those tests fail in CI without it', () => {
+  const workflow = readWorkflow(HTTP_WORKFLOW);
+  assertSellerSdk(workflow);
+  for (const [what, from, to] of [['no build', 'node ../scripts/ci/seller-sdk.mjs', 'true # node ../scripts/ci/seller-sdk.mjs'], ['another shard count', '"${{ matrix.shard }}" 4', '"${{ matrix.shard }}" 3'],
+    ['no folder for the tests', '            export DACS_SDK_SOURCE_DIR', '            # export DACS_SDK_SOURCE_DIR']]) assert.throws(() => assertSellerSdk(editJob(workflow, 'web-tests', from, to)), assert.AssertionError, what);
+
+  const script = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'seller-sdk.mjs'), 'utf8');
+  assert.doesNotMatch(script, /\b[0-9a-f]{40}\b/, 'the script names no commit of its own');
+  const order = ["run('git', 'fetch', '-q', '--depth', '1', SDK_REPOSITORY, commit);", "run('git', 'checkout', '-q', '--detach', commit);", "run('npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund');", "run('npm', 'rebuild', 'better-sqlite3');", "for (const script of ['build', 'host:build'])"].map((line) => script.indexOf(line));
+  assert.ok(order[0] > script.indexOf('dacsSdkSourceCommit: commit') && order.every((at, index) => at > (order[index - 1] ?? 0)), 'the commit of the lock is fetched, installed and built');
+
+  const file = 'test/start-to-delivery-seller.test.mjs', all = discover(path.join(REPO_ROOT, 'http-mcp'), 'test', true);
+  assert.equal([1, 2, 3, 4].filter((index) => dealOf(all, { index, count: 4 }).includes(file)).length, 1, 'one shard runs the file');
+  const helper = readFileSync(path.join(REPO_ROOT, 'http-mcp', 'test', 'helpers', 'real-seller.mjs'), 'utf8');
+  assert.match(helper, /^export const SELLER_SKIP = process\.env\[SOURCE_DIR_ENV\] \|\| process\.env\.CI \? false : /m, 'without a checkout the tests are skipped, but not in CI');
+  assert.match(helper, /^export const \{ dacsSdkSourceCommit: SELLER_COMMIT \} = /m, 'the tests want the commit of the lock');
 });
 
 const cachedInstall = (cache) => `npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/${cache}"`;

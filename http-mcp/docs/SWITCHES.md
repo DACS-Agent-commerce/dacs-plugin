@@ -82,26 +82,23 @@ chain, taken over the composition's node connection and refused when it is
 more than 10 s old. The portal passes the announcement to the wallet for
 validation. Native payments require a matching testnet and chain. The wallet
 keeps relay access only for the current unlock. The native relay admits signed
-phases only through signed admission over the registered keyless relay, and only
-while the purchase path is open; otherwise they return 403.
+phases only through signed admission over the registered keyless relay; otherwise they return 403.
 
-With `testnet-tp1` the wallet can sign a payment, but real purchases stay
-refused for now. The server accepts a payment only when the signed Agreement
+With `testnet-tp1` the wallet can sign a payment. While `DACS_SDK_PURCHASES` is off,
+as shipped, every purchase is refused. The server accepts a payment only when the signed Agreement
 record of the same purchase is saved. A refused payment is not sent.
 
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
 
-With the switch on, the server binds the approved testnet record at startup and
-holds the paid path (`src/sdk/purchase-hold.mjs`). If that binding failed, purchase
-actions are refused with its `tp1_` code until the server restarts. Otherwise,
-after ownership and Agreement mode checks (`not_found` or `agreement_mode_required`),
-all but `prepare` are refused with `purchase_path_held` before a buyer session is built. The
-server holds no buyer key. While the purchase path is held, the native wallet
-relay answers retained readback only and returns 403 `relay_access_denied` for
-passive node reads and signed phases (once the purchase path is open, it also
-serves passive node reads for a purchase-enabled session and signed phases); with
-the switch off, the paid path stays unmounted. Behind the purchase hold, the SDK
+With the switch on, the server binds the approved testnet record at startup.
+If that binding failed, purchase
+actions are refused with its `tp1_` code until the server restarts. Otherwise
+ownership and the Agreement mode are checked (`not_found` or `agreement_mode_required`)
+before a buyer session is built. The buyer pays only what they approved. The
+server holds no buyer key. The native wallet relay serves retained readback, passive
+node reads for a purchase-enabled session, and signed phases; with
+the switch off, the paid path stays unmounted. The SDK
 admits actions only while the approved
 testnet binding is valid. A failed binding check refuses the action with
 `profile_not_admitted` and keeps the cause. A new purchase that passes every other
@@ -210,19 +207,15 @@ Directory search, accounts, identity reads and identity actions work as usual.
   also pay for the delivery and check it: with an input missing, `prepare` answers
   `sdk_part_missing`, `seller_commitment_unavailable` or
   `seller_agent_unavailable` and saves nothing.
-- Everything after `prepare` is held: every other purchase action answers
-  `purchase_path_held` (409 on the portal, the wallet report included) before a
-  buyer session is built, the node is read or anything is written. So do the
-  challenge, claim and pass routes of a saved Agreement CREATE and the six
-  routes of the one-confirmation Start (`DACS_INTENT_APPROVAL`). The payment
-  lane read and the page's recheck are not held, because they only read: under
-  the hold the recheck reads the saved purchase without a buyer session, and
-  for a held purchase whose payment may be out after a restart it runs the
-  same read-only check with a per-purchase limit and growing pause without
-  starting a delivery. A wallet report after a restart is recorded as reported
-  and unproven only. The
-  hold is a constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
-- Behind the hold, a purchase action that can reach a seller passes one gate in
+- After a restart the server holds unfinished purchases (`recovery_held`). The
+  payment lane read and the page's recheck still answer for them, because they only
+  read: a payment that may be out is checked with a per-purchase limit and growing
+  pause. A wallet report after a restart is recorded as reported and unproven only.
+  You can still ask to cancel a declined payment. The client must prove that
+  nothing was signed or sent. After the wallet was unlinked and linked again, an
+  old purchase can only be cancelled before it was handed to the wallet, or
+  checked for its delivery after it was paid.
+- A purchase action that can reach a seller passes one gate in
   its buyer session. A step of a new order (the approval challenge, the
   Agreement identity, plan and submit steps, and a recheck before the seller
   commitment) first verifies the purchase's saved Listing again in that
@@ -235,26 +228,26 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - `POST /portal/api/purchase/:id/withdraw-approval` takes a purchase approval
   back and answers `{ "withdrawn": true }` (plus a fixed `note` while no
   Agreement is recorded and its request is saved, or the state of its Agreement
-  lane cannot be read), also while the path is held. It also stops storing,
+  lane cannot be read), also for a purchase held after a restart. It also stops storing,
   binding, claiming, passes, grants, and unsigned relay steps or new leases for
   the Agreement record, while allowing one already-leased Agreement transaction
   for the stored request to finish confirming and broadcasting once, with its
   hash fixed at the first confirmation. See
   "Withdrawing an approval" in [SELLER-SESSION-DELEGATION.md](SELLER-SESSION-DELEGATION.md).
-- Behind the hold, `cancel_wallet_handoff` and `prepare_purchase` also free the
+- `cancel_wallet_handoff` and `prepare_purchase` also free the
   wallet of an ended purchase whose Agreement never reached it. `walletRelease`
   names that purchase and the state; only `free` means that the wallet is free.
-- Behind the hold, `POST /portal/api/purchase/:id/decline` with the link's `token`
+- `POST /portal/api/purchase/:id/decline` with the link's `token`
   and `page` (`start` or `agreement`) ends a purchase whose Agreement request no
   wallet fetched. A page that ran out does the same on its next read.
 - `verify_deal` and the page show a payment that is not proven as unknown.
 - A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
   which `prepare_purchase` requires. A saved purchase without it answers
-  `agreement_mode_required` to every purchase action, with or without the hold.
+  `agreement_mode_required` to every purchase action.
 - A call for a wallet its account does not own, or by a portal link whose handoff
   has expired, answers `not_found` before either refusal. Each buyer session (an
   account and one of its linked wallets) gets its own client purchase objects,
-  bound on its first payment lane read, `prepare` or, behind the hold, other
+  bound on its first payment lane read, `prepare` or other
   purchase action or page recheck. A session ends when its wallet is unlinked or linked again, when
   its binding or the node connection changes, or when the app closes.
 - Each buyer session has its own seller transport, made for that session's
@@ -262,29 +255,28 @@ Directory search, accounts, identity reads and identity actions work as usual.
   this buyer's own stored purchase, at the address in the Listing that this
   action verified or, once the seller commitment is saved, in the Listing the
   purchase kept. After the session ends it answers nothing. `prepare` sends
-  nothing through it, so under the hold no request reaches a seller. While the client
+  nothing through it. While the client
   itself holds purchases, no session opens and the call answers
   `profile_not_admitted`. If the client refuses only the seller transport that
   way, the session opens without one: a payment lane read still answers, and
   every purchase action and the wallet relay are refused.
 - A payment lane read with a live link may open the buyer session, also for a
   purchase held after a restart, and only reads through it. The page's recheck
-  opens one only when neither the path nor the purchase is held, and only after
+  opens one only when the purchase is not held, and only after
   the recovery gate has reserved the purchase. It then passes the seller gate
   above as a recheck, so before the seller commitment it answers that gate's
   refusal in place of the saved status. `get_purchase_status` reports
   `recoveryHeld: true` for a purchase held after a restart.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
-  challenge, claim and pass routes are mounted. They read `KILL` on every call,
-  before the hold.
+  challenge, claim and pass routes are mounted. They read `KILL` on every call
+  before they hand out anything.
 - The [native wallet relay](EMBEDDED-WALLET-SDK.md) uses the bound process
   connection and the app's journal. A failed binding or a public origin other
   than canonical HTTPS leaves the server running but refuses native requests.
   Only a purchase action can enable a session for relay node reads. Opening
-  a session for a lane read or page recheck grants no relay access. While
-  the purchase path is held only readback can answer.
+  a session for a lane read or page recheck grants no relay access.
   Lease release returns 403. Signed phases return 403 unless signed admission
-  was built over the registered keyless relay and the purchase path is open.
+  was built over the registered keyless relay.
   With the shipped switch value `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's

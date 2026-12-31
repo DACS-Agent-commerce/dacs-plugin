@@ -1,5 +1,4 @@
 // Feed the last attempt to the host, then let the installed client read a real fixture delivery.
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/seller-composition-world.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

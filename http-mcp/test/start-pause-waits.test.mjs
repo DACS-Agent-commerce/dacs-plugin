@@ -7,7 +7,6 @@ import { createOperationStore } from '../src/operations.mjs';
 import { createAgreementCreateDelivery } from '../src/portal/agreement-create-delivery.mjs';
 import { createStartIntents } from '../src/portal/start-intent.mjs';
 import { createApprovalWithdrawal } from '../src/sdk/approval-withdrawal.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 import { endAgreement } from '../src/sdk/unsent-agreement.mjs';
 import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
 import { purchasePause } from './helpers/purchase-pause.mjs';
@@ -30,7 +29,7 @@ function signedAnswer() {
   };
 }
 
-// Exercise the stage handlers in isolation. No server listens and the installed HTTP admission check stays held.
+// Exercise the stage handlers in isolation. No server listens.
 function stages(t, { withdrawal, readback, walletOwner = () => 'owner', readPurchase, endWithdrawn } = {}) {
   const w = purchasePause(t), calls = [], handlers = new Map();
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
@@ -61,17 +60,6 @@ function stages(t, { withdrawal, readback, walletOwner = () => 'owner', readPurc
   const sign = () => handlers.get('sign').run({ params: { id }, startBody: { token: 'owner', intent: starts.current(id).id } });
   return { ...w, calls, handlers, start, sign, starts, operation, current: () => starts.current(id) };
 }
-
-test('the installed purchase hold applies to a buyer click and each later stage', t => {
-  const w = stages(t);
-  assert.equal(purchasePathHeld(), true);
-  assert.equal(w.handlers.size, 6);
-  for (const [action, { beforeRead }] of w.handlers) {
-    const body = action === 'start' ? { token: 'owner', address: wallet, buyerClick: true } : { token: 'owner', intent: 'saved' };
-    assert.throws(() => beforeRead({ body }), { code: 'purchase_path_held' });
-  }
-  assert.deepEqual(w.calls, []);
-});
 
 const ended = { code: 'intent_refused', message: 'This purchase has ended. Open the saved purchase to see where it stands.' };
 
@@ -110,7 +98,7 @@ test('Start reports the withdrawal saved by CREATE delivery when a stop arrives 
   db.prepare('UPDATE operations SET terms = ?, state = ?, expires_at = ?, handoff_expires_at = ? WHERE id = ?')
     .run(JSON.stringify(operation.terms), JSON.stringify(operation.state), operation.expiresAt, operation.handoffExpiresAt, id);
   const delivery = createAgreementCreateDelivery({ db, starts, signedLane, now, gates: {
-    purchasesOn: () => true, stopped: w.guard.stoppedNow, bindingCause: () => null, pathHeld: () => false,
+    purchasesOn: () => true, stopped: w.guard.stoppedNow, bindingCause: () => null,
     async endPurchase(args) {
       assert.deepEqual(args, { accountId: 'owner', operationId: id, why: 'withdrawn' });
       const result = endAgreement({ ...args, db, ops, delivery, signedLane, now });

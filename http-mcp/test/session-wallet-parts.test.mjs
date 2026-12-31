@@ -1,7 +1,6 @@
 // The admitted buyer session's wallet parts: the one process journal and a keyless source capability per session, how
 // they reach the session protocol and its wallet bridges, how a session's source is shared, refused, swept and closed,
-// and what the parts are worth to the client's offline Agreement mode. These cases open sessions, so the purchase hold
-// is lifted in this process.
+// and what the parts are worth to the client's offline Agreement mode.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPublicKey, verify } from 'node:crypto';
@@ -27,7 +26,6 @@ registerHooks({
     }`) };
   },
 });
-await import('./helpers/lift-purchase-hold.mjs');
 
 const installedClient = await import('@kynesyslabs/dacs-client');
 const { OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS } = installedClient;
@@ -984,7 +982,7 @@ test('a refused or failing source construction gives no parts, drops the session
   assert.equal(again?.sourceCapability, fake.built[1].sourceCapability);
 });
 
-test("with the purchase path open the page's automatic recheck reserves the purchase before it opens the session, and a purchase held after a restart is only read", async (t) => {
+test("the page's automatic recheck reserves the purchase before it opens the session, and a purchase held after a restart is only read", async (t) => {
   // The gate is looked up at the call.
   const direct = await admittedSessionWorld(t);
   const buyer = await direct.linkBuyer();
@@ -1051,7 +1049,7 @@ test("with the purchase path open the page's automatic recheck reserves the purc
   assert.deepEqual([world.captured.protocols.length, world.captured.sources.length, rechecks], [1, 1, 1]);
 });
 
-test("with the purchase path open the page's automatic recheck of a prepared purchase reaches this server's own protocol once", async (t) => {
+test("the page's automatic recheck of a prepared purchase reaches this server's own protocol once", async (t) => {
   const rechecked = [];
   const purchaseClientNamespace = sessionProtocolClient(installedClient, { recheck: async (operation) => { rechecked.push([operation.id, recoveryRow(world.h, operation.id)?.state]); return operation; } });
   const world = await admittedSessionWorld(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' }, appOptions: { purchaseClientNamespace } });

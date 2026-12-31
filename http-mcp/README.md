@@ -76,7 +76,7 @@ A user signs in by signing a fresh, one-use wallet challenge. The challenge is b
 | `prepare_purchase` | `dacs.purchases.write` | write, idempotent, open-world; does not approve or pay |
 | `get_purchase_status` | `dacs.account.read` | read-only |
 | `verify_deal` | `dacs.purchases.write` | read-only, idempotent. A supplied hash must match the saved hash. |
-| `cancel_wallet_handoff` | `dacs.purchases.write` / `dacs.agents.write` | write (status only), idempotent, open-world; for an unsent publication, allowed only while the wallet nonce proves nothing was sent; a purchase is refused while the purchase path is held |
+| `cancel_wallet_handoff` | `dacs.purchases.write` / `dacs.agents.write` | write (status only), idempotent, open-world; for an unsent publication, allowed only while the wallet nonce proves nothing was sent; for a purchase, refused once its payment may have been signed or sent |
 | `get_identities` | `dacs.account.read` | read-only, open-world; public on-chain identity links of your own linked wallets, with raw-response hash and observation time |
 | `start_identity_action` | `dacs.identities.write` (proposed, offline candidate) | write (prepares only), idempotent, open-world; **held** unless `DACS_IDENTITY_WRITES=simulated-fixture-only` and the chain is a simulated fixture |
 
@@ -103,10 +103,9 @@ Two small MCP Apps views come with the tools: `ui://dacs/listings-v7.html` and `
 ### DACS protocol purchase (offline fixture slice, not reviewed)
 
 `DACS_SDK_PURCHASES` defaults to `off` and is deployed off; with it off, the paid path stays unmounted.
-When enabled, the server binds the approved testnet record at startup and holds the paid path
-(`purchase_path_held`). While the paid path is held, the native wallet relay answers retained
-readback only and returns 403 `relay_access_denied` for passive node reads and signed phases;
-passive node reads for a purchase-enabled session and signed phases apply once the purchase path is open.
+When enabled, the server binds the approved testnet record at startup. The buyer approves each
+payment in their own wallet. The native wallet relay serves passive node reads for a purchase-enabled
+session, and signed phases only through signed admission over the registered keyless relay.
 
 In v1, `prepare_purchase` with `protocol: "dacs-pay-dem"` ran one fixed-price native-DEM DACS purchase with a seller agent acting as phase orchestrator, when the app was created with the programmatic `dacsProtocol` option. The v2 app takes no such option and builds purchases only through the SDK client. With `DACS_SDK_PURCHASES` off, as in every shipped configuration, every purchase action answers `sdk_purchases_off`. The points below describe the v1 slice.
 

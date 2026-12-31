@@ -3,7 +3,6 @@
 // of being refused, while every other action is refused with profile_not_admitted and changes no row.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 
 const installedClient = await import('@kynesyslabs/dacs-client');

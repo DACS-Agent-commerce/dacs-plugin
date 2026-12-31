@@ -77,7 +77,9 @@ const legacy = {
   // The payment review shows the named notice and terms without payment controls or a report reminder.
   // The page carries the lost-permission sentence itself.
   // Show the saved next step while the seller checks a verified payment.
-  'portal.js': 'b6a17e5e043048977880f6ab3458cea1ef51c47db15a6a000dec3021ccd53911',
+  // After the approval the page shows the server's own refusal over the fee limit.
+  // It says when a delivery is not confirmed yet, names a missing delivery record as not read back yet, and says that a report verifies only when it did.
+  'portal.js': 'c213966dd92c589fc8bb9d68fbd237ee36d2256a41caa343adffa146362b5281',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
@@ -90,7 +92,7 @@ test('probe switch requires exactly 1, stays off by default, and its switch file
   assert.deepEqual(Object.keys(view).sort(), SWITCHES.map((s) => s.env).sort());
 });
 
-test('switch off hides every probe page/asset and retired publication route while retained portal bytes and purchase hold stay pinned', async () => {
+test('switch off hides every probe page/asset and retired publication route while retained portal bytes stay pinned', async () => {
   const h = await startHarness();
   try {
     for (const path of ['/portal/wallet-extension-probe', '/portal/wallet-extension-probe/assets/index.html', '/portal/wallet-extension-probe/assets/main.mjs', '/portal/wallet-extension-probe/assets/adapter.mjs', '/portal/wallet-extension-probe/assets/checks.mjs', '/portal/wallet-extension-probe/assets/vectors.mjs', '/portal/assets/wallet-extension-probe/index.html', '/portal/assets/%2e%2e/wallet-extension-probe/index.html']) {

@@ -1,5 +1,4 @@
 // The signed phases of the native wallet relay: admission at the turn, the registered transport, and every refusal.
-import './helpers/lift-purchase-hold.mjs';
 import { transport, holdNext } from './helpers/signed-transport-calls.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';

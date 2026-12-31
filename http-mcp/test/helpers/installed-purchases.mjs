@@ -1,4 +1,4 @@
-// Agreement purchases on the installed client's own service, without the server's purchase hold in the way: the client's real
+// Agreement purchases on the installed client's own service, without the server's own checks in the way: the client's real
 // stores on a database file, its held transport over a storage node double, and a seller that answers with its own keys.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';

@@ -1,6 +1,5 @@
 // The relay saves one grant for each lane of a purchase. These are the rows that the mounted relay and the shipped wallet session
 // save step by step, in the form that the cases of signed-relay-admission.test.mjs use, and what a second grant for a lane does.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

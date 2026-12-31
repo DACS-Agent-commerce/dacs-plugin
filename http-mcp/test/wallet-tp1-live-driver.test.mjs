@@ -2,7 +2,6 @@
 // when it refuses to start, which server it accepts, how it judges a payment and what it saves. The payment here goes
 // through the real relay router and the installed client to a scripted node. Opening the browser, the person's purchase
 // and reading the wallet's records from the page are not covered.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
@@ -50,10 +49,9 @@ test('the supervised payment run accepts only a server that mounts the relay of 
   server.on('request', app);
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); await close(); });
   const ask = async (path, method) => { const response = await fetch(origin + path, { method, headers: { origin } }); return { status: response.status, body: await response.json() }; };
-  const problem = (options = {}) => live.routeProblem({ services, purchasesHeld: false, ask, ...options });
+  const problem = (options = {}) => live.routeProblem({ services, ask, ...options });
 
   assert.equal(await problem(), null);
-  assert.equal(await problem({ purchasesHeld: true }), 'the server still holds every purchase');
   assert.equal(await problem({ services: { switchOn: { tp1Relay: null } } }), 'the relay is not mounted');
   const changed = (path, change) => problem({ ask: async (asked, method) => { const answer = await ask(asked, method); return asked.endsWith(path) ? { ...answer, ...change(answer) } : answer; } });
   for (const name of ['recordDigest', 'chainIdentity', 'network', 'pinVersion']) {
@@ -71,8 +69,8 @@ test('the supervised payment run starts its server over the given node and stops
   const { code, stderr } = await promisify(execFile)(process.execPath, ['--disable-warning=ExperimentalWarning', driver, '--approval', 'reference', '--out', join(parent, 'run')], { env, timeout: 30_000 })
     .then(() => ({ code: 0 }), (error) => error);
   assert.equal(code, 2, stderr);
-  // While the server holds every purchase it stops there; without the hold, at the browser that is not there.
-  assert.match(stderr, /^stopped: (the server still holds every purchase|browserType\.launch: )/m);
+  // It stops at the browser that is not there.
+  assert.match(stderr, /^stopped: browserType\.launch: /m);
   assert.ok(node.requests.length > 0);
   assert.deepEqual([node.unexpected, readdirSync(parent).includes('run')], [[], false]);
 });

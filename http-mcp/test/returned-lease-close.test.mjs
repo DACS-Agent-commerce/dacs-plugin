@@ -1,7 +1,6 @@
 // A payment whose lease the wallet gave back unused, over the mounted signed relay: the server's own close needs the whole saved proof
 // of the return, and the relay names a grant that was given back before it compares its time.
 import { transport } from './helpers/signed-transport-calls.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { separateConnections } from './fixtures/purchase-record.mjs';

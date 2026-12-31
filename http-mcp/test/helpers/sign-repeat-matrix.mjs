@@ -1,7 +1,6 @@
 // The states of a purchase's one Agreement CREATE after the sign step, and the ways to ask the server about it again. Every state is
 // reached over the mounted routes with the installed purchase client; `savedByHand` names those where only a suspension is written.
 //
-// Import ./lift-purchase-hold.mjs before this module.
 import assert from 'node:assert/strict';
 
 const { installedStart } = await import('./installed-start-world.mjs');

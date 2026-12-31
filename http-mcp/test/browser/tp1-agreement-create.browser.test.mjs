@@ -1,7 +1,6 @@
 // Real-browser IndexedDB tests for the Agreement CREATE descriptor store: strict-durability commits, exact ten-field
 // readback, UTF-8 byte bounds, conflict and corruption refusals, held/non-strict/aborted transactions, and the local
-// removal guard. Lifts the purchase hold only through lift-purchase-hold.mjs; skips when DACS_TEST_CHROME is unset.
-import '../helpers/lift-purchase-hold.mjs';
+// removal guard. Skips when DACS_TEST_CHROME is unset.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

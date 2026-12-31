@@ -1,6 +1,5 @@
 // While the purchase client keeps a suspension of a purchase, no wallet gets a claim challenge, the saved request or a recovery pass,
 // and a pause of the server stays. Over the mounted routes, with the installed client's own store and the real database.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

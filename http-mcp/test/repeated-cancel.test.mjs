@@ -1,6 +1,5 @@
 // A cancel that is asked again for a purchase that a cancel ended says so, writes nothing and keeps every pause. The answer is the
 // same in the running server, after a new link of the wallet, after a restart and while the purchase is paused.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';

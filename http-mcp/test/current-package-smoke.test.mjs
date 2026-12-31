@@ -350,7 +350,7 @@ function packedPageFile(name, hooks) {
   return own.length === 0 ? packed : Buffer.from(own.reduce((text, { anchor, replacement }) => text.replace(anchor, () => replacement), String(packed)));
 }
 
-test('Chrome links the installed built-in wallet and opens a prepared purchase whose Start is held', { timeout: 240_000 }, async (t) => {
+test('Chrome links the installed built-in wallet and opens a prepared purchase', { timeout: 240_000 }, async (t) => {
   assert.ok(state.installed);
   const { enabledBinEnv } = await import('./helpers/enabled-https-node.mjs');
   const { linkedUser, portal, tokenFrom, tool } = await import('./helpers/flows.mjs');
@@ -423,7 +423,7 @@ test('Chrome links the installed built-in wallet and opens a prepared purchase w
   ]);
   const start = await answer.json();
 
-  // The page can neither ask for a payment approval nor be handed a payment.
+  // Before the Agreement is complete the page can neither ask for a payment approval nor be handed a payment.
   for (const step of ['challenge', 'handoff']) {
     const { status, payload } = await portal(server, `/portal/api/purchase/${purchase.operationId}/${step}`, { token: tokenFrom(purchase.approvalUrl), address });
     assert.deepEqual([status, payload], [409, undefined], step);
@@ -440,7 +440,35 @@ test('Chrome links the installed built-in wallet and opens a prepared purchase w
   assertNoSecrets(rec.requests, [password, phrase], 'browser requests');
   assertNoSecrets([run.out, run.err], [password, phrase], 'server output');
   assert.deepEqual([blocked, readJson(refusedHosts)], [[], []], 'nothing leaves this machine');
-  t.diagnostic(JSON.stringify({ chrome: launched.version, executable: launched.executablePath, pageFiles: files.size, chainWrites: chain.writes.length, start: answer.status() }));
-  assert.deepEqual([answer.status(), start.error], [409, 'purchase_path_held']);
-  assert.equal(chain.writes.length, 0, 'a held Start makes no writes to the simulated chain');
+  t.diagnostic(JSON.stringify({ chrome: launched.version, executable: launched.executablePath, pageFiles: files.size, chainWrites: chain.writes.length, start: [answer.status(), start.error], resume: start.start?.resume?.kind }));
+  assert.equal(answer.status(), 200);
+  assert.deepEqual(Object.keys(start).sort(), ['delivery', 'expiresAt', 'id', 'paidWriteFeeCeilingOs', 'start', 'status', 'terms', 'termsHash']);
+  assert.deepEqual([start.id, start.status, start.delivery, start.error, start.paidWriteFeeCeilingOs], [purchase.operationId, 'agreement_pending', null, undefined, '18000000000']);
+  assert.match(start.termsHash, /^[0-9a-f]{64}$/);
+  assert.equal(start.expiresAt, new Date(Date.parse(start.expiresAt)).toISOString());
+  assert.deepEqual(Object.keys(start.start).sort(), ['delegation', 'intent', 'listing', 'resume', 'wallet']);
+  assert.deepEqual(Object.keys(start.start.intent).sort(), ['expiresAt', 'id']);
+  assert.match(start.start.intent.id, /^[A-Za-z0-9_-]+$/);
+  assert.equal(start.start.intent.expiresAt, new Date(Date.parse(start.start.intent.expiresAt)).toISOString());
+  assert.ok(Date.parse(start.start.intent.expiresAt) <= Date.parse(start.expiresAt));
+  assert.deepEqual(start.start.listing, listing);
+  assert.equal(start.start.delegation, null);
+  assert.deepEqual(start.start.wallet, { plannedNonce: 1 });
+  const { resume } = start.start;
+  assert.deepEqual(Object.keys(resume).sort(), ['kind', 'message', 'needsProof', 'scope']);
+  assert.deepEqual([resume.kind, resume.needsProof], ['begin', true]);
+  assert.deepEqual(Object.keys(resume.scope).sort(), ['agreementHash', 'buyer', 'contextScopeHash', 'expiresAt', 'jobId', 'listingPin', 'route', 'seller']);
+  assert.deepEqual([resume.scope.buyer, resume.scope.seller, resume.scope.jobId, resume.scope.agreementHash, resume.scope.route, resume.scope.expiresAt],
+    [`did:demos:agent:${address.slice(2)}`, seller.claim, start.terms.protocol.jobId, null, '/dacs/v1/sessions/begin', Date.parse(start.expiresAt)]);
+  assert.deepEqual(resume.scope.listingPin, { listingId: listing.listingId, version: 1, contentHash: start.terms.listing.contentHash });
+  assert.match(resume.scope.contextScopeHash, /^[0-9a-f]{64}$/);
+  const beginPrefix = 'dacs-session-begin:v1:';
+  assert.ok(resume.message.startsWith(beginPrefix));
+  const proof = JSON.parse(resume.message.slice(beginPrefix.length));
+  assert.deepEqual(Object.keys(proof).sort(), ['buyer', 'expiresAt', 'jobId', 'listingPin', 'requestId', 'scopeHash', 'seller']);
+  assert.deepEqual([proof.buyer, proof.seller, proof.jobId, proof.listingPin, proof.expiresAt],
+    [resume.scope.buyer, resume.scope.seller, resume.scope.jobId, resume.scope.listingPin, resume.scope.expiresAt]);
+  assert.match(proof.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.match(proof.scopeHash, /^[0-9a-f]{64}$/);
+  assert.equal(chain.writes.length, 0, 'a Start makes no writes to the simulated chain');
 });

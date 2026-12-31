@@ -6,7 +6,6 @@
 import { createEffect, walletEffect } from './helpers/wallet-check.mjs';
 import { transport as registered } from './helpers/signed-transport-calls.mjs';
 import { TEST_FEE_LIMIT } from './helpers/fee-limits.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

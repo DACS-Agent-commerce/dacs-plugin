@@ -11,7 +11,7 @@ import { createPaymentNotSent } from '../src/sdk/payment-not-sent.mjs';
 import { relayRecord } from '../src/wallet/relay-record.mjs';
 import { otherBuyer } from './helpers/payment-close-world.mjs';
 import { OperationError } from '../src/operations.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
+import { paymentCalls, withCommitment } from './helpers/committed-purchase.mjs';
 import { closingPurchase } from '../src/sdk/switch-on.mjs';
 import { postJson, purchaseArgs, saveRow, switchOnHarness } from './helpers/switch-on-world.mjs';
 
@@ -22,7 +22,7 @@ const absent = { status: 404, body: { error: 'not_found', message: 'operation no
 
 // A client that admits checks of open payments and paid orders awaiting delivery.
 async function setup(t, intent = false, portal = createPortalRouter) {
-  const clock = { value: Date.now() }, now = () => clock.value, reads = [], changes = new Map();
+  const clock = { value: Date.now() }, now = () => clock.value, reads = [], calls = [], changes = new Map();
   const purchaseClientNamespace = { ...installed, createPurchaseService(options) {
     const { ops } = options;
     function portalOperation(id, token) {
@@ -34,7 +34,7 @@ async function setup(t, intent = false, portal = createPortalRouter) {
       }
       return row;
     }
-    return {
+    const service = {
       ...installed.createPurchaseService(options), portalOperation,
       status(accountId, id, token) {
         const operation = portalOperation(id, token);
@@ -56,13 +56,14 @@ async function setup(t, intent = false, portal = createPortalRouter) {
         return changes.get(operation.id)?.(operation) ?? { operation, verification: { outcome: 'unavailable' } };
       },
     };
+    return Object.assign(service, paymentCalls(options, { portalOperation, read: args => service.verifyDeal(args), calls }));
   } };
   const settings = intent ? { intentApproval: 'on' } : { portalAutoAdvance: 'on' };
   const { h, node } = await switchOnHarness(t, { appOptions: { now, purchaseClientNamespace, routerFactories: { portal, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter } }, settings });
   const { accounts, ops, purchases } = h.app.services, db = h.app.db;
   const accountId = accounts.loginWithWallet({ address: wallet, challengeId: 'test-login' }).id;
   function seed(key, status = 'payment_uncertain', stage = 'seller-committed') {
-    const input = purchaseArgs(h, { wallet: { address: wallet } }, { key, at: now() });
+    const input = withCommitment(purchaseArgs(h, { wallet: { address: wallet } }, { key, at: now() }), now());
     input.state.protocol.stage = stage;
     const { operation: { id }, handoffToken: token } = ops.createIdempotent({ ...input, status });
     saveRow(h, { operationId: id, accountId, wallet });
@@ -74,11 +75,9 @@ async function setup(t, intent = false, portal = createPortalRouter) {
     };
     return { id, token, post };
   }
-  assert.equal(purchasePathHeld(), true);
-  return { h, db, ops, purchases, accountId, seed, reads, changes, clock, node };
+  return { h, db, ops, purchases, accountId, seed, reads, calls, changes, clock, node };
 }
 
-const held = [409, 'purchase_path_held'];
 const denied = [404, 'not_found'];
 const allowed = [200, undefined];
 const routes = new Map([
@@ -93,10 +92,10 @@ const routes = new Map([
   ['intent/begin', [denied, { intent: 'TEST' }]], ['intent/delegation', [denied, { intent: 'TEST' }]],
   ['intent/presentation', [denied, { intent: 'TEST' }]], ['intent/context', [denied, { intent: 'TEST' }]],
   ['intent/sign', [denied, { intent: 'TEST' }]],
-  ['agreement-create/challenge', [held, { start: 'TEST' }]],
-  ['agreement-create/claim', [held, { challengeId: 'TEST', signature: 'TEST', feeCeilingOs: '1' }]],
-  ['agreement-create/pass', [held, { start: 'TEST', hash, history: [] }]],
-  ['agreement-create/resume', [held, { start: 'TEST' }]],
+  ['agreement-create/challenge', [[409, 'start_not_live'], { start: 'TEST' }]],
+  ['agreement-create/claim', [[409, 'delivery_missing'], { challengeId: 'TEST', signature: 'TEST', feeCeilingOs: '1' }]],
+  ['agreement-create/pass', [denied, { start: 'TEST', hash, history: [] }]],
+  ['agreement-create/resume', [[409, 'start_not_live'], { start: 'TEST' }]],
   ['agreement-create/journal', [denied, { op: 'get', lane: 'TEST' }]],
   ['agreement-create/result', [denied, { hash, nonce: 1, state: 'unknown' }]],
   ['agreement-create/retire', [denied, { hash: null, history: [] }]],
@@ -214,16 +213,19 @@ for (const elapsed of [false, true]) {
   });
 }
 
-test('only a standalone wallet hash accompanies a passive payment check', async t => {
-  const { seed, clock, reads } = await setup(t);
-  const { post } = seed('evidence');
+test('a late report reaches the client as it was sent, and its hash is then read back', async t => {
+  const { seed, clock, reads, calls, ops, db } = await setup(t);
+  const { id, token, post } = seed('evidence'), bodies = [{ txHash: hash, walletError: 'TEST' }, { txHash: hash }];
   clock.value += week;
-  for (const body of [{ txHash: hash, walletError: 'TEST' }, { txHash: hash }]) {
+  for (const body of bodies) {
     const answer = await post('report', body);
-    assert.equal(answer.status, 200);
-    assert.equal(answer.body.walletReports.at(-1).txHash, hash);
+    assert.equal(answer.status, 200, JSON.stringify(answer.body));
+    assert.deepEqual([answer.body.linkReadbackOnly, answer.body.verification.outcome], [true, 'unavailable']);
   }
-  assert.deepEqual(reads.map(read => read.hash), [undefined, hash]);
+  assert.deepEqual(calls.map(({ name, args }) => [name, args.token, args.txHash, args.walletError]), bodies.map(body => ['reportWalletResult', token, hash, body.walletError]));
+  assert.deepEqual(reads.map(read => [read.hash, read.attach]), Array(2).fill([hash, true]));
+  assert.deepEqual(ops.history(id).filter(event => event.type === 'wallet_error').map(event => event.data.txHash), [hash]);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM purchase_wallet_reports').get().n, 0, 'the client took both');
 });
 
 async function liveReport(t) {
@@ -264,15 +266,17 @@ test('a hash named in wallet error history keeps the payment uncertain and rules
 });
 
 test('a recovery hold keeps the report for the next recovery check', async t => {
-  const { h, seed, clock, reads } = await setup(t);
+  const { h, seed, clock, reads, calls } = await setup(t);
   const { id, post } = seed('recover');
   clock.value += week;
-  t.mock.method(h.app.services.switchOn.routeInputs.portal.restartCheck, 'isHeld', key => key === id);
+  await h.restart();
+  assert.equal(h.app.services.switchOn.routeInputs.portal.restartCheck.isHeld(id), true, 'the restart holds the purchase');
   const answer = await post('report', { txHash: hash });
   assert.equal(answer.status, 200);
   assert.equal(answer.body.verification, null);
   assert.equal(answer.body.walletReports[0].txHash, hash);
-  assert.deepEqual(reads, []);
+  assert.deepEqual(calls, [], 'the client is not asked');
+  assert.deepEqual(reads.filter(read => read.hash !== undefined), [], 'and no check gets the hash');
 });
 
 test('elapsed admission requires a canonical creation time before expiry', async t => {
@@ -433,8 +437,8 @@ test('a pending restart check returns the saved delivery and checks wallet owner
   } finally { gate.resolve({ outcome: 'verified' }); }
 });
 
-test('checks after expiry use a read-only poll while a live check is pending', async t => {
-  const { seed, changes, clock, reads } = await setup(t);
+test('checks after expiry join a pending live check, and once the server was stopped they use a read-only poll', async t => {
+  const { h, seed, changes, clock, reads } = await setup(t);
   const { id, post } = seed('overlap');
   const gate = Promise.withResolvers();
   let first;
@@ -446,6 +450,15 @@ test('checks after expiry use a read-only poll while a live check is pending', a
     assert.equal((await post('auto/recheck', { txHash: hash })).body.poll.pending, true);
     clock.value += week;
     for (const route of ['auto/recheck', 'protocol/recheck']) {
+      const { body } = await post(route, { txHash: hash });
+      assert.deepEqual([body.poll.pending, body.linkReadbackOnly], [true, true], route);
+    }
+    assert.equal(reads.length, 1, 'both joined the pending check');
+    // The stopped server still reads for the page's automatic check. The pause it leaves then keeps the other check to reading too.
+    const stop = join(h.dataDir, 'KILL');
+    writeFileSync(stop, '');
+    for (const route of ['auto/recheck', 'protocol/recheck']) {
+      if (route === 'protocol/recheck') unlinkSync(stop);
       const answer = await post(route, { txHash: hash });
       assert.equal(answer.body.verification?.outcome, 'readback_only', route);
       assert.equal(answer.body.linkReadbackOnly, true);
@@ -607,7 +620,7 @@ test('an elapsed link joins a passive check begun during approval', async t => {
 
 test('a closing report that waits for verification leaves its result for the page', async t => {
   const checking = Promise.withResolvers(), gate = Promise.withResolvers();
-  const { seed, changes, clock, ops, reads, db } = await setup(t, false, options => createPortalRouter({
+  const { seed, changes, clock, ops, reads, calls, db } = await setup(t, false, options => createPortalRouter({
     ...options, purchases: { ...options.purchases, portalEvidence(row) {
       checking.resolve();
       return options.purchases.portalEvidence(row);
@@ -626,8 +639,9 @@ test('a closing report that waits for verification leaves its result for the pag
     const next = await post('auto/recheck');
     assert.equal(next.body.linkClosed, true);
     assert.deepEqual(next.body.verification, first.body.verification);
-    assert.equal(reads.length, 1);
-    assert.equal(db.prepare('SELECT count(*) AS n FROM purchase_wallet_reports').get().n, 1);
+    assert.deepEqual(reads.map(read => read.hash), [hash]);
+    assert.deepEqual(calls.map(({ name }) => name), ['reportWalletResult']);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM purchase_wallet_reports').get().n, 0, 'the client took the report');
   } finally { gate.resolve(); await report; }
 });
 

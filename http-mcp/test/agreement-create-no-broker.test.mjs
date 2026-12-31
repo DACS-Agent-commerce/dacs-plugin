@@ -1,7 +1,6 @@
 // The purchase page and its Start module use the purchase-scoped Agreement CREATE journal route and load no
 // broker module: neither the resolved module graph during a served Start nor the served portal assets import any
 // broker module, and the old broker asset path is not served.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';

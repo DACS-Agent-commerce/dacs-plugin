@@ -1,6 +1,5 @@
 // A cancel closes the open mark of a payment handout before it asks the client. When the mark cannot be closed the cancel stops
 // there: the error reaches the caller, the client is not asked and nothing is saved.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

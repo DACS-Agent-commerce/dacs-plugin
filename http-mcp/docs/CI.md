@@ -110,6 +110,14 @@ Each shard runs `npm run test:shard -- --shard <index>/4`: the test command of
 whole run, in a container of its own. The sorted list alone decides the shares: the
 browser files are dealt to the shards in turn, and then the others.
 
+The tests in `test/start-to-delivery-seller.test.mjs` start the real seller command. The
+shard that runs this file first calls `scripts/ci/seller-sdk.mjs`, which fetches the public
+SDK at the `dacsSdkSourceCommit` of `package-lock.json`, installs it and builds it. Of the
+install scripts it runs only that of `better-sqlite3`, a native module that the seller
+needs. To run the file on your machine, call that script with a new directory and name the
+directory in `DACS_SDK_SOURCE_DIR`. Without that variable the four tests are skipped; with
+`CI` set they fail.
+
 The job `test` always runs. `scripts/join-shard-results.mjs` puts the results of the
 shards together into the files that one whole run writes, and the job uploads them as
 `http-mcp-test-results`. The script then judges all shards together. It fails when a
@@ -399,8 +407,7 @@ node is a double on an `.invalid` origin. The pinned client admits a verified
 `testnet-tp1` binding and rechecks authority on each action. Purchases default
 to off. With the switch on, a new approval still requires the passive evidence
 reader. The tests check that its absence stops preparation before a purchase
-is stored. The host also holds the paid path (`src/sdk/purchase-hold.mjs`);
-tests that look behind the hold lift it for their own process. The pinned
+is stored. The pinned
 client supplies the
 evidence-recorder subpath; the recorder lookup rows that need a missing or
 broken subpath use a stand-in namespace or a module hook.

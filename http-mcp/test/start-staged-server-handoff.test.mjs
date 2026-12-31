@@ -1,5 +1,4 @@
 // The linked buyer's page drives the mounted Start routes and the Agreement record delivery.
-import './helpers/lift-purchase-hold.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';

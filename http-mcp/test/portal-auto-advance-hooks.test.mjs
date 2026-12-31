@@ -234,7 +234,7 @@ test('an ambiguous conflict at identity or plan still reads the saved state back
   }
 });
 
-// The codes that a check of the purchase can also be refused with, by the stop file, the purchase path, the saved
+// The codes that a check of the purchase can also be refused with, by the stop file, the purchase switch, the saved
 // payment or the buyer's session, and the refusals that have another status.
 const CHECK_CODES=['payment_recovery_uncertain','native_lane_unresolved','stale_readback','passive_reader_unavailable','writes_stopped','stop_check_failed','stop_check_invalid','stop_check_timeout',
   'sdk_purchases_off','profile_not_admitted','tp1_authority_timeout','recovery_gate_missing','recovery_row_missing','seller_refused','seller_listing_unverified','seller_session_policy_missing',

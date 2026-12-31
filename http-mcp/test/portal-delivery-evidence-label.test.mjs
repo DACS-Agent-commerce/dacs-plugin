@@ -6,6 +6,7 @@ import { PURCHASED_REPORT_SCRIPT } from '../public/portal/purchased-report.mjs';
 // portal.js imports the ledger renderer; it renders nothing without a ledger.
 import { renderShowcaseProgress } from '../public/portal/showcase-progress.mjs';
 import { sellerTextLine } from '../public/portal/seller-text.mjs';
+import { savedEvidenceView } from '../src/portal/saved-state-view.mjs';
 import { ReportNode, reportDocument, reportProjection } from './helpers/purchased-report-dom.mjs';
 
 // The portal's layer labels and the purchase view that shows them, run from
@@ -41,10 +42,59 @@ test('"Delivered" claims only the verified report, and delivery evidence is show
   assert.equal(deliveryEvidenceText({}),'Unknown');
 });
 
+// The reason that the installed client saves while the seller has offered no signed delivery record.
+const NO_RECORD='the original signed SettlementEvidence CREATE is not available yet; nothing is inferred from its absence';
+
+const client=(name)=>readFileSync(new URL(`./dacs/${name}`,import.meta.resolve('@kynesyslabs/dacs-client')),'utf8').replaceAll("\\'","'");
+const PROMISE="The seller's delivery evidence has not read back yet (delivery.evidenceHold); verify_deal re-checks it. Do not pay again.";
+// Each start of the installed client's next step that says a report verified.
+const VERIFIES=['The purchased report (delivery.report) and its seller-written receipt verify. ','The purchased report and its seller-written canonical SR-2 receipt verify. ',
+  'Payment evidence and the delivered test report verify. ','The purchased report, payment evidence and delivery evidence verify on fresh native readback. '];
+const shown=(reason,more={},lead=VERIFIES[0])=>{const p=purchase({evidencePublication:'pending-readback',evidenceHold:{status:'pending',reason},...more});p.next=`${lead}${PROMISE}`;return p;};
+const text=(p)=>protocolNodes(p).map(node=>node.text).join('\n');
+
+test('a delivery record that is not there yet is told as not read back yet with a later check, never as one the seller does not publish',()=>{
+  assert.ok(client('buyer-chain-readback.mjs').includes('`the original signed ${artifactKind} CREATE is not available yet; nothing is inferred from its absence`'),'the reason is the installed client\'s');
+  assert.ok(client('protocol-purchases.mjs').includes(VERIFIES[0]+PROMISE),'the next step is the installed client\'s');
+  for(const reason of [NO_RECORD,'native SettlementEvidence read: error']){
+    assert.doesNotMatch(text(shown(reason)),/publishes no|no separate/i,reason);
+    assert.match(layers(shown(reason)).find(([name])=>name==='Delivery evidence')[1],/^Not read back yet; checking the purchase again re-reads it/,reason);
+    assert.ok(text(shown(reason)).includes(VERIFIES[0]+PROMISE),reason);
+  }
+  // Only the purchase profile, which is known, says that no record is published.
+  assert.match(deliveryEvidenceText({evidencePublication:'deferred-to-explicit-sdk-finaliser'}),/^Not published in this purchase profile$/);
+});
+
+test('the page says that a report verifies, or that it is delivered, only with a report that verified',()=>{
+  const source=client('protocol-purchases.mjs');
+  for(const lead of VERIFIES)assert.ok(source.includes(lead),'the text is the installed client\'s');
+  for(const lead of [...VERIFIES,'The report verifies. ']){
+    assert.ok(text(shown(NO_RECORD,{},lead)).includes(lead),lead);
+    const failed=text(shown(NO_RECORD,{reportOmitted:'hash-mismatch'},lead));
+    assert.doesNotMatch(failed,/report[^.]*\bverify\b|The report verifies/,lead);
+    assert.ok(failed.includes(`There is no report that verifies. ${PROMISE}`),lead);
+  }
+  // A report within the size limit reaches the page whole, and one whose bytes do not match is marked too.
+  const kept=reportProjection();kept.layers={...purchase().layers,...kept.layers};kept.next=VERIFIES[0]+PROMISE;
+  const view=()=>savedEvidenceView({protocol:kept},['protocol']).protocol;
+  assert.match(text(view()),/Delivered: the test report verifies on chain/);
+  assert.ok(text(view()).includes(VERIFIES[0]));
+  kept.delivery.report.title='TEST changed title';
+  assert.doesNotMatch(text(view()),/Delivered|receipt verify/);
+  for(const p of [purchase(null),shown(NO_RECORD,{reportOmitted:'hash-mismatch'})]){
+    assert.doesNotMatch(text(p),/Delivered|The report is verified/);
+    assert.equal(layers(p).find(([name])=>name==='Service')[1],'Not confirmed: there is no report that verifies');
+  }
+  for(const reportOmitted of ['preview','too-long'])assert.match(text(shown(NO_RECORD,{reportOmitted})),/Delivered: the test report verifies on chain/,reportOmitted);
+  const open=purchase(null);open.layers.service='not-confirmed';
+  assert.equal(layers(open).find(([name])=>name==='Service')[1],'Paid, delivery not confirmed yet');
+});
+
 test('the purchase view renders a Delivery evidence row after Service for each evidence state, and none before delivery',()=>{
   const cases=[
     [{evidencePublication:'native-read-back'},/^Verified/],
     [{evidencePublication:'pending-readback',evidenceHold:{status:'pending',reason:'TEST pending reason'}},/^Not read back yet.*\(TEST pending reason\)$/],
+    [{evidencePublication:'pending-readback',evidenceHold:{status:'pending',reason:NO_RECORD}},/^Not read back yet; checking the purchase again re-reads it \(the original signed SettlementEvidence CREATE is not available yet; nothing is inferred from its absence\)$/],
     [{evidencePublication:'held-evidence-rejected',evidenceHold:{status:'rejected',reason:'TEST differs'}},/^Did not verify.*\(TEST differs\)$/],
     [{evidencePublication:'deferred-to-explicit-sdk-finaliser'},/^Not published in this purchase profile$/]];
   for(const [delivery,expected] of cases){

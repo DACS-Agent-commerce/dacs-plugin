@@ -49,8 +49,7 @@ export function readArguments(args) {
 }
 
 /** Why the server at `origin` cannot carry a payment, or null. `ask(path, method)` resolves `{ status, body }`. */
-export async function routeProblem({ services, purchasesHeld, ask }) {
-  if (purchasesHeld) return 'the server still holds every purchase';
+export async function routeProblem({ services, ask }) {
   if (!services.switchOn?.tp1Relay) return 'the relay is not mounted';
   const authority = await ask(TP1_AUTHORITY_PATH, 'GET');
   if (authority.status !== 200 || authority.body?.recordDigest !== TP1_IDENTITY_RECORD_DIGEST
@@ -193,9 +192,9 @@ async function paymentRecords(name) {
 async function main({ approval, out }) {
   const { DACS_CHAIN_RPC_URL: nodeUrl, DACS_TEST_CHROME: executablePath } = process.env;
   if (!nodeUrl || !executablePath) throw new Error('DACS_CHAIN_RPC_URL and DACS_TEST_CHROME are required');
-  const [{ loadConfig }, { createApp }, { createLogger }, { createEnabledApp }, { prepareSwitchOnOwner }, { purchasePathHeld }, { createLoopbackTestTlsMaterial }, recorderNamespace, { chromium }] = await Promise.all([
+  const [{ loadConfig }, { createApp }, { createLogger }, { createEnabledApp }, { prepareSwitchOnOwner }, { createLoopbackTestTlsMaterial }, recorderNamespace, { chromium }] = await Promise.all([
     import('../../src/config.mjs'), import('../../src/app.mjs'), import('../../src/util/log.mjs'), import('../../src/sdk/enabled-bin-startup.mjs'), import('../../src/sdk/switch-on.mjs'),
-    import('../../src/sdk/purchase-hold.mjs'), import('../helpers/loopback-test-tls.mjs'), import('@kynesyslabs/dacs-client/purchase/evidence-recorder'), import('playwright-core')]);
+    import('../helpers/loopback-test-tls.mjs'), import('@kynesyslabs/dacs-client/purchase/evidence-recorder'), import('playwright-core')]);
   const root = fileURLToPath(new URL('../..', import.meta.url)), lock = readFileSync(join(root, 'package-lock.json')), started = new Date().toISOString();
   const node = recordNode({ nodeUrl }), page = recordPage(), tls = createLoopbackTestTlsMaterial(), server = createServer(tls);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -209,7 +208,7 @@ async function main({ approval, out }) {
     const ask = (path, method) => new Promise((resolve, reject) => {
       httpsRequest(origin + path, { method, ca: tls.cert, headers: { origin } }, async (response) => { let text = ''; for await (const chunk of response) text += chunk; resolve({ status: response.statusCode, body: parsed(text) }); }).on('error', reject).end();
     });
-    const problem = await routeProblem({ services: app.services, purchasesHeld: purchasePathHeld(), ask });
+    const problem = await routeProblem({ services: app.services, ask });
     if (problem) throw new Error(problem);
 
     browser = await chromium.launch({ executablePath, headless: false });

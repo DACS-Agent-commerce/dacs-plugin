@@ -11,7 +11,6 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { agreementRequestHash } from '@kynesyslabs/dacs-client';
-import './helpers/lift-purchase-hold.mjs';
 
 separateConnections();
 

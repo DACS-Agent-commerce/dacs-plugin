@@ -1,6 +1,5 @@
 // What must be unchanged for an action to pass a new link of the same wallet: a recovery row that is active or recovered, the ids of
 // the delivery and of its Start, and a hold that names nothing but the restart or the new link. Each is changed alone and put back.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -1,7 +1,6 @@
 // A CREATE transaction already admitted as signed before approval withdrawal may finish confirming and broadcasting once
 // for that exact hash under its existing grant, while no new signature, lease, grant, pass or payment is allowed and readback stays open.
 import { numberUsed } from './helpers/fetched-guidance.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
@@ -437,7 +436,7 @@ test('an unreadable lane state carries the withdrawal note, gives no authority, 
   const unreadableLane = () => { laneReads += 1; throw new Error('TEST lane unreadable'); };
   const brokenDelivery = createAgreementCreateDelivery({
     db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: unreadableLane,
-    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false },
+    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false },
   });
   // One read gives two meanings: no authority (provenSigned: false), still warn (mayBeSigned: true).
   laneReads = 0;
@@ -473,7 +472,7 @@ test('an unreadable lane state carries the withdrawal note, gives no authority, 
   const unreadable2 = () => { throw new Error('TEST lane unreadable during readback'); };
   const brokenDelivery2 = createAgreementCreateDelivery({
     db: s2.w.db, starts: s2.w.starts, now: s2.clock.now, signedLane: unreadable2,
-    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false },
+    gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false },
   });
   const withdrawn2 = await withdrawViaRoute(t, s2, brokenDelivery2);
   assert.deepEqual([withdrawn2.status, withdrawn2.body], [200, { withdrawn: true, note: EXPECTED_NOTE }]);

@@ -17,7 +17,6 @@ import { canary, HOSTILE, RAW, freshFetch } from './helpers/hostile-text.mjs';
 import { fakeDocument } from './helpers/portal-auto-dom.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 
-// The compositions answer behind the purchase hold. This fixture lifts it for the tests, so every module that reads it comes after.
 const { refusal, stagedWorld } = await import('./helpers/staged-start-world.mjs');
 const { worlds } = await import('./helpers/output-surfaces.mjs');
 const { startHarness, CALLBACK_URL } = await import('./helpers/harness.mjs');

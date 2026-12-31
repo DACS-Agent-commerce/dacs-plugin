@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import { separateConnections } from './fixtures/purchase-record.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import './helpers/lift-purchase-hold.mjs';
 import { WALLET_RELEASE_STATES, deliveryOpenText, outcomeUnknownText, purchaseEndedText, walletReleaseText } from '../src/sdk/purchase-refusals.mjs';
 
 separateConnections();
@@ -211,14 +210,14 @@ test('a saved plan needs its original verified connection across repeated releas
   chain.rpcUrl = OTHER_ORIGIN;
   await w.restart();
   const { ops, purchases, switchOn, stopGuard } = w.h.app.services;
-  const { delivery, signedLane, currentBindingDigest, restartParts } = switchOn;
+  const { delivery, signedLane, currentBindingDigest } = switchOn;
   assert.notEqual(currentBindingDigest(), row.startup_binding_digest);
   const before = await w.saved(), counts = wireCounts(w), refusals = [], answers = [];
   const originCount = w.origins.length, readCount = w.node.reads.length;
   for (let attempt = 0; attempt < 2; attempt++) {
     const release = await releaseUnsentAgreement({
       ops, delivery, signedLane, accountId: buyer.accountId, wallet: buyer.wallet, now: Date.now,
-      pathHeld: restartParts.pathHeld, stopped: () => stopGuard.stoppedNow(),
+      stopped: () => stopGuard.stoppedNow(),
       act: (name, args) => purchases[name](args).catch(error => { refusals.push(error.code); throw error; }),
     });
     answers.push([release, walletReleaseText(release)]);

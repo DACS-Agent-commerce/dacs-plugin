@@ -1,5 +1,4 @@
 // A payment that stopped before signing: what closes it, what keeps it held, and what the store refuses whoever asks.
-import './helpers/lift-purchase-hold.mjs';
 import { holdNext, transport } from './helpers/signed-transport-calls.mjs';
 import test, { after, beforeEach } from 'node:test';
 import { separateConnections } from './fixtures/purchase-record.mjs';

@@ -1,6 +1,6 @@
 // The installed server bin with DACS_SDK_PURCHASES=on over a scripted TP-1 node on real HTTPS (test/helpers/enabled-https-node.mjs).
 // Each child sees only its own environment: no injected fetch, node object or module, except where a row loads the
-// client-call counting hook or lifts the purchase hold with --import. These rows prove startup, refusals and routing, never a purchase.
+// client-call counting hook with --import. These rows prove startup, refusals and routing, never a purchase.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,8 +22,6 @@ import { START_ROUTES } from './helpers/start-routes.mjs';
 import { registrationArgs } from './helpers/count-client-calls.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/dacs-chatgpt-plugin.mjs', import.meta.url));
-// Node arguments that lift the purchase hold in the child, for the rows on what lies behind it.
-const HOLD_LIFTED = ['--import', fileURLToPath(new URL('./helpers/lift-purchase-hold.mjs', import.meta.url))];
 const DATABASE_FILE = 'dacs-chatgpt.sqlite';
 const LISTENING = '"event":"listening"';
 const BINDING_REFUSED = '"event":"tp1_startup_binding_refused"';
@@ -200,7 +198,7 @@ test('the enabled bin refuses an unusable installed fee ceiling before the datab
 test('a real KILL file stops CREATE delivery while the bin remains live', async (t) => {
   const { node, dataDir } = await world(t);
   writeFileSync(join(dataDir, 'KILL'), '');
-  const bin = await startWithDirectory(t, node, dataDir, INTENT_ROUTES, HOLD_LIFTED);
+  const bin = await startWithDirectory(t, node, dataDir, INTENT_ROUTES);
   const user = await linkedUser(bin);
   const store = childStore(t, bin);
   const purchase = store.seed(user, { key: 'kill' });
@@ -239,16 +237,13 @@ test('the enabled bin preserves each settled startup refusal on every effect ent
   assert.equal(databaseRows(store.db), rows, 'no seller, action or journal write');
 });
 
-test('the enabled bin holds the purchase path after session authority and expiry, before any node read', async (t) => {
+test('the enabled bin checks session authority and expiry before any node read', async (t) => {
   const { node, dataDir } = await world(t);
   const bin = await startEnabled(t, { node, dataDir });
   const [a, b] = [await linkedUser(bin), await linkedUser(bin)];
   const store = childStore(t, bin);
   const own = store.seed(a, { key: 'own' });
   const reads = node.requests.length;
-  const handoff = await postJson(bin, `/portal/api/purchase/${own.id}/handoff`, { token: own.token });
-  assert.deepEqual([handoff.status, handoff.body.error, handoff.body.cause], [409, 'purchase_path_held', undefined], 'A\'s own purchase');
-  assert.equal(node.requests.length, reads, 'the held call read nothing');
   assert.equal((await tool(bin, b, 'cancel_wallet_handoff', { operationId: own.id })).error, 'not_found', 'B cannot name A\'s purchase');
   assert.equal(node.requests.length, reads, 'B\'s refusal reads nothing');
   const expired = store.seed(a, { key: 'expired', handoffExpiresAt: new Date(Date.now() - 60_000).toISOString() });

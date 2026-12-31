@@ -3,7 +3,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { databaseRows } from './helpers/database-rows.mjs';
-await import('./helpers/lift-purchase-hold.mjs');
 const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
 const { paymentApproval, paymentWorld } = await import('./helpers/payment-approval.mjs');
 const { tokenFrom } = await import('./helpers/flows.mjs');

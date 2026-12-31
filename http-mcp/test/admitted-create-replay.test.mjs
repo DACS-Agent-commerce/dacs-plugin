@@ -1,6 +1,5 @@
 // The enabled app with its real durable wallet journal and its mounted Agreement CREATE routes, driven through the admitted-session
 // world, and the way of each paid action through the app to the purchase client.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -132,7 +131,7 @@ async function entryWorld(t) {
   return { world, entered, orderAt, effects };
 }
 
-test('no paid action of the enabled app answers the held refusal once the hold is lifted', async (t) => {
+test('every paid action of the enabled app reaches the client', async (t) => {
   const { world, entered, orderAt, effects } = await entryWorld(t), { purchases } = world.h.app.services;
   // The purchase each action meets, and how often the app verifies its Listing anew before the client is asked: once for a new order
   // step, and never for a step of a committed purchase or one that reaches no seller.
@@ -160,7 +159,7 @@ test('no paid action of the enabled app answers the held refusal once the hold i
   assert.deepEqual(entered, [], 'the client has no renewal, and nothing else is asked');
 });
 
-test('lifting the hold keeps the startup binding, wallet ownership and stop refusals', async (t) => {
+test('the startup binding, wallet ownership and stop refusals stand in front of the client', async (t) => {
   const { world, entered, orderAt, effects } = await entryWorld(t), orders = [];
   for (let count = 0; count < 3; count += 1) orders.push(await orderAt('awaiting_approval', { committed: true }));
   const [first, second, third] = orders, before = effects(), rows = orders.map(({ stored }) => stored());

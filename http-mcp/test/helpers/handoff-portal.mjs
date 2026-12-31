@@ -1,7 +1,6 @@
 // The real portal router over a real app database, for one purchase whose approval is saved. Only the client's handoff is the
 // test's: it saves the payment, the status and the event in one transaction, once, and gives the payment to that one request.
 //
-// Import ./lift-purchase-hold.mjs before this module.
 import http from 'node:http';
 import express from 'express';
 import * as client from '@kynesyslabs/dacs-client';

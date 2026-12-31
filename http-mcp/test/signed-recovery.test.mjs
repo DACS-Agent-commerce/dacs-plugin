@@ -1,5 +1,4 @@
-// Reopen the enabled app with a live capability, while the global purchase hold is lifted in this test only.
-import './helpers/lift-purchase-hold.mjs';
+// Reopen the enabled app with a live capability.
 import { transport } from './helpers/signed-transport-calls.mjs';
 import test from 'node:test';
 import { databaseRows } from './helpers/database-rows.mjs';

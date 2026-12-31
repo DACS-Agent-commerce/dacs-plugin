@@ -1,14 +1,14 @@
 // Each buyer session's own seller transport: what it is built from, which purchase its resolver answers for, how it ends with
-// the session and what the shipped purchase hold keeps shut. The app, its stores, the session registry, the node connection
-// and the client's constructors are the real ones; the node is scripted and no seller is reached. The hold is never lifted
-// here, so the sessions are opened through the composition's own private `openRecord`.
+// the session and what the client's own service answers over it. The app, its stores, the session registry, the node connection
+// and the client's constructors are the real ones; the node is scripted and no seller is reached. The sessions are opened
+// through the composition's own private `openRecord`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { isDeepStrictEqual, promisify } from 'node:util';
+import { promisify } from 'node:util';
 
 await import('./helpers/purchase-admission-hook.mjs');
 const { setAdmission } = await import('./helpers/purchase-admission-double.mjs');
@@ -388,7 +388,7 @@ test('the real protocol factory receives every held session input and the matchi
     assert.equal(record.transport, dacsProtocol.sellerTransport);
     assert.equal('protocol' in record, false);
     assert.equal(seen.protocols.get(record.admission), serviceOptions.protocol, 'the service got the protocol the factory returned');
-    // The session's service is the client's over that protocol: its very readers, and its actions behind the hold.
+    // The session's service is the client's over that protocol: its very readers, and its actions as the purchase's own.
     const client = captured.services.get(serviceOptions.protocol);
     assert.deepEqual(Object.keys(record.service), Object.keys(client));
     for (const name of PURCHASE_SERVICE_PASSIVE) assert.equal(record.service[name], client[name], name);
@@ -435,7 +435,7 @@ test('the real protocol factory receives every held session input and the matchi
   assert.deepEqual([world.counters.sellerRequests, world.node.writes, captured.walletRequests, signatures.map((mock) => mock.callCount())], [0, [], [], [0, 0]]);
 });
 
-test("called directly with complete inputs, each session's own service holds all 17 client purchase actions, and the client's service under that hold reaches no seller, node or wallet", async (t) => {
+test("called directly with complete inputs, each session's own service passes all 17 client purchase actions to the client, which reaches no seller, node or wallet", async (t) => {
   const world = await sessionWorld(t), { ops } = world.h.app.services;
   const buyers = [await world.linkBuyer(), await world.linkBuyer()], signatures = buyers.map(({ user }) => t.mock.method(user.wallet, 'signHex').mock);
   const lookups = t.mock.method(dns, 'lookup', async () => { throw new Error('TEST-no-network'); }).mock;
@@ -445,8 +445,7 @@ test("called directly with complete inputs, each session's own service holds all
   const clientActions = PURCHASE_SERVICE_ACTIVE.filter((name) => !SESSION_RENEWALS.includes(name));
   assert.equal(PURCHASE_SERVICE_ACTIVE.length, 19);
   assert.equal(clientActions.length, 17);
-  const expectedHeld = Object.fromEntries(clientActions.map((action) => [action, action === 'prepare' ? 'resolved:agreement_pending' : 'refused:purchase_path_held']));
-  const expectedDirect = {
+  const expected = {
     prepare: 'resolved:agreement_pending',
     issueApprovalChallenge: 'refused:agreement_payment_held',
     approve: 'refused:agreement_payment_held',
@@ -468,43 +467,40 @@ test("called directly with complete inputs, each session's own service holds all
   for (const buyer of buyers) {
     // The purchase to prepare again comes first: an account may hold only a few unpaid ones.
     const { prepared } = await world.openSession(buyer);
-    const record = world.recordOf(buyer), probe = world.save(buyer), cancellable = world.save(buyer);
-    for (const [service, expected] of [[record.service, expectedHeld], [world.captured.services.get(world.seen.protocols.get(record.admission)), expectedDirect]]) {
-      const answers = {};
-      for (const action of clientActions) {
-        const { operation: { id }, handoffToken: token } = action === 'cancel' ? cancellable : probe;
-        const args = {
-          prepare: world.prepareArgs(buyer),
-          issueApprovalChallenge: { operationId: id, token, address: buyer.wallet },
-          approve: { operationId: id, token, challengeId: 'chg-test', signature: '00'.repeat(64) },
-          prepareHandoff: { operationId: id, token },
-          nativePaymentLane: { operationId: id, token, key: 'lane' },
-          reportWalletResult: { operationId: id, token, walletError: 'declined' },
-          cancel: { accountId: buyer.accountId, operationId: id },
-          agreementIdentity: { operationId: id, token, address: buyer.wallet },
-          agreementPlan: { operationId: id, token, signature: '00'.repeat(64), intentGeneratedAt: new Date().toISOString() },
-          agreementSubmit: { operationId: id, token, agreementSignature: '00'.repeat(64), anchorSignature: '00'.repeat(64) },
-          completionRequest: { operationId: id, token },
-          completionCountersign: { operationId: id, token, bundleSignature: '00'.repeat(64), anchorSignature: '00'.repeat(64) },
-          protocolRecheck: { operationId: id, token },
-          retireUnsentAgreementPlan: { accountId: buyer.accountId, operationId: id },
-          agreementDelegation: { operationId: id, token, delegationSignature: '00'.repeat(64) },
-          agreementIdentityAccept: { operationId: id, token, presentationSignature: '00'.repeat(64) },
-          agreementContextAccept: { operationId: id, token },
-        }[action];
-        try {
-          const value = await service[action](args);
-          answers[action] = `resolved:${value?.operation?.status ?? typeof value}`;
-        } catch (error) {
-          answers[action] = `refused:${error?.code ?? error?.name}`;
-        }
-        assert.deepEqual(effects(), NONE, action);
-        // Once the client has answered, its purchase is ended, so that no later step is refused only for the number of unpaid ones.
-        if (action === 'prepare' && service !== record.service) await service.cancel({ accountId: buyer.accountId, operationId: prepared.id });
+    const { service } = world.recordOf(buyer), probe = world.save(buyer), cancellable = world.save(buyer), answers = {};
+    for (const action of clientActions) {
+      const { operation: { id }, handoffToken: token } = action === 'cancel' ? cancellable : probe;
+      const args = {
+        prepare: world.prepareArgs(buyer),
+        issueApprovalChallenge: { operationId: id, token, address: buyer.wallet },
+        approve: { operationId: id, token, challengeId: 'chg-test', signature: '00'.repeat(64) },
+        prepareHandoff: { operationId: id, token },
+        nativePaymentLane: { operationId: id, token, key: 'lane' },
+        reportWalletResult: { operationId: id, token, walletError: 'declined' },
+        cancel: { accountId: buyer.accountId, operationId: id },
+        agreementIdentity: { operationId: id, token, address: buyer.wallet },
+        agreementPlan: { operationId: id, token, signature: '00'.repeat(64), intentGeneratedAt: new Date().toISOString() },
+        agreementSubmit: { operationId: id, token, agreementSignature: '00'.repeat(64), anchorSignature: '00'.repeat(64) },
+        completionRequest: { operationId: id, token },
+        completionCountersign: { operationId: id, token, bundleSignature: '00'.repeat(64), anchorSignature: '00'.repeat(64) },
+        protocolRecheck: { operationId: id, token },
+        retireUnsentAgreementPlan: { accountId: buyer.accountId, operationId: id },
+        agreementDelegation: { operationId: id, token, delegationSignature: '00'.repeat(64) },
+        agreementIdentityAccept: { operationId: id, token, presentationSignature: '00'.repeat(64) },
+        agreementContextAccept: { operationId: id, token },
+      }[action];
+      try {
+        const value = await service[action](args);
+        answers[action] = `resolved:${value?.operation?.status ?? typeof value}`;
+      } catch (error) {
+        answers[action] = `refused:${error?.code ?? error?.name}`;
       }
-      assert.deepEqual(answers, expected);
-      assert.equal(ops.get(buyer.accountId, probe.operation.id).status, 'agreement_pending');
+      assert.deepEqual(effects(), NONE, action);
+      // The prepared purchase is ended, so that no later step is refused only for the number of unpaid ones.
+      if (action === 'prepare') await service.cancel({ accountId: buyer.accountId, operationId: prepared.id });
     }
+    assert.deepEqual(answers, expected);
+    assert.equal(ops.get(buyer.accountId, probe.operation.id).status, 'agreement_pending');
   }
 });
 
@@ -752,7 +748,7 @@ test('a session whose seller transport alone is not admitted opens without one f
   for (const name of present) {
     await assert.rejects(record.service[name](name === 'prepare' ? world.prepareArgs(buyer) : args), notAdmitted, name);
   }
-  for (const name of absent) await assert.rejects(purchases[name](args), { code: 'purchase_path_held' }, `${name}: the server's own member is refused too`);
+  for (const name of absent) await assert.rejects(purchases[name](args), notAdmitted, `${name}: the server's own member is refused too`);
   await assert.rejects(async () => record.service.verifyDeal({ ...args, attachOnly: true }), notAdmitted, 'the check that saves a result');
   assert.equal(seen.registries.at(-1).lookup(accountId, wallet, { forRelay: true }), null, 'the wallet relay gets no session');
   assert.equal(await switchOn.admittedBindingFor(world.readPurchase(operationId, token)), null, 'no Start gets its binding');
@@ -777,31 +773,6 @@ test('any other refusal of the seller transport, and any refusal of another sess
   seen.faults = {};
   hooks.native = null;
   assert.ok((await world.openRecord(buyer)).transport);
-});
-
-test("called directly on the session's own service, every purchase action but prepare and both begin steps are held and change nothing", async (t) => {
-  const world = await sessionWorld(t), { db } = world.h.app, held = {}, changed = [];
-  const { present: steps, absent } = sessionSteps((await world.openRecord(await world.linkBuyer())).service);
-  // The client has no session renewal, so there is nothing to call on its service; this server's own members refuse both.
-  assert.deepEqual(absent, SESSION_RENEWALS);
-  assert.deepEqual(steps, ['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan',
-    'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan', 'agreementDelegation', 'agreementIdentityAccept',
-    'agreementContextAccept', 'agreementBeginRequest', 'agreementBeginAccept']);
-  // The client reaches a seller over its own connector, which looks the seller's host up first.
-  const lookups = t.mock.method(dns, 'lookup', async () => { throw new Error('TEST-no-network'); }).mock;
-  syncBuiltinESMExports();
-  const asked = () => [world.counters.walletRequests, world.captured.bridges.length, world.counters.sellerRequests, lookups.callCount(), world.node.writes.length];
-  for (const name of steps) {
-    // Its own buyer and purchase for each step, so that what one step saves cannot hide what another one does.
-    const buyer = await world.linkBuyer(), signatures = t.mock.method(buyer.user.wallet, 'signHex').mock;
-    const { prepared, approvalUrl } = await world.openSession(buyer), { service } = world.recordOf(buyer), before = [databaseRows(db), asked()];
-    const args = { accountId: buyer.accountId, operationId: prepared.id, token: new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t'), address: buyer.wallet, txHash: 'a'.repeat(64) };
-    if (name === 'prepare') {
-      assert.equal((await service.prepare(world.prepareArgs(buyer))).operation.id, prepared.id, 'prepare is not held');
-    } else held[name] = await service[name](args).then(() => 'not refused', ({ code }) => code);
-    if (!isDeepStrictEqual([databaseRows(db), asked(), signatures.callCount()], [...before, 0])) changed.push(name);
-  }
-  assert.deepEqual([held, changed], [Object.fromEntries(steps.slice(1).map((name) => [name, 'purchase_path_held'])), []]);
 });
 
 test('admittedBindingFor returns only the current owned binding', async (t) => {

@@ -12,7 +12,6 @@ import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
-import './helpers/lift-purchase-hold.mjs';
 
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { createRestartCancel } = await import('../src/sdk/restart-readback.mjs');

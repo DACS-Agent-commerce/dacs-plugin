@@ -1,10 +1,9 @@
 // Two buyers side by side past the preparation of a purchase: the Start routes, the CREATE routes, their evidence routes and the
-// mounted native relay, on the enabled app with the purchase hold lifted for this process.
+// mounted native relay, on the enabled app.
 //
 // Each purchase is made by the real prepare. No seller answers here, so what a seller's answer would lead to is seeded through the
 // app's own stores: a purchase whose Agreement is planned, its CREATE request handed to the delivery store, and its Start. A
 // buyer's own request then runs through the real routes from there. Nothing is signed for the chain and nothing is sent.
-import './helpers/lift-purchase-hold.mjs';
 import { signingProtocol } from './helpers/saved-agreement.mjs';
 import test from 'node:test';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';

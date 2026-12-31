@@ -1,13 +1,12 @@
 // `prepare` saves a purchase and its recovery row in one transaction, or neither. A purchase without a row, which only an earlier
 // version can have saved, is refused for every later action and is told so in plain words in the chat and on its page. Over the
-// enabled app and the installed client; the purchase hold is lifted, because it would answer the later actions first.
+// enabled app and the installed client.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import './helpers/lift-purchase-hold.mjs';
 
 const installedClient = await import('@kynesyslabs/dacs-client');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');

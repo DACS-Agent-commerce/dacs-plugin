@@ -1,6 +1,5 @@
 // A purchase whose Agreement CREATE a wallet has fetched is only read back until the CREATE's outcome is known, whichever way the
 // server is asked about it again. The purchase client is the installed one behind the mounted routes.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { canonicalize } from '@kynesyslabs/dacs';
@@ -380,10 +379,9 @@ test('a request that is proven spent ends its purchase', async t => {
 test('a held purchase whose request was fetched gets the refusal of its hold', async t => {
   const w = await installedStart(t), operationId = w.purchase.id;
   await fetched(w);
-  const answer = gates => createAgreementCreateDelivery({ db: w.db, starts: w.starts, signedLane: createSignedLaneReader({ db: w.db }), now: w.clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false, ...gates } })
+  const answer = gates => createAgreementCreateDelivery({ db: w.db, starts: w.starts, signedLane: createSignedLaneReader({ db: w.db }), now: w.clock.now, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, ...gates } })
     .askClient({ operationId, journal: w.opened.journal, ask: () => 'the hold answers', readBack: () => 'read' });
   assert.equal(await answer({}), 'read');
-  assert.equal(await answer({ pathHeld: () => true }), 'the hold answers', 'the purchase path is held');
   assert.equal(await answer({ recoveryHeld: id => id === operationId }), 'the hold answers', 'the purchase is held after a restart');
   oneAgreement(w);
 });

@@ -1,6 +1,5 @@
 // Shared parts of the tests about the saved copy of a confirmed payment: the signed relay's world, a payment that is
-// confirmed and not broadcast, the client's purchase service and the plugin's chain reader over the same stores. A test
-// file lifts the purchase hold before it loads this module.
+// confirmed and not broadcast, the client's purchase service and the plugin's chain reader over the same stores.
 import assert from 'node:assert/strict';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';

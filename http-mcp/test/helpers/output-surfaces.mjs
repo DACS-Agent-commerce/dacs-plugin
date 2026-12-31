@@ -35,7 +35,6 @@ import { mountPaths } from './mount-paths.mjs';
 import { NO_PATH, parseSource, routeFiles, scanRoutes } from './route-scan.mjs';
 import { startHarness } from './harness.mjs';
 import { CookieJar, TestOAuthProvider, beginAuthorizationInBrowser } from './oauth.mjs';
-// The Start routes answer behind the purchase hold only: import this fixture first and the present file after it.
 import { START_ROUTES } from './start-routes.mjs';
 import { driveDelivery, driveSwitchOn, openSwitchOn } from './switch-on-answers.mjs';
 
@@ -58,7 +57,7 @@ const purchase = purchasePath + '/';
 const readFlags = ['recoveryHeld', 'linkChanged', 'linkReadbackOnly'];
 const readActions = ['auto/recheck', 'protocol/recheck', 'report'];
 const purchaseKeys = 'serverNow id status terms termsHash delivery expiresAt linkExpiresAt sellerSuspension writesSuspended agreementSignatureSaved agreementWaitingForSeller evidence';
-const optional = 'paymentReview agreementSigningRevision recoveryHeld linkChanged linkReadbackOnly linkClosed nodeChanged planRunning canDecline writesStopped startPossible purchaseHeld walletHeld autoAdvance sellerName sellerIdentity showcaseProgress';
+const optional = 'paymentReview agreementSigningRevision recoveryHeld linkChanged linkReadbackOnly linkClosed nodeChanged planRunning canDecline writesStopped startPossible walletHeld autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
 const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess paymentEnd', 'refusal'];
 const sometimes = { view: [...endings, 'paymentNotSent'], decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll', 'paymentNotSent'], 'protocol/recheck': ['paymentStatus', 'verification', 'paymentNotSent'], 'auto/recheck': ['paymentNotSent'] };
@@ -137,7 +136,7 @@ extras.handoff = extras.approve;
 // The purchase as the Start routes answer it, and the members every other purchase route adds.
 const answerFields = ['id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs delivery.retirement delivery.canProveUnused delivery.canReleaseRetired terms.paymentPossibleUntil expiresAt sellerName', ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms)];
 const stagedTerms = expand('terms.', 'profile buyer.accountId protocol.wireProfile.id protocol.wireProfile.revision protocol.wireProfile.base protocol.wireProfile.chainIdentity protocol.wireProfile.pinVersion protocol.sellerTransport.profile protocol.sellerTransport.delegation');
-const purchaseFields = [...answerFields, ...ledger, 'serverNow paymentReview agreementSigningRevision recoveryHeld linkChanged linkReadbackOnly linkExpiresAt nodeChanged sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended agreementSignatureSaved agreementWaitingForSeller planRunning canDecline writesStopped startPossible purchaseHeld walletHeld autoAdvance.requiresSignature evidence.paymentMode evidence.outcomeUnknown evidence.next', ...expand('evidence.protocol.', protocol),
+const purchaseFields = [...answerFields, ...ledger, 'serverNow paymentReview agreementSigningRevision recoveryHeld linkChanged linkReadbackOnly linkExpiresAt nodeChanged sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended agreementSignatureSaved agreementWaitingForSeller planRunning canDecline writesStopped startPossible walletHeld autoAdvance.requiresSignature evidence.paymentMode evidence.outcomeUnknown evidence.next', ...expand('evidence.protocol.', protocol),
   'evidence.protocol.next evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 // Purchase routes that answer without the purchase itself: with what the client returned, or, for the withdrawal, with a member of their own.
 const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval', 'wallet-check', 'native-payment/readback', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context'];
@@ -421,13 +420,8 @@ function shapeScanner(files) {
         // Keep both ways to reach the final projection, even when their JSON is identical.
         if (name === 'pausedRead') env.set('pausedRead', true);
         if (name === 'purchaseView' && node.arguments[1]?.getText().includes('walletReports: reports')) {
-          const extras = shapes(node.arguments[1], bindings);
-          if (node.arguments[0].getText() === 'operation') return extras.map(keys => ['@settled', ...keys]);
-          assert.equal(node.arguments[0].getText(), 'result.operation');
-          const ordinary = extras.filter(keys => !keys.includes('walletReports'));
-          env.set('extra', ordinary);
-          env.set('answer', shapes(producer.parameters.find(param => param.name.text === 'answer').initializer, bindings));
-          return [...returns(producer, env), ...extras.filter(keys => keys.includes('walletReports')).map(keys => ['@reported', ...keys])];
+          assert.equal(node.arguments[0].getText(), 'operation');
+          return shapes(node.arguments[1], bindings).map(keys => ['@settled', ...keys]);
         }
         if (name === 'purchaseView' && bindings.has('pausedRead')) {
           assert.equal(node.arguments[0].getText(), 'result.operation');
@@ -480,7 +474,7 @@ function shapeScanner(files) {
     const row = SURFACES.find(item => item.id === 'portal:' + key), allowed = new Set([...row.fields, ...row.fixed].map(field => field.split('.')[1]?.replace('[]', '')));
     const seen = new Map(), expected = new Set(row.branches), unreachable = new Set(row.unreachable);
     // Labels beginning with @ identify a particular caller of the shared view.
-    if (key === 'POST ' + purchase + 'report') { allowed.add('@reported'); allowed.add('@settled'); }
+    if (key === 'POST ' + purchase + 'report') allowed.add('@settled');
     if (['auto/recheck', 'protocol/recheck'].some(action => key === 'POST ' + purchase + action)) allowed.add('@paused');
     const add = (keys, status) => {
       const id = branch(keys, status), index = row.once ? 0 : seen.get(id) ?? 0;
@@ -710,7 +704,7 @@ function branches(path) {
   if (START_ROUTES.includes(action)) return all(combine([[...keys].filter(key => !words(optional).includes(key))], sellers).map(answer => branch(answer)));
   let answers = [words(purchaseKeys)];
   for (const option of words('writesStopped startPossible nodeChanged planRunning autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
-  answers = combine(answers, [[], ['canDecline'], words('canDecline writesStopped purchaseHeld walletHeld')]);
+  answers = combine(answers, [[], ['canDecline'], words('canDecline writesStopped walletHeld')]);
   answers = combine(answers, sellers);
   const some = action === 'agreement/plan' ? ['signRequest'] : sometimes[action] ?? [];
   answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !words(some.join(' ')).includes(key) && !(action ==='auto/recheck' && key === 'paymentStatus'))]);
@@ -721,20 +715,13 @@ function branches(path) {
   if (readActions.includes(action)) {
     const final = combine([words('id status terms termsHash delivery expiresAt linkClosed verification evidence')], sellers);
     for (const keys of combine(final, [[], ['autoAdvance']])) {
-      labels.push(branch(keys), action === 'report' ? branch([...keys, 'walletReports']) : branch(keys) + '-1');
+      labels.push(branch(keys));
+      if (action !== 'report') labels.push(branch(keys) + '-1');
     }
     if (action !== 'report') labels.push(branch(words('@paused verification poll')), branch(words('@paused verification poll paymentStatus')));
   }
   const unreachable = answers.filter(keys => cannotAnswer(action, keys)).map(keys => branch(keys));
-  if (action === 'report') {
-    labels.push(branch(words('@settled verification walletReports')));
-    let reported = [words('@reported verification walletReports')];
-    for (const option of ['poll', 'paymentStatus', 'paymentNotSent']) reported = combine(reported, [[], [option]]);
-    for (const keys of reported) {
-      labels.push(branch(keys));
-      if (cannotAnswer(action, keys)) unreachable.push(branch(keys));
-    }
-  }
+  if (action === 'report') labels.push(branch(words('@settled verification walletReports')));
   if (action === 'auto/recheck') unreachable.push(...labels.filter(label => label.includes('linkClosed') && !label.includes('autoAdvance')));
   return { branches: labels, unreachable };
 }
@@ -758,7 +745,7 @@ export function classify(discovered, id, body, prefix) {
     if (field === 'answer.paymentEnd') assert.ok(value === null || Number.isSafeInteger(value), 'expected the end of a payment');
     if (['answer.linkClosed', 'answer.linkReadbackOnly', 'answer.linkChanged', 'answer.recoveryHeld'].includes(field)) assert.equal(value, true, 'expected true: ' + field);
     if (field === 'answer.terms.paymentPossibleUntil' || field === 'terms.paymentPossibleUntil') assert.ok(Number.isSafeInteger(value) && value > 0, 'expected a payment time');
-    if (['answer.delivery.canProveUnused', 'answer.delivery.canReleaseRetired', 'answer.writesStopped', 'answer.startPossible', 'answer.purchaseHeld', 'answer.walletHeld'].includes(field)) assert.equal(typeof value, 'boolean', 'expected a boolean: ' + id + '#' + field);
+    if (['answer.delivery.canProveUnused', 'answer.delivery.canReleaseRetired', 'answer.writesStopped', 'answer.startPossible', 'answer.walletHeld'].includes(field)) assert.equal(typeof value, 'boolean', 'expected a boolean: ' + id + '#' + field);
     if (checkedNumbers[field]) assert.ok(typeof value === 'string' && checkedNumbers[field].test(value), 'not a checked number: ' + id + '#' + field);
     discovered.push({ id, field });
     const fixed = !String(value).includes(canary) && row.fixed.includes(field);
@@ -1063,7 +1050,7 @@ async function drive(world, services, wallet, harness) {
 
 // Exercise the shared link and recovery flags independently of each action's extras.
 // The purchase returned to the page and the final row saved during a read are separate snapshots.
-export async function driveReadbacks(world, held = false) {
+export async function driveReadbacks(world) {
   const { db, token, ops, operation, fixture, identity, result, discovered = [] } = world;
   const { id, accountId, terms: { buyer: { wallet } } } = operation;
   const before = { ...operation }, original = ops.get(accountId, id), verification = result.verification;
@@ -1079,34 +1066,32 @@ export async function driveReadbacks(world, held = false) {
   const view = 'portal:POST ' + purchase + 'view';
   const unlink = db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?');
   try {
-    if (!held) {
-      fixture.useRouter({ portalAutoAdvance: 'off', showcaseLedger: false, sellerIdentities: 'off' }, false);
-      for (const linkChanged of [false, true]) {
-        if (linkChanged) db.prepare(`INSERT INTO purchase_session_recovery
-          (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
-          VALUES (?, ?, ?, 'previous', ?, 'delivery', 'start', 'active', 1, ?, ?)`).run(id, accountId, wallet, '0'.repeat(64), original.createdAt, original.createdAt);
-        for (const recoveryHeld of [false, true]) for (const linkReadbackOnly of [false, true]) {
-          fixture.recoveryHeld = recoveryHeld;
-          fixture.shown = { status: operation.status, linkReadbackOnly };
-          const body = await world.post('view');
-          classify(discovered, view, body, 'answer');
-          const flags = { recoveryHeld, linkChanged, linkReadbackOnly };
-          for (const key of readFlags) assert.equal(body[key], flags[key] || undefined, key);
-          reach(world, view, fixture.answer, branch(fixture.answer.keys.filter(key => !readFlags.includes(key))));
-        }
+    fixture.useRouter({ portalAutoAdvance: 'off', showcaseLedger: false, sellerIdentities: 'off' }, false);
+    for (const linkChanged of [false, true]) {
+      if (linkChanged) db.prepare(`INSERT INTO purchase_session_recovery
+        (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
+        VALUES (?, ?, ?, 'previous', ?, 'delivery', 'start', 'active', 1, ?, ?)`).run(id, accountId, wallet, '0'.repeat(64), original.createdAt, original.createdAt);
+      for (const recoveryHeld of [false, true]) for (const linkReadbackOnly of [false, true]) {
+        fixture.recoveryHeld = recoveryHeld;
+        fixture.shown = { status: operation.status, linkReadbackOnly };
+        const body = await world.post('view');
+        classify(discovered, view, body, 'answer');
+        const flags = { recoveryHeld, linkChanged, linkReadbackOnly };
+        for (const key of readFlags) assert.equal(body[key], flags[key] || undefined, key);
+        reach(world, view, fixture.answer, branch(fixture.answer.keys.filter(key => !readFlags.includes(key))));
       }
-      unlink.run(id);
-      Object.assign(fixture, { recoveryHeld: false, stopped: true, shown: { status: 'approved' } });
-      const stopped = await world.post('view');
-      classify(discovered, view, stopped, 'answer');
-      assert.equal(stopped.writesStopped, true);
-      assert.equal(stopped.canDecline, undefined);
-      fixture.reset();
     }
+    unlink.run(id);
+    Object.assign(fixture, { recoveryHeld: false, stopped: true, shown: { status: 'approved' } });
+    const stopped = await world.post('view');
+    classify(discovered, view, stopped, 'answer');
+    assert.equal(stopped.writesStopped, true);
+    assert.equal(stopped.canDecline, undefined);
+    fixture.reset();
     for (const portalAutoAdvance of ['off', 'on']) for (const [sellerIdentities, cached] of [['off', null], ['on', null], ['on', identity]]) {
       fixture.useRouter({ portalAutoAdvance, sellerIdentities, showcaseLedger: false }, false);
       fixture.identity = cached;
-      for (const action of held ? ['report'] : readActions) {
+      for (const action of readActions) {
         if (action === 'auto/recheck' && portalAutoAdvance === 'off') continue;
         const surface = 'portal:POST ' + purchase + action;
         for (const paused of action === 'report' ? [false] : [false, true]) {
@@ -1129,18 +1114,13 @@ export async function driveReadbacks(world, held = false) {
             assert.equal(branch(fixture.answer.keys), branch([...base, ...fields]));
             reach(world, surface, fixture.answer, branch(['@paused', ...fields]));
           }
-          if (held) {
+          if (action === 'report') {
+            // A report kept while the purchase was held after a restart is the only one a settled purchase repeats.
             const report = { token, walletError: HOSTILE.instruction, walletErrorCode: 'payment_uncertain' };
-            for (const outcome of ['verified', 'absent']) {
-              result.verification = { outcome };
-              const body = await world.request(purchase + action, report);
-              classify(discovered, surface, body, 'answer');
-              assert.equal(body.walletReports[0].walletError, HOSTILE.instruction);
-              assert.equal(body.verification.outcome, outcome);
-              assert.equal(typeof body.paymentStatus, outcome === 'verified' ? 'undefined' : 'string');
-              const extra = ['verification', 'walletReports', ...(outcome === 'verified' ? [] : ['paymentStatus'])];
-              reach(world, surface, fixture.answer, branch(['@reported', ...extra]));
-            }
+            fixture.restart = { verification: null };
+            const kept = await world.request(purchase + action, report);
+            assert.equal(kept.walletReports[0].walletError, HOSTILE.instruction);
+            fixture.restart = null;
             operation.status = 'settled_verified';
             const settled = await world.request(purchase + action, report);
             assert.equal(settled.verification, null);
@@ -1150,11 +1130,10 @@ export async function driveReadbacks(world, held = false) {
             start();
           }
           fixture.finish = finish;
-          const body = await world.request(purchase + action, { token, ...(held ? { walletError: HOSTILE.instruction, walletErrorCode: 'payment_uncertain' } : {}) });
+          const body = await world.request(purchase + action, { token });
           assert.equal(body.linkClosed, true, action + ' ' + JSON.stringify(fixture.answer));
           assert.deepEqual(body.verification, { outcome: 'failed' });
           assert.equal(body.poll, undefined);
-          if (held) assert.equal(body.walletReports[0].walletError, HOSTILE.instruction);
           const row = SURFACES.find(row => row.id === surface);
           const unlisted = leaves(body, 'answer').map(([key]) => key).filter(key => !row.fields.includes(key) && !row.fixed.includes(key));
           assert.deepEqual(unlisted, [], 'unlisted closing fields ' + unlisted.join(' '));
@@ -1278,7 +1257,7 @@ async function compose(env, mounted, kind) {
     issueApprovalChallenge: () => ({ message: text }), nativePaymentLane: () => ({ state: 'held' }),
     nativePaymentLaneRead: async () => ({ record: { readback: true, retained: { stage: 'broadcast-accepted', hash: 'a'.repeat(64), nonce: 1 } } }),
     approve: () => ({ operation, ...(fixture.handoff ?? { payload: null, refused: 'payment_terms_cancelled' }) }), prepareHandoff: () => ({ operation, ...(fixture.handoff ?? { payload: { message: text } }) }),
-    reportWalletResult: async () => { if (fixture.restart) throw new OperationError('purchase_path_held', 'held'); return fixture.finish ? fixture.finish() : result; }, agreementIdentity: () => ({ operation, message: text }),
+    reportWalletResult: async () => { if (fixture.restart) throw new OperationError('recovery_held', 'held'); return fixture.finish ? fixture.finish() : result; }, agreementIdentity: () => ({ operation, message: text }),
     agreementPlan: () => {
       const step = fixture.agreement;
       if (!step) return { operation, request: { message: text } };

@@ -1,5 +1,4 @@
 // The cancel after a restart where the rules for a changed node and for a payment with a saved hash meet.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

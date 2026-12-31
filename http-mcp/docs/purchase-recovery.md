@@ -34,27 +34,21 @@ the server verifies after the restart leaves the hold (see the last section). On
 changed keeps it, and once its payment is verified the check of its delivery passes (same section). The unsent Agreement
 plan of an ended purchase is released when the server's delivery record proves
 that no wallet fetched it, also after a restart, and also after a changed wallet
-link while no payment was handed out. While buying is open, the buyer's No, or the end of its time,
+link while no payment was handed out. The buyer's No, or the end of its time,
 also ends an open held purchase when no wallet fetched its Agreement request.
 The buyer can also withdraw the approval of a held purchase, which only saves
-the withdrawal. From the chat (`cancel_wallet_handoff`), behind the purchase hold,
+the withdrawal. From the chat (`cancel_wallet_handoff`)
 a buyer can cancel a held purchase whose saved state is exactly what `prepare`
 leaves, or whose handed-out payment stopped before signing or has a proven failure on
 the chain (see the section on the cancel after a restart).
-While buying is open, a buyer can also end a held purchase whose Agreement order record is saved and
+A buyer can also end a held purchase whose Agreement order record is saved and
 read back, the seller committed, and no payment was handed out, from the chat (`cancel_wallet_handoff`)
 or with No on its page (same section).
 And after a new link of the same wallet two actions pass, as without a hold
 (see the section on a new wallet link). None of these signs anything with a wallet or sends anything
 to the chain. The check of a paid purchase may ask the seller for the delivery (same section).
 There is no operator release.
-While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
-actions after `prepare`, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
-refuse with `purchase_path_held` (409 on the portal) before `recovery_held`,
-unless an earlier check refuses (see `SWITCHES.md`), and signed native relay phases return 403 `relay_access_denied`
-(logging `purchase_path_held` as the phase refusal cause, or
-`native_wallet_binding_held` or `native_wallet_rpc_held` when signed admission
-did not start). Once the purchase path is open, purchase actions and
+Purchase actions and
 Agreement CREATE `claim` and `pass` refuse a held purchase with `recovery_held`,
 while signed native relay phases (logging `recovery_held` as the phase refusal
 cause) and signed relay grants return 403 `relay_access_denied` instead. A hold's
@@ -347,9 +341,8 @@ body against the saved copy) passes `allowUnretained: true` when settling from t
   carries the seller receipt that a payment needs. After another restart a resume goes on from the saved Agreement. A
   purchase whose commitment was already asked for, or that is paused, stays held; a paused one is still read back.
 - A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
-  starts once for all servers on one data folder (the event `restart_delivery_started`). While the
-  constant purchase hold is set, or for a purchase that the stop file has paused, no delivery starts and no
-  such event is saved. The buyer's click on the purchase page goes on with a paused one.
+  starts once for all servers on one data folder (the event `restart_delivery_started`). For a
+  purchase that the stop file has paused, no delivery starts and no such event is saved. The buyer's click on the purchase page goes on with a paused one.
 - While the stop file is present the check changes nothing, and an explicit resume skips only a
   saved pause while still honoring a live stop file. The check asks for the stop again once it has the
   journal locks, right before its first write, and saves the stop as a pause outside any transaction. Once the stop file is removed, the

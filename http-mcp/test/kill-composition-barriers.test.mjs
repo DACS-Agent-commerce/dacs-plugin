@@ -126,7 +126,7 @@ test('the raw stop callback reaches delivery, the pinned SDK factories, guard an
   assert.equal(await captured.portal.stopped(), false, 'async browser reader is unlatched');
 });
 
-test('signed native relay phases refuse writes_stopped while KILL is present once the purchase hold is open', () => {
+test('signed native relay phases refuse writes_stopped while KILL is present', () => {
   const script = `
     import assert from 'node:assert/strict';
     import http from 'node:http';
@@ -196,7 +196,7 @@ test('signed native relay phases refuse writes_stopped while KILL is present onc
       await held.close(); db.close(); rmSync(dataDir, { recursive: true, force: true });
     }
   `;
-  const child = spawnSync(process.execPath, ['--import', './test/helpers/lift-purchase-hold.mjs', '--input-type=module', '-e', script], {
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     cwd: join(HERE, '..'),
     encoding: 'utf8',
   });
@@ -312,7 +312,7 @@ test('admitAction and dispatchBuyerBegin check stopGuard.stoppedNow between buye
       rmSync(dataDir, { recursive: true, force: true });
     }
   `;
-  const child = spawnSync(process.execPath, ['--import', './test/helpers/lift-purchase-hold.mjs', '--input-type=module', '-e', script], {
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     cwd: join(HERE, '..'),
     encoding: 'utf8',
   });

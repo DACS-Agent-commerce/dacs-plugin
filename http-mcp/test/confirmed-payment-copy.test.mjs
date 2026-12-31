@@ -4,7 +4,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import './helpers/lift-purchase-hold.mjs';
 import { failureProof, saveFailureCheck } from './helpers/payment-failure-proof.mjs';
 
 const { sha256Hex } = await import('@kynesyslabs/dacs');

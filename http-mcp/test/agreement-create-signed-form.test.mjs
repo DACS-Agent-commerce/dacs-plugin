@@ -2,7 +2,6 @@
 // SDK keeps its signed content key order through the mounted relay, journal,
 // and installed client bridge finish (directly and after app restart).
 import { createEffect } from './helpers/wallet-check.mjs';
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';

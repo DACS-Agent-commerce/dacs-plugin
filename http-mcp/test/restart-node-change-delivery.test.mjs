@@ -1,6 +1,5 @@
 // A paid purchase after the server's node address was changed on the same chain, over the enabled app's own routes and database:
 // its payment is read back, the buyer's click reaches the delivery check as for any paid purchase, and every other step stays refused.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

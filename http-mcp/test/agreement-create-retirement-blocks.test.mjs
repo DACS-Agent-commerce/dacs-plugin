@@ -2,7 +2,6 @@
 // while retire() itself refuses when a result event is saved or the signed relay lane is signed or unreadable,
 // except for a lane where only the bind was admitted and no lease can follow, keeps readback open, and leaves
 // the wallet held across restarts.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -117,7 +116,7 @@ test('Condition A: refused retire() changes nothing; result event, signed lane, 
     for (const badLane of [() => { throw new Error('TEST lane unreadable'); }, () => 'unexpected']) {
       const brokenDelivery = createAgreementCreateDelivery({
         db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: badLane,
-        gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false },
+        gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false },
       });
       assert.throws(() => brokenDelivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) }),
         { code: 'signed_relay_recovery_unavailable' });
@@ -216,7 +215,7 @@ test('any other signed lane is not retired, and nothing is saved', async (t) => 
   });
   await t.test('the lane cannot be read', async (t) => {
     const { s, f } = await boundFlow(t, 'withdrawn'), before = snapshot(s.w.db, f.deliveryId);
-    const unreadable = createAgreementCreateDelivery({ db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: () => { throw new Error('TEST lane unreadable'); }, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false } });
+    const unreadable = createAgreementCreateDelivery({ db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: () => { throw new Error('TEST lane unreadable'); }, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false } });
     assert.throws(() => unreadable.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), proof: spentProof(s.w.db) }), { code: RECOVERY });
     assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
   });
@@ -236,7 +235,7 @@ test('any other signed lane is not retired, and nothing is saved', async (t) => 
 });
 
 test('a delivery is made only with a lane reader', async (t) => {
-  const s = await signedWorld(t), gates = { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false };
+  const s = await signedWorld(t), gates = { purchasesOn: () => true, bindingCause: () => null, stopped: () => false };
   const make = (more) => createAgreementCreateDelivery({ db: s.w.db, starts: s.w.starts, now: s.clock.now, gates, ...more });
   for (const more of [{}, { signedLane: undefined }, { signedLane: null }, { signedLane: 'unsigned' }, { signedLane: {} }]) {
     assert.throws(() => make(more), { name: 'TypeError', message: 'signed_lane_reader_missing' });
@@ -366,7 +365,7 @@ test('Conditions C & D: after pending and after retired, no relay write or grant
         const releaseNow = () => releaseUnsentAgreement({
           act: async () => { actCalls += 1; return { retired: true }; },
           end: () => ({ state: 'ended' }), delivery: w.delivery, signedLane: createSignedLaneReader({ db: w.db }), ops: fakeOps,
-          accountId, wallet: world.wallet.address, now: world.clock.now, pathHeld: () => false,
+          accountId, wallet: world.wallet.address, now: world.clock.now,
         });
         if (withPayment) {
           // The saved payment hash is read back, and a record that cannot be told ends nothing and frees nothing.

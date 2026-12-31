@@ -11,22 +11,18 @@ explicit choices:
    sign-in, wallet or testnet DEM, and they cannot buy anything.
 2. **A live testnet purchase,** started in ChatGPT with the existing tools
    (`search_agents`, `get_listing`, `prepare_purchase`). This uses real
-   Demos testnet transactions up to the commitment hold; the buyer approves each of
+   Demos testnet transactions, up to a paid and delivered report; the buyer approves each of
    their own signatures and transactions in their wallet, and the seller's
    records are written under the operator's authority. The built-in
    live-testnet operator (`src/devnet-demo/operator.mjs`) can be built
    programmatically; both source-owned CLI launchers are retired in v2. Equivalent programmatic compositions supplying the same
    reviewed capabilities can offer it too (see `start_showcase` below).
 
-**Current payment hold:** the shipped ChatGPT composition supplies no
-independent commitment-finality authority. It can write the Agreement and
-seller commitment, but remains at `agreement_pending`: payment approval and
-handoff are unavailable, so it cannot reach report delivery. A node's
-`validation_data` does not establish independent finality. A separately
-reviewed authority is needed to enable those later stages; there is no shipped
-setting that bypasses this gate. There is no injectable callback that can authorize native payment. Tests that
-reach delivery use a separate test policy module; it is excluded from the shipped
-package and does not establish native finality.
+**Payment:** with `DACS_SDK_PURCHASES` on, a purchase goes on to payment after
+the seller commitment is read back and the buyer approves it in the wallet. The
+shipped switch is off. A node's `validation_data` does not establish independent
+finality, so neither the commitment nor the payment is called final. There is no
+injectable callback that can authorize native payment.
 
 Examples never have purchase capability, and choosing the walkthrough never
 prepares a purchase or substitutes fixture data for a real one.
@@ -55,7 +51,7 @@ opens any journal or listener, so a refused value leaves nothing open.
 | Path | Content |
 | --- | --- |
 | `/portal/showcase/` | The two choices, and what "verified" means here |
-| `/portal/showcase/walkthrough.html` | The five stages (Identify, Vet, Negotiate, Settle, Verify) including the current commitment-finality hold and the later gated stages, the checks that stop a bad purchase, and an illustrative receipt |
+| `/portal/showcase/walkthrough.html` | The five stages (Identify, Vet, Negotiate, Settle, Verify) including what is not proven final, the checks that stop a bad purchase, and an illustrative receipt |
 | `/portal/showcase/beyond-fixed-price.html` | What the DACS Standard defines beyond a fixed price (RFQ, sealed bids, other payment rails, the Verify completion bundle), with the Standard, the SDK build and this app in separate columns, plus three labelled examples |
 
 The pages are plain HTML and one stylesheet. They contain no scripts, forms
@@ -88,8 +84,9 @@ are retired and refuse startup.
 
 The MCP instructions describe TP-1 testnet only. With `DACS_SDK_PURCHASES`
 off, `prepare_purchase` says purchases are not enabled. With it on, the
-tool accepts the optional `dacs-sr2-wallet-agreement` protocol. Payment
-is held because independent commitment finality is unavailable.
+tool accepts the optional `dacs-sr2-wallet-agreement` protocol. The user
+approves each payment in their own wallet, and neither the seller commitment nor
+the transfer is proven final.
 
 - **walkthrough:** `realTransactions: false`, `url` is
   `<DACS_PUBLIC_ORIGIN>/portal/showcase/`.
@@ -118,10 +115,9 @@ unchanged. Its module imports only `zod`.
   testnet. The seller's side of the app creates, checks and reads back both
   Vet records; the buyer's side only binds their references into the
   Agreement and does not read them back itself, so the example receipt leaves
-  Vet pending. The shipped live testnet flow holds before payment until independent
-  commitment finality is established. Verify (DACS-5) is also unimplemented
-  in this profile: if an independently authenticated composition reaches
-  delivery, it shows "Report available; completion audit pending". (The app's simulated `dacs-pay-dem` profile does produce DACS-5
+  Vet pending. The shipped live testnet flow pays only after the buyer
+  approves it; independent commitment finality is not established. Verify (DACS-5)
+  is also unimplemented in this profile: a delivered purchase shows "Report available; completion audit pending". (The app's simulated `dacs-pay-dem` profile does produce DACS-5
   completion copies; the pages don't describe it.)
 - The built-in operator's report is configured demonstration content plus a
   purchase-specific settlement reference.

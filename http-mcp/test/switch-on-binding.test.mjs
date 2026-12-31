@@ -1,13 +1,11 @@
 // SDK purchases on: what each purchase route answers after the startup TP-1 binding. A failed binding is latched, and
 // every purchase action answers its bare tp1_* code; the wallet report answers 503 naming that code. After a successful
-// binding, routes that first read the purchase through the passive reader find it, and the hold refuses the purchase
-// actions behind them (switch-on-sessions.test.mjs has the same routes without the hold). The node is a scripted double on an .invalid origin.
+// binding, a wrong link stops at the purchase lookup (switch-on-sessions.test.mjs has the routes behind it). The node is a scripted double on an .invalid origin.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { START_ROUTES, startBody } from './helpers/start-routes.mjs';
@@ -69,38 +67,15 @@ test('with the switch on and the startup binding refused, the recheck and Start 
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test('after a successful startup binding, the recheck, the Start routes and the CREATE challenge, claim and pass answer 409 purchase_path_held, before any Start, buyer session, relay capability or write', async (t) => {
-  const { h, node } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
-  const { user, purchase } = await buyerWithPurchase(h);
-  const reads = node.reads.length;
-  const rows = databaseRows(h.app.db);
-  for (const route of PASSIVE_FIRST_ROUTES) {
-    const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, bodyOf(route, { token: purchase.token, address: user.wallet.address }));
-    assert.deepEqual([answer.status, answer.body.error], [409, 'purchase_path_held'], route);
-  }
-  assert.equal(h.app.services.switchOn.starts.current(purchase.id), null, 'no Start was issued');
-  const createBodies = { challenge: { start: 's', token: purchase.token }, claim: { challengeId: 'c', feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, signature: 's', token: purchase.token },
-    pass: { hash: 'h', history: [], start: 's', token: purchase.token } };
-  for (const [route, body] of Object.entries(createBodies)) {
-    const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/agreement-create/${route}`, body);
-    assert.deepEqual([answer.status, answer.body.error], [409, 'purchase_path_held'], `CREATE ${route}`);
-  }
-  assert.equal(node.reads.length, reads, 'no buyer session was bound');
-  assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
-  assert.equal(databaseRows(h.app.db), rows);
-});
-
-test('after a successful startup binding, a changed purchase link and the link of another purchase answer 404 not_found on the recheck and 409 purchase_path_held on the six Start routes, before any Start, buyer session, relay capability or write', async (t) => {
+test('after a successful startup binding, a changed purchase link and the link of another purchase answer 404 not_found on the recheck and the six Start routes, before any Start, buyer session, relay capability or write', async (t) => {
   const { h, observe } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const { user, purchase } = await buyerWithPurchase(h);
   const other = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address, key: 'other' });
   const check = observe();
   for (const route of PASSIVE_FIRST_ROUTES) {
-    // A Start route answers the hold before it looks up the purchase; switch-on-sessions.test.mjs has its lookup with the hold lifted.
-    const expected = START_ROUTES.includes(route) ? [409, 'purchase_path_held'] : [404, 'not_found'];
     for (const [label, token] of [['changed', 'x'.repeat(purchase.token.length)], ["another purchase's", other.token]]) {
       const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, bodyOf(route, { address: user.wallet.address, token }));
-      assert.deepEqual([answer.status, answer.body.error], expected, `${route}: ${label} link`);
+      assert.deepEqual([answer.status, answer.body.error], [404, 'not_found'], `${route}: ${label} link`);
       check(0);
     }
   }
@@ -108,18 +83,12 @@ test('after a successful startup binding, a changed purchase link and the link o
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
 });
 
-test('after a successful startup binding, the wallet report answers 409 purchase_path_held before a buyer session or node read, and 404 not_found for a purchase with no proven buyer session, with nothing written', async (t) => {
+test('after a successful startup binding, the wallet report answers 404 not_found for a purchase with no proven buyer session, with no buyer session or node read and nothing written', async (t) => {
   const { h, node, observe } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
-  const own = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'own' });
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const rows = databaseRows(h.app.db);
   const check = observe();
-  const report = await postJson(h, `/portal/api/purchase/${own.id}/report`, { token: own.token, txHash: TX_HASH });
-  check(0);
-  assert.deepEqual([report.status, report.body.error, report.body.details?.reason, report.body.cause], [409, 'purchase_path_held', undefined, undefined]);
-  assert.deepEqual(node.reads, Array(2).fill('getBlockByNumber'));
-  assert.equal(databaseRows(h.app.db), rows);
   const unproven = await postJson(h, `/portal/api/purchase/${crossed.id}/report`, { token: crossed.token, txHash: TX_HASH });
   check(0);
   assert.deepEqual([unproven.status, unproven.body.error, unproven.body.cause], [404, 'not_found', undefined]);

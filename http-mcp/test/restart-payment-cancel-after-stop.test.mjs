@@ -1,6 +1,5 @@
 // The cancel from the chat of a payment that stopped before signing, in the app itself, after a start under the stop file saved
 // the purchase's own pause and a later start came without the file.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { unlinkSync, writeFileSync } from 'node:fs';

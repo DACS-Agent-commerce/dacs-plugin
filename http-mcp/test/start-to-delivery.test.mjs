@@ -1,7 +1,6 @@
 // One purchase from its handed-out payment to the settled or cancelled purchase, over the enabled app: the shipped wallet session
 // signs and sends through the mounted relay, and the page's routes and both status tools read what is known. The node is a
 // double, and the steps before the payment are those of the world's helpers.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';

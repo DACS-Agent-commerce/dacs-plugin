@@ -115,7 +115,7 @@ export function gateway() {
  * verification with its wallet and result), `entries` (each service call with its arguments, scope and outcome), `lookups`
  * (each delegated resolution), `policies` (each policy call, by the gate or the client), `sends` (each seller request), `factory` (each protocol factory call and its protocol) and
  * `forbidden` (calls of a member no test may reach). With `automaticRecheck` the page's `auto/recheck` route is mounted over
- * the composition's own reader, as it is once the purchase path is open; `reserved` then lists each recovery reservation.
+ * the composition's own reader; `reserved` then lists each recovery reservation.
  * With `relayed` the buyer's payment source is the client's keyless one, which sends nothing, and a stand-in answers for the relay
  * whether it took a signed payment: `'signed'` once `pay` sent it, else `'unsigned'`; `laneAsked` lists each question. A payment
  * handed to the page then gets the app's own relay capability, and its payment grant in the same transaction, as in the app.
@@ -172,12 +172,13 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
   const signer = { claim: seller.claim, sign: (bytes) => seller.signBytes(bytes) };
 
   const tracedOps = { ...ops, get(...args) { tell('read'); return ops.get(...args); }, getByHandoff(...args) { tell('read'); return ops.getByHandoff(...args); } };
-  const buyerFor = buyerResolver({ ops: tracedOps, accounts, now });
+  // The shipped resolver also asks the client whether an ended link still reads; here the session's own service answers that itself.
+  const buyerFor = buyerResolver({ ops: tracedOps, accounts, now, readback() {} });
   const build = sessionBuilder(buildSession);
   // The sessions of the shipped composition, with no session source to dispose of: this world's journals close with it.
   const sessions = createBuyerSessions({ live: ({ accountId, wallet, link }) => accounts.walletOwner(wallet) === accountId && accounts.walletLinkGeneration(wallet) === link,
     linkOf: accounts.walletLinkGeneration, shuttingDown: () => false, dispose: async () => {}, build });
-  const gate = createSellerActionGate({ db, ops: tracedOps, accounts, now, buyerFor, open: sessions.open, lookup: sessions.lookup });
+  const gate = createSellerActionGate({ db, ops: tracedOps, accounts, now, buyerFor, open: sessions.open, lookup: sessions.lookup, stopped });
   const buildProtocolForBuyer = createProtocolSlot({ sessionOf: gate.sessionOf, createProtocolPurchases(...args) {
     world.factory.calls.push(args);
     if (world.factory.fault) throw world.factory.fault;
@@ -334,7 +335,7 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
       return settled(accountId, wallet).portalOperation(operationId, token);
     } });
   const dispatch = (through) => async (action, args) => {
-    const { accountId, wallet } = buyerFor(args);
+    const { accountId, wallet } = buyerFor(args, action);
     return through({ accountId, wallet, action, args });
   };
   const act = dispatch(gate.dispatchBuyerAction);
@@ -346,7 +347,7 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
   if (automaticRecheck) {
     world.reserved = [];
     facade.verifyDeal = createPassiveReaders({ ops: tracedOps, accounts, now, open: sessions.open, lookup: sessions.lookup, settled: sessions.settled, tokens: new WeakMap(), off: {}, held: new Map(),
-      buildReader: () => ({ verifyDeal: forbid('passive verifyDeal') }), pathHeld: () => false, admitEffect: (effect) => { world.reserved.push(effect); },
+      buildReader: () => ({ verifyDeal: forbid('passive verifyDeal') }), admitEffect: (effect) => { world.reserved.push(effect); },
       dispatchRecheck: gate.dispatchBuyerRecheck }).readers.verifyDeal;
   }
   Object.assign(world, { facade, slotInputs, begin: dispatch(gate.dispatchBuyerBegin) });

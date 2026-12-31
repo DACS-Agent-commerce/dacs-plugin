@@ -175,14 +175,14 @@ test('createApp refuses a router factory map that is missing a router, has one t
   }
 });
 
-test('with the switch on, the CREATE delivery gate reads KILL on every call: present answers writes_stopped, absent leaves the purchase hold, and a failed startup binding answers its own code', async (t) => {
+test('with the switch on, the CREATE delivery gate reads KILL on every call: present answers writes_stopped, absent leaves it open, and a failed startup binding answers its own code', async (t) => {
   const { h } = await switchOnHarness(t);
   const { delivery } = h.app.services.switchOn.createSwitchOnEvidencePorts({ journal: processJournal(h) });
-  assert.equal(delivery.gate(), 'purchase_path_held');
+  assert.equal(delivery.gate(), null);
   writeFileSync(join(h.dataDir, 'KILL'), '');
   assert.equal(delivery.gate(), 'writes_stopped');
   rmSync(join(h.dataDir, 'KILL'));
-  assert.equal(delivery.gate(), 'purchase_path_held');
+  assert.equal(delivery.gate(), null);
   const failed = (await switchOnHarness(t, { node: tp1Node({ chainIdentity: FIXTURE_CHAIN }) })).h;
   assert.equal(failed.app.services.switchOn.createSwitchOnEvidencePorts({ journal: processJournal(failed) }).delivery.gate(), 'tp1_connection_unverified');
 });

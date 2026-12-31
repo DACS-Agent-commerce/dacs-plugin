@@ -13,8 +13,7 @@
 // answers the Agreement draft, and `sign` takes the Agreement signature. Each
 // runs the client's own step for it, with every check that step makes, and
 // answers from the purchase as saved afterwards. They need the inputs of a
-// server with SDK purchases on and, like every purchase action, an open
-// purchase path: while it is held they refuse before they read the purchase.
+// server with SDK purchases on.
 //
 // They add one binding: a short-lived Start record per purchase, tied to the
 // purchase, its account, the bound wallet and the terms hash, with the one step
@@ -35,7 +34,6 @@ import { SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
 import { intentProfile } from '../../public/portal-intent/intent.mjs';
 import { sameWireProfile } from '../../public/portal/tp1-profile.mjs';
-import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { invokeBuyerBegin } from '../sdk/switch-on.mjs';
 import { decodeSignature } from '../wallet/demos-signature.mjs';
 import { handoffExpiry } from '../wallet/relay-access.mjs';
@@ -242,8 +240,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       if (operation.status === 'agreement_pending' && !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now()))) throw timeOver();
       return operation;
     }
-    // The body and the purchase hold come before any read of the purchase.
-    const checks = (action) => ({ beforeRead(req) { req.startBody = readBody(action, req.body); if (readPurchase) assertPurchasePathOpen(); } });
+    // The body is checked before any read of the purchase.
+    const checks = (action) => ({ beforeRead(req) { req.startBody = readBody(action, req.body); } });
 
     /** Selects the buyer's session, saves the begin message if none is, and reads the nonce; each result counts only while the Start does. `resume` is the click's. */
     async function prepareStart(first, token, operation, automatic, resume) {
@@ -324,8 +322,7 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         async call(name, more = {}) {
           let result;
           try { result = await clientStep(record, token, name, more); } catch (caught) {
-            const held = caught?.code === 'purchase_path_held' && purchasePathHeld();
-            const error = sessionError(caught, () => held || stopGuard?.stoppedNow() ? null : authenticated(id, token), operation);
+            const error = sessionError(caught, () => stopGuard?.stoppedNow() ? null : authenticated(id, token), operation);
             // The client's own stop saves the pause, also when the stop is gone by now or a newer Start replaced this one.
             if (SDK_STOP_CODES.has(error?.code) && !isSellerRefusal(error)) stopGuard?.commitObservation({ operationId: id, route: `intent/${action}`, cause: error.code });
             current();

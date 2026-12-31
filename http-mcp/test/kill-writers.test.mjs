@@ -858,7 +858,7 @@ test('explicit ordinary portal routes remove a saved pause only when accepted, a
     }
     for (const [label, err] of [
       ['wrong_wallet', new OperationError('wrong_wallet', 'connect the wallet bound to this purchase')],
-      ['purchase_path_held', new OperationError('purchase_path_held', 'purchase path is held')],
+      ['agreement_mode_required', new OperationError('agreement_mode_required', 'the Agreement mode is required')],
     ]) {
       refuseWith = err;
       const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
@@ -1048,7 +1048,7 @@ test('a request of the buyer whose client call meets the stop saves the pause on
 
     // Another refusal, also a seller's own with the same code, is no stop of this server.
     world.db.prepare('DELETE FROM stop_suspensions').run();
-    for (const [error, answered] of [[new OperationError('purchase_path_held', 'TEST'), 'purchase_path_held'], [new SellerRefusedError('writes_stopped', 'TEST', 409), 'seller_refused']]) {
+    for (const [error, answered] of [[new OperationError('invalid_state', 'TEST'), 'invalid_state'], [new SellerRefusedError('writes_stopped', 'TEST', 409), 'seller_refused']]) {
       thrown = error;
       const res = await send(p.token);
       assert.deepEqual([res.status, res.body.error, rows()], [409, answered, []], `${route}: ${answered}`);
@@ -1125,10 +1125,10 @@ test("a wallet report that the seller refuses is not taken for a report this ser
   const server = await listenApp(world.app), p = world.seed('seller-report', { status: 'payment_handoff' });
   t.after(() => server.close());
   const report = async (error) => { thrown = error; const { status, body } = await postRaw(server.origin, `/portal/api/purchase/${p.id}/report`, { token: p.token, txHash: HASH_A }); return [status, body]; };
-  for (const code of ['sdk_purchases_off', 'profile_not_admitted', 'tp1_test', 'purchase_path_held', 'recovery_held']) {
+  for (const code of ['sdk_purchases_off', 'profile_not_admitted', 'tp1_test', 'recovery_held']) {
     assert.deepEqual(await report(new OperationError(code, SELLER_TEXT, { status: 403 })), [409, sellerAnswer(code, { status: 403 })], code);
     const [status, own] = await report(new OperationError(code, 'TEST', code === 'recovery_held' ? { cause: 'recovery_readback_only' } : undefined));
-    if (/_held$/.test(code)) assert.deepEqual([status, own.verification, own.id], [200, null, p.id], code);
+    if (code === 'recovery_held') assert.deepEqual([status, own.verification, own.id], [200, null, p.id], code);
     else assert.deepEqual([status, own.error, own.details], [503, 'not_configured', { reason: code }], code);
   }
 });

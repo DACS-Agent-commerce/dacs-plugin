@@ -1,6 +1,5 @@
 // What the page and the chat say of a purchase at a changed node whose network is not proven, and what a check answers that a stop
 // ends: the reason of a hold, beside a reading of the node, and for a payment that is still open.
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';

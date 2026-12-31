@@ -1,7 +1,6 @@
 // The cancel of a purchase whose wallet was linked to the same account again, while a record of a payment is saved beside a status
 // from before the payment: a relay grant, the event of a handout, a wallet report, or a record that cannot be read. Each is written
 // by the test, because no step of the app leaves it there. Also a saved pause, and the open mark of a handout that was not made.
-import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 

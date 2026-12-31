@@ -1,4 +1,3 @@
-import './lift-purchase-hold.mjs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';

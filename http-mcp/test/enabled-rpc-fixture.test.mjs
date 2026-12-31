@@ -23,7 +23,6 @@ import { accountOf, capturedClient } from './helpers/switch-on-world.mjs';
 import {
   RECORDED_RPC_ORIGIN,
   TP1_REVIEWED_BLOCK_TWO_HASH,
-  assertShippedForm,
   enabledConfig,
   recorderNamespace,
   startEnabledRpcFixture,
@@ -84,9 +83,7 @@ test('a harness whose first start fails leaves no listening server or data direc
   assert.deepEqual(readdirSync(tempRoot), [relative(tempRoot, callerDir)], 'caller-supplied data dir is kept');
 });
 
-test('enabled fixture validity: captures, identity, limits, shipped form, recorder handoff and source import guard', async (t) => {
-  assertShippedForm();
-
+test('enabled fixture validity: captures, identity, limits, recorder handoff and source import guard', async (t) => {
   // Addition beyond the card: product modules must never import the test RPC adapter.
   for (const file of listFiles(join(HTTP_MCP_ROOT, 'src'))) {
     const source = readFileSync(file, 'utf8');
@@ -176,7 +173,6 @@ test('enabled fixture validity: captures, identity, limits, shipped form, record
 });
 
 test('a Listing is read back through the injected fetch, and a purchase without the Agreement mode is refused and leaves nothing behind', async (t) => {
-  assertShippedForm();
   const cleanups = cleanupStack();
   t.after(() => cleanups.run());
   const chain = await startChainFixture();

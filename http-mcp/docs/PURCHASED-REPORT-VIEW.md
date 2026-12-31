@@ -174,7 +174,10 @@ format characters. Read the report itself in the escaped seller-content block.
 ## Status changes
 
 Report availability and delivery evidence have separate labels. Evidence can be
-pending, rejected, deferred or unknown while the report remains available. Native
+pending, rejected, deferred or unknown while the report remains available. While a
+delivery record is not there yet, the view says that it is not read back yet and that
+a later check reads it. A missing record does not show that the seller publishes none.
+Only the purchase profile can say that ("Not published in this purchase profile"). Native
 report readback represents one node's inclusion observation, without independent
 finality. Fixture reports remain explicitly SIMULATED; demo scope cannot become
 native from a storage address alone. Report availability does not establish

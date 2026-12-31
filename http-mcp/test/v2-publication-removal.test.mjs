@@ -6,7 +6,6 @@ import { linkedUser } from './helpers/flows.mjs';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { SCOPES, RESOURCE_SCOPES, SCOPE_DESCRIPTIONS } from '../src/auth/scopes.mjs';
 import { TP1_INSTRUCTION_LINES } from '../src/mcp/tp1-text.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 
 const removed = ['register_agent', 'get_agent_status', 'verify_agent_publication'];
 for (const flags of [{}, { showcasePublicationView: true }, { showcasePublicationView: true, showcaseReportView: true }, { showcasePublicationView: true, showcaseLedger: true }]) {
@@ -42,8 +41,7 @@ test('v2 routes historical publication cancellation only to the owner recovery s
   assert.equal(calls, 1);
 });
 
-test('the cancel tool offers a purchase only when purchases are enabled, and the held server instructions a publication only', (t) => {
-  assert.equal(purchasePathHeld(), true);
+test('the cancel tool offers a purchase only when purchases are enabled, and the server instructions name both', (t) => {
   const server = createMcpServerFactory({ config: { publicOrigin: 'https://plugin.example' }, services: {}, logger: { info() {}, error() {} } })();
   t.after(() => server.close());
   const { title, description } = server._registeredTools.cancel_wallet_handoff;

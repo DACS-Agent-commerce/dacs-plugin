@@ -4,7 +4,6 @@ import { registerHooks } from 'node:module';
 import { writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRestartCheck as restartCheck } from '../src/sdk/restart-readback.mjs';
-import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 
 export { RECHECK_BOUNDS, startRestartReadback } from '../src/sdk/restart-readback.mjs';
 
@@ -27,7 +26,6 @@ test('the app checks for a stop at restart release and remembers it after the fi
   const { switchOnHarness } = await import('./helpers/switch-on-world.mjs');
   const { seedPurchase } = await import('./helpers/relay-world.mjs');
   const { h } = await switchOnHarness(t);
-  assert.equal(purchasePathHeld(), true);
   const { db } = h.app, file = join(h.config.dataDir, 'KILL');
   const rows = () => db.prepare('SELECT operation_id, route, cause FROM stop_suspensions ORDER BY operation_id').all().map(row => Object.values(row));
   for (const operationId of ['first', 'second']) seedPurchase(db, { operationId });
