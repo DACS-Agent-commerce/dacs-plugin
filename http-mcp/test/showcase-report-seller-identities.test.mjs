@@ -37,7 +37,8 @@ const LISTINGS_SHA256 = {
 const REPORT_HTML = uiHtml(uiResources({ reportView: true }).find((r) => r.uri === REPORT_STATUS_RESOURCE_URI));
 const base = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32) };
 // TP-1 instructions followed by the report guidance, identical across identity switches.
-const REPORT_INSTRUCTIONS_SHA256 = '26b76a331728cb09f8ed3f16c140aaaf92eb5f112bdfd6807d4507203f7da5e5';
+// The instructions name what the start approval allows and how to look up a purchase after a lost answer.
+const REPORT_INSTRUCTIONS_SHA256 = '2cfde05d6d8e4022e270b5787b7ebee473e3c8daca80a3020f2125229b7f4516';
 
 async function surface(config) {
   const server = createMcpServerFactory({ config: { publicOrigin: 'https://plugin.example', ...config }, services: { accounts: {}, agents: {} }, logger: { info() {}, error() {} } })();

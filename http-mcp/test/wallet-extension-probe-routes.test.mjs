@@ -15,7 +15,8 @@ const hash = (v) => createHash('sha256').update(v).digest('hex');
 // portal.js and portal.css include the purchased report view, which renders
 // only when the shell carries data-showcase-report-view (DACS_SHOWCASE_REPORT_VIEW=1).
 const legacy = {
-  'index.html': '24c427d8701f35ce2510ef128679aaf3d96851f7bf7cd61d780df6043dde009e',
+  // The note of the embedded wallet has an id, so that the page can say which wallet pays on this server.
+  'index.html': 'b071ab9c3cb82f5bf0afe83d19f0b0a0dc7130aa08568778342902b52293c437',
   // With the showcase ledger's import and its two mounts (they render nothing while DACS_SHOWCASE_LEDGER is off),
   // the seller identity panel (DACS_SELLER_IDENTITIES, off by default), the Agreement plan
   // step's status check after a plan-step error, and its warning kept to a step that may still run,
@@ -79,7 +80,9 @@ const legacy = {
   // Show the saved next step while the seller checks a verified payment.
   // After the approval the page shows the server's own refusal over the fee limit.
   // It says when a delivery is not confirmed yet, names a missing delivery record as not read back yet, and says that a report verifies only when it did.
-  'portal.js': 'c213966dd92c589fc8bb9d68fbd237ee36d2256a41caa343adffa146362b5281',
+  // The page says which wallet pays on this server, limits the time of each read of a re-check, and says when a check ended without an answer.
+  // It names what is saved for the order and the delivery, and says that the price was not sent where nothing was paid.
+  'portal.js': '213fe9b2694f301e38356b16184048d128dd1faf0fb0728e683736ff89b809e4',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

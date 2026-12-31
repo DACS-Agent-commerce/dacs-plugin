@@ -359,11 +359,11 @@ test('closing buying via DACS_SDK_PURCHASES=off requires DACS_EMBEDDED_WALLET_WR
   for (const id of [onState.operationId, ...syntheticIds]) assert.ok(!logText.includes(id), `log must not contain order id ${id}`);
   assert.ok(!logText.includes(walletAddress), 'log must not contain buyer wallet address');
 
-  const server = offApp.app.listen(0, 'localhost');
+  const server = offApp.app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const { port } = server.address();
   try {
-    const health = await (await fetch(`http://localhost:${port}/health`)).json();
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
     assert.deepEqual(health.sdkPurchases, {
       switch: 'off',
       evidence: 'unavailable',
@@ -473,11 +473,11 @@ test('stopped first by KILL then closed with DACS_SDK_PURCHASES=off counts pause
   for (const id of [p.operationId, ...syntheticIds]) assert.ok(!logText.includes(id), `log must not contain order id ${id}`);
   assert.ok(!logText.includes(walletAddress), 'log must not contain buyer wallet address');
 
-  const server = offApp.app.listen(0, 'localhost');
+  const server = offApp.app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const { port } = server.address();
   try {
-    const health = await (await fetch(`http://localhost:${port}/health`)).json();
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
     assert.deepEqual(health.sdkPurchases, {
       switch: 'off',
       evidence: 'unavailable',
@@ -531,11 +531,11 @@ test('a single paid-undelivered order paused by sellerSuspension is still counte
   assert.ok(!logText.includes('pur_only_paused'));
   assert.ok(!logText.includes('wallet_only_paused'));
 
-  const server = offApp.app.listen(0, 'localhost');
+  const server = offApp.app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const { port } = server.address();
   try {
-    const health = await (await fetch(`http://localhost:${port}/health`)).json();
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
     assert.deepEqual(health.sdkPurchases, {
       switch: 'off',
       evidence: 'unavailable',
@@ -600,11 +600,11 @@ test('starting with DACS_SDK_PURCHASES=off while KILL is present counts pauses s
     assert.ok(!logText.includes(id), `log must not contain ${id}`);
   }
 
-  const server = offApp.app.listen(0, 'localhost');
+  const server = offApp.app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const { port } = server.address();
   try {
-    const health = await (await fetch(`http://localhost:${port}/health`)).json();
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
     assert.equal(health.writes, 'stopped');
     assert.deepEqual(health.sdkPurchases, {
       switch: 'off',
