@@ -131,11 +131,13 @@ See `.env.example`, which contains placeholders only. Required settings:
 - `DACS_OAUTH_COOKIE_KEYS`, needed for built-in auth;
 - `DACS_DATA_DIR`, on persistent storage.
 
-The database in `DACS_DATA_DIR` has store version 5. A file of another version is refused and not changed, and the start
-message says whether an earlier file holds an unfinished purchase. Keep that file and the wallet journal
+The database in `DACS_DATA_DIR` has store version 5. An earlier file without an unfinished purchase is set aside, and a new
+one starts. A purchase that ended without being paid counts as finished only when no payment request and no signed grant went out. After that accounts, wallet links and saved one-time keys start anew, the wallet's own record of payments
+(`wallet-journal.sqlite`) stays in use, and the old file is kept under its new name. Any other file of another version is refused and not changed, and the start
+message names the unfinished purchases of an earlier file. Keep that file and the wallet journal
 `wallet-journal.sqlite` next to it, together. The journal records what each wallet has already signed and sent. Without it
 an unfinished purchase can be neither checked nor finished, and a wallet could be asked to sign a second time. Finish every open
-purchase with the earlier version first, then start this version with a new `DACS_DATA_DIR`. See
+purchase with the earlier version first, then start this version again. See
 [`docs/agreement-create-delivery.md`](docs/agreement-create-delivery.md#upgrade).
 
 `DACS_DIRECTORY_ORIGIN` and `DACS_CHAIN_RPC_URL` are optional. If either is unset, the dependent tools report `not_configured`. They never fall back to fixtures.

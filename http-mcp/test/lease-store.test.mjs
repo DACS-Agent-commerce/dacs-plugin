@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase } from '../src/store/database.mjs';
@@ -63,16 +63,18 @@ for (const kind of ['create', 'pay']) {
   });
 }
 
-test('a database of another version stays unchanged and its message says how to start without it', t => {
+test('a database of an earlier version without a purchase is set aside unchanged and a new one starts', t => {
   const dir = mkdtempSync(join(tmpdir(), 'lease-store-')), path = join(dir, 'app.sqlite');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const db = openDatabase(path);
   db.exec("UPDATE meta SET value='4' WHERE key='schema_version'; PRAGMA wal_checkpoint(TRUNCATE)");
   db.close();
   const before = readFileSync(path);
-  assert.throws(() => openDatabase(path), { code: 'unsupported_state_schema_version',
-    message: /version 4; expected 5\. An earlier version made this app database, so this version cannot open it\. Nothing in the file was changed\. It holds no unfinished purchase\. Keep the whole data directory: the wallet journal in it .* Start this version with a new data directory\.$/ });
-  assert.deepEqual(readFileSync(path), before);
+  const next = openDatabase(path);
+  try { assert.equal(next.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value, '5'); } finally { next.close(); }
+  assert.deepEqual(readdirSync(dir).sort(), ['app.sqlite', 'app.sqlite.v4.older']);
+  // Only the two header bytes that name the journal mode, and SQLite's own change counters, can differ.
+  assert.deepEqual(readFileSync(path + '.v4.older').subarray(100), before.subarray(100));
 });
 
 test('a returned Agreement keeps its identity across replacement statements', t => {

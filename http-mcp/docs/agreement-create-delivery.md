@@ -104,6 +104,18 @@ requires its original `wallet-journal.sqlite` on startup.
 
 ## Upgrade
 
+From `http-mcp/`, check the old app database before upgrading. Pass the path to the
+store, keeping it with its side files.
+
+```sh
+node --disable-warning=ExperimentalWarning bin/dacs-check-v4-orders.mjs /path/to/dacs-chatgpt.sqlite
+```
+
+The check prints the total and counts by state. Unknown states count as open under
+`unknown`. Exit 0 means no open orders. Exit 2 means there are open orders. Exit 1
+means the check could not give a count. If the file is changing or has pending SQLite
+files, close the old app cleanly and retry. Never delete those files to run the check.
+
 Schema version 5 requires the two times of a signed relay grant (`given_back_at` and
 `lease_ended_at`) with the triggers that fix their order and refuse every later use of the
 grant, and the trigger that compares a payment's whole record before a cancellation
@@ -123,18 +135,30 @@ It preserves the database and WAL bytes. SQLite may create or update the shared
 `-shm` index, and the server sets private file permissions before inspection.
 Startup names the stored version when it can display it.
 
-For an earlier version the message says how many unfinished purchases the file holds:
-those that are not final, those that are paid but not completed, and those whose Agreement
+An earlier version's file without an unfinished purchase is set aside when no other process
+has it open. It gets the name `<file>.v<version>.older` in the same folder, with a number
+behind it when that name is taken, and a new database starts in its place. Startup says so
+and names the new file name:
+
+- Accounts, wallet links and saved one-time keys start anew.
+- The wallet's own record of payments, `wallet-journal.sqlite`, stays in use.
+- The old file is kept under its new name, neither converted nor deleted.
+
+A file with an unfinished purchase is refused, and the message names those purchases:
+those that are not final, those whose payment failed or did not match, those that ended after
+a payment request went out, those that are paid but not completed, and those whose Agreement
 CREATE is still in doubt by the records that decide whether the server frees a wallet. A
+cancelled, superseded or expired purchase counts as finished only when the file holds no
+payment request and no signed grant for it. A
 stored wallet result is no outcome, a `retired` counts only with its whole proof, and a
 saved claim without its delivery row is in doubt. An expired purchase with a saved
-Agreement or anchor claim still counts as unfinished. A paid protocol purchase can still
+Agreement, anchor claim or wallet receipt still counts as unfinished. A paid protocol purchase can still
 need work after a delivery rejection. With protocol terms, a bundle rejection or a
 completed stage with buyer copy readback counts as finished. If the purchases cannot be
 read, or a later version made the file, the message says so; treat the file as holding an
 unfinished one.
 
-What to do:
+What to do after a refusal:
 
 1. Keep the old directory whole, with its database and `wallet-journal.sqlite` together,
    and the app database with its side files when `DACS_DATABASE_PATH` points elsewhere.
@@ -144,10 +168,10 @@ What to do:
    Agreement CREATE, because the new directory does not know what the wallets already sent.
    If one cannot be finished, keep the old folder and the old version for it, and do not
    buy with that wallet in the new one.
-3. Stop the old build. Even with no unfinished purchase,
-   this version cannot open the older store. Start it with a new
-   data directory and a fresh database. Unset or update `DACS_DATABASE_PATH`, and copy only
-   `participant-enrollment.json` to the new directory.
+3. Stop the old build. Once every purchase is finished, start this version with the same
+   directory: it sets the older file aside. While one cannot be finished, start this version
+   with a new data directory and a fresh database instead. Unset or update
+   `DACS_DATABASE_PATH`, and copy only `participant-enrollment.json` to the new directory.
 
 ## Retirement
 

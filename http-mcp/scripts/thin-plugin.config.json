@@ -125,6 +125,15 @@
           "registration": "start_showcase"
         }
       ]
+    },
+    {
+      "name": "look_for_payment",
+      "modules": [
+        {
+          "file": "src/mcp/payment-search.mjs",
+          "registration": "look_for_payment"
+        }
+      ]
     }
   ]
 }

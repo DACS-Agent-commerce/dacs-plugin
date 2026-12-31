@@ -163,7 +163,7 @@ test(PROBE_TITLE, async (t) => {
   });
 });
 
-test('the acceptance of the real http-mcp graph needs a finished scan of the twelve tools and src/app.mjs, and accepts a product violation without hiding it', async (t) => {
+test('the acceptance of the real http-mcp graph needs a finished scan of the thirteen tools and src/app.mjs, and accepts a product violation without hiding it', async (t) => {
   const finding = (rule, detail = '') => ({ rule, file: 'src/other.mjs', line: 1, detail, chainKind: 'inventory', chain: ['src/other.mjs'], entry: null });
   const passing = () => ({
     schemaVersion: 1, plugin: 'http-mcp', status: 'pass', cause: null, runIdentity: 'a'.repeat(32),

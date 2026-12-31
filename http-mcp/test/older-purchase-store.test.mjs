@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,12 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { PURCHASE_STATE_SCHEMA, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { openDatabase, SCHEMA_VERSION } from '../src/store/database.mjs';
 
-const OPEN = ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported', 'payment_uncertain'];
-const FINISHED = ['agreement_rejected', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'settled_verified'];
+const OPEN = ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported', 'payment_uncertain', 'payment_failed', 'payment_mismatch'];
+const FINISHED = ['agreement_rejected', 'expired', 'terms_changed', 'cancelled', 'superseded', 'settled_verified'];
 const reason = (version, held, { maker = 'An earlier', files = '' } = {}) => `unsupported state schema version ${version}; expected ${SCHEMA_VERSION}. ${maker} version made this app database, so this version cannot open it. ` +
   `Nothing in the file was changed. ${held} Keep the whole data directory${files}: the wallet journal in it (wallet-journal.sqlite) records what each wallet has already signed and sent, ` +
   'and without it an unfinished purchase can be neither checked nor finished.';
-const HOLDS_ONE = 'It holds 1 unfinished purchase.', HOLDS_NONE = 'It holds no unfinished purchase.';
+const HOLDS_ONE = 'It holds 1 unfinished purchase: open-order.', IN_USE = 'It holds no unfinished purchase, but it is still in use or its folder cannot be written, so it was not set aside.';
+const SET_ASIDE = Symbol('set aside');
 const UNREAD = 'Its purchases could not be read, so treat it as holding an unfinished one.';
 const finish = (kept = 'the old folder and the old version') => `First finish every open purchase with the version that made the file. If one cannot be finished, keep ${kept} for it, ` +
   'and do not buy with that wallet in the new one.';
@@ -35,30 +36,68 @@ function store(t, { version = 3, mode = 'DELETE' } = {}) {
   t.after(() => { if (db.isOpen) db.close(); });
   db.exec(`PRAGMA journal_mode = ${mode};
     CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE operations (kind TEXT, status TEXT, terms TEXT, state TEXT)`);
+    CREATE TABLE operations (id TEXT, kind TEXT, status TEXT, terms TEXT, state TEXT);
+    CREATE TABLE operation_events (operation_id TEXT, type TEXT);
+    CREATE TABLE write_coordinates (operation_id TEXT)`);
   db.prepare("INSERT INTO meta VALUES ('schema_version', ?)").run(String(version));
-  const insert = db.prepare('INSERT INTO operations VALUES (?, ?, ?, ?)');
-  const add = (status, { kind = 'purchase', terms = '{}', state = '{}' } = {}) => insert.run(kind, status, terms, state);
+  const insert = db.prepare('INSERT INTO operations VALUES (?, ?, ?, ?, ?)');
+  const add = (status, { id = 'open-order', kind = 'purchase', terms = '{}', state = '{}' } = {}) => insert.run(id, kind, status, terms, state);
   return { path, db, add };
 }
 
+// Another process reads the files. Reading one here would drop the locks that an open connection of this process holds on it.
+const READ = `const fs = require('node:fs'), dir = process.argv[1];
+  const names = fs.readdirSync(dir).filter(name => name !== 'state.sqlite-shm').sort();
+  console.log(JSON.stringify(names.map(name => [name, fs.readFileSync(dir + '/' + name, 'base64')])));`;
+function contents(path) {
+  const child = spawnSync(process.execPath, ['-e', READ, dirname(path)], { encoding: 'utf8', maxBuffer: 2 ** 26 });
+  assert.equal(child.status, 0, child.stderr);
+  return JSON.parse(child.stdout);
+}
+
 function unchanged(path, check) {
-  const dir = dirname(path);
-  const names = () => readdirSync(dir).filter(name => name !== 'state.sqlite-shm').sort();
-  const before = new Map(names().map(name => [name, readFileSync(join(dir, name))]));
+  const before = contents(path);
   try {
     check();
   } finally {
-    assert.deepEqual(names(), [...before.keys()]);
-    for (const [name, bytes] of before) assert.ok(bytes.equals(readFileSync(join(dir, name))), name);
+    const after = contents(path);
+    assert.deepEqual(after.map(([name]) => name), before.map(([name]) => name));
+    for (const [i, [name, bytes]] of before.entries()) assert.ok(bytes === after[i][1], name);
   }
 }
 
-function refused(path, message = INSTRUCTION) {
-  unchanged(path, () => assert.throws(() => openDatabase(path), { code: VERSION_CODE, message }));
+// A file without an open order gets another name with the same rows, its wallet journal stays, and a new store is in its place.
+function setAside(path, version = 3) {
+  const dir = dirname(path), journal = readFileSync(join(dir, 'wallet-journal.sqlite'));
+  const rows = file => { const db = new DatabaseSync(file, { readOnly: true }); try { return db.prepare('SELECT * FROM operations').all(); } finally { db.close(); } };
+  const before = rows(path), db = openDatabase(path);
+  try {
+    assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, String(SCHEMA_VERSION));
+    assert.equal(db.prepare('SELECT count(*) AS n FROM operations').get().n, 0);
+  } finally { db.close(); }
+  assert.deepEqual(rows(`${path}.v${version}.older`), before);
+  assert.deepEqual(readFileSync(join(dir, 'wallet-journal.sqlite')), journal);
 }
 
-const versionMessage = version => `${reason(version, HOLDS_NONE)} Start this version with a new data directory.`;
+test('the start says what begins anew, what stays in use and where the old file is', t => {
+  const { path, db, add } = store(t), lines = [];
+  add('cancelled');
+  db.close();
+  t.mock.method(process.stderr, 'write', text => { lines.push(text); return true; });
+  openDatabase(path).close();
+  assert.equal(lines.length, 1);
+  const entry = JSON.parse(lines[0]);
+  assert.equal(entry.level, 'warn');
+  assert.equal(entry.event, 'older_database_set_aside');
+  assert.equal(entry.version, '3');
+  assert.equal(entry.kept, path + '.v3.older');
+  assert.equal(entry.message, "No unfinished purchase was found; a new database was started. Accounts, wallet links and saved one-time keys start anew. The wallet's own record of payments (wallet-journal.sqlite) stays in use.");
+});
+
+function refused(path, message = INSTRUCTION) {
+  if (message === SET_ASIDE) return setAside(path);
+  unchanged(path, () => assert.throws(() => openDatabase(path), { code: VERSION_CODE, message }));
+}
 
 test('the store cases cover the purchase statuses of the installed client', () => {
   assert.deepEqual([...OPEN, ...FINISHED].sort(), Object.keys(PURCHASE_STATUS_HELP).sort());
@@ -67,7 +106,7 @@ test('the store cases cover the purchase statuses of the installed client', () =
 for (const status of OPEN) {
   test(`an older store with a purchase in ${status} directs the operator to the version that made it`, t => {
     const { path, db, add } = store(t, { mode: 'PERSIST' });
-    add('cancelled');
+    add('cancelled', { id: 'ended' });
     add(status);
     db.close();
     refused(path);
@@ -75,25 +114,48 @@ for (const status of OPEN) {
 }
 
 for (const status of FINISHED) {
-  test(`an older store with a finished ${status} purchase keeps the version response`, t => {
+  test(`an older store with a finished ${status} purchase is set aside`, t => {
     const { path, db, add } = store(t);
     add(status);
     db.close();
-    refused(path, versionMessage(3));
+    refused(path, SET_ASIDE);
   });
 }
+
+// These files have no table of Agreement requests or relay grants yet.
+for (const [name, trace] of [['a saved payment', "INSERT INTO write_coordinates VALUES ('open-order')"],
+  ['the event of its handout', "INSERT INTO operation_events VALUES ('open-order', 'payment_handoff')"]]) {
+  test(`an older store with an ended purchase and ${name} is refused`, t => {
+    for (const status of ['cancelled', 'superseded', 'expired', 'terms_changed']) {
+      const { path, db, add } = store(t);
+      add('cancelled', { id: 'ended' });
+      add(status);
+      db.exec(trace);
+      db.close();
+      refused(path);
+    }
+  });
+}
+
+test('an older store without the table of payments is refused as unread', t => {
+  const { path, db, add } = store(t);
+  add('cancelled');
+  db.exec('DROP TABLE write_coordinates');
+  db.close();
+  refused(path, openMessage(3, UNREAD));
+});
 
 test('protocol settlement includes completion and readback of the buyer copy', t => {
   for (const [stage, buyerCopyReadBack, finished] of [['awaiting-countersignature', true, false], ['completed', false, false], ['completed', true, true]]) {
     const { path, db, add } = store(t);
     add('settled_verified', { terms: '{"protocol":{}}', state: JSON.stringify({ protocol: { stage, bundle: { buyerCopyReadBack } } }) });
     db.close();
-    refused(path, finished ? versionMessage(3) : INSTRUCTION);
+    refused(path, finished ? SET_ASIDE : INSTRUCTION);
   }
 });
 
 test('an expired purchase needs a readable protocol record when present', t => {
-  for (const [protocol, message] of [['bad', INSTRUCTION], [1, INSTRUCTION], [[], INSTRUCTION], [null, INSTRUCTION], [{}, versionMessage(3)]]) {
+  for (const [protocol, message] of [['bad', INSTRUCTION], [1, INSTRUCTION], [[], INSTRUCTION], [null, INSTRUCTION], [{}, SET_ASIDE]]) {
     const { path, db, add } = store(t);
     add('expired', { state: JSON.stringify({ protocol }) });
     db.close();
@@ -103,7 +165,8 @@ test('an expired purchase needs a readable protocol record when present', t => {
 
 test('unknown and unreadable purchase states in earlier versions receive the same instructions', t => {
   for (const [status, details] of [[null], ['unknown'], ['CANCELLED'], ['expired', { state: '{' }], ['settled_verified', { terms: 'null' }],
-    ['expired', { state: '{"protocol":{"walletAnchorClaimed":true}}' }], ['expired', { state: '{"protocol":{"agreement":{}}}' }]]) {
+    ['expired', { state: '{"protocol":{"walletAnchorClaimed":true}}' }], ['expired', { state: '{"protocol":{"agreement":{}}}' }],
+    ['expired', { state: '{"protocol":{"walletAnchorReceipt":{}}}' }]]) {
     const { path, db, add } = store(t, { version: 2 });
     add(status, details);
     db.close();
@@ -120,7 +183,7 @@ for (const [status, protocol, message] of [
   ['expired', { agreement: {} }, INSTRUCTION],
   ['expired', { agreement: {}, walletAnchorClaimed: true }, INSTRUCTION],
   ['settled_verified', { stage: 'delivery-rejected' }, INSTRUCTION],
-  ['settled_verified', { stage: 'bundle-rejected' }, versionMessage(3)],
+  ['settled_verified', { stage: 'bundle-rejected' }, SET_ASIDE],
 ]) {
   test(`an older store with ${status} and ${protocol.stage ?? 'an Agreement'}${protocol.walletAnchorClaimed ? ' and an anchor claim' : ''}`, t => {
     const { path, db, add } = store(t);
@@ -150,7 +213,7 @@ test('an empty operations table needs no purchase columns', t => {
   const { path, db } = store(t, { version: 1 });
   db.exec('ALTER TABLE operations DROP COLUMN status');
   db.close();
-  refused(path, versionMessage(1));
+  setAside(path, 1);
 });
 
 // The last version 3 plugin schema (d4eac006), alongside the client tables before approval withdrawal.
@@ -314,16 +377,16 @@ for (const active of [false, true]) {
     } finally {
       db.close();
     }
-    refused(path, active ? INSTRUCTION : versionMessage(3));
+    refused(path, active ? openMessage(3, 'It holds 1 unfinished purchase: order.') : SET_ASIDE);
   });
 }
 
-test('empty older stores and other operations keep the version response', t => {
+test('empty older stores and stores with other operations are set aside', t => {
   for (const [version, kind] of [[3], [3, 'publication']]) {
     const { path, db, add } = store(t, { version });
     if (kind) add('payment_uncertain', { kind });
     db.close();
-    refused(path, versionMessage(version));
+    setAside(path, version);
   }
 });
 
@@ -405,6 +468,7 @@ for (const purchases of ['off', 'on']) {
     startRefused(path, purchases, `${reason(3, HOLDS_ONE, ELSEWHERE)} ${finish()} Then s${next}`);
     assert.equal(db.isTransaction, true);
     db.exec('COMMIT');
-    startRefused(path, purchases, `${reason(3, HOLDS_NONE, ELSEWHERE)} S${next}`);
+    // The other process still has the file open, so it keeps its name.
+    startRefused(path, purchases, `${reason(3, IN_USE, ELSEWHERE)} Stop the version that made it and start this version again, or s${next}`);
   });
 }

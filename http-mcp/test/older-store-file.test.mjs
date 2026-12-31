@@ -1,6 +1,8 @@
-// What the store says about a file of another version: whether it holds an unfinished purchase and what to do. The file stays as it is.
+// What the store does with a file of another version. One with an unfinished purchase is refused with its name and stays as it is. One without
+// is set aside whole.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,11 +23,10 @@ const KEEP = 'Keep the whole data directory: the wallet journal in it (wallet-jo
   'and without it an unfinished purchase can be neither checked nor finished.';
 const FINISH = 'First finish every open purchase with the version that made the file. If one cannot be finished, keep the old folder and the old version for it, ' +
   'and do not buy with that wallet in the new one. Then start this version with a new data directory.';
-const START = 'Start this version with a new data directory.';
 const refusedAs = (version, maker, held, next) => ({ code: 'unsupported_state_schema_version',
   message: `unsupported state schema version ${version}; expected 5. ${maker} version made this app database, so this version cannot open it. Nothing in the file was changed. ${held} ${KEEP} ${next}` });
-const holding = count => (count === 0 ? refusedAs(4, 'An earlier', 'It holds no unfinished purchase.', START)
-  : refusedAs(4, 'An earlier', `It holds ${count} unfinished ${count === 1 ? 'purchase' : 'purchases'}.`, FINISH));
+const SET_ASIDE = Symbol('set aside');
+const holding = (...ids) => refusedAs(4, 'An earlier', `It holds ${ids.length} unfinished ${ids.length === 1 ? 'purchase' : 'purchases'}: ${ids.join(', ')}.`, FINISH);
 
 /** A folder with the version 4 file, a wallet journal beside it, and `edit` applied to the file by a plain connection. */
 function folder(t, edit) {
@@ -43,47 +44,123 @@ const contents = dir => readdirSync(dir).sort().map(name => [name, readFileSync(
 
 /** Opens the file twice. Each time it is refused with `expected`, and no file of the folder changes, appears or goes. */
 function refused({ dir, path }, expected) {
+  if (expected === SET_ASIDE) return setAside({ dir, path });
   const before = contents(dir);
   for (let attempt = 0; attempt < 2; attempt++) {
     assert.throws(() => openDatabase(path), expected);
     assert.deepEqual(contents(dir), before);
   }
 }
+/** Opens a file without an open order twice. It gets another name with the same rows, a new store is in its place, and nothing else changes. */
+function setAside({ dir, path }) {
+  const rows = file => { const db = new DatabaseSync(file, { readOnly: true }); try { return db.prepare('SELECT * FROM operations ORDER BY id').all(); } finally { db.close(); } };
+  const before = rows(path);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const db = openDatabase(path);
+    try { assert.equal(db.prepare('SELECT count(*) AS n FROM operations').get().n, 0); } finally { db.close(); }
+    assert.deepEqual(rows(path + '.v4.older'), before);
+    assert.deepEqual(readdirSync(dir).sort(), ['purchases.sqlite', 'purchases.sqlite.v4.older', 'wallet-journal.sqlite']);
+    assert.equal(readFileSync(join(dir, 'wallet-journal.sqlite'), 'utf8'), 'the journal');
+  }
+}
 const finishAll = db => db.exec("UPDATE operations SET status='expired'");
-const oneId = db => db.prepare('SELECT id FROM operations ORDER BY id LIMIT 1').get().id;
+/** The open orders of the version 4 file itself. */
+function openIds(t) {
+  const db = new DatabaseSync(folder(t).path, { readOnly: true });
+  try { return db.prepare("SELECT id FROM operations WHERE status NOT IN ('expired', 'cancelled')").all().map(({ id }) => id); } finally { db.close(); }
+}
+/** The one purchase that `setOne` changes. */
+const ONE = (() => {
+  const dir = mkdtempSync(join(tmpdir(), 'older-id-')), path = join(dir, 'purchases.sqlite');
+  writeFileSync(path, VERSION_FOUR, { mode: 0o600 });
+  const db = new DatabaseSync(path, { readOnly: true });
+  try { return oneId(db); } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+})();
+function oneId(db) { return db.prepare('SELECT id FROM operations ORDER BY id LIMIT 1').get().id; }
 const setOne = (db, { status, terms = {}, state = {} }) => db.prepare('UPDATE operations SET status=?,terms=?,state=? WHERE id=?').run(status, JSON.stringify(terms), JSON.stringify(state), oneId(db));
 
-test('an earlier file with open orders is refused, says how many it holds and what to do, and stays as it is', t => {
-  refused(folder(t), holding(2));
-  refused(folder(t, db => { finishAll(db); setOne(db, { status: 'payment_handoff' }); }), holding(1));
+test('an earlier file with open orders is refused, names them, says what to do, and stays as it is', t => {
+  refused(folder(t), holding(...openIds(t)));
+  refused(folder(t, db => { finishAll(db); setOne(db, { status: 'payment_handoff' }); }), holding(ONE));
 });
 
 test('an earlier file with a paid purchase whose delivery is open holds an unfinished purchase', t => {
   for (const protocol of [{ stage: 'awaiting-delivery' }, { stage: 'awaiting-delivery', bundle: { buyerCopyReadBack: true } }, { stage: 'completed' }, { stage: 'completed', bundle: { buyerCopyReadBack: false } }, {}]) {
-    refused(folder(t, db => { finishAll(db); setOne(db, { status: 'settled_verified', terms: { protocol: { jobId: 'job' } }, state: { protocol } }); }), holding(1));
+    refused(folder(t, db => { finishAll(db); setOne(db, { status: 'settled_verified', terms: { protocol: { jobId: 'job' } }, state: { protocol } }); }), holding(ONE));
   }
 });
 
-test('an earlier file whose purchases are all finished says so', t => {
-  refused(folder(t, finishAll), holding(0));
-  refused(folder(t, db => { finishAll(db); setOne(db, { status: 'settled_verified', terms: { protocol: { jobId: 'job' } }, state: { protocol: { stage: 'completed', bundle: { buyerCopyReadBack: true } } } }); }), holding(0));
+test('an earlier file whose purchases are all finished is set aside once', t => {
+  refused(folder(t, finishAll), SET_ASIDE);
+  refused(folder(t, db => { finishAll(db); setOne(db, { status: 'settled_verified', terms: { protocol: { jobId: 'job' } }, state: { protocol: { stage: 'completed', bundle: { buyerCopyReadBack: true } } } }); }), SET_ASIDE);
 });
 
-test('each status counts as the purchase service sees it', t => {
-  const complete = { protocol: { stage: 'completed', bundle: { buyerCopyReadBack: true } } }, terms = { protocol: { jobId: 'job' } };
+test('an earlier file never takes the name of another one that was set aside', t => {
   const { dir, path } = folder(t, finishAll);
+  writeFileSync(path + '.v4.older', 'the first one');
+  openDatabase(path).close();
+  assert.equal(readFileSync(path + '.v4.older', 'utf8'), 'the first one');
+  assert.deepEqual(readdirSync(dir).sort(), ['purchases.sqlite', 'purchases.sqlite.v4.older', 'purchases.sqlite.v4.older-2', 'wallet-journal.sqlite']);
+  const kept = new DatabaseSync(path + '.v4.older-2', { readOnly: true });
+  try { assert.equal(kept.prepare("SELECT count(*) AS n FROM operations WHERE status='expired'").get().n, 4); } finally { kept.close(); }
+});
+
+test('each status counts as the purchase service sees it, but a failed or mismatched payment stays open', t => {
+  const complete = { protocol: { stage: 'completed', bundle: { buyerCopyReadBack: true } } }, terms = { protocol: { jobId: 'job' } };
   for (const status of [...CLOSED_PURCHASE_STATUSES, 'agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported', 'payment_uncertain', 'a status of its own']) {
     for (const state of [{}, complete]) {
-      const db = new DatabaseSync(path);
-      setOne(db, { status, terms, state });
-      db.close();
       // A cancelled purchase has nothing to pay or deliver, though the service still reads its record at a start.
-      const finished = status === 'cancelled' || isRecoveryTerminal({ status, terms, state });
-      const before = contents(dir);
-      assert.throws(() => openDatabase(path), holding(finished ? 0 : 1), `${status} ${JSON.stringify(state)}`);
-      assert.deepEqual(contents(dir), before);
+      // A failed or mismatched payment was handed out before it got its status.
+      const finished = !['payment_failed', 'payment_mismatch'].includes(status) && (status === 'cancelled' || isRecoveryTerminal({ status, terms, state }));
+      refused(folder(t, db => { finishAll(db); setOne(db, { status, terms, state }); }), finished ? SET_ASIDE : holding(ONE));
     }
   }
+});
+
+const at = "'2026-11-21T12:00:00.000Z'", hex = pair => `'${pair.repeat(32)}'`;
+const grant = (kind, stage) => id => `INSERT INTO signed_relay_grants (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at,lane_stage,first_signed_phase)
+  VALUES (${hex('d1')},'${id}','account','wallet','${kind}',${hex('e1')},'handoff',5,'${stage}',${stage === 'signed' ? "'bind'" : 'NULL'})`;
+/** What a payment request or a signed grant leaves in the file. */
+const TRACES = {
+  'a saved payment': id => `INSERT INTO write_coordinates (operation_id,kind,network,from_address,nonce_fence,expected_nonce,target,payload,payload_hash,saved_at) VALUES ('${id}','dem-transfer','testnet','from',1,2,'target','{}','hash',${at})`,
+  'the event of a handout': id => `INSERT INTO operation_events (operation_id,seq,at,type,data) VALUES ('${id}',99,${at},'payment_handoff','{}')`,
+  'a payment grant that was not signed yet': grant('pay', 'unsigned'),
+  'a signed payment grant': grant('pay', 'signed'),
+  'a signed Agreement grant': grant('create', 'signed'),
+  'a wallet report': id => `INSERT INTO purchase_wallet_reports (operation_id,seq,report_digest,tx_hash,recorded_at) VALUES ('${id}',1,${hex('a1')},${hex('b1')},${at})`,
+  'a used account number': id => `INSERT INTO wallet_nonce_consumptions VALUES ('from','testnet',2,${hex('b1')},'${id}',${at})`,
+};
+test('an ended purchase with a payment request or a signed grant is unfinished', async t => {
+  for (const [name, trace] of Object.entries(TRACES)) await t.test(name, t => {
+    // A recorded Agreement says nothing about the payment.
+    for (const [status, state] of [['cancelled'], ['cancelled', { protocol: { agreement: { hash: 'h' } } }], ['superseded'], ['expired'], ['payment_failed'], ['payment_mismatch']]) {
+      refused(folder(t, db => { finishAll(db); setOne(db, { status, state }); db.exec(trace(oneId(db))); }), holding(ONE));
+    }
+  });
+});
+
+test('an expired purchase with a wallet receipt alone is unfinished', t => {
+  refused(folder(t, db => { finishAll(db); setOne(db, { status: 'expired', state: { protocol: { walletAnchorReceipt: { hash: 'h' } } } }); }), holding(ONE));
+});
+
+// The other process ends without closing, so its order stays in the write-ahead log.
+test('an order that another process saves after the first reading is named, and the file stays as it is', t => {
+  const { dir, path } = folder(t, finishAll), { close } = DatabaseSync.prototype;
+  const late = `const db = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+    db.exec("PRAGMA wal_autocheckpoint = 0; UPDATE operations SET status='approved' WHERE id='${ONE}'");
+    process.kill(process.pid, 'SIGKILL');`;
+  const saved = () => ['purchases.sqlite', 'purchases.sqlite-wal'].map(name => readFileSync(join(dir, name)).toString('base64'));
+  let before;
+  t.mock.method(DatabaseSync.prototype, 'close', function () {
+    close.call(this);
+    if (before) return;
+    spawnSync(process.execPath, ['--no-warnings', '-e', late, path]);
+    before = saved();
+  });
+  assert.throws(() => openDatabase(path), holding(ONE));
+  assert.notEqual(before[1], '');
+  assert.deepEqual(saved(), before);
+  assert.equal(readdirSync(dir).some(name => name.includes('.older')), false);
 });
 
 test('a finished purchase whose Agreement request a wallet fetched is unfinished until its outcome is saved', t => {
@@ -96,14 +173,14 @@ test('a finished purchase whose Agreement request a wallet fetched is unfinished
       VALUES ('delivery',?,'account','wallet','terms','kind',x'00','request','1','claimed',?)`).run(oneId(db), at);
     if (event) db.prepare("INSERT INTO agreement_create_events VALUES ('delivery',1,?,?,?)").run(event.kind, JSON.stringify(event.body), at);
   });
-  refused(claimed(), holding(1));
-  refused(claimed({}, { kind: 'retirement', body: { state: 'pending' } }), holding(1));
-  refused(claimed({}, { kind: 'browser-stage', body: {} }), holding(1));
+  refused(claimed(), holding(ONE));
+  refused(claimed({}, { kind: 'retirement', body: { state: 'pending' } }), holding(ONE));
+  refused(claimed({}, { kind: 'browser-stage', body: {} }), holding(ONE));
   // A mark without its proof and a wallet's own unverified report are no outcome.
-  refused(claimed({}, { kind: 'retirement', body: { state: 'retired' } }), holding(1));
-  refused(claimed({}, { kind: 'result', body: {} }), holding(1));
-  refused(claimed({ protocol: { walletAnchorReceipt: { hash: 'h' } } }), holding(0));
-  refused(claimed({ protocol: { agreement: { hash: 'h' } } }), holding(0));
+  refused(claimed({}, { kind: 'retirement', body: { state: 'retired' } }), holding(ONE));
+  refused(claimed({}, { kind: 'result', body: {} }), holding(ONE));
+  refused(claimed({ protocol: { walletAnchorReceipt: { hash: 'h' } } }), SET_ASIDE);
+  refused(claimed({ protocol: { agreement: { hash: 'h' } } }), SET_ASIDE);
 });
 
 const REQUEST = { kind: DEVNET_AGREEMENT_KIND, jobId: 'job', network: 'testnet', owner: 'did:demos:agent:' + BUYER.slice(2), transaction: { content: { nonce: 7, to: 'address' } } };
@@ -169,12 +246,12 @@ test('a request counts as open for as long as the service holds its wallet', asy
     ['the event of a claim without its request', false, [], withoutRow + `UPDATE operations SET state='{"protocol":{}}' WHERE id='cancelled'`],
   ]) await t.test(name, t => {
     assert.equal(serviceFrees(t, ...rows), free);
-    refused(folder(t, db => { finishAll(db); writeFetched(db, ...rows); }), holding(free ? 0 : 1));
+    refused(folder(t, db => { finishAll(db); writeFetched(db, ...rows); }), free ? SET_ASIDE : holding('cancelled'));
   });
   await t.test('a claim without its request beside a recorded Agreement', t => refused(folder(t, db => {
     finishAll(db);
     writeFetched(db, [], withoutRow + `UPDATE operations SET state='{"protocol":{"walletAnchorClaimed":true,"agreement":{"hash":"h"}}}' WHERE id='cancelled'`);
-  }), holding(1)));
+  }), holding('cancelled')));
 });
 
 test('open orders that are still in the write-ahead log are counted, and the log stays as it is', t => {
@@ -185,7 +262,7 @@ test('open orders that are still in the write-ahead log are counted, and the log
   const saved = () => ['purchases.sqlite', 'purchases.sqlite-wal', 'wallet-journal.sqlite'].map(name => readFileSync(join(dir, name)).toString('base64'));
   const before = saved(), names = readdirSync(dir).sort();
   assert.notEqual(before[1], '');
-  assert.throws(() => openDatabase(path), holding(1));
+  assert.throws(() => openDatabase(path), holding(ONE));
   assert.deepEqual(saved(), before);
   assert.deepEqual(readdirSync(dir).sort(), names);
 });

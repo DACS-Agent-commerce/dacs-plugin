@@ -211,7 +211,7 @@ async function assembleApp(options, cleanup) {
   if (config.intentApproval === 'on' && config.portalAutoAdvance === 'on') throw new TypeError('DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off');
   // The fee ceiling, network and wallet bridge checks run before the database exists.
   const preflight = config.sdkPurchases === 'on' ? await preflightSwitchOn({ config, purchaseClientNamespace, walletBridgeNamespace }) : null;
-  const db = openDatabase(config.databasePath);
+  const db = openDatabase(config.databasePath, { logger });
   cleanup.closeDatabase = () => db.close();
   const accounts = createAccountService({ db, builtinIssuer: config.builtinIssuer, now });
   const challenges = createChallengeService({ db, origin: config.publicOrigin, ttlSeconds: config.challengeTtlSeconds, now });

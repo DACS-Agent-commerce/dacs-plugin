@@ -56,11 +56,11 @@ function assertInventory(config, sources) {
 const check = (changes = {}) => checkThinPlugin(HTTP_ROOT, { ...readConfig(HTTP_CONFIG), primitives: readConfig(STDIO_CONFIG).primitives, ...changes });
 const details = (report, rule) => [...report.violations, ...report.unverifiable].filter((row) => row.rule === rule).map((row) => row.detail);
 
-test('http-mcp config: every configured registration exists in its module and every registerTool or registerAppTool call under src is configured (12 tools in two modules); app.mjs is scan-only; dependency roots use the object form; forbidden directories are src/dacs/ and src/devnet-demo/; no primitives are copied', () => {
+test('http-mcp config: every configured registration exists in its module and every registerTool or registerAppTool call under src is configured (13 tools in three modules); app.mjs is scan-only; dependency roots use the object form; forbidden directories are src/dacs/ and src/devnet-demo/; no primitives are copied', () => {
   const config = readConfig(HTTP_CONFIG);
   assertInventory(config, readSources());
-  assert.equal(new Set(config.entries.map(({ name }) => name)).size, 12);
-  assert.deepEqual([...new Set(config.entries.map(({ modules: [{ file }] }) => file))].sort(), [SERVER, 'src/mcp/showcase-start.mjs']);
+  assert.equal(new Set(config.entries.map(({ name }) => name)).size, 13);
+  assert.deepEqual([...new Set(config.entries.map(({ modules: [{ file }] }) => file))].sort(), ['src/mcp/payment-search.mjs', SERVER, 'src/mcp/showcase-start.mjs']);
 });
 
 test('the http-mcp inventory check fails for an unlisted tool, a dropped entry, a dropped registerAppTool selector, a copied primitives list and a tool name that is not a literal', () => {
@@ -79,12 +79,12 @@ test('the http-mcp inventory check fails for an unlisted tool, a dropped entry, 
   for (const [changed, files, message] of cases) assert.throws(() => assertInventory(changed, files), { name: 'AssertionError', message });
 });
 
-test("the checker accepts the http-mcp config with stdio's primitives, finds all twelve tools and scans app.mjs, and refuses a missing scan-only root", () => {
+test("the checker accepts the http-mcp config with stdio's primitives, finds all thirteen tools and scans app.mjs, and refuses a missing scan-only root", () => {
   const report = check();
   assert.deepEqual(details(report, 'invalid-config'), []);
   assert.deepEqual(details(report, 'missing-handler-registration'), []);
   assert.deepEqual(details(report, 'nonliteral-registration-name'), []);
-  assert.equal(report.entries.length, 12);
+  assert.equal(report.entries.length, 13);
   assert.ok(report.modules.includes('src/app.mjs'));
   assert.ok(!check({ scanOnlyRoots: undefined }).modules.includes('src/app.mjs'));
   assert.deepEqual(details(check({ registrationCalls: undefined }), 'missing-handler-registration'), ['search_agents:search_agents', 'get_listing:get_listing']);

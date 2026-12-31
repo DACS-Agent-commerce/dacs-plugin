@@ -14,7 +14,7 @@ const BIN = fileURLToPath(new URL('../bin/dacs-chatgpt-plugin.mjs', import.meta.
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/purchase-store.json', import.meta.url), 'utf8'));
 const contents = dir => readdirSync(dir).sort().map(name => [name, readFileSync(join(dir, name)).toString('base64')]);
 
-for (const [name, version, held] of [['an earlier version', '4', 'It holds 2 unfinished purchases.'], ['a later version', '6', 'This version cannot read its purchases, so treat it as holding an unfinished one.']]) {
+for (const [name, version, held] of [['an earlier version', '4', 'It holds 2 unfinished purchases: '], ['a later version', '6', 'This version cannot read its purchases, so treat it as holding an unfinished one.']]) {
   test(`the start over a file of ${name} prints one line and ends with status 2`, async t => {
     const dir = mkdtempSync(join(tmpdir(), 'older-start-')), dataDir = join(dir, 'data'), path = join(dataDir, 'dacs-chatgpt.sqlite');
     t.after(() => rmSync(dir, { recursive: true, force: true }));
