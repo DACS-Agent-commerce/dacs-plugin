@@ -99,8 +99,8 @@ the transfer is proven final.
   accounts may buy under an external identity provider or separate access
   policy (seller enrollment and redirect allowlists apply separately), that a
   purchase can wait for the seller's approval, and that the tool cannot tell
-  whether this user can buy. Otherwise the note says live purchases are not set
-  up on this server.
+  whether this user can buy. Otherwise the note says that the supplied wallet
+  cannot pay on this server, or that live purchases are not set up.
 
 `livePurchaseComposed` says what the app was built with, nothing more. It
 does not show that the seller is running or that the caller's account is
@@ -108,7 +108,8 @@ admitted; the tool is public (`noauth`) and cannot know either. In the
 built-in operator the app is only served after the seller is attached and the
 operator is listening, but another composition could serve it earlier.
 
-The tool reads only `config.publicOrigin` and that composition flag. It needs
+The tool reads only `config.publicOrigin`, the purchase and wallet settings and
+that composition flag. It needs
 no account, prepares, signs and sends nothing, and leaves the database
 unchanged. Its module imports only `zod`.
 

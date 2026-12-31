@@ -775,7 +775,7 @@ function nativeSourceLabels(p, evidence, termsProtocol) {
   const copyFact = p?.layers?.completedCopies === 'both-copies-verified' ? ' Both completed copies verified.' : '';
   const stageNote = completed ? 'Delivery and both completed copies verified.' : evidenceSaved ? 'Delivery and its evidence are saved on one node; completion is deferred.' : deliveryReady ? 'Report delivered. Both completed copies have not been verified.' : reportClaimed ? `This view cannot verify the report.${copyFact}` : 'Delivery and completion are not yet verified.';
   const saved = [p?.agreement && 'Agreement', p?.commitment && 'seller commitment'].filter(Boolean);
-  const savedNote = saved.length ? `Saved: ${saved.join(' and ')}.` : 'See saved records below.';
+  const savedNote = saved.length ? `Saved: ${saved.join(' and ')}.` : 'No order record is saved yet.';
   const anchors = nativeCommit ? `Planned: native Agreement CREATE and native seller commitment on pinned source (one node). ${savedNote}` : fixtureCommit ? `Planned: native Agreement CREATE on pinned source; seller commitment on SIMULATED fixture. ${savedNote}` : `Planned: native Agreement CREATE on pinned source; separate seller commitment. ${savedNote}`;
   const lead = nativeCommit ? 'Source-pinned native Agreement, native seller commitment and DEM transport.' : fixtureCommit ? 'Source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment.' : 'Source-pinned native Agreement and DEM transport.';
   const fixtures = fixtureDir && fixtureCommit ? '; directory and seller commitment are TEST fixtures' : fixtureDir ? '; directory is a TEST fixture' : fixtureCommit ? '; seller commitment is a TEST fixture' : nativeCommit ? ', native seller commitment' : '';

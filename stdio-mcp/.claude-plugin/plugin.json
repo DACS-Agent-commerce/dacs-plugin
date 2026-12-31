@@ -38,7 +38,7 @@
     "buyer_wallet_mode": {
       "type": "string",
       "title": "Buyer wallet mode",
-      "description": "Use keystore with purchase-only to buy on the testnet. Each purchase needs two approvals on this computer.",
+      "description": "Use keystore with purchase-only to buy on the testnet. A purchase asks for four decisions on local pages on this computer.",
       "default": "off"
     },
     "directory_origin": {

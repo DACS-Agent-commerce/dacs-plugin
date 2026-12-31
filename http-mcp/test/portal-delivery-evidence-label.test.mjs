@@ -249,7 +249,7 @@ test('source-bound anchors distinguish planned records from saved records and ne
   const com = { contentHash: 'a'.repeat(64), signer: 'TEST-seller', substrate: 'source-native-one-node' };
 
   const none = render({ ...purchase(null), stage: 'identity' });
-  assert.match(none, /Planned: native Agreement CREATE and native seller commitment.*See saved records below\./);
+  assert.match(none, /Planned: native Agreement CREATE and native seller commitment.*No order record is saved yet\./);
   assert.doesNotMatch(none, /Saved:|read separately/i);
 
   const onlyAgr = render({ ...purchase(null), stage: 'agreement-anchored', agreement: agr });
@@ -257,7 +257,7 @@ test('source-bound anchors distinguish planned records from saved records and ne
   assert.doesNotMatch(onlyAgr, /Saved: Agreement and seller commitment|read separately/i);
 
   const separateNone = render({ ...purchase(null), stage: 'identity' }, { transportBinding: binding });
-  assert.match(separateNone, /Planned: native Agreement CREATE on pinned source; separate seller commitment\. See saved records below\./);
+  assert.match(separateNone, /Planned: native Agreement CREATE on pinned source; separate seller commitment\. No order record is saved yet\./);
   assert.doesNotMatch(separateNone, /read separately/i);
 
   const both = render({ ...purchase(null), stage: 'payment-observed', agreement: agr, commitment: com });
