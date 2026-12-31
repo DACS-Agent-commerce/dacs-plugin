@@ -101,7 +101,7 @@ test('buyer guide status precedes install and start instructions and keeps walle
 test('buyer guide says that an app without a terminal cannot buy, and which page sets the daily limit', () => {
   const guide = read(GUIDE), status = (sectionBody(guide, 'Status') ?? '').replace(/\s+/g, ' ');
   assert.ok(status.includes('**An app without a terminal cannot buy in this first opening.**'));
-  assert.ok(status.includes('each purchase stops with `approval_terminal_unavailable` before anything is signed or sent.'));
+  assert.ok(status.includes('each fresh purchase that reaches its first approval prompt stops with `approval_terminal_unavailable` before anything is signed or sent (input, settings, limit, seller and Listing checks can refuse earlier).'));
   const [, section = ''] = guide.split('\n### Set the daily limit\n'), limit = section.split('\n## ')[0]!.replace(/\s+/g, ' ');
   for (const sentence of [
     '**In the plugin**, with both wallet modes on, `demos_onboard_set_limit` saves the second limit.',
@@ -143,7 +143,7 @@ test('buyer guide says when a wrong password shows, how long a close waits and w
     'If the password is right or you see `invalid_mnemonic`, check the keystore against your backup before trying again.',
     'On systems with Unix permissions, a keystore that others can read is refused after the first approval with `keystore_unreadable`.',
     'Use `chmod 600` on the keystore file so only you can read and write it.',
-    'Nothing opens the keystore before your first approval.',
+    'Before your first approval, only the keystore file\'s public address is read (and whether a password is given); nothing unlocks the signing key before approval.',
     'It waits up to 17 seconds for a step that still runs, up to 17 seconds for a wallet that is still opening, and up to 5 seconds for each other part.',
     'The host program may stop the server sooner, leaving the wallet lock in place.',
     'If something did not close, the error output includes `purchase_close_incomplete` and may have more than one line. The exit code is 1.',
@@ -298,7 +298,7 @@ function parseRepeatSection(rawSection: string): { opening: string; bullets: Map
 }
 
 const READ_ONLY_STATUS_SENTENCE =
-  '`dacs_purchase_status` only reads one saved purchase by `purchaseId`; it asks for no approval and sends nothing.';
+  '`dacs_purchase_status` reads one saved purchase by `purchaseId` and asks for no approval; only while its payment may be out does it also ask the chain when purchases are open and preflight checks pass (see [Check a purchase](#check-a-purchase)).';
 const UNBUILT_RESUME_SENTENCE =
   'Continuing an existing purchase is not built in this version (`dacs_buy` takes a `purchaseId` alone for it, and `resume` refuses with `resume_unbuilt`).';
 
@@ -355,7 +355,7 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   const secondBullet = bullets.get('Starting a second purchase.');
   assert.equal(
     secondBullet,
-    "Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), its `status` is `settled_verified` with a rejected `stage` (`agreement-rejected` or `delivery-rejected`, or `claim-rejected`, `evidence-rejected` or `bundle-rejected`, which are returned wrapped as seller data; see [Seller text in tool results](#seller-text-in-tool-results)), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Every call with `new_purchase: true` starts one more purchase. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.",
+    "Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), its `status` is `settled_verified` with a rejected `stage` (`agreement-rejected` or `delivery-rejected`, or `claim-rejected`, `evidence-rejected` or `bundle-rejected`, which are returned wrapped as seller data; see [Seller text in tool results](#seller-text-in-tool-results)), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Each call with `new_purchase: true` requests a separate purchase, subject to the same preflight checks, limits and holds. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.",
   );
 
   const statusBullet = bullets.get('Reading versus continuing.');

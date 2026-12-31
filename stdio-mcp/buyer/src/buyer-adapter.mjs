@@ -9,7 +9,7 @@ import { savedApprovalSection, withMoved } from './journal.mjs';
 import { createPayDriver } from './engine-pay.mjs';
 import { reservationParts } from './fees.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { CAN_CONTINUE, DELIVERY_LINK_ENDED, DELIVERY_REFUSED, DELIVERY_REQUEST_REFUSED, deliveryAdvice, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, hasPaymentBinding, HEIGHT_REFUSED_TEXT, HELD_HANDOFF_TEXT, HELD_HANDOFF_UNREADABLE_TEXT, isClientAnswer, isOwnCheck, KEPT, limitRefusal, markDuplicateListing, nameKept, nameOpenStart, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, PAID_CALL_FAILED, PAID_CALL_STOPPED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, UNSIGNED_PAYMENT_TEXT, withKept } from './outcomes.mjs';
+import { CAN_CONTINUE, DELIVERY_LINK_ENDED, DELIVERY_REFUSED, DELIVERY_REQUEST_REFUSED, deliveryAdvice, earlierAttemptsOf, endingOf, FEE_CHANGED_TEXT, hasPaymentBinding, HEIGHT_REFUSED_TEXT, HELD_HANDOFF_TEXT, HELD_HANDOFF_UNREADABLE_TEXT, isClientAnswer, isOwnCheck, KEPT, limitRefusal, markDuplicateListing, nameKept, nameOpenStart, NEW_LINK, ORDER_RECORDED, ORDER_UNCONFIRMED, outcomeOf, PAGE_ENDED, PAID_CALL_FAILED, PAID_CALL_STOPPED, plainRefusal, sayOpenDecision, sayStart, toolRefusal, UNSENT_ENDED, UNSENT_TEXTS, UNSIGNED_PAYMENT_TEXT, withKept } from './outcomes.mjs';
 import { anchorCreateCard, assertShownText, HELD_HANDOFF_LABEL, HELD_HANDOFF_UNREADABLE_LABEL, openPaidOrderCard, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { isClaimRefusal, withClaimMark } from './claim-mark.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
@@ -421,7 +421,11 @@ const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreemen
 const KEPT_REFUSALS = Object.freeze({ agreementBeginAccept: ({ sessionBegin }) => sessionBegin?.refusal, agreementDelegation: ({ sessionDelegation }) => sessionDelegation?.bootstrapRefusal,
   agreementIdentityAccept: ({ sessionDelegation }) => sessionDelegation?.identityRefusal });
 const LOCAL_START_REFUSALS = new WeakSet(), expiredSaves = new WeakMap();
-const unsentText = (code, isLocal) => isLocal && Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : UNSENT_ENDED;
+function unsentText(code, isLocal, ending) {
+  if (!isLocal || !Object.hasOwn(UNSENT_TEXTS, code)) return UNSENT_ENDED;
+  const released = ending.reservation === 'released' || ending.reservation === 'none';
+  return UNSENT_TEXTS[code] + (code === 'approval_expired' && released ? NEW_LINK : '');
+}
 /** Fixed Start-step sentences allowed for a projected view state, each also with KEPT behind it. Local-only refusal sentences require a locally produced view. */
 export function startOwnTexts({ code, view, source } = {}) {
   if (!view) return [];
@@ -437,7 +441,7 @@ export function startOwnTexts({ code, view, source } = {}) {
   }
   if (!view.isPostCreate && !view.ending && view.outcomeClass === 'refused' && (view.status === 'cancelled' || view.status === 'expired')) {
     out.push(UNSENT_ENDED);
-    if (LOCAL_START_REFUSALS.has(source) && view.retry === 'explicit-new' && Object.hasOwn(UNSENT_TEXTS, code)) out.push(UNSENT_TEXTS[code]);
+    if (LOCAL_START_REFUSALS.has(source) && view.retry === 'explicit-new' && Object.hasOwn(UNSENT_TEXTS, code)) out.push(unsentText(code, true, source.diagnostics));
   }
   return out.flatMap(text => [text, `${text} ${KEPT}`]);
 }
@@ -800,7 +804,7 @@ function createStart({ accountId, service, submitOrder, readers, guard, guards, 
     if (!ending) return view.outcome.class === 'progress' && view.status === 'awaiting_approval' ? view : withLedger(view);
     if (!ending.ended || !clientResult || view.outcome.code === 'purchase_held_unmatched') return Object.freeze({ ...withLedger(view), diagnostics: ending });
     const outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: isLocal ? null : true });
-    const endedView = Object.freeze({ ...withLedger({ ...view, message: unsentText(code, isLocal) }), outcome, next: 'none', diagnostics: ending });
+    const endedView = Object.freeze({ ...withLedger({ ...view, message: unsentText(code, isLocal, ending) }), outcome, next: 'none', diagnostics: ending });
     if (isLocal) LOCAL_START_REFUSALS.add(endedView);
     return endedView;
   }
@@ -1122,7 +1126,7 @@ export function createBuyerAdapter({ accountId, stateDir, service, submitOrder, 
     try {
       const prompt = wholeTextRows('Text your wallet will sign', message);
       const facts = [['Approval', 'Start'], ['Seller', seller.claim], ['Listing', `${listingId} v${version}`], ['Price', `${price.amount} DEM`], ['Payee', seller.payee],
-        ['Network', purchaseLabels(operation).network], ['Answer before', operation.expiresAt], ...paidWriteLines(PAID_WRITE_FEE_CEILING_OS).map(line => ['Costs besides the price', line])];
+        ['Network', purchaseLabels(operation).network], ['Purchase expires', operation.expiresAt], ...paidWriteLines(PAID_WRITE_FEE_CEILING_OS).map(line => ['Costs besides the price', line])];
       card = {
         headline: `START the purchase of ${listingId}`, rows: [...facts.flatMap(([label, value]) => wholeTextRows(label, value).slice(0, -1)), ...prompt], digest: prompt.at(-1)[1],
         untrusted: [['Title', offering.title], ['Description', offering.description], ['Seller name', shown.displayName]].flatMap(([label, text]) => text ? untrustedRows(label, text) : []),

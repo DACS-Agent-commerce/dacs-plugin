@@ -114,7 +114,7 @@ test('buy and status handlers pass the agreed arguments to the buyer and return 
     labels: { network: 'genesis ' + 'b'.repeat(64), status: 'Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller\'s finalized commitment is read back and you approve the payment.' },
     next: 'resume', message: null,
   };
-  const helped = { ...agreed, labels: { ...agreed.labels, status: agreed.labels.status + ' If the link is gone, call dacs_buy with this purchase ID to check it again. A purchase that cannot go on can end 30 minutes after its start. Then buy the Listing again with new_purchase set to true.' } };
+  const helped = { ...agreed, labels: { ...agreed.labels, status: "Open the approval link to review and sign the DACS Agreement with your wallet. The seller is not paid until the seller's finalized commitment is read back and you approve the payment; recording the order has its own DEM fee. If the link is gone, call dacs_buy with this purchase ID to check it again. A purchase that cannot go on can end 30 minutes after its start. Then buy the Listing again with new_purchase set to true." } };
   const viewWithExtra = { ...agreed, approvalUrl: link, private_token: 'secret-token' };
   function record(method, ...args) {
     calls.push([method, ...args]);

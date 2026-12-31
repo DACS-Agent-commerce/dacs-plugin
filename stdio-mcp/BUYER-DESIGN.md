@@ -34,8 +34,10 @@ SDK client:  prepare ──> [guarded signer] ──> transmit ──> read back
 - **Today:** `buyer/src/server.mjs` checks the purchase switch before it asks
   `createPurchaseFactory` in `buyer/src/runtime.mjs` for the buyer adapter. The
   factory connects the adapter to the client purchase service, approval guard
-  and reservation lane. The switch allows testnet purchases. A status request reads the saved
-  purchase without opening the wallet or asking the node.
+  and reservation lane. The switch allows testnet purchases. A status request
+  reads the saved purchase and asks for no approval; only while its payment may
+  be out does it also ask the chain when purchases are open and preflight
+  checks pass.
 
 ## Where each check runs
 

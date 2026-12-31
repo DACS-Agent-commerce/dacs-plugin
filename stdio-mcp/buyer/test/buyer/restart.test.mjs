@@ -191,7 +191,7 @@ test('dacs_buy with the purchase ID alone continues via resume, refuses bad or m
     next: 'resume',
     message: null,
   });
-  const shownView = { ...JSON.parse(JSON.stringify(dummyView)), labels: { ...dummyView.labels, status: dummyView.labels.status + ' If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again.' } };
+  const shownView = { ...JSON.parse(JSON.stringify(dummyView)), labels: { ...dummyView.labels, status: "Open the approval link to review and sign the DACS Agreement with your wallet. The seller is not paid until the seller's finalized commitment is read back and you approve the payment; recording the order has its own DEM fee. If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again." } };
 
   // 1. Registered ID-form dispatch with a test-only stand-in resume: receiver preserved, frozen {purchaseId}, zero buy/getListing.
   const calls = [], reads = [];

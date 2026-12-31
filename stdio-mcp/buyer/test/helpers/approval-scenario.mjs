@@ -171,8 +171,12 @@ const roles = {
     // The rows of the text, put together again, are the text itself. Its hash is the last row.
     assert.equal(rows.filter(([name]) => name.startsWith('Text your wallet will sign')).slice(0, -1).map(([, line]) => line).join('\n'), message);
     assert.deepEqual(rows.at(-1), ['Text your wallet will sign, SHA-256 of the whole text', hash]);
-    assert.deepEqual([value('Seller'), value('Listing'), value('Price'), value('Payee'), value('Network'), value('Answer before')],
+    assert.deepEqual([value('Seller'), value('Listing'), value('Price'), value('Payee'), value('Network'), value('Purchase expires')],
       [terms.seller.claim, `${b.request.listingId} v${b.request.version}`, `${terms.price.amount} DEM`, terms.seller.payee, networkIdentityLabel(terms.domain), operation.expiresAt]);
+    const answerBefore = text.match(/Answer before ([0-9T:.Z-]+)\. This page closes then\./);
+    assert.ok(answerBefore, 'Start page does not show its own deadline');
+    assert.ok(Date.parse(answerBefore[1]) <= Date.parse(operation.expiresAt));
+    assert.ok(Date.parse(answerBefore[1]) <= world.fixture.clock.now() + 300_000);
     for (const line of paidWriteLines(PAID_WRITE_FEE_CEILING_OS)) assert.ok(text.includes(line), line);
     for (const [name, shown] of rows) assert.ok(text.includes(name) && text.includes(shown), name);
     return { code, last: world.readers.history(operation.id).at(-1).type, isSigned: state.protocol.sessionBegin.body !== undefined, length: message.length, effects: b.effects() };

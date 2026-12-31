@@ -643,8 +643,8 @@ test('the sentences about the setup, the payee, the Agreement mode and a blocked
   const call = await connectTools(t, createBuyerServer({ buyer: { buy: fail, resume: fail, status: fail }, directoryClient: { search: fail }, getListing: fail, projectListing: async r => r }));
   const sentences = {
     runtime_unsupported: `This server runs on Node ${process.version}. Purchases need a supported Node version, listed in BUYER.md. This call sent nothing.`,
-    rpc_endpoint_mismatch: 'The node address is missing or is not a plain node origin. Set DEMOS_RPC_URL (in the plugin settings: Buyer chain RPC origin) to an HTTPS origin with no path, query or login, and restart the server. This call sent nothing.',
-    purchase_https_required: 'Purchases need an HTTPS node. DEMOS_RPC_URL (in the plugin settings: Buyer chain RPC origin) uses plain HTTP, which is for reading only. This call sent nothing.',
+    rpc_endpoint_mismatch: 'The node address is missing or is not a plain node origin. Set DACS_CHAIN_RPC_URL in the plugin (setting: Buyer chain RPC origin), or DEMOS_RPC_URL in the separate buyer server, to an HTTPS origin with no path, query or login, and restart the server. This call sent nothing.',
+    purchase_https_required: 'Purchases need an HTTPS node. DACS_CHAIN_RPC_URL in the plugin (setting: Buyer chain RPC origin), or DEMOS_RPC_URL in the separate buyer server, uses plain HTTP, which is for reading only. This call sent nothing.',
     purchase_limit_invalid: "The daily purchase limit is missing, unreadable or malformed, so no purchase can start. Set DEMOS_DAILY_CAP_DEM (in the plugin settings: Daily spend cap) to a whole amount in DEM, for example 100, and restart the server. If it is set, check that DEMOS_STATE_DIR is an absolute path and that the plugin's and the buyer's spend files can be read. This call sent nothing.",
     purchase_payee_not_allowed: "The seller's payment address is not on your allowed list (DEMOS_RECIPIENT_ALLOWLIST). The refused step sent nothing.",
     agreement_mode_required: 'This saved purchase has no Agreement, so it cannot continue. This call sent nothing.',

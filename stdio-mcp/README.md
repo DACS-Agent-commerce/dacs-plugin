@@ -27,25 +27,32 @@ Testnet is the default and writes are off by default. The server is built on
 As the root README says, this is for testnet only, and nothing in it has been
 run against a live wallet or node.
 
-- **Testnet writes and faucet requests are refused in this release.** The list
-  of testnet hosts that may take writes is empty (`KNOWN_TESTNET_HOSTS` in
-  `src/config.ts`), and the faucet address defaults to a reserved placeholder.
-  In the Quick start below, the faucet, identity and test-payment steps
-  therefore do not complete. The rest of the page describes the design.
+- **Legacy testnet writes and faucet requests are refused in this release.** For
+  the legacy `demos_*` tools, the list of testnet hosts that may take writes is
+  empty (`KNOWN_TESTNET_HOSTS` in `src/config.ts`), and the faucet address
+  defaults to a reserved placeholder. In the Quick start below, the faucet,
+  identity and test-payment steps therefore do not complete. The rest of the
+  page describes the design.
 - **The SDK candidate is unpublished.** Use the [source build](#install).
   The stdio and lint workflows have no recorded Actions result for this setup.
-  The buyer's purchase switch allows testnet purchases.
+  Registering the buyer tools does not by itself permit spending: testnet
+  purchases run only when the buyer's purchase switch allows them, both wallet
+  modes and `enable_writes` are on, daily limits are set, and you approve each
+  decision on its local page.
 - **There is no built-in RPC.** Read-only use takes `DEMOS_RPC_URL`. The
   mainnet opt-in described below exists in the code, but has not been tried.
 
 ## Buyer server
 
 `buyer/` holds a second MCP server (`dacs-stdio-buyer`), which finds a Listing,
-checks it, and is structured around two local human approvals for a purchase. The
-Claude Code plugin does not start it, but can offer the same four tools itself.
+checks it, and is structured around two stages (**Start** and **Pay**, four
+local approval page decisions in a normal purchase; the order record costs DEM
+before Pay). The Claude Code plugin does not start it, but can offer the same
+four tools itself.
 
 - **Purchases are open on the testnet.** Keystore mode starts for discovery, Listing
-  checks and purchases. `dacs_buy` pays only after two approvals on this computer.
+  checks and purchases. `dacs_buy` pays the seller only after all four page
+  decisions on this computer (the order record has its own DEM fee before Pay).
 - **Without a wallet mode only `dacs_search` works.** There is no offline mode.
 
 See the [buyer guide](BUYER.md) to install and start it.

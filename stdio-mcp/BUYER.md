@@ -22,7 +22,7 @@ and `npm run test:buyer:floor` on this server.
   and its `dacs_get_listing` reports `fundedPurchaseAvailable: false` and `purchasable: false`.
 - **An app without a terminal cannot buy in this first opening.** The approval links appear only
   in the terminal from which the app was started. In an app without one, such as Claude Desktop,
-  search, Listing checks and status work, but each purchase stops with `approval_terminal_unavailable` before anything is signed or sent.
+  search, Listing checks and status work, but each fresh purchase that reaches its first approval prompt stops with `approval_terminal_unavailable` before anything is signed or sent (input, settings, limit, seller and Listing checks can refuse earlier).
   No purchase is saved.
 - **Keystore mode starts for read-only discovery and Listing checks on testnet.**
   With a purchase-only testnet configuration, a canonical HTTPS
@@ -201,8 +201,7 @@ A purchase needs two limits, and the lower one counts:
 1. `DEMOS_DAILY_CAP_DEM`, in the plugin settings "Daily spend cap (DEM)". Restart the server after a change.
 2. The amount in `limits.json` in the state folder (`DEMOS_STATE_DIR`). Without that file the answer is `purchase_limit_missing`.
 
-A purchase first holds its price and up to about 39 DEM more for the fees and the storage of its two writes. So both limits have to be higher than
-the price plus 39 DEM. This is a hold, not the cost: see [Limits and cost](#limits-and-cost).
+A purchase first holds its price plus the fee and storage ceilings for its two writes (about 39 DEM is a planning estimate). Both limits must be at least the day's spent total plus that hold (`spent + hold <= limit`). This is a hold, not the cost: see [Limits and cost](#limits-and-cost).
 
 **In the plugin**, with both wallet modes on, `demos_onboard_set_limit` saves the second limit. It opens a page on this computer, proposes 100 DEM or
 the first limit if that is lower, and saves the amount that you enter and confirm there. It cannot go above the first limit, so raise that one first:
@@ -226,8 +225,8 @@ These rules apply to the purchase flow.
 - **Unconfirmed recorded orders.** If the client cannot confirm the recorded order before the approval challenge, at handoff or at the wallet check, the wallet stays blocked for every Listing, including after a restart. Use `dacs_purchase_status` with the saved `purchaseId` to see the hold and UTC deadline. This also works for an order started with `new_purchase: true`. Status alone never ends the hold.
 - **When the window closes.** Time alone leaves the hold in place. A new purchase checks the saved records across Listings. Before handoff, the client can end the order on proof that it cannot be paid. A repeat of the original Listing can also record expiry before approval. Both amounts stay counted for these endings.
 - **At the wallet check.** When purchases are available, ask again with `dacs_buy` and the original `purchaseId` alone. After the deadline, the client can cancel a withdrawn payment only after checking the exact transfer, the wallet records and the unused transaction number. An unavailable answer leaves the order on hold. You can ask again. If a save fails and the hold remains, restart the server and ask again with the original `purchaseId`. If another transaction used that number, the hold can last indefinitely. You can buy with another wallet. After a restart, status says when the saved records have yet to be checked. Use the original `purchaseId` to ask again. Once the cancellation is saved and checked, the seller was not paid. The payment reservation is returned once to the UTC day that holds it. A settled order fee stays on its original day, and the purchase counts on both days when the payment reservation moves to a later day. If local cleanup is pending, the reservation can still count until the next successful check.
-- **Starting a second purchase.** Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), its `status` is `settled_verified` with a rejected `stage` (`agreement-rejected` or `delivery-rejected`, or `claim-rejected`, `evidence-rejected` or `bundle-rejected`, which are returned wrapped as seller data; see [Seller text in tool results](#seller-text-in-tool-results)), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Every call with `new_purchase: true` starts one more purchase. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.
-- **Reading versus continuing.** `dacs_purchase_status` only reads one saved purchase by `purchaseId`; it asks for no approval and sends nothing. `dacs_buy` with a `purchaseId` alone continues that one purchase, as far as its saved records allow (see [Tools](#tools)).
+- **Starting a second purchase.** Once a purchase of a Listing has been started without `new_purchase: true`, only explicit `new_purchase: true` starts another purchase of the same Listing. Use it to buy again only when the earlier purchase has ended: its status is `cancelled`, `expired`, `agreement_rejected`, `order_recorded_never_paid`, `payment_failed`, `payment_mismatch`, `terms_changed` or `superseded`, it is a paid and finished purchase (`status` `settled_verified` with `stage` `completed` and `outcome.class: 'result'`), its `status` is `settled_verified` with a rejected `stage` (`agreement-rejected` or `delivery-rejected`, or `claim-rejected`, `evidence-rejected` or `bundle-rejected`, which are returned wrapped as seller data; see [Seller text in tool results](#seller-text-in-tool-results)), or its answer says `retry: 'explicit-new'` together with an ended status (not while its status is still open, such as `agreement_pending`). Each call with `new_purchase: true` requests a separate purchase, subject to the same preflight checks, limits and holds. A repeat without it always returns the purchase that was started without it, never a later one; if there is none yet, it starts one, so leave the flag out on your first call. Keep the later `purchaseId` and check it before you buy again.
+- **Reading versus continuing.** `dacs_purchase_status` reads one saved purchase by `purchaseId` and asks for no approval; only while its payment may be out does it also ask the chain when purchases are open and preflight checks pass (see [Check a purchase](#check-a-purchase)). `dacs_buy` with a `purchaseId` alone continues that one purchase, as far as its saved records allow (see [Tools](#tools)).
 - **The seller receipt before Pay.** Start makes the single reservation for both stages (the order record and the payment); Pay makes no reservation call. When Pay runs, a missing, malformed, differently bound, too small (below the price plus the payment's network fee), too large (above the price plus both fee ceilings) or over-cap (above the smaller of `DEMOS_DAILY_CAP_DEM` and 4,000 DEM, not what is left today; there is no separate second spending-cap setting) seller receipt stops Pay before Approval 2, any payment payload or any wallet signature; the reservation Start made stays held under the existing rules and the anchor fee already spent stays spent. Pay follows in the same `dacs_buy` call, once the seller has confirmed the recorded order. A later call for the Listing never starts it. On the server that started the purchase, a call with the `purchaseId` alone can start Pay if that server has not asked yet or continue it with a valid saved approval (see [Tools](#tools)).
 
 ## Tools
@@ -307,26 +306,34 @@ open no wallet and write no purchase records.
 `dacs_buy` takes `listingId`, `version`, `seller`, and an optional boolean
 `new_purchase` (left out, it is `false`; a repeated call returns the purchase of that
 Listing that was started without `new_purchase`, and `new_purchase: true` starts
-another purchase of it on purpose). It is built around two separate local approvals, **Start** and **Pay**.
+another purchase of it on purpose). A normal testnet purchase asks for **four** local
+page decisions in two stages (**Start** and **Pay**); further prompts are possible if
+open orders change, a block height is added or removed, or a fee changes.
 
-- **Start** goes up to the recorded Agreement. After the first approval the
-  buyer opens the wallet, signs the exchange with the seller, and asks on a second
-  page about the exact order record and its cost. Once that is approved, the order
-  record is sent once and checked on the network.
+- **Start** goes up to the recorded Agreement. The first page asks you to start
+  and sign the exchange with the seller; the second page shows the exact order
+  record and its DEM fee and storage cost. Once that second page is approved, the
+  order record is sent once and checked on the network — so recording the order
+  already costs DEM before Pay is asked.
   With a client that reports open orders for the same Listing, Start shows each
   purchase number, Listing and version, payment state and time in the order the client supplies.
   A payment can be paid, unknown, or for a different amount. Approve only if
   you want another purchase. The local page can show ten orders. If there are
   more, it shows how many are left and only offers Deny. If the client cannot
   read the orders, the purchase stops.
-- **Pay** follows in the same call. It asks for the payment, shows the exact payment
-  and its network fee on a page of its own, sends it once and reads it back.
+- **Pay** follows in the same call. The third page asks to continue to payment;
+  the fourth page shows the exact payment and its network fee. Once approved, the
+  payment is sent once and read back.
   If the client reports another open order during Start or up to the payment
   handoff in Pay, review the updated list on a local page. The wallet pass
   ends before the page opens. The purchase and approval clocks keep running.
   The list is not checked again after handoff. This decision applies only
   to the listed purchase numbers. Reading a purchase, reporting its payment,
   cancelling it and finishing it need no such decision.
+- If the time to approve the order record or sign the payment runs out and the
+  answer says “Ask again for a new link.” then the purchase has ended. To buy
+  again, call `dacs_buy` with the same Listing and `new_purchase: true`. The old
+  `purchaseId` cannot reopen that approval. If the order was recorded, its fee was spent.
 - **Paid previews** show a block height only when the wallet includes one. If the
   wallet adds or removes the height before it claims the order record or payment,
   the buyer asks you to review the new preview. A payment preview with no height
@@ -409,13 +416,17 @@ approval, also when it gets a `purchaseId`.
 
 When an approval runs:
 
-1. The server opens `/dev/tty` and writes a one-time loopback link
-   (`http://127.0.0.1:<port>/a/<token>`). The link works once, on this computer,
-   for at most five minutes (`300000` ms).
+1. The server opens `/dev/tty` and writes a loopback link
+   (`http://127.0.0.1:<port>/a/<token>`). Opening the link to view it does not
+   consume it; only a decision (**Approve** or **Deny**), expiry, stop or cancel
+   ends a live page. It stays open on this computer for at most five minutes
+   (`300000` ms).
 2. Open it, compare the card with what you asked for, and press **Approve** or
    **Deny**.
 
-The link never appears in a tool result, so the assistant cannot approve for you.
+The plugin does not put the link in a tool result, so the assistant cannot
+approve for you through tool output (the plugin does not control where your
+terminal or host retains text).
 A permission prompt in the MCP host is not an approval either. If the server cannot
 open or write to `/dev/tty`, it refuses with `approval_terminal_unavailable`.
 Disconnecting the MCP client aborts pending approvals, and a `KILL` or `STOP` file
@@ -491,7 +502,7 @@ When a purchase has a saved delivery at a delivery stage, `dacs_buy` (both forms
 
 ## Terminal
 
-The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`, and a new purchase before it is saved. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, `purchase_id_invalid`, `buyer_operation_refused` while the server is closing, and `runtime_unsupported`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint), `listing_mismatch` or `profile_not_admitted` from the Listing check, `seller_not_admitted` or `seller_check_unavailable` from the check of the seller, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), a spend ledger that is missing or older than the journal (`purchase_ledger_outdated`), `purchase_wallet_blocked` (with `blockingPurchaseId`), `keystore_passphrase_unavailable` (the password setting is missing, or its file is missing, empty, unreadable, a link, larger than 4096 bytes, owned by another user or open to others; checked before anyone is asked and before anything is reserved), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). Each error that `dacs_buy` or `dacs_purchase_status` meets also leaves one line in the server's error output: the tool, the code and the step, and nothing else of the error. A code that a seller sent is written as `unrecognized`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. The build also stages the files for hosts that start `buyer/src/server.mjs` directly.
+The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`, and a new purchase before it is saved. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, `purchase_id_invalid`, `buyer_operation_refused` while the server is closing, and `runtime_unsupported`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint), `listing_mismatch` or `profile_not_admitted` from the Listing check, `seller_not_admitted` or `seller_check_unavailable` from the check of the seller, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (omitting your own file paths and balance), a spend ledger that is missing or older than the journal (`purchase_ledger_outdated`), `purchase_wallet_blocked` (with `blockingPurchaseId`), `keystore_passphrase_unavailable` (the password setting is missing, or its file is missing, empty, unreadable, a link, larger than 4096 bytes, owned by another user or open to others; checked before anyone is asked and before anything is reserved), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). Each error that `dacs_buy` or `dacs_purchase_status` meets also leaves one line in the server's error output: the tool, the code and the step, and nothing else of the error. A code that a seller sent is written as `unrecognized`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. The build also stages the files for hosts that start `buyer/src/server.mjs` directly.
 
 ## One daily limit for both servers
 
@@ -561,14 +572,14 @@ On the first `dacs_buy` call after a start, the server reads back every purchase
 
 - The client's own journal, `<keystore>.wallet-journal.sqlite`, records everything this wallet signed and sent. `<keystore>.purchases.json` names it in `walletJournalId`, and the name is saved before the file is used. Keep both files together with `<keystore>.wallet-journal.sqlite-wal` and `<keystore>.wallet-journal.sqlite-shm` whenever present.
 - `purchase_wallet_journal_missing_reconciliation_required` means that the two do not belong together, or that the name could not be saved. Nothing is repaired, replaced or sent. If there is no `walletJournalId`, a stop interrupted the creation: with both servers stopped, move the client's journal aside, keep it, and start again. If there is one, put the right file back.
-- A purchase needs a node address that is only an HTTPS origin: the host, with a port if it is not 443, and at most a `/` after it (`purchase_https_required`, `rpc_endpoint_mismatch`), and a daily limit that you set (`purchase_limit_invalid`). There is no default limit.
+- A purchase needs a node address that is only an HTTPS origin: the host, with a port if it is not 443, and at most a `/` after it (`purchase_https_required`, `rpc_endpoint_mismatch`), and a daily limit (`purchase_limit_invalid` when `DEMOS_DAILY_CAP_DEM` is unset on the separate server; the plugin defaults it to 10 DEM, which is too low for a purchase and gives `purchase_budget_cap_exceeded`; both also require `limits.json`, or `purchase_limit_missing`).
 - A close first ends every open approval link, then closes the parts, the records last. It waits up to 17 seconds for a step that still runs, up to 17 seconds for a wallet that is still opening, and up to 5 seconds for each other part. The records have no limit. It ends a read of a sent payment at the node, and of the Listing that goes with it, at once, and cuts off an open seller connection for a delivery check. A seller request reporting a payment ends within its 16 seconds. If something did not close, the error output includes `purchase_close_incomplete` and may have more than one line. The exit code is 1. If a part still hangs a second after a report, the server waits until all purchase parts have finished closing. It allows up to 17 seconds from the last report for a wallet lock to be released. If the server ends with the lock still held, the lock stays (see Locks). The host program may stop the server sooner, leaving the wallet lock in place. A close report says nothing about the result of a payment. Closing the client or stopping the server (Ctrl+C or a stop signal) closes the purchase parts in order; it never signs, sends, cancels or releases anything, and a purchase that was running is kept as it is.
 
 ## How a purchase step opens your wallet
 
 `dacs_buy` uses this part. No tool uses it while buying is switched off.
 
-- Each approved step opens your keystore once, for that step alone, and the wallet closes with the step. Nothing opens the keystore before your first approval. Until then only its public address is read, and whether a password is given. Every input and fee limit is checked before the keystore is read; `purchase_composition_invalid` names the one that is missing or wrong.
+- Each approved step opens your keystore once, for that step alone, and the wallet closes with the step. Before your first approval, only the keystore file's public address is read (and whether a password is given); nothing unlocks the signing key before approval. Every input and fee limit is checked before the keystore is read; `purchase_composition_invalid` names the one that is missing or wrong.
 - The wallet works in passes, alone on the connection to the node, at or below the step's fee limit. After 10 seconds a pass signs and sends nothing more. Right before each signature and each send it checks the chain, the stop file, the approval and the reservation again, and that the node marked no answer as simulated.
 - While a purchase closes, no wallet opens and no pass starts (`purchase_composition_closed`). The choice on the page ends with its step. The saved approval ends when it expires or is closed.
 

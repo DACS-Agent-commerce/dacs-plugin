@@ -42,8 +42,23 @@ for (const route of ['ended', 'cancel', 'close']) {
       assert.equal(view.message, 'This call paid nothing. The purchase has already ended, but closing it is not finished yet. Try again with its purchase ID.');
     } else {
       assert.equal(view.status, ended ? 'order_recorded_never_paid' : 'payment_handoff');
-      assert.equal(view.message, `${PAYMENT_EXPIRED_TEXT} ${ended ? endingTexts(op.id)[1] : UNSIGNED_PAYMENT_TEXT} ${KEPT}`);
+      assert.equal(view.message, `${PAYMENT_EXPIRED_TEXT} ${ended ? endingTexts(op.id)[1] + ' Ask again for a new link.' : UNSIGNED_PAYMENT_TEXT} ${KEPT}`);
       assert.equal(view.outcome.cause, 'approval_expired');
     }
   });
 }
+
+test('an expired payment still held at handoff offers no new approval link', async t => {
+  const world = await createPayWorld(t, { answer(page, w) {
+    if (page.kind === 'payment') w.advance(page.expiresAt - w.clock.now());
+    return 'approve';
+  } });
+  world.on('service.cancel', () => { throw new OperationError('cancel_lost', 'cancel_lost'); });
+  const { value } = await world.buy();
+  assert.equal(value.status, 'payment_handoff');
+  assert.equal(value.outcome.cause, 'approval_expired');
+  assert.doesNotMatch(value.message, /Ask again for a new link\./);
+  const links = world.links.length;
+  await world.buy();
+  assert.equal(world.links.length, links);
+});

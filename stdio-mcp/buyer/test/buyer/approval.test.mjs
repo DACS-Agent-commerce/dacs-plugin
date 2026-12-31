@@ -116,8 +116,11 @@ test('a missing, damaged or used-up daily limit refuses before the first page', 
     assert.deepEqual(rest, { cards: 0, terminals: saved, prompts: 0, operations: saved, listing: saved, effects: 0, isUnchanged: true }, name);
     assert.equal(message, code === RECORD ? RECORD : plainRefusal(code), name);
     assert.deepEqual(tool, { result: { code, ...code !== RECORD && { message } }, isError: true }, name);
-    // The fixed text names the setting and the file to correct, never a path or an amount of this computer.
-    for (const word of [storeDir, '/', 'SpendCapError']) assert.ok(!JSON.stringify([message, tool]).includes(word), `${name}: ${word}`);
+    // The fixed text names only the documented setting and file names, never a path, another file/env name, or an amount of this computer.
+    const serialized = JSON.stringify([message, tool]);
+    for (const word of [storeDir, '/', 'SpendCapError']) assert.ok(!serialized.includes(word), `${name}: ${word}`);
+    const restText = serialized.replaceAll('limits.json', '').replaceAll('DEMOS_DAILY_CAP_DEM', '').replaceAll('DEMOS_STATE_DIR', '');
+    for (const word of ['.json', 'DEMOS_']) assert.ok(!restText.includes(word), `${name}: undocumented ${word}`);
   }
   assert.equal(new Set(Object.values(codes).map(plainRefusal)).size, 4, 'two of the texts read the same');
   assert.deepEqual([enough.code, enough.cards, enough.operations], ['start_reached', 1, 1]);

@@ -157,7 +157,7 @@ test('the answer for a held purchase names no command while the command cannot o
   for (const [tool, args] of [['dacs_buy', { listingId: 'report', version: 1, seller: SELLER }], ['dacs_purchase_status', { purchaseId: PID }]]) {
     [step, thrown] = ['unmatched-reservation', undefined];
     const unmatched = view(operation);
-    expectResult(await call(tool, args), { ...structuredClone(unmatched), labels: { ...unmatched.labels, status: unmatched.labels.status + ' If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again.' }, outcome: { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null }, next: 'none', message: HELD_TEXT });
+    expectResult(await call(tool, args), { ...structuredClone(unmatched), labels: { ...unmatched.labels, status: localHelp.agreement_pending + LINK_CHECK_ONLY }, outcome: { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null }, next: 'none', message: HELD_TEXT });
     thrown = refusal('unmatched-reservation');
     expectResult(await call(tool, args), { code: 'purchase_held_unmatched', message: HELD_TEXT }, true);
     // A purchase held at another step keeps its own answer.
@@ -640,7 +640,7 @@ const LISTING_REASONS = [...new Set([...resultCodes('dacs_get_listing').filter(c
   ...computedCodes('listing.mjs'), 'directory_unavailable', 'funded_purchase_unavailable'])];
 const DIRECTORY_CAUSES = words('required invalid mismatch').map(name => 'directory_origin_' + name).concat(words('timeout network_failed http_status redirect_refused content_type_invalid encoding_invalid json_invalid response_too_large list_oversize listing_not_found listing_ambiguous response_invalid cause_unknown').map(name => 'directory_' + name));
 const localHelp = {
-  agreement_pending: "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment.",
+  agreement_pending: "Open the approval link to review and sign the DACS Agreement with your wallet. The seller is not paid until the seller's finalized commitment is read back and you approve the payment; recording the order has its own DEM fee.",
   awaiting_approval: 'Open the approval link to review the exact terms before you approve the payment.',
   settled_verified: 'One node reports that your payment is on the network. That is not finality and no proof of delivery. Do not pay again. If nothing was delivered yet, call dacs_buy with this purchase ID to check again. If it stays that way, ask the seller and give them this purchase ID.',
   approved: 'You approved the payment. Check the saved purchase status before taking any further action.',

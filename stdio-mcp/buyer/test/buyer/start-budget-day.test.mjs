@@ -110,8 +110,8 @@ test('a declined or expired order-record answer tells the buyer in plain words w
   });
 });
 
-const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
-const ORDER_UNCONFIRMED = 'The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. Nothing is paid.';
+const ORDER_RECORDED = 'The order is recorded on the network. The seller has not been paid yet; the order record has its own DEM fee. The payment needs your approval on a page of its own.';
+const ORDER_UNCONFIRMED = 'The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. The seller has not been paid; the order record has its own DEM fee.';
 const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
 const DECLINED = 'You declined the order record. It was not sent to the network. Nothing was paid.';
 const EXPIRED = 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.';
@@ -374,7 +374,7 @@ test('registered buy leaves Start step fixed sentences unwrapped for their view 
       const view = await buyRegistered(sub, { onAnchor: world => { world.advance(300_001); return 'leave'; }, before });
       assert.equal(view.status, 'cancelled');
       assert.deepEqual([view.outcome.class, view.outcome.code, view.outcome.retry], ['refused', 'approval_expired', 'explicit-new']);
-      assert.equal(view.message, `${EXPIRED}${more}`);
+      assert.equal(view.message, `${EXPIRED}${more || ' Ask again for a new link.'}`);
     });
   }
 
@@ -429,4 +429,21 @@ test('registered buy leaves Start step fixed sentences unwrapped for their view 
       assert.equal(res.structuredContent.message.truncated, false, name);
     }
   });
+});
+
+test('an expired order approval with its reservation released offers a new link on a new purchase', async t => {
+  const { world, buy } = await openRegistered(t, { answer(page, given) {
+    if (page.kind === 'start') return page.number === 1 ? 'approve' : 'deny';
+    given.advance(300_001);
+    return 'leave';
+  } });
+  const first = await buy(false);
+  assert.equal(first.status, 'cancelled');
+  assert.equal(first.message, `${EXPIRED} Ask again for a new link.`);
+  const links = [...world.links];
+  const next = await buy(true);
+  assert.notEqual(next.purchaseId, first.purchaseId);
+  assert.equal(next.outcome.code, 'approval_declined');
+  assert.equal(world.links.length, links.length + 1);
+  assert.ok(!links.includes(world.links.at(-1)));
 });

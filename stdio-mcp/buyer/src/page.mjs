@@ -298,7 +298,11 @@ const CANCELLED = 'approval_cancelled';
 const hashToken = token => createHash('sha256').update(token).digest();
 
 function cardPage(c, token, deadline) {
-  const timing = paidCards.get(c)?.kind === 'payment' ? `<p>Sign before ${new Date(deadline).toISOString()}. Later approvals cannot be used.</p>` : '';
+  const timing = paidCards.get(c)?.kind === 'payment'
+    ? `<p>Sign before ${new Date(deadline).toISOString()}. Later approvals cannot be used.</p>`
+    : c.rows?.some(([label]) => label === 'Purchase expires')
+      ? `<p>Answer before ${new Date(deadline).toISOString()}. This page closes then.</p>`
+      : '';
   const table = pairs => pairs.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join(''), rows = table(c.rows);
   const seller = c.untrusted?.length ? `
 <h2>Text from the seller (not checked, shown for reference only)</h2><table>${table(c.untrusted.map(([k, v]) => [k, v.slice(0, MAX_PART)]))}</table>` : '';

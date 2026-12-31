@@ -68,7 +68,7 @@
     "enable_writes": {
       "type": "boolean",
       "title": "Enable wallet writes",
-      "description": "Off by default. When on, generic transfers and identity attestations become available (and the buyer tools remain gated by both wallet modes). Each generic write is prepared unsigned and runs only after you approve it on a local approval page (link sent to you out-of-band), with a one-time code as fallback.",
+      "description": "Off by default. Required for both modes: with wallet_mode=purchase-only, generic transfers and identity attestations stay disabled and this enables testnet DACS purchases when buyer_wallet_mode=keystore is also set. Otherwise, generic writes become available (testnet generic writes are refused in this release; mainnet requires allow_mainnet). Each generic write is prepared unsigned and runs only after you approve it on a local approval page (link sent out-of-band), with a one-time code as fallback.",
       "default": false
     },
     "keystore_path": {

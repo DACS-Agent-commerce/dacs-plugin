@@ -616,31 +616,33 @@ test('the status of a held purchase says that it is held and changes nothing', a
   assert.deepEqual([preE.outcome, preE.next, preE.status, preE.stage], [{ class: 'unknown', code: 'payment_uncertain', retry: 'none', transportInvoked: null }, 'none', 'payment_uncertain', 'seller-committed']);
 
   // After one full run: adapter status, tool status and registered MCP status all name the hold for A, C, D and E, leave B unchanged.
-  const keptFields = ({ status, stage, labels: rawLabels, approvals }) => {
-    const labels = { ...rawLabels };
-    delete labels.status;
-    return { status, stage, labels, approvals };
-  };
-  const checkHeld = (view, expectedId, unheld) => {
+  const HELD_A_LABEL = "Open the approval link to review and sign the DACS Agreement with your wallet. The seller is not paid until the seller's finalized commitment is read back and you approve the payment; recording the order has its own DEM fee. If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again.";
+  const HELD_C_LABEL = 'This purchase was cancelled because no payment was sent or because its payment transaction can no longer execute.';
+  const HELD_D_LABEL = 'One node reports that your payment is on the network. That is not finality and no proof of delivery. Do not pay again. If nothing was delivered yet, call dacs_buy with this purchase ID to check again. If it stays that way, ask the seller and give them this purchase ID.';
+  const HELD_E_LABEL = 'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.';
+  const checkHeld = (view, expectedId, unheld, expectedStatusLabel) => {
     assert.equal(view.purchaseId, expectedId);
     assert.deepEqual(view.outcome, heldOutcome);
     assert.equal(view.next, 'none');
     assert.equal(view.message, HELD_TEXT);
     assert.doesNotMatch(view.message, /nothing was (signed or )?paid/i);
-    assert.deepEqual(keptFields(view), keptFields(unheld));
-    // Its text says not to buy again, so no label may say the opposite.
-    assert.doesNotMatch(view.labels.status, /buy the Listing again/);
+    assert.deepEqual(view.labels, { ...unheld.labels, status: expectedStatusLabel });
+    assert.deepEqual({ status: view.status, stage: view.stage, approvals: view.approvals }, { status: unheld.status, stage: unheld.stage, approvals: unheld.approvals });
   };
   assert.equal(got.toolA.isError, false);
-  for (const view of [got.directA, got.toolA.result, withoutError(got.regA)]) checkHeld(view, idA, preA);
+  checkHeld(got.directA, idA, preA, PURCHASE_STATUS_HELP.agreement_pending);
+  checkHeld(got.toolA.result, idA, preA, PURCHASE_STATUS_HELP.agreement_pending);
+  checkHeld(withoutError(got.regA), idA, preA, HELD_A_LABEL);
   assert.deepEqual(got.directB, { ...preB, labels: { ...preB.labels, status: PURCHASE_STATUS_HELP.agreement_pending } });
   assert.deepEqual(withoutError(got.regB), preB);
-  for (const view of [got.directC, withoutError(got.regC)]) checkHeld(view, idC, preC);
-  for (const view of [got.directD, withoutError(got.regD)]) checkHeld(view, idD, preD);
-  assert.equal(preE.labels.status, 'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.');
+  checkHeld(got.directC, idC, preC, HELD_C_LABEL);
+  checkHeld(withoutError(got.regC), idC, preC, HELD_C_LABEL);
+  checkHeld(got.directD, idD, preD, PURCHASE_STATUS_HELP.settled_verified);
+  checkHeld(withoutError(got.regD), idD, preD, HELD_D_LABEL);
+  assert.equal(preE.labels.status, HELD_E_LABEL);
   const savedE = { ...preE, labels: { ...preE.labels, status: PURCHASE_STATUS_HELP.payment_uncertain } };
-  checkHeld(got.directE, idE, savedE);
-  checkHeld(withoutError(got.regE), idE, preE);
+  checkHeld(got.directE, idE, savedE, PURCHASE_STATUS_HELP.payment_uncertain);
+  checkHeld(withoutError(got.regE), idE, preE, HELD_E_LABEL);
 
   // Status did not start "serving", so a second full run directly after it is still accepted.
   assert.equal(got.secondRunCode, null);
@@ -655,15 +657,17 @@ test('the status of a held purchase says that it is held and changes nothing', a
   assert.deepEqual(got.postMeta, { heldCalls: postCalls, lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
 
   // Activated, unstopped default buy of A, C, D and E replays saved state with the held answer and zero new work.
-  for (const [repeat, pid, unheld] of [[got.repeatA, idA, preA], [got.repeatC, idC, preC], [got.repeatD, idD, preD], [got.repeatE, idE, savedE]]) {
+  for (const [repeat, pid, unheld, expectedLabel] of [[got.repeatA, idA, preA, PURCHASE_STATUS_HELP.agreement_pending], [got.repeatC, idC, preC, HELD_C_LABEL], [got.repeatD, idD, preD, PURCHASE_STATUS_HELP.settled_verified], [got.repeatE, idE, savedE, PURCHASE_STATUS_HELP.payment_uncertain]]) {
     assert.equal(repeat.code, null);
-    checkHeld(repeat.value, pid, unheld);
+    checkHeld(repeat.value, pid, unheld, expectedLabel);
     assert.deepEqual(repeat.touched, { byKey: 1 });
   }
   assert.deepEqual(got.repeatMeta, { operationsDelta: 0, effects: 0, cards: 0 });
 
-  // Other held steps leave the durable views alone.
-  for (const [step, same] of Object.entries(got.otherSteps)) assert.deepEqual(same, { aSame: true, cSame: true, dSame: true, eView: savedE }, step);
+  // Other held steps leave the durable views alone (compared directly against independent expected raw labels).
+  const savedA = { ...preA, labels: { ...preA.labels, status: PURCHASE_STATUS_HELP.agreement_pending } };
+  const savedD = { ...preD, labels: { ...preD.labels, status: PURCHASE_STATUS_HELP.settled_verified } };
+  for (const [step, views] of Object.entries(got.otherSteps)) assert.deepEqual(views, { aView: savedA, cView: preC, dView: savedD, eView: savedE }, step);
 
   // Missing or non-function heldStep refuses construction; unbound port throws purchase_store_unavailable.
   assert.deepEqual(got.mapperRefusals, Array(5).fill(HELD));

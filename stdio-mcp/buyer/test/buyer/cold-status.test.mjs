@@ -110,7 +110,7 @@ test('each saved purchase is shown as saved and never as verified, on any node a
           ? ' If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again.'
           : '';
       const help = {
-        agreement_pending: "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment." + linkTail,
+        agreement_pending: "Open the approval link to review and sign the DACS Agreement with your wallet. The seller is not paid until the seller's finalized commitment is read back and you approve the payment; recording the order has its own DEM fee." + linkTail,
         settled_verified: 'One node reports that your payment is on the network. That is not finality and no proof of delivery. Do not pay again. If nothing was delivered yet, call dacs_buy with this purchase ID to check again. If it stays that way, ask the seller and give them this purchase ID.',
         awaiting_approval: 'Open the approval link to review the exact terms before you approve the payment.' + linkTail,
         approved: 'You approved the payment. Check the saved purchase status before taking any further action.',

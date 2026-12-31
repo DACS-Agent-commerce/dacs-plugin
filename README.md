@@ -22,10 +22,11 @@ it is not a plugin. The repository root holds no plugin code.
 [`PROVENANCE.md`](PROVENANCE.md) lists where every file in the first commit came
 from and which ones were edited before import.
 
-Testnet is the default network. `http-mcp/` is testnet only. `stdio-mcp/`
-refuses testnet writes in this release; its only write path is an explicit
-mainnet opt-in that has not been tried. Neither package is a released product.
-The external security review is on hold.
+Testnet is the default network. `http-mcp/` is testnet only. In `stdio-mcp/`, the
+legacy `demos_*` tools refuse testnet writes in this release (their only write
+path is an explicit mainnet opt-in that has not been tried), while the buyer
+tools can run testnet DACS purchases when configured and enabled. Neither
+package is a released product. The external security review is on hold.
 
 ## Install in Claude Code
 

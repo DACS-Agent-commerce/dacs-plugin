@@ -119,7 +119,7 @@ test('a no at each question pays nothing, is final for that purchase and says so
   });
 });
 
-test('a program that ends at any step pays at most once, and the person is told how to go on', async t => {
+test('controlled shutdown and restart at each step pays at most once, and the person is told how to go on', async t => {
   const at = {
     'the first page': { answer: ({ number }) => number === 1 },
     'the order record page': { answer: ({ number }) => number === 2 },

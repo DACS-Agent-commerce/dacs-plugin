@@ -125,6 +125,9 @@ export function sayPaymentRetry(view) {
 export const UNSIGNED_PAYMENT_TEXT = 'The payment was not signed or sent.';
 /** Shown with the result of a payment whose signing time ended. */
 export const PAYMENT_EXPIRED_TEXT = 'The time to sign the payment ran out.';
+export const NEW_LINK = ' Ask again for a new link.';
+export const expiredPaymentText = (text, ending) =>
+  `${PAYMENT_EXPIRED_TEXT} ${text}${ending === 'order_recorded_never_paid' ? NEW_LINK : ''}`;
 /** The network fee kept changing: the purchase ended, or it could not be ended yet. */
 const FEE_CHANGED_REASON = 'The network fee changed three times before the payment was sent.';
 export const FEE_CHANGED_TEXT = `${FEE_CHANGED_REASON} ${UNSIGNED_PAYMENT_TEXT}`;
@@ -147,16 +150,16 @@ export const endingTexts = id => Object.freeze([
 /** Every other text that a payment which was not made can show for one purchase ID. */
 export const unpaidTexts = (id, view) => [UNSIGNED_PAYMENT_TEXT, FEE_CHANGED_TEXT, FEE_CHANGED_OPEN_TEXT, HEIGHT_REFUSED_TEXT, HEIGHT_REFUSED_OPEN_TEXT, ...endingTexts(id).map(text => `${text} ${KEPT_AMOUNT_TEXT}`),
   ...(view?.cause === 'approval_expired' ? (view.ending === 'order_recorded_never_paid' ? endingTexts(id).slice(0, 2) : [UNSIGNED_PAYMENT_TEXT])
-    .flatMap(text => [`${PAYMENT_EXPIRED_TEXT} ${text}`, `${PAYMENT_EXPIRED_TEXT} ${text} ${KEPT}`]) : [])];
+    .map(text => expiredPaymentText(text, view.ending)).flatMap(text => [text, `${text} ${KEPT}`]) : [])];
 /**
  * Whether a view offers to continue its purchase. It would then offer it for every open step, also for a paid purchase whose delivery is not
  * complete and for a Start that did not finish and still has time. Payment retries and wallet checks offer their own repeat by purchase ID.
  */
 export const CAN_CONTINUE = false;
 /** What the view of a Start says about its order record, and last about an amount that stays reserved. */
-export const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
+export const ORDER_RECORDED = 'The order is recorded on the network. The seller has not been paid yet; the order record has its own DEM fee. The payment needs your approval on a page of its own.';
 /** The same while the seller has not confirmed the recorded order, by a refusal or without an answer. */
-export const ORDER_UNCONFIRMED = 'The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. Nothing is paid.';
+export const ORDER_UNCONFIRMED = 'The order is recorded on the network, but the seller has not confirmed it. This purchase cannot go on to its payment. The seller has not been paid; the order record has its own DEM fee.';
 export const PAGE_ENDED = `The page ended without an answer. The order record was not sent. Nothing was paid.${CAN_CONTINUE ? '' : ' Resuming this purchase is not available yet.'}`;
 export const KEPT = 'The reserved amount still counts toward the daily limit of the day it is counted for.';
 /** How a Start that sent nothing ended, by the code of the refusal on this computer that ended it, and for every other reason. */
@@ -287,7 +290,6 @@ const isFreedUnsent = ({ id, state }, { settlementIntents = [] }) => state.proto
   settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done' && row.release === true && row.settlementId.startsWith(`${UNSENT}${stage}:`)));
 const listLimit = message => message === OUTWARD_REFUSALS.open_paid_order || message === `${OUTWARD_REFUSALS.open_paid_order} ${KEPT}`;
 function paymentReason({ outcome: { cause }, message }, forOrderEnd = false) {
-  if (forOrderEnd && cause === 'approval_expired' && message?.startsWith(PAYMENT_EXPIRED_TEXT)) return PAYMENT_EXPIRED_TEXT + ' ';
   if (cause === 'paid_approval_stale') return (forOrderEnd ? FEE_CHANGED_REASON : FEE_CHANGED_TEXT) + ' ';
   if (cause === 'purchase_charge_cap') return 'Network fees have risen. This payment would exceed the purchase limit for fees, gas and storage. ';
   if (listLimit(message)) return OUTWARD_REFUSALS.open_paid_order + ' ';
@@ -389,7 +391,10 @@ export async function sayStart(view, read) {
         && row.state === 'done' && row.release === true && row.settlementId.endsWith(':revoked')
         && Object.values(row.retained).every(amount => amount === '0'));
       const ending = endingOf(operation, history);
-      return say(paymentReason(view, ending.code === 'order_recorded_never_paid') + ending.text + ' The order fee counts toward the daily limit for the day it was reserved. ' + (free
+      const forOrderEnd = ending.code === 'order_recorded_never_paid';
+      const text = forOrderEnd && outcome.cause === 'approval_expired' && message?.startsWith(PAYMENT_EXPIRED_TEXT)
+        ? expiredPaymentText(ending.text, ending.code) : paymentReason(view, forOrderEnd) + ending.text;
+      return say(text + ' The order fee counts toward the daily limit for the day it was reserved. ' + (free
         ? 'The amount reserved for payment is free again. It no longer counts toward the limit for the day it was reserved.'
         : 'The amount reserved for payment still counts toward the limit for the day it was reserved.'));
     }
