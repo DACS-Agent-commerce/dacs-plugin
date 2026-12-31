@@ -210,7 +210,7 @@ test('purchase views use only the authenticated buyer and the current plan', asy
 
 test('cold passive portalEvidence verifies the saved original report before display limits and distinguishes too-long from mismatch', async (t) => {
   const world = await admittedSessionWorld(t), { h } = world, { accountId, wallet } = await world.linkBuyer();
-  const { purchases, ops } = h.app.services;
+  const { purchases } = h.app.services;
   let seq = 0;
   const seedDelivered = (text, tamper = false) => {
     const n = ++seq, jobId = `job-report-${n}`;
