@@ -596,6 +596,22 @@
     },
     {
       "plugin": "http-mcp",
+      "file": "src/portal/saved-purchase-display.mjs",
+      "kind": "computed-member-read",
+      "detail": "d[key]",
+      "count": 1,
+      "reason": "member of the checked purchase view, read by a fixed list of names; the value is data"
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/saved-purchase-fields.mjs",
+      "kind": "computed-member-read",
+      "detail": "target[name]",
+      "count": 1,
+      "reason": "member of the saved purchase view on the way to one of its fixed fields; the walk makes a missing one first, and the value is data"
+    },
+    {
+      "plugin": "http-mcp",
       "file": "src/portal/saved-state-view.mjs",
       "kind": "computed-member-read",
       "detail": "keys[i]",
