@@ -302,7 +302,7 @@ async function assembleApp(options, cleanup) {
   }
   stopGuard.start();
   const offOpenOrders = sdk ? null : countOffOpenOrders(db);
-  if (offOpenOrders) logger.warn('sdk_purchases_off_open_orders', offOpenOrders);
+  if (offOpenOrders) logger.warn('sdk_purchases_off_open_orders', { paidUndelivered: offOpenOrders.paidUndelivered, handedOut: offOpenOrders.handedOut, paused: offOpenOrders.paused });
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();
   const intents = config.intentApproval === 'on';
