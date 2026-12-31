@@ -77,7 +77,7 @@ import { assertAgreementMode } from './purchase-hold.mjs';
 import { SIMULATED, SIMULATION_HEADER, createDemosChainReader, isLoopbackRpc, readNode } from './chain-reader.mjs';
 import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
-import { anchorStands, endAgreement, endRetired, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
+import { anchorStands, endAgreement, endRetired, lastAnchorEvent, paymentRefused, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
 import { createFetchedRequestCheck } from './fetched-request.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
 import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
@@ -547,7 +547,7 @@ function isSavedSeller(result, { terms, state }) {
  * - `sessionVerifier(verifier, session)` wraps a new session's verifier so that the gate can capture its answer, and
  *   `sessionOf(verifier)` returns the `{ accountId, wallet, admission }` a wrapped verifier was made for.
  */
-function createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup }) {
+function createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup, stopped }) {
   const dispatches = new AsyncLocalStorage();
   const sessionsByVerifier = new WeakMap();
 
@@ -618,20 +618,25 @@ function createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup
   // A running check of the same payment holds the claim that keeps two callers from telling the seller at once. A wallet report that meets
   // it is never answered as taken without the client: the page would not give its hash again. Past the link's end the client only saves the
   // hash and reads the chain, so that report needs no claim. Before it, the report waits for the check, and is refused when that takes too long.
-  async function takeWalletReport({ operation, binding, invoke }) {
-    if (purchaseReadAccess(operation, now) === 'readback') return invoke();
-    let asked = false;
-    const ask = () => { asked = true; return invoke(); };
+  // After each wait the stop, the purchase and its link count as they are then (`reread` authenticates the caller again).
+  async function takeWalletReport({ operation, binding, invoke, reread }) {
+    let current = operation;
     for (let turn = 0; ; turn += 1) {
-      const answer = await withPaymentReport(db, now, operation, ask);
+      if (purchaseReadAccess(current, now) === 'readback') return invoke();
+      let asked = false;
+      const answer = await withPaymentReport(db, now, current, () => { asked = true; return invoke(); });
       if (asked) return answer;
+      if (current.status === 'settled_verified' && paymentRefused(current.state.protocol)) throw new OperationError('invalid_report', 'a settled purchase takes no new wallet report');
       if (turn >= REPORT_WAIT_TURNS) throw new OperationError('report_busy', 'another check of this purchase is still running, so this report was not saved; report it again');
       await sleep(REPORT_WAIT_MS);
-      liveSession(operation.accountId, operation.terms.buyer.wallet, binding);
+      if (stopped()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
+      current = reread();
+      if (!current) throw notFound();
+      liveSession(current.accountId, current.terms.buyer.wallet, binding);
     }
   }
 
-  async function dispatchBuyerProtocolAction({ operation, binding, action, invoke }) {
+  async function dispatchBuyerProtocolAction({ operation, binding, action, invoke, reread = () => ops.get(operation.accountId, operation.id) }) {
     const gateClass = gateClassOf(action, operation);
     if (!gateClass) throw new TypeError(`${action} is not a gated seller action`);
     const { id: operationId, accountId } = operation, wallet = operation.terms?.buyer?.wallet;
@@ -642,8 +647,8 @@ function createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup
       try {
         if (gateClass === 'order') await admitOrder(dispatch, operation, session);
         dispatch.recovering = gateClass === 'recovery';
-        if (action === 'reportWalletResult' && PAYMENT_OPEN_STATUSES.includes(operation.status)) return await takeWalletReport({ operation, binding, invoke });
-        if (action === 'protocolRecheck' || action === 'reportWalletResult') return await withPaymentReport(db, now, operation, invoke);
+        if (action === 'reportWalletResult') return await takeWalletReport({ operation, binding, invoke, reread });
+        if (action === 'protocolRecheck') return await withPaymentReport(db, now, operation, invoke);
         return await invoke();
       } finally {
         // A callback that outlives the action still holds this object, so it is ended here and not only left behind.
@@ -675,7 +680,7 @@ function createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup
     if (!gateClassOf(action, operation)) return invoke();
     const session = lookup(accountId, wallet);
     if (session?.service !== service) throw notFound();
-    return dispatchBuyerProtocolAction({ operation, binding: session.binding, action, invoke });
+    return dispatchBuyerProtocolAction({ operation, binding: session.binding, action, invoke, reread: () => buyerFor(args, action).operation });
   }
 
   async function dispatchBuyerBegin({ accountId, wallet, action, args }) {
@@ -1216,7 +1221,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now, readback: (id, token) => passive.readers.portalOperation(id, token) });
-  const sellerGate = createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup });
+  const sellerGate = createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup, stopped: () => (stoppedNow ?? stopped)?.() });
   const rows = createRecoveryRows({ db, now, provenUnfetched: id => delivery.provenUnfetched(id) });
   const digest = startupResult.ok && bindingDigestOf(startupResult.binding);
   function currentBindingDigest() {

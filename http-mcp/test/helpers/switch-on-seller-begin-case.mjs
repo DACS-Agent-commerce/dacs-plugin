@@ -29,14 +29,14 @@ const observerHooks = registerHooks({
     const loaded = nextLoad(url, context);
     if (url !== SWITCH_ON_URL) return loaded;
     let source = String(loaded.source);
-    const gateLine = 'const sellerGate = createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup });';
+    const gateLine = 'const sellerGate = createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup, stopped: () => (stoppedNow ?? stopped)?.() });';
     const inputsLine = '...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller }) };';
     const resolverLine = 'const delegatedCommandsFor = createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery });';
     const recordReturnLine = 'return Object.assign(record, { delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });';
     for (const line of [gateLine, inputsLine, resolverLine, recordReturnLine]) {
       assert.equal(source.split(line).length, 2, `expected one observation site: ${line}`);
     }
-    source = source.replace(gateLine, () => 'const sellerGate = globalThis.__sellerBeginObserver.recordGate(createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup }));');
+    source = source.replace(gateLine, () => 'const sellerGate = globalThis.__sellerBeginObserver.recordGate(createSellerActionGate({ db, ops, accounts, now, buyerFor, open, lookup, stopped: () => (stoppedNow ?? stopped)?.() }));');
     source = source.replace(inputsLine, () => '...globalThis.__sellerBeginObserver.wrapInputs(wallet, sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller })) };');
     source = source.replace(resolverLine, () => 'const delegatedCommandsFor = globalThis.__sellerBeginObserver.wrapResolver(wallet, createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery }));');
     source = source.replace(recordReturnLine, () => 'return globalThis.__sellerBeginObserver.recordSession(Object.assign(record, { delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, ops: preparingOps({ accountId, wallet, key }), chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) }));');

@@ -172,12 +172,13 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
   const signer = { claim: seller.claim, sign: (bytes) => seller.signBytes(bytes) };
 
   const tracedOps = { ...ops, get(...args) { tell('read'); return ops.get(...args); }, getByHandoff(...args) { tell('read'); return ops.getByHandoff(...args); } };
-  const buyerFor = buyerResolver({ ops: tracedOps, accounts, now });
+  // The shipped resolver also asks the client whether an ended link still reads; here the session's own service answers that itself.
+  const buyerFor = buyerResolver({ ops: tracedOps, accounts, now, readback() {} });
   const build = sessionBuilder(buildSession);
   // The sessions of the shipped composition, with no session source to dispose of: this world's journals close with it.
   const sessions = createBuyerSessions({ live: ({ accountId, wallet, link }) => accounts.walletOwner(wallet) === accountId && accounts.walletLinkGeneration(wallet) === link,
     linkOf: accounts.walletLinkGeneration, shuttingDown: () => false, dispose: async () => {}, build });
-  const gate = createSellerActionGate({ db, ops: tracedOps, accounts, now, buyerFor, open: sessions.open, lookup: sessions.lookup });
+  const gate = createSellerActionGate({ db, ops: tracedOps, accounts, now, buyerFor, open: sessions.open, lookup: sessions.lookup, stopped });
   const buildProtocolForBuyer = createProtocolSlot({ sessionOf: gate.sessionOf, createProtocolPurchases(...args) {
     world.factory.calls.push(args);
     if (world.factory.fault) throw world.factory.fault;
@@ -334,7 +335,7 @@ export async function sellerComposition(t, { automaticRecheck = false, relayed =
       return settled(accountId, wallet).portalOperation(operationId, token);
     } });
   const dispatch = (through) => async (action, args) => {
-    const { accountId, wallet } = buyerFor(args);
+    const { accountId, wallet } = buyerFor(args, action);
     return through({ accountId, wallet, action, args });
   };
   const act = dispatch(gate.dispatchBuyerAction);
