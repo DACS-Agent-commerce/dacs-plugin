@@ -82,8 +82,8 @@ test('the writable purchase database opens through the store', () => {
       if (/(?<!function )\bopenDatabase\s*\(/.test(source)) callers.push(path);
     }
   }
-  assert.deepEqual(files.sort(), ['scripts/probe-candidate-contract.mjs', 'src/ops/health.mjs', 'src/store/database.mjs']);
-  assert.deepEqual(direct, [['src/store/database.mjs', 'path']]);
+  assert.deepEqual(files.sort(), ['bin/dacs-check-v4-orders.mjs', 'scripts/probe-candidate-contract.mjs', 'src/ops/health.mjs', 'src/store/database.mjs', 'src/store/older-purchases.mjs']);
+  assert.deepEqual(direct, [['src/store/database.mjs', 'path'], ['src/store/older-purchases.mjs', "file + '?mode=rw'"]]);
   assert.deepEqual(callers.sort(), ['src/app.mjs', 'src/sdk/restart-readback.mjs']);
 });
 

@@ -49,6 +49,8 @@ test('the server builds one lane reader', () => {
     // It matches a relay capability with the CREATE grant of the same key, purchase, account and wallet. That is no signed state.
     join('sdk', 'unissued-purchase.mjs'),
     join('store', 'database.mjs'),
+    // It checks older pre-v5 files for a payment grant or signed grant so they are not set aside, and defers disputed requests to the store reader.
+    join('store', 'older-purchases.mjs'),
     // It writes the two times of a returned lease. The grant itself comes from the shared reader.
     join('wallet', 'lease-return.mjs'),
     join('wallet', 'relay-journal-room.mjs'),
