@@ -4,7 +4,8 @@
 //
 // It starts the built plugin as one child whose purchase activation a test-only hook sets, for that child alone. A person approves
 // Start and Pay on the page that the child names; nothing here approves. With --readback it only reads a purchase of the same
-// state folder. The settings file holds paths and public values, never a key or a passphrase. The child is stopped on every exit.
+// state folder. The settings file holds paths and public values, never a private key or a passphrase. The state folder needs a saved daily
+// limit of at least 40 DEM (limits.json, as BUYER.md shows). The child is stopped on every exit.
 // The key and passphrase files stay: a purchase that stopped half-way is read with the same key. The person who ran it deletes them
 // once the run is recorded, and after a failed run only when nobody needs to read it any more.
 import {spawn, spawnSync} from 'node:child_process';
@@ -31,11 +32,13 @@ const isPrivateFile = value => {
   const found = isPath(value) ? statSync(value, {throwIfNoEntry: false}) : undefined;
   return Boolean(found?.isFile()) && (found.mode & 0o777) === 0o600;
 };
+/** The one form in which the client takes the key of the node: 32 bytes as 43 base64url characters, whose last one has no stray bits. Not hex. */
+const isNodeKey = value => matches(/^[A-Za-z0-9_-]{43}$/)(value) && Buffer.from(value, 'base64url').toString('base64url') === value;
 /** Every setting: its check and the one environment variable it goes to. The last three are arguments of the purchase tool. */
 const SETTINGS = {
   rpcUrl: [isHttpsRoot, 'DACS_CHAIN_RPC_URL'],
   directoryOrigin: [isHttpsOrigin, 'DACS_DIRECTORY_ORIGIN'],
-  trustedNodePublicKey: [matches(/^(0x)?[0-9a-f]{64}$/), 'DACS_TRUSTED_NODE_PUBLIC_KEY'],
+  trustedNodePublicKey: [isNodeKey, 'DACS_TRUSTED_NODE_PUBLIC_KEY'],
   stateDir: [isPath, 'DEMOS_STATE_DIR'],
   keystore: [isPrivateFile, 'DEMOS_KEYSTORE'],
   passphraseFile: [isPrivateFile, 'DEMOS_KEYSTORE_PASSPHRASE_FILE'],
@@ -77,7 +80,7 @@ export function checkoutRefusals({changed, archives}) {
  */
 export function childRefusals({activation, info, identity}, settings) {
   const {safety = {}} = info, refusals = [];
-  if (activation?.heldConstant !== 'held' || activation.activationValue !== 'testnet-tp1') refusals.push('the shipped activation is not held');
+  if (activation?.shippedValue !== 'testnet-tp1' || activation.activationValue !== 'testnet-tp1') refusals.push('the shipped activation is not testnet-tp1');
   if (info.network !== 'testnet') refusals.push('the network is not testnet');
   if (info.rpc_url !== settings.rpcUrl) refusals.push('the plugin uses another node than rpcUrl');
   if (safety.daily_cap_dem !== DAILY_CAP_DEM) refusals.push('the plugin uses another daily cap');

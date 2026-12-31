@@ -1,6 +1,7 @@
 // A real purchase factory over a scripted node, Directory and seller, for tests of the stop and of the approved network. The state folder and
 // the keystore lie in two folders. Everything between the node, the seller's connector and the approval terminal is the real code.
 // `openFactory` builds another factory over the same files, as a restart does.
+import { linkFromWrite } from './approval-link.mjs';
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,8 +10,8 @@ import { join } from 'node:path';
 import { doubles } from './purchase-doubles.mjs';
 
 process.env.NODE_ENV = 'test';
-// A process that asks for the held switch keeps the one of this package.
-if (process.env.DACS_TEST_FACTORY_SWITCH !== 'held') {
+if (process.env.DACS_TEST_FACTORY_SWITCH === 'held') await import('./held-switch.mjs');
+else {
   process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
   await import('./activation-hook.mjs');
 }
@@ -202,17 +203,19 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
   // The client loads the wallet SDK with its first wallet, and only then can the signatures be counted. So a world over old files writes a spare keystore.
   const written = await writeBuyerKeystore(from ? mkdtempSync(join(dir, 'spare-')) : keyDir, nodeFetch, clock), keystorePath = from ? join(keyDir, 'buyer.keystore') : written, sigs = await countSignatures(t, (kind, count) => onSigned?.(kind, count, world));
   const links = [], visits = [];
-  const terminal = createApprovalTerminal({ openSync: () => 9, closeSync() {}, writeSync(_fd, link) {
+  const terminal = createApprovalTerminal({ openSync: () => 9, closeSync() {}, writeSync(_fd, text) {
+    const link = linkFromWrite(text);
     const number = links.push(link);
     visits.push(Promise.resolve().then(async () => {
       const action = await answer({ number, link, html: await (await visit(link)).text(), world });
       if (['approve', 'deny'].includes(action)) await press(link, action);
     }).catch(() => {}));
-    return Buffer.byteLength(link);
+    return Buffer.byteLength(text);
   } });
 
   const env = { DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '1000',
-    DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath, DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE, DEMOS_RPC_URL: RPC_URL, DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN, ...settings };
+    DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: keystorePath, DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE, DEMOS_RPC_URL: RPC_URL, DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN,
+    DACS_TRUSTED_NODE_PUBLIC_KEY: trustedNode.publicKey, ...settings };
   const runtimeDeps = { fetchImpl: nodeFetch, now: clock.now, purchaseConfig: { trustedNode, approvalOrigin: 'https://buyer.example.invalid' } };
   const { purchaseConfig } = await createPurchaseRuntime(env, runtimeDeps);
 
@@ -250,12 +253,13 @@ export async function createFactoryWorld(t, { answer = () => 'approve', onAnswer
     connected.set(SELLER_ORIGIN, seller);
     sellers.push(seller);
   }
-  /** The tools of the real server over the same files, node and Directory. `more` is laid over its test input. `world.closeServer()` closes the newest one with its purchase parts, and `close()` of the tools their own. */
-  async function serverTools(more = {}, options) {
-    const server = await createBuyerServerFromEnv(env, { terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps, purchaseConfig: { ...runtimeDeps.purchaseConfig, ...more },
+  /** The tools of the real server over the same files, node and Directory. `more` is laid over its test input. `world.closeServer()` closes the newest one with its purchase parts, and `close()` of the tools their own. `own.terminal` takes the place of the shown pages, and `own.onElicit` hears each question to the client.
+   * With `own.isAsStarted` the server has its purchase settings from the environment alone, as a started one has. */
+  async function serverTools(more = {}, options, own = {}) {
+    const server = await createBuyerServerFromEnv(env, { terminal: own.terminal ?? terminal, clock: clock.now, runtimeDeps: { ...runtimeDeps, purchaseConfig: own.isAsStarted ? undefined : { ...runtimeDeps.purchaseConfig, ...more },
       fetchImpl: (input, init) => new URL(input?.url ?? input).origin === DIRECTORY_ORIGIN ? directoryFetch(input, init) : nodeFetch(input, init) } });
     world.closeServer = () => server.close();
-    return Object.assign(await connectTools(t, server, options), { close: () => server.close() });
+    return Object.assign(await connectTools(t, server, options, own.onElicit), { close: () => server.close() });
   }
 
   const markers = { 'KILL in the state folder': join(stateDir, 'KILL'), 'STOP in the state folder': join(stateDir, 'STOP'), 'KILL beside the keystore': join(keyDir, 'KILL') };

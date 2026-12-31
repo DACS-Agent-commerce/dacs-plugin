@@ -14,6 +14,8 @@ registerHooks({ resolve(specifier, context, next) {
   if (isHeld && resolved.url === admission) return { ...resolved, url: held };
   return context.parentURL === server && specifier === './tools-discovery.mjs' ? { ...resolved, url: noted } : resolved;
 } });
+// The plugin's own purchase switch is off here.
+await import('./held-switch.mjs');
 const { PURCHASE_ADMISSION } = await import(admission);
 assert.equal(PURCHASE_ADMISSION, isHeld ? 'held' : 'testnet-tp1');
 

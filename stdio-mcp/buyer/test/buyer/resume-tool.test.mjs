@@ -37,10 +37,15 @@ const ACTS = ['page.prepare', 'wallet.request', 'adapter.walletFor', 'service.ap
   'guard.recordApproval2', 'guard.beginStep', 'guard.claimPreparedWrite', 'guard.closeBinding', 'lane.reserveForPurchase', 'lane.releaseUnsentStart', 'lane.bindReservedWrite', 'host.getListing'];
 const actsOf = world => Object.fromEntries(ACTS.map(name => [name, world.count(name)])), NO_ACTS = Object.fromEntries(ACTS.map(name => [name, 0]));
 const paidPages = world => world.pages.map(({ kind }) => kind).filter(kind => kind.startsWith('pay'));
+/** The saved view of a paid purchase with the instructions of this server. */
+const paidView = async (world, id) => {
+  const view = plain(await world.buyer.status(id));
+  return { ...view, labels: { ...view.labels, status: 'One node reports that your payment is on the network. That is not finality and no proof of delivery. Do not pay again. If nothing was delivered yet, call dacs_buy with this purchase ID to check again. If it stays that way, ask the seller and give them this purchase ID.' } };
+};
 /** The view of a held purchase: that of the status tool with the hold's own code and text. */
 const heldView = async (world, id, code, message) => {
   const view = plain(await world.buyer.status(id));
-  return { ...view, labels: { ...view.labels, status: 'Open the approval link to review the exact terms before you approve the payment.' }, outcome: { class: 'unknown', code, retry: 'none', transportInvoked: null }, next: 'none', message };
+  return { ...view, labels: { ...view.labels, status: 'Open the approval link to review the exact terms before you approve the payment. If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again.' }, outcome: { class: 'unknown', code, retry: 'none', transportInvoked: null }, next: 'none', message };
 };
 
 test('in the process that made the purchase dacs_buy with its ID asks once and pays once', async t => {
@@ -52,7 +57,7 @@ test('in the process that made the purchase dacs_buy with its ID asks once and p
   assert.deepEqual(await standing(world, id), before);
 
   calls.length = 0;
-  const looked = world.count('host.getListing'), answer = await resume(id), view = plain(await world.buyer.status(id));
+  const looked = world.count('host.getListing'), answer = await resume(id), view = await paidView(world, id);
   assert.deepEqual([calls, world.count('host.getListing')], [[['resume', { purchaseId: id }]], looked]);
   expectResult(answer, view);
   assert.deepEqual([view.purchaseId, view.status, view.message, view.next], [id, 'settled_verified', null, 'none']);
@@ -144,7 +149,7 @@ test('after a restart a payment that may be out is only read back, and closes on
   }
   world.on('service.protocolRecheck');
   const answer = await resume(id);
-  expectResult(answer, plain(await world.buyer.status(id)));
+  expectResult(answer, await paidView(world, id));
   assert.deepEqual([answer.structuredContent.status, answer.structuredContent.message, (await world.saved(id)).entry.payment], ['settled_verified', null, 'done']);
   const { effects } = await standing(world, id);
   assert.deepEqual([effects.broadcasts, world.pages.length, calls], [before.effects.broadcasts, 0, Array(3).fill(['resume', { purchaseId: id }])]);

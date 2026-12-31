@@ -45,7 +45,7 @@ for (const [when, decision] of [['challenge', 'approve'], ['handoff', 'approve']
     assert.deepEqual(accepted, paying ? [[id, [order.operationId]]] : []);
     if (decision === 'pending') {
       assert.equal(view.outcome.class, 'unknown');
-      assert.equal(view.message, 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.');
+      assert.equal(view.message, 'This call paid nothing. The purchase could not be ended yet. To try again, call dacs_buy with this purchase ID.');
       assert.deepEqual([reads, counts(), (await world.saved(id)).debits], [1, [1, 1, 0, 0, 0, 0, 0], before.debits]);
       view = await resume();
     }

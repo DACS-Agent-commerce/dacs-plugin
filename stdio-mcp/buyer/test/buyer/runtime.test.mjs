@@ -7,23 +7,26 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
-import { loadConfig } from '../../dist/config.js';
-import { SpendLedger } from '../../dist/spend.js';
-import { assertDailyLimit } from '../../src/daily-limit.mjs';
-import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, paymentReadsFrom, purchaseConfigOf, resolutionPortsOf } from '../../src/runtime.mjs';
-import { stepFeeCeilings } from '../../src/fee-ceilings.mjs';
-import { loadResolutionSettings } from '../../src/purchase-settings.mjs';
-import { ADMISSION_REFUSED, DEC16_TESTNET, NetworkBindingError,
-  createTestnetAdmission, createTestnetReader } from '../../src/admission.mjs';
-import { createCloser } from '../../src/composition-close.mjs';
-import { createDirectoryClient, parseDirectoryOrigin } from '../../src/directory.mjs';
-import { createKeystoreWalletActions } from '../../src/wallet-seam.mjs';
-import { BLOCK_ONE_HASH } from '../helpers/block-one.mjs';
-import { signEnrollmentAnswer, trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
-import { runEntry } from '../helpers/entry-child.mjs';
-import { createProductionOpenerWorld, entry as openerEntry, stepWallet } from '../helpers/production-opener-world.mjs';
-import { EIGHT_DEM, withSignedCreate } from '../helpers/saved-create.mjs';
-import { PURCHASE } from '../helpers/wallet-for-world.mjs';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
+const { loadConfig } = await import('../../dist/config.js');
+const { SpendLedger } = await import('../../dist/spend.js');
+const { assertDailyLimit } = await import('../../src/daily-limit.mjs');
+const { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, paymentReadsFrom, purchaseConfigOf, resolutionPortsOf } = await import('../../src/runtime.mjs');
+const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
+const { loadResolutionSettings } = await import('../../src/purchase-settings.mjs');
+const { ADMISSION_REFUSED, DEC16_TESTNET, NetworkBindingError,
+  createTestnetAdmission, createTestnetReader } = await import('../../src/admission.mjs');
+const { createCloser } = await import('../../src/composition-close.mjs');
+const { createDirectoryClient, parseDirectoryOrigin } = await import('../../src/directory.mjs');
+const { createKeystoreWalletActions } = await import('../../src/wallet-seam.mjs');
+const { BLOCK_ONE_HASH } = await import('../helpers/block-one.mjs');
+const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
+const { runEntry } = await import('../helpers/entry-child.mjs');
+const { createProductionOpenerWorld, entry: openerEntry, stepWallet } = await import('../helpers/production-opener-world.mjs');
+const { EIGHT_DEM, withSignedCreate } = await import('../helpers/saved-create.mjs');
+const { PURCHASE } = await import('../helpers/wallet-for-world.mjs');
 
 const origin = 'https://directory.invalid', rpcUrl = 'https://rpc.invalid/', approvalOrigin = 'https://buyer.invalid';
 const foreign = '9'.repeat(64);
@@ -286,7 +289,10 @@ test('keystore runtime awaits wallet actions only after admission succeeds', asy
   assert.equal(purchaseConfig.dailyCapOs, 100_000_000_000n);
   assert.equal(purchaseConfig.recipientAllowlist, null);
   assert.equal(purchaseConfig.trustedNode, undefined);
-  assert.equal(purchaseConfig.approvalOrigin, undefined);
+  assert.equal(purchaseConfig.approvalOrigin, 'https://stdio.invalid');
+  // The key of the node comes from the buyer's own setting, and an empty or unsubstituted one counts as missing.
+  for (const [key, pin] of [[trustedNode.publicKey, { ...trustedNode }], ['', undefined], ['${UNSET}', undefined]])
+    assert.deepEqual((await h.run({ DACS_TRUSTED_NODE_PUBLIC_KEY: key }, { observe: undefined })).purchaseConfig.trustedNode, pin);
 
   // Unset or empty DEMOS_DAILY_CAP_DEM omits dailyCapOs so the 10 DEM default never reaches a purchase.
   for (const DEMOS_DAILY_CAP_DEM of [undefined, '', '  ']) {
@@ -1546,12 +1552,12 @@ test('through the real server a purchase without a usable daily limit gives its 
     const buys = results[index].slice(0, 2), [saved] = results[index].slice(2), text = hasText && OUTWARD_REFUSALS[code];
     for (const [at, { answer, opened, databases, requests, links }] of buys.entries()) {
       // The second request names a purchase that this wallet has not saved: a limit refusal is the code alone. Without a keystore nothing is looked up.
-      const hasSentence = text && (at === 0 || code === 'keystore_address_unavailable');
-      expectResult(answer, hasSentence ? { code, message: text } : { code }, true);
+      const hasSentence = code === 'keystore_address_unavailable' || (text && at === 0);
+      expectResult(answer, hasSentence ? { code, message: OUTWARD_REFUSALS[code] } : { code }, true);
       assert.deepEqual([requests > 0, databases, links, opened.includes(env.DEMOS_KEYSTORE)], [isAsked, [], 0, isAsked]);
     }
     // A saved purchase is still looked up, whatever the limit is.
-    expectResult(saved.answer, { code: status }, true);
+    expectResult(saved.answer, { code: status, ...(status === 'keystore_address_unavailable' && { message: OUTWARD_REFUSALS[status] }) }, true);
     assert.equal(saved.requests, 0);
     assert.deepEqual(folders.map(treeOf), before);
   });

@@ -6,7 +6,7 @@
  *                               local approval page (never to the model); keystore chmod 600
  *   demos_onboard_fund          testnet faucet request (testnet only; clear message when it is down)
  *   demos_onboard_check_proof   verify the human's published GitHub gist / X post before attesting
- *   demos_onboard_set_limit     a starter daily spending limit, edited and approved on the page
+ *   demos_onboard_set_limit     a starter daily spending limit, edited and approved on the page; also in the mode that buys
  *   demos_onboard_test_payment  optional 1 DEM payment to yourself through the normal approval flow
  *
  * Linking the identity itself reuses demos_identity_proof_payload → (human posts) →
@@ -68,6 +68,8 @@ interface OnboardState {
   faucet?: { at: string; ok: boolean; status?: number; txHash?: string }[];
 }
 
+/** What a purchase holds on top of its price for its fees and storage, at most. For a daily cap up to this amount the page says that it is too low. */
+const PURCHASE_HOLD_OS = demToOs('39');
 const FAUCET_MIN_INTERVAL_MS = 5 * 60_000;
 const FAUCET_MAX_REPLY_BYTES = 16 * 1024;
 
@@ -145,6 +147,13 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
   const statePath = join(config.stateDir, 'onboard.json');
   const pendingSteps = new Map<string, { kind: string; done: boolean; denied: boolean }>();
   const blockedNow = d.writesBlockedNow;
+  /** The mode that buys. Its wallet signs nothing here, but a purchase needs the saved daily limit. */
+  const buying = config.purchaseOnly === true && config.buyerWalletMode === 'keystore';
+  /** The saved limit in words. A file that cannot be used counts as zero. */
+  const savedLimit = (): string => {
+    const os = ledger.userLimitOs();
+    return os === null ? 'not set' : os === 0n ? '0 DEM, or its file cannot be read' : `${osToDem(os)} DEM`;
+  };
 
   const readState = (): OnboardState => {
     try {
@@ -246,7 +255,9 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
       };
       let next: { step: string; tool?: string; say: string };
       const pf = config.keystorePassphraseFile;
-      if (blocked && blocked.startsWith('purchase-only wallet')) next = { step: 'wallet fenced', say: `Writes are off (${blocked}). This wallet is fenced for purchase-only use; enabling wallet writes does not lift that, so nothing more can be done here.` };
+      if (buying && limitOs === null) next = { step: 'set daily limit', tool: 'demos_onboard_set_limit', say: 'A purchase needs a saved daily limit. Set it on your local page. That approves no payment.' };
+      else if (buying) next = { step: 'purchase-only wallet', say: `Saved daily limit: ${savedLimit()}. This wallet only buys, with dacs_buy, and each purchase asks for its own approvals. demos_onboard_set_limit changes the limit.` };
+      else if (blocked && blocked.startsWith('purchase-only wallet')) next = { step: 'wallet fenced', say: `Writes are off (${blocked}). This wallet is fenced for purchase-only use; enabling wallet writes does not lift that, so nothing more can be done here.` };
       else if (blocked && blocked.startsWith(MARKER_UNREADABLE)) next = { step: 'check wallet path', say: `Writes are off: the server ${blocked}. The person running the server should check the keystore path, its links and its permissions. Enabling wallet writes does not fix this.` };
       else if (blocked && /^this wallet (is|was) in use/.test(blocked)) next = { step: 'wallet in use', say: `Writes are off for now: ${blocked}` };
       else if (!address && config.keystorePath && pf && lexists(pf)) {
@@ -287,6 +298,8 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
     }),
   );
 
+  // The limit page writes one local file and needs no wallet, so the mode that buys has it too, also while writes are off.
+  if (buying) registerSetLimit();
   if (d.writesBlocked) return;
 
   // -------------------------------------------------------------------------
@@ -652,64 +665,82 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
   );
 
   // -------------------------------------------------------------------------
-  server.registerTool(
-    'demos_onboard_set_limit',
-    {
-      title: 'Set a starter spending limit',
-      description:
-        'Propose a small daily spending limit (default 5 DEM; it can only lower the operator cap). The human can edit the number and approves it on the local page. It applies to every write, including fees.',
-      inputSchema: { daily_limit_dem: z.number().int().min(0).max(100_000).optional() },
-      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
-    },
-    d.guarded(async (a: { daily_limit_dem?: number }) => {
-      const maxDem = Number(osToDem(ledger.configuredCapOs));
-      const proposed = Math.min(a.daily_limit_dem ?? 5, Math.floor(maxDem));
-      const id = randomBytes(12).toString('hex');
-      const step = { kind: 'set-limit', done: false, denied: false };
-      pendingSteps.set(id, step);
-      let applied: string | null = null;
-      const card = {
-        headline: `SET YOUR DAILY SPENDING LIMIT · ${config.network}`,
-        rows: [
-          ['applies to', 'every payment and fee this assistant can make, per UTC day'],
-          ['proposed', `${proposed} DEM`],
-          ['maximum allowed here', `${osToDem(ledger.configuredCapOs)} DEM (operator cap)`],
-        ] as Array<[string, string]>,
-        digest: id,
-      };
-      const { deliveredVia, expiresAt } = await gate.issueInteractive(id, card.headline, card.rows.map(([k, v]) => `${k}: ${v}`), card, {
-        approveLabel: 'Set this limit',
-        fields: [{ name: 'limit', label: 'Daily limit in DEM (whole number)', type: 'number', value: String(proposed), min: '0', max: String(Math.floor(maxDem)), step: '1' }],
-        onApprove: async (form) => {
-          const v = (form.limit ?? '').trim();
-          if (!/^(0|[1-9][0-9]{0,6})$/.test(v)) return { error: 'Enter a whole number of DEM.' };
-          const os = demToOs(v);
-          if (os > ledger.configuredCapOs) return { error: `The limit cannot exceed the operator cap of ${osToDem(ledger.configuredCapOs)} DEM.` };
-          try {
-            ledger.setUserLimit(os);
-          } catch (error) {
-            // The refusal names the file with its path, which does not belong on the page.
-            if (!(error instanceof SpendCapError)) throw error;
-            return { error: 'The daily limit file is damaged or cannot be read, so your limit was not changed. Repair that file or move it aside on this machine, then try again.' };
-          }
-          applied = v;
-          step.done = true;
-          return { html: `<p>Your daily limit is now <b>${escapeHtml(v)} DEM</b>. You can go back to the assistant.</p>` };
-        },
-        onDeny: () => {
-          step.denied = true;
-        },
-      });
-      return {
-        status: 'awaiting_human_on_local_page',
-        proposed_daily_limit_dem: proposed,
-        delivered_via: deliveredVia,
-        expires_at: new Date(expiresAt).toISOString(),
-        instruction: 'A link to a local page was sent to the human out-of-band; they can change the number there. Call demos_onboard_status with wait_seconds to see the limit they set.',
-        applied: applied,
-      };
-    }),
-  );
+  registerSetLimit();
+
+  /** The one page that saves the daily limit, with the same confirmation in both modes. */
+  function registerSetLimit(): void {
+    server.registerTool(
+      'demos_onboard_set_limit',
+      {
+        title: buying ? 'Set the daily limit for purchases' : 'Set a starter spending limit',
+        description: buying
+          ? 'Propose the daily limit that purchases need (default 100 DEM; it can only lower the operator cap). The human can edit the number and approves it on the local page. A limit approves no payment: each purchase still asks for its own approvals. Raise it only when the human asks for it.'
+          : 'Propose a small daily spending limit (default 5 DEM; it can only lower the operator cap). The human can edit the number and approves it on the local page. It applies to every write, including fees.',
+        inputSchema: { daily_limit_dem: z.number().int().min(0).max(100_000).optional() },
+        annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      },
+      d.guarded(async (a: { daily_limit_dem?: number }) => {
+        const maxDem = Number(osToDem(ledger.configuredCapOs));
+        const proposed = Math.min(a.daily_limit_dem ?? (buying ? 100 : 5), Math.floor(maxDem));
+        const capTooLow = buying && ledger.configuredCapOs <= PURCHASE_HOLD_OS
+          ? `The operator cap of ${osToDem(ledger.configuredCapOs)} DEM is too low for a purchase. Raise it first: DEMOS_DAILY_CAP_DEM ("Daily spend cap (DEM)" in the plugin settings), for example to 100, then restart.`
+          : null;
+        const id = randomBytes(12).toString('hex');
+        const step = { kind: 'set-limit', done: false, denied: false };
+        pendingSteps.set(id, step);
+        let applied: string | null = null;
+        const card = {
+          headline: `SET YOUR DAILY SPENDING LIMIT · ${config.network}`,
+          rows: [
+            ['applies to', 'every payment and fee this assistant can make, per UTC day'],
+            ['proposed', `${proposed} DEM`],
+            ['maximum allowed here', `${osToDem(ledger.configuredCapOs)} DEM (operator cap)`],
+            ...(buying
+              ? [
+                  ['saved now', savedLimit()],
+                  ['one purchase', 'first holds its price and up to about 39 DEM more'],
+                  ['what this does not do', 'it approves no payment; each purchase still asks for its own approvals'],
+                  ...(capTooLow ? [['too low', capTooLow]] : []),
+                ]
+              : []),
+          ] as Array<[string, string]>,
+          digest: id,
+        };
+        const { deliveredVia, expiresAt } = await gate.issueInteractive(id, card.headline, card.rows.map(([k, v]) => `${k}: ${v}`), card, {
+          approveLabel: 'Set this limit',
+          fields: [{ name: 'limit', label: 'Daily limit in DEM (whole number)', type: 'number', value: String(proposed), min: '0', max: String(Math.floor(maxDem)), step: '1' }],
+          onApprove: async (form) => {
+            const v = (form.limit ?? '').trim();
+            if (!/^(0|[1-9][0-9]{0,6})$/.test(v)) return { error: 'Enter a whole number of DEM.' };
+            const os = demToOs(v);
+            if (os > ledger.configuredCapOs) return { error: `The limit cannot exceed the operator cap of ${osToDem(ledger.configuredCapOs)} DEM.` };
+            try {
+              ledger.setUserLimit(os);
+            } catch (error) {
+              // The refusal names the file with its path, which does not belong on the page.
+              if (!(error instanceof SpendCapError)) throw error;
+              return { error: 'The daily limit file is damaged or cannot be read, so your limit was not changed. Repair that file or move it aside on this machine, then try again.' };
+            }
+            applied = v;
+            step.done = true;
+            return { html: `<p>Your daily limit is now <b>${escapeHtml(v)} DEM</b>.${buying ? ' No payment was approved.' : ''} You can go back to the assistant.</p>` };
+          },
+          onDeny: () => {
+            step.denied = true;
+          },
+        });
+        return {
+          status: 'awaiting_human_on_local_page',
+          proposed_daily_limit_dem: proposed,
+          delivered_via: deliveredVia,
+          expires_at: new Date(expiresAt).toISOString(),
+          instruction: 'A link to a local page was sent to the human out-of-band; they can change the number there. Call demos_onboard_status with wait_seconds to see the limit they set.',
+          applied: applied,
+          ...(capTooLow ? { note: capTooLow } : {}),
+        };
+      }),
+    );
+  }
 
   // -------------------------------------------------------------------------
   server.registerTool(

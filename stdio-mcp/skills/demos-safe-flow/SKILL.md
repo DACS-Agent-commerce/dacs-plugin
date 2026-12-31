@@ -19,7 +19,7 @@ design.
 2. **Prepare.** Call the matching prepare tool:
    - DEM transfer → `demos_tx_prepare`
    - identity link → `demos_identity_proof_payload`, then `demos_identity_attest_prepare`
-   - DACS listing discovery / buyer status → `dacs_search`, `dacs_get_listing`, `dacs_buy`, `dacs_purchase_status` (only when both `purchase-only` and `keystore` buyer modes are enabled; funded purchases remain held)
+   - DACS listing discovery / buyer status → `dacs_search`, `dacs_get_listing`, `dacs_buy`, `dacs_purchase_status` (only when both `purchase-only` and `keystore` buyer modes are enabled; each purchase needs two local approvals)
    Prepare signs **nothing** and sends nothing to the network. It checks the cap
    and allow-list, quotes the fee, and returns an approval `card` (headline +
    details) and a `prepared_id`.

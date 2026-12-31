@@ -260,7 +260,8 @@ test('plugin entry over stdio registers the exact expected tools, and the buyer 
     const names = await listStdioTools(combo);
     const expected = EXPECTED_STDIO_TOOLS.filter(name => combo.walletMode !== 'purchase-only' || !name.startsWith('demos_dacs_'));
     const hasBuyer = combo.walletMode === 'purchase-only' && combo.buyerWalletMode === 'keystore';
-    assertEntryTools(names, hasBuyer ? [...expected, ...BUYER_TOOLS] : expected, `stdio (${combo.label})`);
+    // The mode that buys also has the page that sets the daily limit.
+    assertEntryTools(names, hasBuyer ? [...expected, 'demos_onboard_set_limit', ...BUYER_TOOLS] : expected, `stdio (${combo.label})`);
   });
   assert.deepEqual(
     combos.map((c) => [c.walletMode, c.buyerWalletMode]),

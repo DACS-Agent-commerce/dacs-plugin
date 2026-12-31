@@ -37,11 +37,11 @@ function changeText({ db, readers }, id, edit) {
   sessionBegin.buyerProofMessage = PROMPT + canonicalize({ ...facts, seller, listingPin: { contentHash: contentHash(changed), listingId, version } });
   db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), id);
 }
-/** The end of one purchase whose page was asked once: the tool's answer, what is saved, and what was touched. */
+/** The end of one purchase whose page was asked once: the tool's answer, what is saved (null when the call saved no purchase), and what was touched. */
 async function ended(world, s, more = NEW) {
-  const { answer } = await s.buy(more);
+  const before = s.b.operations(), { answer } = await s.buy(more);
   await Promise.allSettled(s.b.visits);
-  return { answer, status: newest(world).status, events: s.b.events, links: await Promise.all(s.b.links.map(statusOf)), effects: s.b.effects() };
+  return { answer, status: s.b.operations() > before ? newest(world).status : null, events: s.b.events, links: await Promise.all(s.b.links.map(statusOf)), effects: s.b.effects() };
 }
 
 /** One new purchase, with what the call wrote to stderr. */

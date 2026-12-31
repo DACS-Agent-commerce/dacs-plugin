@@ -102,12 +102,12 @@ Two small MCP Apps views come with the tools: `ui://dacs/listings-v7.html` and `
 
 ### DACS protocol purchase (offline fixture slice, not reviewed)
 
-`DACS_SDK_PURCHASES` defaults to `off` and is deployed off; with it off, the paid path stays unmounted.
+`DACS_SDK_PURCHASES` defaults to `off`, and an operator turns purchases on with it; with it off, the paid path stays unmounted.
 When enabled, the server binds the approved testnet record at startup. The buyer approves each
 payment in their own wallet. The native wallet relay serves passive node reads for a purchase-enabled
 session, and signed phases only through signed admission over the registered keyless relay.
 
-In v1, `prepare_purchase` with `protocol: "dacs-pay-dem"` ran one fixed-price native-DEM DACS purchase with a seller agent acting as phase orchestrator, when the app was created with the programmatic `dacsProtocol` option. The v2 app takes no such option and builds purchases only through the SDK client. With `DACS_SDK_PURCHASES` off, as in every shipped configuration, every purchase action answers `sdk_purchases_off`. The points below describe the v1 slice.
+In v1, `prepare_purchase` with `protocol: "dacs-pay-dem"` ran one fixed-price native-DEM DACS purchase with a seller agent acting as phase orchestrator, when the app was created with the programmatic `dacsProtocol` option. The v2 app takes no such option and builds purchases only through the SDK client. With `DACS_SDK_PURCHASES` off, the default, every purchase action answers `sdk_purchases_off`. The points below describe the v1 slice.
 
 - **Agreement first.** In the portal the user's wallet signs, in order: an IdentityBundle presentation, the SDK-planned payee-bound Agreement, and an SR-2 write authorization for the Agreement anchor. The pinned SDK's durable exchange carries the proposal to the seller agent, which re-derives the Agreement from its own Listing and refuses any changed price, payee, Listing or job. The seller then anchors a FinalityCommitmentRecord.
 - **Payment only after an independent commitment readback.** The plugin reads the commitment back through the SDK commitment gate (resume path; it never signs or submits one) before the approval challenge and again before the handoff. The approval binds `dacs-job`, `dacs-agreement`, `dacs-commitment` and `dacs-commitment-signer`. The transfer pays exactly the committed payee and amount, using the existing nonce fence and single send.

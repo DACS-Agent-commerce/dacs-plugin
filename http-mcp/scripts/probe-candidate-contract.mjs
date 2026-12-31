@@ -167,6 +167,6 @@ if (isPinned && (Object.values(report).some(item => item === 'absent' || item?.e
     || report.createPurchaseService.actionsAdmitted !== true || report.createProtocolPurchases.actionsAdmitted !== true
     || !report.createPurchaseService.passiveOnly.includes('nativePaymentLaneRead')
     || !report.createProtocolPurchases.passiveOnly.includes('readRetainedNativePaymentLane')
-    || !report.recorder.includes('openRetainedCreateJournal') || setting.default !== 'off' || setting.deployValue !== 'off')) {
+    || !report.recorder.includes('openRetainedCreateJournal') || setting.default !== 'off' || setting.deployValue !== null)) {
   process.exitCode = 1;
 }

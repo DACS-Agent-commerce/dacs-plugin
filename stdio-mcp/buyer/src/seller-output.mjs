@@ -25,12 +25,13 @@ const DELIVERY_REF_KEYS = words('anchor contentHash'), ANCHOR_KEYS = words('kind
 /** The one fixed list of refusal codes a buyer may see, with their fixed local texts or null. */
 export const OUTWARD_REFUSALS = Object.freeze({
   runtime_unsupported: `This server runs on Node ${process.version}. Purchases need a supported Node version, listed in BUYER.md. This call sent nothing.`,
-  rpc_endpoint_mismatch: 'DEMOS_RPC_URL is missing or is not a plain node origin. Purchases need an HTTPS origin with no path, query or login. This call sent nothing.',
-  purchase_https_required: 'Purchases need an HTTPS node. DEMOS_RPC_URL uses plain HTTP, which is for reading only. This call sent nothing.',
-  purchase_limit_invalid: "The daily purchase limit is missing, unreadable or malformed, so no purchase can start. Check DEMOS_DAILY_CAP_DEM and the plugin's and the buyer's spend files. This call sent nothing.",
-  purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
-  purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
-  purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${NOTHING}`,
+  rpc_endpoint_mismatch: 'The node address is missing or is not a plain node origin. Set DEMOS_RPC_URL (in the plugin settings: Buyer chain RPC origin) to an HTTPS origin with no path, query or login, and restart the server. This call sent nothing.',
+  purchase_https_required: 'Purchases need an HTTPS node. DEMOS_RPC_URL (in the plugin settings: Buyer chain RPC origin) uses plain HTTP, which is for reading only. This call sent nothing.',
+  purchase_settings_missing: 'A setting that purchases need is missing or wrong. Set DACS_TRUSTED_NODE_PUBLIC_KEY (in the plugin settings: Enrollment node public key) to the public key of your node, which its operator gives you, and DEMOS_MCP_ENABLE_WRITES to 1 (Enable wallet writes). Then restart the server. The refused step opened no wallet and sent nothing.',
+  purchase_limit_invalid: "The daily purchase limit is missing, unreadable or malformed, so no purchase can start. Set DEMOS_DAILY_CAP_DEM (in the plugin settings: Daily spend cap) to a whole amount in DEM, for example 100, and restart the server. If it is set, check that DEMOS_STATE_DIR is an absolute path and that the plugin's and the buyer's spend files can be read. This call sent nothing.",
+  purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. In the plugin, demos_onboard_set_limit opens a page where you set it. With the separate buyer server, save your daily amount in the file limits.json in the state folder (DEMOS_STATE_DIR), as the buyer guide shows under "Set the daily limit". A limit approves no payment. You were not asked to approve anything. ${NOTHING}`,
+  purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. Move the file limits.json out of the state folder (DEMOS_STATE_DIR) and set the limit again: in the plugin on the page that demos_onboard_set_limit opens, with the separate buyer server as the buyer guide shows under "Set the daily limit". You were not asked to approve anything. ${NOTHING}`,
+  purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. A purchase first holds its price and up to about 39 DEM more. Try again on the next UTC day, or raise the limit that is too low: DEMOS_DAILY_CAP_DEM, which needs a restart, or the saved amount. In the plugin, demos_onboard_set_limit opens a page for the saved amount. With the separate buyer server, change it in limits.json. Raising a limit approves no payment. You were not asked to approve anything. ${NOTHING}`,
   keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
   keystore_address_unavailable: 'Your keystore could not be found or read, or it shows no public address. Check the path in DEMOS_KEYSTORE, or make a wallet first if you have not set it, and restart the server. The refused step opened no wallet and sent nothing.',
   keystore_hard_linked: 'Your keystore file has more than one name (hard link), or the number of its names cannot be read. Stop both servers, keep the name that has the purchase files beside it, remove the other names, and check DEMOS_KEYSTORE. A set-up that was stopped can leave a second name that ends in .tmp. The refused step signed and sent nothing.',
@@ -54,14 +55,15 @@ export const OUTWARD_REFUSALS = Object.freeze({
   purchase_ledger_outdated: 'The spend ledger of this wallet is missing or older than its purchase journal, so nothing new can be reserved. Keep every file and put the current ledger file back. The buyer guide says how, under "Limits and cost".',
   purchase_held_unmatched: 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. Keep the records and see "Limits and cost" in the buyer guide. Do not buy it again.',
   purchase_store_busy: 'The purchase records are in use. Try again.',
+  approval_terminal_unavailable: 'The approval link could not be shown, because this server has no terminal. Start the app that runs it from a terminal window and try again. Without your approval nothing is paid.',
   listing_mismatch: 'The listing could not be confirmed. Try again later, ask the seller, or choose another offer. Nothing was signed or paid.',
   open_paid_order: 'Open orders changed too many times to continue this purchase.',
   open_paid_order_unknown: 'Open orders could not be read. The purchase cannot continue.',
-  ...nulled('buy_input_invalid purchase_id_invalid listing_not_transactable profile_not_admitted terms_changed self_purchase idempotency_conflict funded_purchase_unavailable testnet_admission_refused writes_stopped directory_origin_required purchase_allowlist_invalid purchase_in_progress purchase_reconciliation_incomplete purchase_budget_reconciliation_required purchase_wallet_locked_reconcile_before_retry purchase_budget_clock_behind_retry_later seller_agent_unavailable seller_not_ready approval_terminal_unavailable approval_expiry_invalid approval_deadline_passed approval_binding_invalid approval_material_invalid purchase_not_found purchase_store_unavailable purchase_store_missing_reconciliation_required purchase_journal_missing_reconciliation_required purchase_journal_unreadable purchase_reservation_invalid seller_delegation_expiring seller_delegation_invalid'),
+  ...nulled('buy_input_invalid purchase_id_invalid listing_not_transactable profile_not_admitted terms_changed self_purchase idempotency_conflict funded_purchase_unavailable testnet_admission_refused writes_stopped directory_origin_required purchase_allowlist_invalid purchase_in_progress purchase_reconciliation_incomplete purchase_budget_reconciliation_required purchase_wallet_locked_reconcile_before_retry purchase_budget_clock_behind_retry_later seller_agent_unavailable seller_not_ready approval_expiry_invalid approval_deadline_passed approval_binding_invalid approval_material_invalid purchase_not_found purchase_store_unavailable purchase_store_missing_reconciliation_required purchase_journal_missing_reconciliation_required purchase_journal_unreadable purchase_reservation_invalid seller_delegation_expiring seller_delegation_invalid'),
 });
 
 // The texts that claim nothing about the whole call. Every other fixed text needs our own explicit local proof mark.
-const STEP_SAFE = words('journal_locked keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_store_busy purchase_wallet_blocked open_paid_order open_paid_order_unknown');
+const STEP_SAFE = words('approval_terminal_unavailable journal_locked keystore_address_unavailable keystore_hard_linked keystore_passphrase_unavailable purchase_held_unmatched purchase_ledger_outdated purchase_payee_not_allowed purchase_settings_missing purchase_store_busy purchase_wallet_blocked open_paid_order open_paid_order_unknown');
 const CLAIM_REFUSALS = words('purchase_files_older purchase_claim_mark_failed');
 // The fixed texts that claim the buyer was not asked to approve anything (or nothing was prepared/approved).
 const BEFORE_APPROVAL = words('approval_record_full approval_archive_full payment_clock_unavailable purchase_limit_missing purchase_limit_damaged purchase_budget_cap_exceeded purchase_charge_cap approval_card_invalid seller_not_admitted seller_check_unavailable');
@@ -106,24 +108,49 @@ const OUTCOME_CAUSES = new Set([
 const POST_CREATE_STAGES = words('agreement-anchored seller-committed payment-observed payment-evidenced native-payment-evidence-held delivery-ready delivered delivery-rejected completed');
 const STAGES = new Set([...words('identity agreement-signing agreement-rejected'), ...POST_CREATE_STAGES]);
 const VER_LABELS = new Set(['Saved record only. Not verified.', 'Saved record only. Not verified, because the node address is not HTTPS.']);
-// Translate only the exact client labels whose instructions differ on this server.
+// Translate only the exact client labels whose instructions differ on this server, or that do not say what to do next here.
 const LOCAL_HELP = new Map([
   ['Open the approval link and approve the exact terms with your wallet. A purchase prepared without the Agreement mode is refused with agreement_required: cancel it and prepare a new one with that mode.',
     'Open the approval link to review the exact terms before you approve the payment.'],
+  ["Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment.",
+    "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment."],
+  ['The configured Demos RPC node reports an included transfer matching the approved payer, payee, amount and reserved nonce slot. One node’s view only: not finality, not a purchase-specific receipt (a native DEM transfer carries no purchase commitment), and it does not trigger service fulfillment.',
+    'One node reports that your payment is on the network. That is not finality and no proof of delivery. Do not pay again. If nothing was delivered yet, call dacs_buy with this purchase ID to check again. If it stays that way, ask the seller and give them this purchase ID.'],
   ['Approved; the portal is preparing the wallet transaction (re-open the link to continue). A purchase prepared without the Agreement mode is refused with agreement_required: cancel it and prepare a new one with that mode.',
     'You approved the payment. Check the saved purchase status before taking any further action.'],
   ['The exact transfer was handed to your wallet once. Confirm it there; the portal reports the result. It is only read back from now on and never handed out again.',
-    'The payment was handed to your wallet once. Check the saved purchase status. Do not pay again.'],
+    'The payment was handed to your wallet once. Do not pay again. To check it, call dacs_buy with this purchase ID.'],
   ['Your wallet reported a transaction. Waiting for the configured Demos RPC node to report it included (call verify_deal).',
     'Your wallet reported a transaction. The saved purchase does not yet show whether the node included it. Do not pay again.'],
   ['The payment is unresolved. Retry is blocked; provide the transaction hash from your wallet history to verify_deal.',
     'The payment is unresolved. Keep the transaction details from your wallet history. Do not pay again.'],
 ]);
+// These two name a link, which a restart or its five minutes end. Only a view that proves nothing was handed to the wallet gets the
+// instruction to buy again; an overdue agreement_pending purchase with no first approval and nothing issued says to call dacs_buy
+// for the same Listing to end it. Every other held or unknown outcome says to look the purchase up with its purchase ID and not to buy again.
+const LINK_HELP = new Set([...LOCAL_HELP.keys()].filter(label => label.startsWith('Open the approval link')));
+const UNSENT_LINK_STATUSES = words('agreement_pending awaiting_approval');
+const LINK_GONE = ' If the link is gone, call dacs_buy with this purchase ID to check it again. A purchase that cannot go on can end 30 minutes after its start. Then buy the Listing again with new_purchase set to true.';
+const LINK_OVERDUE_FIRST = ' If the link is gone and its 30 minutes are over, call dacs_buy for the same Listing; that ends it when the records prove nothing was sent. Then buy the Listing again with new_purchase set to true.';
+const LINK_CHECK_ONLY = ' If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again.';
+const isUnsentLink = (outClass, status, rawOut, value) => outClass === 'progress' && rawOut?.transportInvoked === false
+  && UNSENT_LINK_STATUSES.has(status) && !viewDisallowsWholeCall(value) && !(isPlain(value?.approvals) && value.approvals[2] === 'approved');
+/** `retry` proves nothing here: it is 'none' for every open purchase while the buyer offers no continuing (`CAN_CONTINUE`). */
+const isExpiredUnsentFirst = (outClass, status, rawOut, value) => outClass === 'unknown'
+  && status === 'agreement_pending'
+  && rawOut?.code === 'purchase_in_progress'
+  && rawOut?.transportInvoked === false
+  && (value?.stage === undefined || value?.stage === null || value?.stage === 'identity')
+  && !viewDisallowsWholeCall(value)
+  && isPlain(value?.approvals) && value.approvals[1] === 'open' && value.approvals[2] === 'none';
+const localHelp = (label, outClass, status, rawOut, value) => !LOCAL_HELP.has(label) ? undefined
+  : LOCAL_HELP.get(label) + (!LINK_HELP.has(label) ? ''
+    : isUnsentLink(outClass, status, rawOut, value) ? LINK_GONE
+    : isExpiredUnsentFirst(outClass, status, rawOut, value) ? LINK_OVERDUE_FIRST
+    : outClass === 'held' || outClass === 'unknown' ? LINK_CHECK_ONLY : '');
 const STATUS_HELP = new Set([
   'This purchase was cancelled because no payment was sent or because its payment transaction can no longer execute.',
-  "Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller's finalized commitment is read back and you approve the payment.",
   'The DACS Agreement was refused, could not be bound to these terms, or its commitment did not verify. Nothing was paid. Prepare a new purchase if you still want it.',
-  'The configured Demos RPC node reports an included transfer matching the approved payer, payee, amount and reserved nonce slot. One node’s view only: not finality, not a purchase-specific receipt (a native DEM transfer carries no purchase commitment), and it does not trigger service fulfillment.',
   'The chain reports the transfer failed. Prepare a new purchase if you still want it.',
   'A transaction was found but it does not match the approved terms. Nothing was accepted as settlement.',
   'The approval window expired before approval. Prepare a new purchase.',
@@ -257,7 +284,7 @@ function projectView(toolName, value, ownTexts) {
     else if (k === 'blockingPurchaseId') { if (blockingPurchaseId) out.blockingPurchaseId = blockingPurchaseId; }
     else if (k === 'approvals') out.approvals = projectObj(v, APPR_KEYS, (_, av) => keep(av, x => APPROVALS.has(x)));
     else if (k === 'outcome') out.outcome = projectObj(v, OUTCOME_KEYS, (ok, ov) => ok === 'class' ? keep(ov, x => OUTCOME_CLASSES.has(x)) : ok === 'code' ? (refusedStatus ? REFUSED : keep(ov, x => x === outCode)) : ok === 'cause' ? keep(ov, x => OUTCOME_CAUSES.has(x)) : ok === 'reason' ? keep(ov, x => STOP_REASONS.has(x)) : ok === 'retry' ? keep(ov, x => RETRIES.has(x)) : keep(ov, x => x === true || x === false || x === null));
-    else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? isPaymentRetry(rawOut) ? 'The payment approval is still open.' : LOCAL_HELP.get(lv) ?? keep(lv, x => STATUS_HELP.has(x) || (purchaseId && typeof ownTexts === 'function' && ownTexts({ purchaseId, statusLabel: true }).includes(x))) : keep(lv, x => VER_LABELS.has(x)));
+    else if (k === 'labels') out.labels = projectObj(v, LABEL_KEYS, (lk, lv) => lk === 'network' ? keep(lv, x => x === 'unbound' || (typeof x === 'string' && NET_RE.test(x))) : lk === 'status' ? isPaymentRetry(rawOut) ? 'The payment approval is still open.' : localHelp(lv, outClass, status, rawOut, value) ?? keep(lv, x => STATUS_HELP.has(x) || (purchaseId && typeof ownTexts === 'function' && ownTexts({ purchaseId, statusLabel: true }).includes(x))) : keep(lv, x => VER_LABELS.has(x)));
     else if (k === 'delivery') out.delivery = projectDelivery(v);
     else if (k === 'message') {
       const listText = hasOutward(outCode) ? OUTWARD_REFUSALS[outCode] : null;

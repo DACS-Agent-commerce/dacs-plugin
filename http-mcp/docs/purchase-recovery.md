@@ -103,8 +103,9 @@ The plain check signs nothing with the wallet and sends nothing to the chain. It
 for the delivery: one HTTPS request with the hash of the payment, the capability that the seller issued for the session and
 the delegation that the wallet signed when the session began. This server adds no signature; the seller signs its answer.
 The seller is asked while no final delivery is saved, with a new request as long as its answer is that the delivery is
-pending, and only within the time of the purchase's approval and over the node connection that the approval was given on.
-A restart opens a new connection. From then on, with or without a new link, a check asks the seller nothing: an answer saved
+pending, and only within the time of the purchase's approval and while the durable journal, buyer, profile, node,
+transport authority, terms and fee limits match what was saved (the app ties each buyer session to its durable journal).
+When a restart opens a new connection with any of those changed, a check asks the seller nothing: an answer saved
 before the restart is read back from the chain and the delivery saved, and without one the purchase stays paid with no
 delivery saved. Once the delivery and the signed records it was read from are saved, a check reads the chain and asks the
 seller for nothing. While one of those records is missing, a check may ask for it, a limited number of times.

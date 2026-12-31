@@ -80,7 +80,7 @@ test('only an on-chain order with a conclusive payment answer goes to cancel', a
     const view = await resume();
     assert.equal(called, true);
     assert.equal(view.outcome.class, 'unknown');
-    assert.equal(view.message, 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.');
+    assert.equal(view.message, 'This call paid nothing. The purchase could not be ended yet. To try again, call dacs_buy with this purchase ID.');
     assert.equal(world.count('service.cancel'), 0);
     assert.deepEqual(await standing(world, id), before);
   }
@@ -97,7 +97,7 @@ test('a snapshot and a cancel response leave the order open until the saved endi
   world.on('readers.history', run => world.readers.operation(id).status === 'expired' ? run().slice(0, -1) : run());
   const pending = await resume();
   assert.equal(pending.outcome.class, 'unknown');
-  assert.equal(pending.message, 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.');
+  assert.equal(pending.message, 'This call paid nothing. The purchase could not be ended yet. To try again, call dacs_buy with this purchase ID.');
   assert.deepEqual(await world.saved(id), before[0]);
   world.on('readers.history');
   assert.equal((await resume()).status, 'order_recorded_never_paid');

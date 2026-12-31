@@ -1,16 +1,19 @@
-// dacs_buy with a purchase ID alone and with a Listing under the activation that the buyer ships with. This process loads no test activation.
+// dacs_buy with a purchase ID alone and with a Listing while purchases are switched off.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { STDIO_PURCHASE_ACTIVATION } from '../../src/activation.mjs';
-import { trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
-import { filesOf, GATES, watchPurchaseFiles, withFaults } from '../helpers/entry-gates.mjs';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
+const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
+const { trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
+const { filesOf, GATES, watchPurchaseFiles, withFaults } = await import('../helpers/entry-gates.mjs');
 
 const ORDER = Object.keys(GATES), NOW = 1_700_000_000_000;
 
-test('the shipped activation refuses both forms of dacs_buy alike, after the Node version and before every setting of a purchase', async t => {
+test('the held activation refuses both forms of dacs_buy alike, after the Node version and before every setting of a purchase', async t => {
   assert.equal(STDIO_PURCHASE_ACTIVATION, 'held');
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'purchase-id-held-'))), stateDir = join(dir, 'state'), keystorePath = join(dir, 'buyer.keystore');
   t.after(() => rmSync(dir, { recursive: true, force: true }));

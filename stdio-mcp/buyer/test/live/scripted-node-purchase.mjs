@@ -123,7 +123,7 @@ function main() {
   stopOn(purchaseProblems(purchase));
   const {STDIO_PURCHASE_ACTIVATION: activation} = JSON.parse(run(process.execPath, ['--input-type=module', '-e',
     `process.stdout.write(JSON.stringify({...await import(${JSON.stringify(new URL('../../src/activation.mjs', import.meta.url).href)})}))`]));
-  if (activation !== 'held') throw new Error('the shipped activation is not held');
+  if (activation !== 'testnet-tp1') throw new Error('the shipped activation is not testnet-tp1');
   const seller = readdirSync(consumer).find(name => /^kynesyslabs-dacs-seller-.*\.tgz$/.test(name)), head = folder => run('git', ['-C', folder, 'rev-parse', 'HEAD']).trim();
   process.stdout.write(`${JSON.stringify({at: new Date().toISOString(), plugin: head(REPO), sdk: head(sdk), node: process.version, activation, archives: locked,
     sellerArchive: `sha512-${digest('sha512', join(consumer, seller), 'base64')}`, worldFiles: WORLD_FILES, ...purchase}, null, 2)}\n`);

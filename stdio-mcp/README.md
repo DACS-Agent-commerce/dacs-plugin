@@ -34,7 +34,7 @@ run against a live wallet or node.
   therefore do not complete. The rest of the page describes the design.
 - **The SDK candidate is unpublished.** Use the [source build](#install).
   The stdio and lint workflows have no recorded Actions result for this setup.
-  The buyer's purchase switch is held.
+  The buyer's purchase switch allows testnet purchases.
 - **There is no built-in RPC.** Read-only use takes `DEMOS_RPC_URL`. The
   mainnet opt-in described below exists in the code, but has not been tried.
 
@@ -44,9 +44,8 @@ run against a live wallet or node.
 checks it, and is structured around two local human approvals for a purchase. The
 Claude Code plugin does not start it, but can offer the same four tools itself.
 
-- **Funded purchases are closed.** Keystore mode starts for read-only discovery and
-  Listing checks on testnet, and refuses `dacs_buy` with
-  `funded_purchase_unavailable`.
+- **Purchases are open on the testnet.** Keystore mode starts for discovery, Listing
+  checks and purchases. `dacs_buy` pays only after two approvals on this computer.
 - **Without a wallet mode only `dacs_search` works.** There is no offline mode.
 
 See the [buyer guide](BUYER.md) to install and start it.
@@ -58,7 +57,7 @@ testnet, no mainnet opt-in and a `directory_origin` for the buyer Directory.
 The plugin checks the two modes, the network and that a Directory origin is set.
 With both modes on it has the four buyer tools over stdio, never over HTTP. They
 use `chain_rpc_url` for Listing checks. The separate server has the same tools and
-uses `DEMOS_RPC_URL`. Funded purchases stay closed on both.
+uses `DEMOS_RPC_URL`.
 
 The three text options `directory_origin`, `chain_rpc_url` and
 `trusted_node_public_key` default to empty. The `rpc_url` option configures
@@ -106,7 +105,7 @@ Onboarding tools:
 | `demos_onboard_create_wallet` | Generates the wallet locally. The recovery phrase appears only on the local page; the keystore is chmod 600 |
 | `demos_onboard_fund` | Testnet faucet request, with a clear fallback when the faucet is down |
 | `demos_onboard_check_proof` | Checks that your published gist or X post contains this wallet's exact proof text |
-| `demos_onboard_set_limit` | A daily spending limit you edit and approve on the page. It can only lower the operator cap |
+| `demos_onboard_set_limit` | A daily spending limit you edit and approve on the page. It can only lower the operator cap. With both wallet modes on for buying, this page is there too, and it approves no payment |
 | `demos_onboard_test_payment` | Optional 1 DEM payment to yourself through the normal approval flow |
 
 ## Tools

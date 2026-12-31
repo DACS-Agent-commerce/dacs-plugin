@@ -11,6 +11,7 @@ import { ADMISSION_REFUSED, createTestnetAdmission, createTestnetReader } from '
 import { PURCHASE_CLOSE_DRAIN_MS, PURCHASE_CLOSE_PART_MS, scheduleStuckExit } from './composition-close.mjs';
 import { createDirectoryClient, exactListingPin, parseDirectoryOrigin } from './directory.mjs';
 import { PAYEE } from './payee.mjs';
+import { BUYER_APPROVAL_ORIGIN } from './purchase-settings.mjs';
 import { requirePurchaseRuntime } from './runtime-floor.mjs';
 import { markRefusalProof } from './seller-output.mjs';
 
@@ -113,7 +114,9 @@ export async function createPurchaseRuntime(e = process.env, {
   if (typeof config.keystorePath !== 'string' || !config.keystorePath) throw Error('keystore_path_required');
   const origin = call(parseDirectoryOrigin, undefined, env(e.DACS_DIRECTORY_ORIGIN));
   const directory = call(createDirectoryClient, undefined, {origin, fetchImpl});
-  const {rpcUrl} = config;
+  const {rpcUrl} = config, {chainIdentity} = TP1_APPROVED_IDENTITY_RECORD;
+  // Only the buyer's own setting gives this key. The node cannot supply it, and without it a purchase refuses.
+  const nodeKey = env(e.DACS_TRUSTED_NODE_PUBLIC_KEY);
   let reader;
   try {
     reader = call(createTestnetReader, undefined, {rpcUrl, fetchImpl, now});
@@ -125,7 +128,8 @@ export async function createPurchaseRuntime(e = process.env, {
   const admission = call(createTestnetAdmission, undefined, {rpcUrl, fetchImpl, now, reader});
   const purchaseConfig = mergePurchaseConfig(purchaseConfigOf({
     stateDir: config.stateDir, keystorePath: config.keystorePath, keystorePassphrase: config.keystorePassphrase, keystorePassphraseFile: config.keystorePassphraseFile, walletMode: 'keystore',
-    network: config.network, directoryOrigin: origin, chainRpcUrl: rpcUrl, expectedChainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
+    network: config.network, directoryOrigin: origin, chainRpcUrl: rpcUrl, expectedChainIdentity: chainIdentity, approvalOrigin: BUYER_APPROVAL_ORIGIN,
+    ...(nodeKey !== undefined && { trustedNode: { chainIdentity, publicKey: nodeKey } }),
     ...(env(e.DEMOS_DAILY_CAP_DEM) !== undefined && config.dailyCapOs !== null && { dailyCapOs: config.dailyCapOs }),
     recipientAllowlist: config.recipientAllowlist, writesEnabled: config.writesEnabled,
   }), overrides);

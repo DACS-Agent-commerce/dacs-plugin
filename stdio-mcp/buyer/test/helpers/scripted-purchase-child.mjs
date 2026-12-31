@@ -1,6 +1,7 @@
 // Runs one process of a scripted real-factory purchase against a parent loopback bridge
 // (node RPC, Directory, seller, evidence visibility, and signature counts).
 // Callers may pass test/helpers/stop-at-step.mjs via NODE_OPTIONS to exit at a saved step.
+import { linkFromWrite } from './approval-link.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -206,7 +207,8 @@ const visits = [];
 const terminal = createApprovalTerminal({
   openSync: () => 9,
   closeSync() {},
-  writeSync(_fd, link) {
+  writeSync(_fd, text) {
+    const link = linkFromWrite(text);
     const number = pages.push(link);
     if (cfg.stopAtPage === number) {
       process.stdout.write(JSON.stringify({ stoppedAtPage: number }) + '\n');
@@ -220,7 +222,7 @@ const terminal = createApprovalTerminal({
         await nativeFetch(`${link}/${action}`, { method: 'POST', headers: { origin: new URL(link).origin } });
       }
     }).catch(() => {}));
-    return Buffer.byteLength(link);
+    return Buffer.byteLength(text);
   },
 });
 

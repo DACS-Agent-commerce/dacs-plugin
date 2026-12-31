@@ -92,7 +92,7 @@ test('Restarted approval hold message tells the person to retry after expiry', a
   const toolAnswer = await call('dacs_buy', { purchaseId: id });
   expectResult(toolAnswer, {
     ...held,
-    labels: { ...held.labels, status: 'Open the approval link to review the exact terms before you approve the payment.' },
+    labels: { ...held.labels, status: 'Open the approval link to review the exact terms before you approve the payment. If the link is gone, call dacs_buy with this purchase ID to look it up. Do not buy again.' },
   });
 
   restarted.advance(HOUR);

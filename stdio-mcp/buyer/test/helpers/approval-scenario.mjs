@@ -37,17 +37,18 @@ const roles = {
   async terminalFaults(world) {
     const rows = [];
     for (const terminalFault of ['open', 'throw', 'short']) {
-      const b = openBuyer(world, { terminalFault }), { code } = await settle(b.buyer.buy({ ...b.request, ...more })), { status } = newest(world);
+      const b = openBuyer(world, { terminalFault }), before = b.operations(), { code } = await settle(b.buyer.buy({ ...b.request, ...more })), saved = b.operations() > before ? newest(world) : null;
       const again = openBuyer(world);
-      rows.push({ terminalFault, code, events: b.events, links: await Promise.all(b.links.map(statusOf)), effects: b.effects(), ended: b.touched().ended, status,
-        view: (await again.buyer.status(newest(world).id)).outcome.code });
+      rows.push({ terminalFault, code, events: b.events, links: await Promise.all(b.links.map(statusOf)), effects: b.effects(), ended: b.touched().ended, status: saved?.status ?? null,
+        view: saved && (await again.buyer.status(saved.id)).outcome.code });
     }
     return rows;
   },
-  /** The same purchase after its page could not be shown: the repeat finds it in progress. */
+  /** The same purchase after its page could not be shown. After a failed write the repeat finds it in progress; without a terminal nothing was saved, so the repeat asks. */
   async terminalRepeat(world) {
-    const b = openBuyer(world, { terminalFault: 'open' }), { code } = await settle(b.buyer.buy(b.request)), again = openBuyer(world), { value } = await settle(again.buyer.buy(b.request));
-    return { code, repeat: value.outcome.code, isSame: value.purchaseId === newest(world).id, cards: again.cards.length, operations: b.operations() };
+    const { terminalFault } = world.job, b = openBuyer(world, { terminalFault }), { code } = await settle(b.buyer.buy(b.request)), saved = b.operations();
+    const again = openBuyer(world), repeat = await settle(again.buyer.buy(b.request));
+    return { code, saved, repeat: repeat.code ?? repeat.value.outcome.code, isSame: repeat.value?.purchaseId === newest(world).id, cards: again.cards.length, operations: b.operations() };
   },
   async deadline(world) {
     const b = openBuyer(world), first = await settle(b.buyer.buy(b.request)), { expiresAt } = newest(world);

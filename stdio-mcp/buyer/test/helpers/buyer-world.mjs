@@ -1,6 +1,7 @@
 // The buyer over the purchase test service, inside a child process: the real adapter, page, terminal lease, checks and spending limits, and
 // a person who answers the page over HTTP. A start ends at the first check of its first locked step, with start_reached. Whatever would open a
 // wallet, reserve money or start a guarded step counts and fails.
+import { linkFromWrite } from './approval-link.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -92,12 +93,12 @@ export function openBuyer(world, { answer = person.approve, terminalFault, wrapH
   } };
   const terminal = createApprovalTerminal({
     openSync(path, flags) { assert.deepEqual([path, flags], ['/dev/tty', 'w']); events.push('acquire'); if (terminalFault === 'open') throw Error('no terminal'); return 9; },
-    writeSync(fd, link) {
+    writeSync(fd, text) {
       events.push('write');
-      links.push(link);
+      links.push(linkFromWrite(text));
       openLink();
       if (terminalFault === 'throw') throw Error('the terminal is gone');
-      return Buffer.byteLength(link) - (terminalFault === 'short' ? 1 : 0);
+      return Buffer.byteLength(text) - (terminalFault === 'short' ? 1 : 0);
     },
     closeSync() { events.push('close'); if (terminalFault === 'close') throw Error('close failed'); },
   });

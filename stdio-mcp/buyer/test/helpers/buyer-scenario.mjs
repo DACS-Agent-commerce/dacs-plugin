@@ -12,6 +12,7 @@ import { outcomeOf, toolRefusal } from '../../src/outcomes.mjs';
 import { assertShownText, wholeTextRows } from '../../src/page.mjs';
 import { createReconciliation, createSettlementEvidence } from '../../src/reconcile.mjs';
 import { createReservationLane } from '../../src/reservation-lane.mjs';
+import { projectSellerOutput } from '../../src/seller-output.mjs';
 import { idOf, leaveRoom } from '../buyer/approval-archive-child.mjs';
 import { claimWrites, DEM, MINUTE, newest, openBuyer, openFrame, person, savePurchase, settle, settleWrite, signal, touchedBy, waitFor } from './buyer-world.mjs';
 import { openServer } from './registered-server.mjs';
@@ -102,7 +103,7 @@ const roles = {
   async race(world) {
     const b = openBuyer(world), { code = null, value } = await settle(b.buyer.buy(b.request));
     // A process that met the lock can be done before the other one has saved anything.
-    return { code: code ?? value.outcome.code, id: value?.purchaseId ?? null, cards: b.cards.length, terminals: b.touched().terminals, effects: b.effects(), saved: b.operations() ? newest(world).id : null };
+    return { code: code ?? value.outcome.code, id: value?.purchaseId ?? null, cards: b.cards.length, terminals: b.touched().terminals, closed: b.events.filter(event => event === 'close').length, links: b.links.length, effects: b.effects(), saved: b.operations() ? newest(world).id : null };
   },
   /** A conflict of the key while the purchase is being saved, as another process causes it. The client passes the error on. */
   async conflicts(world) {
@@ -563,12 +564,14 @@ const roles = {
     const repeatMeta = { operationsDelta: s.b.operations() - opsBeforeBuy, effects: s.b.effects(), cards: s.b.cards.length };
 
     // Another held step leaves durable views alone.
+    // For an open and a paid purchase the registered answer has the instructions of this server in its label, so these views are read the way that the tool shows them.
+    const shown = view => projectSellerOutput('dacs_purchase_status', view);
     const otherSteps = {}, stripError = obj => Object.fromEntries(Object.entries(obj).filter(([k]) => k !== 'isError'));
     for (const step of ['run-incomplete', 'orphan-settlement', 'retry-exhausted', 'payment-readback-unavailable', 'anchor-readback-unavailable']) {
       const map = mapperOf(world, s.b, { heldStep: () => step });
-      otherSteps[step] = { aSame: JSON.stringify(map(world.readers.operation(idA))) === JSON.stringify(stripError(preA.answer)),
+      otherSteps[step] = { aSame: JSON.stringify(shown(map(world.readers.operation(idA)))) === JSON.stringify(stripError(preA.answer)),
         cSame: JSON.stringify(map(world.readers.operation(idC))) === JSON.stringify(stripError(preC.answer)),
-        dSame: JSON.stringify(map(world.readers.operation(idD))) === JSON.stringify(stripError(preD.answer)),
+        dSame: JSON.stringify(shown(map(world.readers.operation(idD)))) === JSON.stringify(stripError(preD.answer)),
         eView: map(world.readers.operation(idE)) };
     }
 

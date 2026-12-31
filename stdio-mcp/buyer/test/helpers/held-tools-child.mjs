@@ -1,10 +1,12 @@
-// A process of its own with the shipped activation: the real buyer behind the registered tools, over ports that note each call and fail.
+// A process of its own with purchases switched off: the real buyer behind the registered tools, over ports that note each call and fail.
 // The first argument is a JSON list of `dacs_buy` arguments. Prints `{activation, answers, calls}` as JSON.
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { STDIO_PURCHASE_ACTIVATION } from '../../src/activation.mjs';
-import { createBuyerServer } from '../../src/server.mjs';
-import { heldBuyer } from './held-buyer.mjs';
+
+await import('../helpers/held-switch.mjs');
+const { STDIO_PURCHASE_ACTIVATION } = await import('../../src/activation.mjs');
+const { createBuyerServer } = await import('../../src/server.mjs');
+const { heldBuyer } = await import('./held-buyer.mjs');
 
 const { buyer, calls } = heldBuyer(), never = name => () => { calls.push(name); throw Error(name); };
 const server = createBuyerServer({ buyer, directoryClient: { search: never('search') }, getListing: never('getListing'), projectListing: never('projectListing') });

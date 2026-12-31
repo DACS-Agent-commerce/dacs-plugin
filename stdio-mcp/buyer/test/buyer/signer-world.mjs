@@ -541,7 +541,7 @@ export async function startRows(file, activation) {
   const next = () => new Promise(resolve => replies.push(resolve));
   child.on('message', message => replies.shift()?.(message));
   const loaded = await Promise.race([next(), exited]);
-  assert.deepEqual(loaded, {kind: 'dacs-test-activation', heldConstant: 'held', activationValue: activation});
+  assert.deepEqual(loaded, {kind: 'dacs-test-activation', shippedValue: 'testnet-tp1', activationValue: activation});
   return {
     async run(index) {
       const reply = next();

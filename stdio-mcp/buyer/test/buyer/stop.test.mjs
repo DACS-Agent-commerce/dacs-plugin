@@ -174,13 +174,19 @@ const { SEPARATE_FOLDERS } = await import('../../src/claim-mark.mjs');
 // the second names the settings that are passed on to that loader.
 const NAMED_SETTINGS = "'DACS_BUYER_WALLET_MODE', 'DEMOS_WALLET_MODE', 'DEMOS_NETWORK', 'DEMOS_STATE_DIR', 'DEMOS_KEYSTORE',";
 const PASSED_ON = "  'DEMOS_RECIPIENT_ALLOWLIST', 'DEMOS_CONFIRM_CHANNELS', 'DEMOS_CONFIRM_WEBHOOK_URL', 'DEMOS_CONFIRM_TTL_SEC', 'DEMOS_STATE_DIR',";
+const LIMIT_TEXT_LINES = new Set([
+  "  purchase_limit_invalid: \"The daily purchase limit is missing, unreadable or malformed, so no purchase can start. Set DEMOS_DAILY_CAP_DEM (in the plugin settings: Daily spend cap) to a whole amount in DEM, for example 100, and restart the server. If it is set, check that DEMOS_STATE_DIR is an absolute path and that the plugin's and the buyer's spend files can be read. This call sent nothing.\",",
+  '  purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. In the plugin, demos_onboard_set_limit opens a page where you set it. With the separate buyer server, save your daily amount in the file limits.json in the state folder (DEMOS_STATE_DIR), as the buyer guide shows under "Set the daily limit". A limit approves no payment. You were not asked to approve anything. ${NOTHING}`,',
+  '  purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. Move the file limits.json out of the state folder (DEMOS_STATE_DIR) and set the limit again: in the plugin on the page that demos_onboard_set_limit opens, with the separate buyer server as the buyer guide shows under "Set the daily limit". You were not asked to approve anything. ${NOTHING}`,',
+]);
 /** Every line that takes the state folder, a stop file or the approved chain from somewhere else than its one source. */
 function secondSources(files) {
   const found = [];
   for (const [name, text] of files) for (const line of text.split('\n')) {
     const isNamedSetting = (name === 'resolve-purchase.mjs' && line === `const REQUIRED_SETTINGS = [${NAMED_SETTINGS}`)
       || (name === 'purchase-settings.mjs' && line === PASSED_ON)
-      || (name === 'claim-mark.mjs' && line === `export const SEPARATE_FOLDERS = '${SEPARATE_FOLDERS}';`);
+      || (name === 'claim-mark.mjs' && line === `export const SEPARATE_FOLDERS = '${SEPARATE_FOLDERS}';`)
+      || (name === 'seller-output.mjs' && LIMIT_TEXT_LINES.has(line));
     if (/DEMOS_STATE_DIR|\.demos-mcp|\bhomedir\b/.test(line) && !isNamedSetting) found.push(`${name}: state folder`);
     if (/existsSync\(.*(KILL|STOP)|killSwitch|markerPresent|stopPolicy/.test(line) || (name !== 'guards.mjs' && /['"`/](KILL|STOP)['"`]/.test(line))) found.push(`${name}: stop file`);
     if (/['"`](0x)?[0-9a-f]{64}['"`]|dacs-demos-testnet-identity/.test(line)) found.push(`${name}: approved chain`);

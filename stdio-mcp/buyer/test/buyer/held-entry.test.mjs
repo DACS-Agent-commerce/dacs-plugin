@@ -5,12 +5,15 @@ import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {DEC16_TESTNET} from '../../src/admission.mjs';
-import {BLOCK_ONE_HASH} from '../helpers/block-one.mjs';
-import {STDIO_PURCHASE_ACTIVATION} from '../../src/activation.mjs';
-import {createPurchaseRuntime} from '../../src/runtime.mjs';
-import {createKeystoreWalletActions, FUNDED_HOLD} from '../../src/wallet-seam.mjs';
-import {setup} from './fixtures/listing.mjs';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
+const {DEC16_TESTNET} = await import('../../src/admission.mjs');
+const {BLOCK_ONE_HASH} = await import('../helpers/block-one.mjs');
+const {STDIO_PURCHASE_ACTIVATION} = await import('../../src/activation.mjs');
+const {createPurchaseRuntime} = await import('../../src/runtime.mjs');
+const {createKeystoreWalletActions, FUNDED_HOLD} = await import('../../src/wallet-seam.mjs');
+const {setup} = await import('./fixtures/listing.mjs');
 
 /** Opens the buyer on an approved testnet node. `requests` holds the blocks it asked for. */
 async function openBuyer(t) {

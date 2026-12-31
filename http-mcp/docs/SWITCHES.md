@@ -47,7 +47,7 @@ run; the ledger switch has `order` 26 so that its parsed value is ready there.
 ### The SDK purchases switch
 
 `DACS_SDK_PURCHASES` (`config.sdkPurchases`) is an `off`/`on` enum. It is `off`
-by default and in a deployment (`deployValue` is `off`); `1`, `true` and an
+by default, and an operator can deploy it with `on` (`deployValue` is `null`); `1`, `true` and an
 empty value are refused. It is the plugin's own setting for running purchases
 through the SDK client's purchase service.
 
@@ -85,7 +85,7 @@ keeps relay access only for the current unlock. The native relay admits signed
 phases only through signed admission over the registered keyless relay; otherwise they return 403.
 
 With `testnet-tp1` the wallet can sign a payment. While `DACS_SDK_PURCHASES` is off,
-as shipped, every purchase is refused. The server accepts a payment only when the signed Agreement
+the default, every purchase is refused. The server accepts a payment only when the signed Agreement
 record of the same purchase is saved. A refused payment is not sent.
 
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
@@ -111,7 +111,7 @@ An enabled start looks like this. It is an example, not a deployment value:
 DACS_SDK_PURCHASES=on
 DACS_CHAIN_RPC_URL=https://demos-testnet-rpc.example.invalid
 DACS_CHAIN_NETWORK=demos-testnet
-DACS_EMBEDDED_WALLET_WRITES=testnet-held
+DACS_EMBEDDED_WALLET_WRITES=testnet-tp1
 DACS_TP1_TRANSPORT_AUTHORITY=tp1-node
 DACS_INTENT_APPROVAL=on
 DACS_PORTAL_AUTO_ADVANCE=off
@@ -154,11 +154,31 @@ or listing verifier:
   routes are mounted. A well-formed request answers 409 `sdk_purchases_off`, and
   no relay capability is issued;
 - `/health` reports `sdkPurchases: { switch: "off", evidence: "unavailable" }`.
+  If paid, undelivered orders or orders whose payment was handed to a wallet
+  (`payment_handoff`, `broadcast_reported`, `payment_uncertain`) are open when
+  the server starts with `off` (paused or not, counted after
+  `stopGuard.start()` so pauses saved by a start with `KILL` present are
+  included), it logs one `sdk_purchases_off_open_orders` warning with numeric
+  counts only (`paidUndelivered`, `handedOut`, `paused`; no order numbers and
+  no wallet) and adds `openOrders: { paidUndelivered, handedOut, paused }` to
+  `sdkPurchases` in `/health`. Paid orders with a rejected claim, evidence or
+  delivery (or any stage ending in `-rejected` or `-failed`) and unpaid
+  `agreement_pending` orders whose Agreement request a wallet has fetched are
+  not in this count. No order is changed by that start. Those orders go on only
+  after `DACS_SDK_PURCHASES=on` is set again with the same data folder, node
+  address, transport authority and fee limits. Orders counted in `paused` do
+  not go on by themselves after opening again: remove the stop file (`KILL`),
+  then click "Re-check DACS steps" on each paused order's page while its link
+  is live.
+
+To close buying by restarting with `off`, set `DACS_EMBEDDED_WALLET_WRITES=off`
+together with `DACS_SDK_PURCHASES=off`. Leaving
+`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1` with `DACS_SDK_PURCHASES=off` refuses
+startup (`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 requires DACS_SDK_PURCHASES=on`).
 
 Directory search, accounts, identity reads and identity actions work as usual.
 
-`createApp` given a configuration with `on` (test fixtures only, since
-`loadConfig` refuses it) builds the switch-on composition in
+`createApp` given a configuration with `on` builds the switch-on composition in
 `src/sdk/switch-on.mjs`:
 
 - Before it opens the database it refuses to start with `fee_ceiling_required`
@@ -193,11 +213,14 @@ Directory search, accounts, identity reads and identity actions work as usual.
   Unlinking the wallet ends access to the page and verification. The account
   can still read its own status.
 - New purchase links last seven days from creation. Save or print the report
-  before the link expires. Approval has its own, shorter deadline. Without a
-  live link, the page, `get_purchase_status` and `verify_deal` return
-  `not_found`. In `get_account_status`, purchases among the account's 20 most
-  recent operations still show their ID, last saved status, listing, amount
-  and update time. The transaction hash, receipt and delivery are unavailable.
+  before the link expires. Approval has its own, shorter deadline. After the
+  link expires, an order whose payment is out (`payment_handoff`,
+  `broadcast_reported`, `payment_uncertain`) or that is paid with delivery
+  still open can still be read and checked. For other orders the page,
+  `get_purchase_status` and `verify_deal` return `not_found`. In
+  `get_account_status`, purchases among the account's 20 most recent
+  operations still show their ID, last saved status, listing, amount and
+  update time. The transaction hash, receipt and delivery are unavailable.
 - ChatGPT's `verify_deal` only reads the saved purchase. A supplied hash must
   match the recorded hash. The read-only service has no transfer reader, so
   the observation is unavailable. It cannot confirm or settle a payment.
@@ -277,7 +300,7 @@ Directory search, accounts, identity reads and identity actions work as usual.
   a session for a lane read or page recheck grants no relay access.
   Lease release returns 403. Signed phases return 403 unless signed admission
   was built over the registered keyless relay.
-  With the shipped switch value `off`, the native paths stay unmounted.
+  With the default `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).

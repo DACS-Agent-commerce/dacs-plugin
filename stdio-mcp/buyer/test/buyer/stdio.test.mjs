@@ -34,6 +34,8 @@ if (new URL(import.meta.url).search === '?fetch') {
 } else if (process.argv[2] === 'probe') {
   await probe();
 } else {
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
 const { cli, directory, keyless, reset, session } = await import('./pty-child.test.mjs');
 const { openFiles, refusal, runRole, SEAM, sharedRole } = await import('../helpers/server-runs.mjs');
 const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -46,7 +48,6 @@ const { CLAIM, LISTING_ID, createDirectoryClient } = await import('../../src/dir
 const { addressForClaim, projectBuyerListing } = await import('../../src/listing.mjs');
 const { plainRefusal } = await import('../../src/outcomes.mjs');
 const { markRefusalProof, OUTWARD_REFUSALS, sellerData } = await import('../../src/seller-output.mjs');
-const { createPageDouble } = await import('../helpers/page-double.mjs');
 const { record, row, signedListing } = await import('./fixtures/listing.mjs');
 
 const names = ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status'];
@@ -113,6 +114,7 @@ test('buy and status handlers pass the agreed arguments to the buyer and return 
     labels: { network: 'genesis ' + 'b'.repeat(64), status: 'Open the approval link to review and sign the DACS Agreement with your wallet. Nothing is paid until the seller\'s finalized commitment is read back and you approve the payment.' },
     next: 'resume', message: null,
   };
+  const helped = { ...agreed, labels: { ...agreed.labels, status: agreed.labels.status + ' If the link is gone, call dacs_buy with this purchase ID to check it again. A purchase that cannot go on can end 30 minutes after its start. Then buy the Listing again with new_purchase set to true.' } };
   const viewWithExtra = { ...agreed, approvalUrl: link, private_token: 'secret-token' };
   function record(method, ...args) {
     calls.push([method, ...args]);
@@ -121,10 +123,10 @@ test('buy and status handlers pass the agreed arguments to the buyer and return 
   }
   const call = await tools(t, { buyer: { buy: record.bind(null, 'buy'), resume: record.bind(null, 'resume'), status: record.bind(null, 'status') } });
   const buyRes = await call('dacs_buy', coords);
-  expectResult(buyRes, agreed);
+  expectResult(buyRes, helped);
   assert.ok(!buyRes.content[0].text.includes('approvalUrl') && !buyRes.content[0].text.includes('secret-token'));
   const statusRes = await call('dacs_purchase_status', { purchaseId: pid });
-  expectResult(statusRes, agreed);
+  expectResult(statusRes, helped);
   assert.ok(!statusRes.content[0].text.includes('approvalUrl') && !statusRes.content[0].text.includes('secret-token'));
   for (const args of [{ request: 'custom' }, { approve: true }, { resume: true }, { purchaseId }]) {
     expectResult(await call('dacs_buy', { ...coords, ...args }), inputRefusal('null:extra'), true);
@@ -135,7 +137,7 @@ test('buy and status handlers pass the agreed arguments to the buyer and return 
   assert.deepEqual(calls, [['buy', { ...coords, newPurchase: false }], ['status', pid]]);
   for (thrown of ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required',
     'testnet_admission_refused', 'approval_terminal_unavailable']) {
-    expectResult(await call('dacs_buy', coords), { code: thrown }, true);
+    expectResult(await call('dacs_buy', coords), { code: thrown, ...(OUTWARD_REFUSALS[thrown] && { message: OUTWARD_REFUSALS[thrown] }) }, true);
   }
   assert.equal(calls.length, 7);
 });
@@ -265,7 +267,6 @@ test('discovery handlers bound inputs and preserve closed Listing causes without
 
 const compose = async (...args) => (await import('../../src/server.mjs')).createBuyerServerFromEnv(...args);
 const composed = ['keystore', 'reader'], SEAM_ONLY = { code: SEAM.code };
-const effects = events => events.filter(e => ['start', 'purchase'].includes(e));
 /** The view of a purchase that waits for its first approval, with nothing of its terms, its text or its link. */
 function purchase(reply, id) {
   assert.match(id, /^pur_[\w-]{16}$/);
@@ -420,7 +421,7 @@ test('over the verified Listing reader each wallet call waits for its own page d
 test('a denied page or a lost terminal at either approval makes no further wallet call', async () => {
   const { declined, open, short } = await unanswered();
   assert.deepEqual([declined.answer.outcome.code, declined.answer.isError, declined.effects], ['approval_declined', false, 0]);
-  for (const row of [open, short]) assert.deepEqual([row.answer, row.effects], [refusal('approval_terminal_unavailable'), 0]);
+  for (const row of [open, short]) assert.deepEqual([row.answer, row.effects], [refusal('approval_terminal_unavailable', { message: plainRefusal('approval_terminal_unavailable') }), 0]);
 });
 test('the wallet keeps funded purchases on hold before any page opens', async t => {
   const s = await session(t);
@@ -430,7 +431,7 @@ test('the wallet keeps funded purchases on hold before any page opens', async t 
   for (const reply of [h.buy, h.again]) expectResult(reply, held, true);
   assert.deepEqual([h.pages, h.elicited, h.before, h.events], [0, 0, composed, [...composed, 'eof', 'prior']]);
 });
-test('the shipped keystore start answers the held refusal before any page, store or wallet', async t => {
+test('the keystore start with purchases switched off answers the held refusal before any page, store or wallet', async t => {
   const { env, clock, requests, runtimeDeps } = keyless(directory(t)), calls = [], observe = ({ fn, phase }) => calls.push([fn.name, phase]);
   const s = await session(t, { env, deps: { clock, terminal: { acquire() { throw Error('a terminal was opened'); } }, runtimeDeps: { ...runtimeDeps, observe } } });
   const files = () => readdirSync(env.DEMOS_STATE_DIR, { recursive: true }).sort(), before = [requests.length, calls.length, files()], valid = 'pur_' + '0'.repeat(16);
@@ -456,28 +457,6 @@ test('the shipped start makes nothing more when its client leaves, and a start t
   assert.deepEqual([failed.events, register.mock.callCount()], [['keystore', 'reader', 'import'], 0]);
 });
 
-// Expected failures, listed in expected-failures.json: the funded hold answers before the first approval.
-const early = code => `buyer/src/server.mjs answered ${code} before the first approval page`;
-test('page unavailable with elicitation-capable client', async t => {
-  const s = await session(t, { deps: { terminal: createPageDouble({ unavailableAt: 1 }).terminal } });
-  const { code } = (await s.buy()).structuredContent;
-  assert.ok(code === 'approval_terminal_unavailable', early(code));
-  assert.deepEqual([s.links, effects(s.events), s.events.includes('elicit')], [[], [], false]);
-});
-test('keystore local-page Approval 1 and 2 success', async t => {
-  let next = 0;
-  const s = await session(t), pages = createPageDouble({ readLink: () => s.link(next++) });
-  s.result = s.buy();
-  const first = await Promise.race([s.result, s.active[0].promise]);
-  assert.ok(typeof first === 'string', early(first.structuredContent?.code));
-  for (const made of [[], ['start']]) {
-    await s.link(made.length);
-    assert.deepEqual(effects(s.events), made);
-    await pages.approve();
-  }
-  assert.equal((await s.result).isError, false);
-  assert.deepEqual([pages.cardsShown(), effects(s.events), s.events.includes('elicit')], [2, ['start', 'purchase'], false]);
-});
 test('default-clock approval lasts five minutes and refuses at its deadline', async t => {
   const { env, runtimeDeps } = keyless(directory(t)), s = reset(), server = await compose(env, { runtimeDeps: { ...runtimeDeps, now: undefined } });
   t.after(() => server.close());
@@ -551,18 +530,18 @@ test('concurrent duplicate dacs_buy reserves one purchase flow', async () => {
   purchase(h.duplicate, h.again.structuredContent.purchaseId);
   assert.deepEqual([h.pages, h.events.filter(event => event === 'prepare').length, h.events.at(-1)], [1, 1, LEFT]);
 });
-/** A buy on a host without a terminal. The saved purchase stays open, and a repeat names it. */
+/** A buy on a host without a terminal. Nothing is saved, so a repeat is refused in the same way and there is no purchase to look up. */
 async function withoutTerminal(elicit) {
   const h = await cli({ detached: true, elicit });
-  expectResult(h.buy, { code: 'approval_terminal_unavailable' }, true);
-  for (const reply of [h.again, h.status]) purchase(reply, h.again.structuredContent.purchaseId);
-  assert.deepEqual([h.pages, h.elicited, h.events], [0, 0, ['eof', LEFT]]);
+  for (const reply of [h.buy, h.again]) expectResult(reply, { code: 'approval_terminal_unavailable', message: plainRefusal('approval_terminal_unavailable') }, true);
+  expectResult(h.status, { code: 'purchase_not_found' }, true);
+  assert.deepEqual([h.pages, h.elicited, h.events], [0, 0, ['eof', '{"operations":0,"effects":0}']]);
 }
 test('client without human elicitation fails closed', () => withoutTerminal(false));
 test('the default CLI without a controlling terminal refuses approval with zero wallet effects', () => withoutTerminal(true));
 test('without a terminal, dacs_buy refuses with approval_terminal_unavailable and no wallet call', async () => {
   const { open } = await unanswered();
-  assert.deepEqual([open.answer, open.events, open.effects], [refusal('approval_terminal_unavailable'), ['acquire'], 0]);
+  assert.deepEqual([open.answer, open.events, open.effects], [refusal('approval_terminal_unavailable', { message: plainRefusal('approval_terminal_unavailable') }), ['acquire'], 0]);
 });
 
 test('keystore setup shares the admission endpoint and refuses a missing verifier without fallback', async t => {
@@ -633,7 +612,7 @@ async function listingSession(t, options = {}, { listing = signedListing(), summ
   return Object.assign(s, { reads, coordinates, admission, fetchImpl, buy: () => s.call('dacs_buy', coordinates) });
 }
 
-test('the shipped keystore start shows a Listing and never offers it for purchase', async t => {
+test('the keystore start with purchases switched off shows a Listing and never offers it for purchase', async t => {
   // First with the wallet's own mode, then with a wallet mode in which the reader itself calls the Listing purchasable.
   for (const options of [{}, { simulated: true }]) {
     const s = await listingSession(t, options), result = await s.call('dacs_get_listing', s.coordinates), listing = result.structuredContent;
@@ -712,7 +691,7 @@ test('dacs_buy gives every listed reason exactly and no other code of this serve
   // A busy store has the same retry message at every step.
   assert.equal(OUTWARD_REFUSALS.purchase_store_busy, 'The purchase records are in use. Try again.');
   const localClaims = new Set(['purchase_files_older', 'purchase_claim_mark_failed']);
-  const stepSafe = new Set(['journal_locked', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'open_paid_order', 'open_paid_order_unknown', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_store_busy', 'purchase_wallet_blocked']);
+  const stepSafe = new Set(['approval_terminal_unavailable', 'journal_locked', 'keystore_address_unavailable', 'keystore_hard_linked', 'keystore_passphrase_unavailable', 'open_paid_order', 'open_paid_order_unknown', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_settings_missing', 'purchase_store_busy', 'purchase_wallet_blocked']);
   for (const code of codes) {
     const listed = Object.hasOwn(OUTWARD_REFUSALS, code) && code !== 'purchase_ledger_outdated';
     const expected = listed ? { code, ...(OUTWARD_REFUSALS[code] !== null && (stepSafe.has(code) || localClaims.has(code)) && { message: OUTWARD_REFUSALS[code] }) } : closed;

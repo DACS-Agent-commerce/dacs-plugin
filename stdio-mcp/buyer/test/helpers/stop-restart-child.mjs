@@ -109,7 +109,7 @@ try {
         assert.equal(view.message, "This purchase is held because the program was restarted and can't prove that your approval is still inside its five minutes. This call paid nothing. This call could not end the purchase. Try again with its purchase ID after the saved approval or purchase expires. The reserved amount still counts toward the daily limit of the day it is counted for.");
       } else {
         assert.equal(view.outcome.code, 'purchase_release_unproven');
-        assert.equal(view.message, 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.');
+        assert.equal(view.message, 'This call paid nothing. The purchase could not be ended yet. To try again, call dacs_buy with this purchase ID.');
       }
       retained();
     }

@@ -186,7 +186,7 @@ test('a limit refusal keeps its full sentence when cancel fails for a third reas
   assert.equal(reply.structuredContent.code, 'purchase_budget_cap_exceeded');
   assert.equal(
     reply.structuredContent.message,
-    'Your daily limit does not allow this purchase now. You were not asked to approve anything. Nothing was signed or paid.',
+    'Your daily limit does not allow this purchase now. A purchase first holds its price and up to about 39 DEM more. Try again on the next UTC day, or raise the limit that is too low: DEMOS_DAILY_CAP_DEM, which needs a restart, or the saved amount. In the plugin, demos_onboard_set_limit opens a page for the saved amount. With the separate buyer server, change it in limits.json. Raising a limit approves no payment. You were not asked to approve anything. Nothing was signed or paid.',
   );
   assert.equal(world.count('service.cancel'), 1);
   assert.deepEqual([world.pages.length, world.effects().signatures, world.effects().broadcasts], [0, 0, 0]);

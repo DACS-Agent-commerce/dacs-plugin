@@ -298,7 +298,7 @@ function pendingPayment(view, operation, possible = true, ended = false) {
   const stopped = view.outcome.code === STOPPED, status = operation?.status ?? view.status;
   const pendingText = ended
     ? 'This call paid nothing. The purchase has already ended, but closing it is not finished yet. Try again with its purchase ID.'
-    : 'This call paid nothing. The purchase could not be ended yet. Try again with its purchase ID.';
+    : 'This call paid nothing. The purchase could not be ended yet. To try again, call dacs_buy with this purchase ID.';
   const message = (stopped ? 'Purchases are stopped. ' : '') + (possible
     ? 'The payment status is unknown. All reserved amounts stay held.'
     : paymentReason(view) + pendingText);

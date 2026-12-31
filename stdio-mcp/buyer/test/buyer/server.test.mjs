@@ -173,7 +173,7 @@ test('a wrong, missing or unknown field in a buy request is refused by name with
   assert.deepEqual([rest, listing.additionalProperties], [{ type: listing.type, $schema: listing.$schema }, false]);
   assert.deepEqual(Object.values(properties).map(({ type }) => type), ['string', 'integer', 'string', 'boolean', 'string']);
   assert.equal(tools.find(({ name }) => name === 'dacs_buy').description,
-    'Rehearse a purchase with separate local approvals for Start and Pay. '
+    'Buy a Listing on the testnet with separate local approvals for Start and Pay. It pays only after both. '
     + 'Supply listingId, version and seller together from dacs_get_listing. A repeated call returns the purchase of that Listing that was started without new_purchase. '
     + 'Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false. '
     + 'To continue one purchase, give its purchaseId alone, and only when the person asks for it.');
@@ -255,14 +255,16 @@ test('only an approval goes on: a declined, an expired and an unshown first page
   const seen = Object.fromEntries(Object.entries(rows).map(([name, { answer: { code, outcome, isError }, status, effects }]) => [name, { code: code ?? outcome.code, status, isError, effects }]));
   const kept = code => ({ code, status: 'agreement_pending', isError: true, ...dead }), NO_TERMINAL = kept('approval_terminal_unavailable'), HELD = kept('buyer_operation_refused');
   assert.deepEqual(seen, { approved: kept('buyer_operation_refused'), declined: no('approval_declined', 'cancelled'), expired: no('approval_expired', 'cancelled'),
-    open: NO_TERMINAL, short: NO_TERMINAL, throw: NO_TERMINAL, 'no activation': HELD, 'no page': HELD });
+    // Without a terminal the refusal comes before anything is saved.
+    open: { ...NO_TERMINAL, status: null }, short: NO_TERMINAL, throw: NO_TERMINAL, 'no activation': HELD, 'no page': HELD });
   for (const { links } of Object.values(rows)) assert.ok(links.every(link => link !== 200));
 });
 
 test('a missing or damaged daily limit never reads as a spent one, and each refuses before the first page', async t => {
   const { enough, record, ...refused } = await runRole(t, 'limits'), line = (code, step = 'call') => [`dacs-buyer dacs_buy: ${code} at ${step}\n`];
   const codes = { missing: 'purchase_limit_missing', damaged: 'purchase_limit_damaged', spent: 'purchase_budget_cap_exceeded' };
-  assert.deepEqual(refused, Object.fromEntries(Object.entries(codes).map(([name, code]) => [name, { answer: refusal(code, { message: plainRefusal(code) }), cards: 0, terminals: 0, effects: 0, log: line(code) }])));
+  // A limit that is there but used up is compared with the saved price, and the terminal is checked before that save.
+  assert.deepEqual(refused, Object.fromEntries(Object.entries(codes).map(([name, code]) => [name, { answer: refusal(code, { message: plainRefusal(code) }), cards: 0, terminals: name === 'spent' ? 1 : 0, effects: 0, log: line(code) }])));
   assert.equal(new Set(Object.values(refused).map(({ answer }) => answer.message)).size, 3);
   assert.deepEqual([enough.answer, enough.cards], [SEAM, 1]);
   // A damaged ledger is no limit: its own code, and the line names the step that the ledger gave.

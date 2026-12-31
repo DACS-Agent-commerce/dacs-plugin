@@ -1,6 +1,7 @@
 // One buyer that really starts purchases, for tests: the installed client, wallet and bridge, the real store, journal, ledger, lane, guard and
 // page, a seller that signs its own answers, and a scripted node. The person, the seller and the node are the stand-ins. Nothing leaves this
 // process but loopback pages. A second world over the same `home` is a restart, or a second process of the same wallet.
+import { linkFromWrite } from './approval-link.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -260,7 +261,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
     pages.push(shown);
     return { url: handle.url, decision: handle.decision, cancel: handle.cancel, activate() { handle.activate(); shown.visit = visit(links.at(-1), shown).catch(error => { shown.error = error; handle.cancel(); }); } };
   } });
-  const terminal = createApprovalTerminal({ openSync: () => 9, writeSync(fd, link) { links.push(link); return Buffer.byteLength(link); }, closeSync() {} });
+  const terminal = createApprovalTerminal({ openSync: () => 9, writeSync(fd, text) { links.push(linkFromWrite(text)); return Buffer.byteLength(text); }, closeSync() {} });
 
   const rail = { authorityBasis: 'pa1-in-code' }, { getListing } = traced('host', { getListing: async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', ...rail } }) });
   doubles.change = (name, made) => made;

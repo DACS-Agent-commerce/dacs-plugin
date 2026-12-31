@@ -6,6 +6,8 @@ import {chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} 
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {parseTrustedNodePin} from '@kynesyslabs/dacs-client/host/verified-enrollment-reader';
+import {trustedNode} from '../helpers/enrollment-proof-fixture.mjs';
 import {
   checkoutRefusals, childEnvironment, childRefusals, git, listingRefusals, readSettings, withChild,
 } from '../live/testnet-purchase.mjs';
@@ -24,7 +26,7 @@ function folder(t) {
 function goodSettings(t) {
   const dir = folder(t), keystore = join(dir, 'buyer.keystore'), passphraseFile = join(dir, 'unlock.txt');
   for (const file of [keystore, passphraseFile]) writeFileSync(file, '', {mode: 0o600});
-  return {rpcUrl: 'https://node.example.com/', directoryOrigin: 'https://directory.example.com', trustedNodePublicKey: 'a1'.repeat(32), stateDir: dir,
+  return {rpcUrl: 'https://node.example.com/', directoryOrigin: 'https://directory.example.com', trustedNodePublicKey: trustedNode.publicKey, stateDir: dir,
     keystore, passphraseFile, payee: `0x${'b2'.repeat(32)}`, listingId: 'report', listingVersion: 1, seller: `did:demos:agent:${'b2'.repeat(32)}`};
 }
 const read = settings => readSettings(JSON.stringify(settings));
@@ -40,7 +42,13 @@ test('the live purchase script refuses an unknown, missing or wrongly typed sett
       assert.throws(() => read({...good, [key]: wrong}), {message: `refused setting: ${key}`}, `${key}: ${JSON.stringify(wrong)}`);
     }
   }
-  const wrongValues = {rpcUrl: ['http://node.example.com/', 'https://node.example.com', 'https://node.example.com/path'],
+  // The key has the one form that the client takes. In hex a run would pass here and then be refused by the client.
+  const key = good.trustedNodePublicKey, hex = Buffer.from(key, 'base64url').toString('hex');
+  // The last character carries two bits that belong to no byte. They have to be zero.
+  const strayBits = key.slice(0, -1) + String.fromCharCode(key.charCodeAt(42) + 1), otherKeys = [hex, `0x${hex}`, key.slice(1), `${key}=`, `${key}A`, strayBits];
+  assert.ok(parseTrustedNodePin(trustedNode));
+  for (const publicKey of otherKeys) assert.throws(() => parseTrustedNodePin({...trustedNode, publicKey}), {code: 'enrollment_invalid'}, publicKey);
+  const wrongValues = {trustedNodePublicKey: otherKeys, rpcUrl: ['http://node.example.com/', 'https://node.example.com', 'https://node.example.com/path'],
     directoryOrigin: ['https://directory.example.com/', 'http://directory.example.com'], stateDir: ['state'], keystore: ['buyer.keystore', join(good.stateDir, 'absent')],
     payee: [`${good.payee},${good.payee}`, 'b2'.repeat(32)], listingVersion: [0, 1.5], seller: [good.payee]};
   for (const [key, values] of Object.entries(wrongValues)) {
@@ -66,13 +74,13 @@ test('the live purchase script refuses a changed checkout, other archives, an ac
   assert.deepEqual(checkoutRefusals({changed: '', archives: ['another archive']}), ['another archive']);
   assert.throws(() => git(join(settings.stateDir, 'absent'), 'status', '--porcelain'), /^Error: git status: /);
 
-  const activation = {kind: 'dacs-test-activation', heldConstant: 'held', activationValue: 'testnet-tp1'};
+  const activation = {kind: 'dacs-test-activation', shippedValue: 'testnet-tp1', activationValue: 'testnet-tp1'};
   const info = {network: 'testnet', rpc_url: settings.rpcUrl, safety: {daily_cap_dem: '40', recipient_allowlist: '1 address(es)'}};
   const ready = {activation, info, identity: null}, {safety} = info;
   assert.deepEqual(childRefusals(ready, settings), []);
   const changes = [
-    [{activation: {...activation, heldConstant: 'testnet-tp1'}}, 'the shipped activation is not held'],
-    [{activation: undefined}, 'the shipped activation is not held'],
+    [{activation: {...activation, shippedValue: 'held'}}, 'the shipped activation is not testnet-tp1'],
+    [{activation: undefined}, 'the shipped activation is not testnet-tp1'],
     [{info: {...info, network: 'mainnet'}}, 'the network is not testnet'],
     [{info: {...info, rpc_url: 'https://default.example.com/'}}, 'the plugin uses another node than rpcUrl'],
     [{info: {...info, safety: {...safety, daily_cap_dem: '10'}}}, 'the plugin uses another daily cap'],

@@ -20,7 +20,8 @@ explicit choices:
 
 **Payment:** with `DACS_SDK_PURCHASES` on, a purchase goes on to payment after
 the seller commitment is read back and the buyer approves it in the wallet. The
-shipped switch is off. A node's `validation_data` does not establish independent
+shipped switch is off by default; an operator can set it on. A node's
+`validation_data` does not establish independent
 finality, so neither the commitment nor the payment is called final. There is no
 injectable callback that can authorize native payment.
 
@@ -84,7 +85,7 @@ are retired and refuse startup.
 
 The MCP instructions describe TP-1 testnet only. With `DACS_SDK_PURCHASES`
 off, `prepare_purchase` says purchases are not enabled. With it on, the
-tool accepts the optional `dacs-sr2-wallet-agreement` protocol. The user
+tool requires the `dacs-sr2-wallet-agreement` protocol. The user
 approves each payment in their own wallet, and neither the seller commitment nor
 the transfer is proven final.
 

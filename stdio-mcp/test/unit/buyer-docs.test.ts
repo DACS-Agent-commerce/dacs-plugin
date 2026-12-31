@@ -98,6 +98,18 @@ test('buyer guide status precedes install and start instructions and keeps walle
   }
 });
 
+test('buyer guide says that an app without a terminal cannot buy, and which page sets the daily limit', () => {
+  const guide = read(GUIDE), status = (sectionBody(guide, 'Status') ?? '').replace(/\s+/g, ' ');
+  assert.ok(status.includes('**An app without a terminal cannot buy in this first opening.**'));
+  assert.ok(status.includes('each purchase stops with `approval_terminal_unavailable` before anything is signed or sent.'));
+  const [, section = ''] = guide.split('\n### Set the daily limit\n'), limit = section.split('\n## ')[0]!.replace(/\s+/g, ' ');
+  for (const sentence of [
+    '**In the plugin**, with both wallet modes on, `demos_onboard_set_limit` saves the second limit.',
+    'A limit approves no payment. Each purchase still asks for both of your approvals.',
+    '**The separate server** has no such page. Write the file yourself.',
+  ]) assert.ok(limit.includes(sentence), sentence);
+});
+
 test('buyer guide says what a changed network fee does', () => {
   const [, section = ''] = read(GUIDE).split('\n## Limits and cost\n'), limits = section.split('\n## ')[0]!;
   for (const sentence of [
@@ -208,10 +220,10 @@ test('buyer documentation tool table equals the registered buyer tools', () => {
   }
 });
 
-test('the buyer guide names the one way to continue a purchase, and says that it is switched off and that no view offers it', () => {
+test('the buyer guide names the one way to continue a purchase, and says that the purchase switch also stops it and that no view offers it', () => {
   const text = read(GUIDE).replace(/\s+/g, ' ');
   for (const sentence of [
-    'Buying is still switched off (`STDIO_PURCHASE_ACTIVATION` is `held`), and so is continuing a purchase.',
+    'While buying is switched off (`STDIO_PURCHASE_ACTIVATION` is `held`), so is continuing a purchase.',
     'A later `dacs_buy` with the `purchaseId` alone continues that purchase, as far as its saved records allow. Only the retry answer sets `next: \'resume\'`. A clock hold says it in its message.',
     'Only the retry answer after a temporary error before the payment is signed sets `next: \'resume\'` and `retry: \'resume\'`. A clock hold before the Pay page says in its message that you can call `dacs_buy` again.',
     '`dacs_buy` with its `purchaseId` alone can read the network again for a payment that may be out, a superseded payment awaiting final resolution, or a due delivery, just like repeating the Listing. The buyer uses a saved final resolution without asking the client to resolve it again. None of these checks pays again.',
@@ -307,7 +319,7 @@ test('buyer guide states the repeat-purchase rule, explicit new_purchase cases, 
   assert.ok(rawSection, `${GUIDE} is missing "${REPEAT_HEADING}"`);
   const { opening, bullets } = parseRepeatSection(rawSection);
 
-  assert.equal(opening, 'These rules apply to the purchase flow once funded purchases open.');
+  assert.equal(opening, 'These rules apply to the purchase flow.');
   assert.deepEqual([...bullets.keys()], [
     'Repeat calls of the same Listing.',
     'Unconfirmed recorded orders.',
@@ -387,13 +399,13 @@ test('buyer guide names the purchase that a repeated call returns and every clas
   ));
 });
 
-test('buyer guide says which status means paid and that no tool uses the purchase parts while buying is closed', () => {
+test('buyer guide says which status means paid and that no tool uses the purchase parts while buying is switched off', () => {
   const guide = read(GUIDE), flat = (heading: string) => (sectionBody(guide, heading) ?? '').replace(/\s+/g, ' ');
   assert.ok(flat('Check a purchase').includes(
     "A purchase with the `status` `settled_verified` is paid, also while its `outcome.class` is `unknown`: that class then speaks about the steps after the payment. Do not buy it again.",
   ));
-  assert.ok(flat('The record of what the wallet sent').startsWith('The package holds these parts, but no tool uses them while buying is closed.'));
-  assert.ok(flat('How a purchase step opens your wallet').startsWith('The package holds this part, but no tool uses it while buying is closed.'));
+  assert.ok(flat('The record of what the wallet sent').startsWith('`dacs_buy` uses these parts. No tool uses them while buying is switched off.'));
+  assert.ok(flat('How a purchase step opens your wallet').startsWith('`dacs_buy` uses this part. No tool uses it while buying is switched off.'));
   assert.doesNotMatch(guide, /no tool uses (?:it|them) yet/);
 });
 

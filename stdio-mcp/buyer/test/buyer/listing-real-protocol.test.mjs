@@ -34,6 +34,8 @@ const allowed = {
     names: ['../../src/purchase-store.mjs', './issuance-exports.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   'test/helpers/activation-hook.mjs': {replaces: 'src/activation.mjs',
     names: ['../../src/activation.mjs', '../fixtures/activation-*.mjs'], preloads: []},
+  'test/helpers/held-switch.mjs': {replaces: 'src/activation.mjs by the held value',
+    names: ['../../src/activation.mjs', '../fixtures/activation-held.mjs'], preloads: []},
   'test/helpers/client-hold-hook.mjs': {replaces: "the installed client's purchase switch",
     names: ['../fixtures/client-hold-open.mjs'], preloads: []},
   // It runs alone in a process that listing-reader.test.mjs starts.
@@ -148,7 +150,7 @@ const allowed = {
     names: ['./listing.mjs', '/', '/src/server.mjs', '?observe=', 'buyer-adapter.mjs', 'chain-reader.mjs',
       'createBuyerAdapter', 'createChainReader', 'createPageApproval', 'createPurchaseRuntime', 'import', 'module', 'page.mjs',
       'registerDiscoveryTools', 'runtime.mjs', 'tools-discovery.mjs'],
-    preloads: ['../helpers/activation-hook.mjs', '../helpers/client-hold-hook.mjs', 'its own file']},
+    preloads: ['../helpers/activation-hook.mjs', '../helpers/client-hold-hook.mjs', '../helpers/held-switch.mjs', 'its own file']},
   // The child notes what the server loads without a wallet mode. The other preload answers one Directory search.
   'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
     names: [], preloads: ['preload']},

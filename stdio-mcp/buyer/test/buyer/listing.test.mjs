@@ -7,23 +7,26 @@ import assert from 'node:assert/strict';
 import {canonicalize, contentHash, encodeAddressSegment, sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {privateKeyFromSeed, signedBytes} from '@kynesyslabs/dacs/crypto';
 import {identityBundleHash} from '@kynesyslabs/dacs/identity';
-import {chainCoords} from '../helpers/approval-child.mjs';
-import {refusal, runRole, SEAM} from '../helpers/server-runs.mjs';
-import {addressForClaim, createListingVerifier, projectBuyerListing, purchaseGate, verifyComponent} from '../../src/listing.mjs';
-import {protocolSupport} from '../../src/protocol-contract.mjs';
-import {registerDiscoveryTools} from '../../src/tools-discovery.mjs';
-import {sellerData, toToolResult} from '../../src/seller-output.mjs';
-import {
+import {createListingVerifier as createClientVerifier} from '@kynesyslabs/dacs-client';
+import {TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wire';
+
+// Purchases are switched off in this file.
+await import('../helpers/held-switch.mjs');
+const {chainCoords} = await import('../helpers/approval-child.mjs');
+const {refusal, runRole, SEAM} = await import('../helpers/server-runs.mjs');
+const {addressForClaim, createListingVerifier, projectBuyerListing, purchaseGate, verifyComponent} = await import('../../src/listing.mjs');
+const {protocolSupport} = await import('../../src/protocol-contract.mjs');
+const {registerDiscoveryTools} = await import('../../src/tools-discovery.mjs');
+const {sellerData, toToolResult} = await import('../../src/seller-output.mjs');
+const {
   listingOfSize, listingWithMetadata,
   PRIV, PUB, CLAIM, OTHER_SEED, OTHER_PRIV, OTHER_CLAIM, LOCATOR, MARKER,
   NOW, sign, bundle, signedListing, row, projected, origin, sellerDirectory,
   record, setup, decisions, railVectors, listingWithSecondarySigner, revocationFixture,
-} from './fixtures/listing.mjs';
-import {createListingVerifierDouble, supportedListing} from '../helpers/listing-verifier.mjs';
-import {createListingVerifier as createClientVerifier} from '@kynesyslabs/dacs-client';
-import {TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wire';
-import {bindStdioTestnet} from '../../src/guards.mjs';
-import {directory as stateDirectory, keyless, session} from './pty-child.test.mjs';
+} = await import('./fixtures/listing.mjs');
+const {createListingVerifierDouble, supportedListing} = await import('../helpers/listing-verifier.mjs');
+const {bindStdioTestnet} = await import('../../src/guards.mjs');
+const {directory: stateDirectory, keyless, session} = await import('./pty-child.test.mjs');
 
 /** The payout identity of every Listing here, as a tool answer carries it. */
 const PAYEE = sellerData({address: '0x' + PUB, source: 'seller-primary-claim', payoutBinding: null});

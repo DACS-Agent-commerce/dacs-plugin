@@ -211,8 +211,8 @@ including their modules under `buyer/`. The client prepares and transmits the
 purchase, then reads the result back independently. The stdio server may later
 hand over a guarded signer that signs only the action it was authorized for.
 The tools must add no signing, transmission or readback code of their own. Today
-there is no such signer and no funded purchase: with a wallet, the buyer refuses
-with `funded_purchase_unavailable`. The separate `demos_*` write tools are outside
+the buyer's own approval guard signs each approved step. With the purchase switch `held`,
+the buyer refuses with `funded_purchase_unavailable`. The separate `demos_*` write tools are outside
 this boundary: they still open a wallet, sign and broadcast themselves.
 
 ## In CI

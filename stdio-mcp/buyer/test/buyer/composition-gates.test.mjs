@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const isActivated = process.env.DACS_TEST_COMPOSITION_SWITCH === 'open';
 Object.assign(process.env, { NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1', DACS_TEST_FACTORY_SWITCH: isActivated ? 'open' : 'held',
   DACS_TEST_CLIENT_STATE_FILE: fileURLToPath(new URL('./dacs/purchase-admission-state.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))) });
-if (isActivated) await import('../helpers/activation-hook.mjs');
+await import(isActivated ? '../helpers/activation-hook.mjs' : '../helpers/held-switch.mjs');
 await import('../helpers/client-hold-hook.mjs');
 const { entry } = await import('../helpers/keystore-entry-hook.mjs');
 const { construction } = await import('../helpers/construction-observer-hook.mjs');

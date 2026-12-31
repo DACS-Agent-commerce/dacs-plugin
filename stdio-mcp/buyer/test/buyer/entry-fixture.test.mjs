@@ -235,7 +235,7 @@ test('a start whose activation is missing or another one is refused, and leaves 
   });
   nothingLeft(folder);
   assert.deepEqual(starts, cases.map(() => ['initialize', 'notifications/initialized']));
-  assert.equal(STDIO_PURCHASE_ACTIVATION, 'held');
+  assert.equal(STDIO_PURCHASE_ACTIVATION, 'testnet-tp1');
 });
 
 test('the standalone entry does not start with the chain address alone, and leaves nothing behind', async t => {

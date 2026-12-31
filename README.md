@@ -218,7 +218,7 @@ nothing in it has been run against a live wallet, node or ChatGPT.
   that are not carried. `npm run test:ci` runs every file under
   `http-mcp/test/` and reports those as failures.
 - **`stdio-mcp/` needs the unpublished SDK archives.** A plain registry install
-  fails. The buyer's purchase switch remains held.
+  fails.
 
 ## License
 

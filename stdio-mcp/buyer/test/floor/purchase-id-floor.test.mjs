@@ -13,7 +13,7 @@ import {connectTools, expectResult} from '../helpers/tool-client.mjs';
 // On any other major version the whole file fails.
 assert.match(process.version, /^v20\.\d+\.\d+$/, 'purchase-id-floor.test.mjs needs Node 20');
 
-test('on Node 20 the version is the first refusal of a purchase ID, a Listing order and a status, before the activation and every setting', async t => {
+test('on Node 20 the version is the first refusal of a purchase ID, a Listing order and a status, before every setting', async t => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'purchase-id-floor-'))), stateDir = join(dir, 'state'), purchaseId = 'pur_' + 'a'.repeat(16);
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   mkdirSync(stateDir, {mode: 0o700});
@@ -23,7 +23,7 @@ test('on Node 20 the version is the first refusal of a purchase ID, a Listing or
   const now = () => 1_800_000_000_000, asked = [], purchaseConfig = {trustedNode, approvalOrigin: 'https://buyer.invalid', chainRpcUrl: 'http://h/', recipientAllowlist: ['not-an-address']};
   const call = await connectTools(t, await createBuyerServerFromEnv(env, {clock: now, runtimeDeps: {now, purchaseConfig, async fetchImpl(url) { asked.push(String(url)); throw new TypeError('fetch failed'); }}}));
 
-  assert.equal(STDIO_PURCHASE_ACTIVATION, 'held');
+  assert.equal(STDIO_PURCHASE_ACTIVATION, 'testnet-tp1');
   const refused = {code: 'runtime_unsupported', message: OUTWARD_REFUSALS.runtime_unsupported};
   assert.ok(refused.message.includes(process.version), refused.message);
   const listing = {listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64)};

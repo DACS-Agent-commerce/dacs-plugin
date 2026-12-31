@@ -53,7 +53,7 @@ export async function withApprovalTerminal(terminal, request) {
     try {
       signal.throwIfAborted();
       signal.addEventListener('abort', cancel, { once: true });
-      lease.write(hold.url);
+      lease.write(`\n${hold.url}\n`);
       signal.throwIfAborted();
       hold.activate();
     } catch (error) {

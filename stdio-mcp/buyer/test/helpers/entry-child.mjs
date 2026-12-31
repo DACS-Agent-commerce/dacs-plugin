@@ -1,5 +1,6 @@
 // The real buyer server with the test activation, in a process of its own. It runs each job and prints what was answered and which files,
 // databases and requests that took. The counters pass every call on unchanged. This file is both the parent's `runEntry` and the child's program.
+import { linkFromWrite } from './approval-link.mjs';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -60,10 +61,11 @@ async function main({ jobs, reported, watched, relay, startAt, trustedNode, appr
   const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs'), { createBuyerServerFromEnv, stopWithClient } = await import('../../src/server.mjs');
   const { connectTools } = await import('./tool-client.mjs');
   const refuse = async link => { await nativeFetch(link); await nativeFetch(`${link}/deny`, { method: 'POST', headers: { origin: new URL(link).origin } }); };
-  const terminal = createApprovalTerminal({ openSync: () => 9, closeSync() {}, writeSync(_fd, link) {
+  const terminal = createApprovalTerminal({ openSync: () => 9, closeSync() {}, writeSync(_fd, text) {
+    const link = linkFromWrite(text);
     used.links++;
     setImmediate(() => refuse(link).catch(() => {}));
-    return Buffer.byteLength(link);
+    return Buffer.byteLength(text);
   } });
   const runtimeDeps = { fetchImpl, now, purchaseConfig: { trustedNode, approvalOrigin } }, taken = answer => ({ answer, ...used, opened: [...used.opened].sort(), databases: [...used.databases].sort() });
 
