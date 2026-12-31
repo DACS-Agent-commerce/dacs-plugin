@@ -4,6 +4,7 @@
 // PurchaseStore owns every transaction, and the client's PURCHASE_STATE_SCHEMA is the only DDL for the
 // purchase tables: a new file is created from it, and an existing file must match it exactly before
 // anything is written.
+import { earlierPurchases, isFinished, isOpen, isRecord, sentCondition, setAside } from './older-purchases.mjs';
 import { AUTH_LIMIT, AUTH_RETENTION_MS, relayRecord, spentProofMatches } from '../wallet/relay-record.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, closeSync, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from 'node:fs';
@@ -30,7 +31,7 @@ export const { isUniqueViolation } = purchaseStore;
  * v4: also a fee limit with each CREATE delivery, the recovery table, the signed relay confirmation hash, the withdrawal and
  * delivery triggers, and those that keep a signed payment's grant, refuse one for a closed handout and prove a native cancellation.
  * v5: also when a grant was given back and when its lease ended, their order, and the whole cancel rule on every connection.
- * Pre-release: older files are refused rather than migrated.
+ * Pre-release: no older file is migrated. One with an unfinished purchase is refused, any other one is set aside.
  */
 export const SCHEMA_VERSION = 5;
 const BUSY_TIMEOUT_MS = 5000;
@@ -332,16 +333,17 @@ class PurchaseStateSchemaError extends Error {
 const keepAll = () => `Keep the whole data directory${process.env.DACS_DATABASE_PATH ? ' and the files at DACS_DATABASE_PATH' : ''}: ` +
   'the wallet journal in it (wallet-journal.sqlite) records what each wallet has already signed and sent, and without it an unfinished purchase can be neither checked nor finished.';
 
-// Thrown when an existing app database stores a schema version other than this build's. `unfinished` is how many unfinished
-// purchases the file holds, or null when that is not known. Only a short decimal version from the file is shown.
+// Thrown when an existing app database stores a schema version other than this build's. `unfinished` lists the IDs of the unfinished
+// purchases in the file, or is null when they are not known. From the file, only a short decimal version and plain IDs are shown.
 class UnsupportedStateSchemaVersionError extends Error {
   constructor(version, unfinished) {
     const label = typeof version === 'string' && /^[0-9]{1,10}$/.test(version) ? version : '(unreadable)';
     const earlier = isEarlierVersion(version), maker = earlier ? 'An earlier' : /^[1-9]/.test(label) ? 'A later' : 'Another';
     const held = unfinished === null ? `${earlier ? 'Its purchases could not be read' : 'This version cannot read its purchases'}, so treat it as holding an unfinished one.`
-      : unfinished === 0 ? 'It holds no unfinished purchase.' : `It holds ${unfinished} unfinished ${unfinished === 1 ? 'purchase' : 'purchases'}.`;
+      : unfinished.length === 0 ? 'It holds no unfinished purchase, but it is still in use or its folder cannot be written, so it was not set aside.'
+        : `It holds ${unfinished.length} unfinished ${unfinished.length === 1 ? 'purchase' : 'purchases'}: ${unfinished.map(id => (/^[\w.:-]{1,64}$/.test(id) ? id : '(unreadable ID)')).join(', ')}.`;
     const start = `tart this version with a new data directory${process.env.DACS_DATABASE_PATH ? ' and unset or update DACS_DATABASE_PATH' : ''}.`;
-    const next = unfinished === 0 ? `S${start}`
+    const next = unfinished?.length === 0 ? `Stop the version that made it and start this version again, or s${start}`
       : `First finish every open purchase with the version that made the file. If one cannot be finished, keep ${earlier ? 'the old folder and the old version' : 'the folder and the version that made it'} for it, ` +
         `and do not buy with that wallet in the new one. Then s${start}`;
     super(`unsupported state schema version ${label}; expected ${SCHEMA_VERSION}. ${maker} version made this app database, so this version cannot open it. ` +
@@ -514,34 +516,6 @@ function schemaDifference(actual, expected) {
   return mapDifference(actual.header, expected.header) ?? mapDifference(actual.objects, expected.objects);
 }
 
-// Expiry leaves saved Agreements and anchor claims open. A paid protocol purchase needs
-// a completed buyer copy with readback or a final bundle rejection.
-const FINISHED = new Set(['payment_failed', 'payment_mismatch', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
-const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-function isOpen({ status, terms: rawTerms, state: rawState }) {
-  const terms = JSON.parse(rawTerms), state = JSON.parse(rawState);
-  if (!isRecord(terms) || !isRecord(state)) return true;
-  if (FINISHED.has(status)) return false;
-  if (state.protocol !== undefined && !isRecord(state.protocol)) return true;
-  if (status === 'expired' && !state.protocol?.agreement && !state.protocol?.walletAnchorClaimed) return false;
-  if (status === 'settled_verified') {
-    if (terms.protocol === undefined && state.protocol === undefined) return false;
-    if (!isRecord(terms.protocol)) return true;
-    if (state.protocol?.stage === 'bundle-rejected') return false;
-    if (state.protocol?.stage === 'completed' && state.protocol.bundle?.buyerCopyReadBack === true) return false;
-  }
-  return true;
-}
-
-// A purchase is finished when its own record is not open (isOpen) and, with a final status, no wallet request for its Agreement is still in doubt.
-const PURCHASES = `SELECT o.id, o.status, o.terms, o.state,
-  COALESCE(json_type(o.state, '$.protocol.walletAnchorReceipt') = 'object', 0) OR COALESCE(json_type(o.state, '$.protocol.agreement') = 'object', 0) AS recorded,
-  COALESCE(json_extract(o.state, '$.protocol.walletAnchorClaimed'), 0) <> 0
-    OR EXISTS (SELECT 1 FROM operation_events WHERE operation_id = o.id AND type = 'protocol_wallet_anchor_claimed') AS claimed,
-  EXISTS (SELECT 1 FROM operation_events WHERE operation_id = o.id AND type = 'protocol_wallet_anchor_intent') AS planned,
-  EXISTS (SELECT 1 FROM agreement_create_deliveries WHERE operation_id = o.id) AS requested
-  FROM operations o WHERE o.kind = 'purchase'`;
-
 // Whether a fetched request can never be included any more: its last mark names the whole proof, which portal/agreement-create-delivery.mjs
 // asks for too. The caller has checked the request and its events. A request that names no transaction has no such proof.
 function isSpent(db, { delivery_id: id, request_bytes: bytes }) {
@@ -550,36 +524,30 @@ function isSpent(db, { delivery_id: id, request_bytes: bytes }) {
   return mark?.state === 'retired' && isRecord(content) && spentProofMatches(mark.proofs, content);
 }
 
-// A claim that was saved without its request, and a record that the service's own reader does not accept, are in doubt.
-function isFinished(db, { id, recorded, claimed, planned, requested, ...purchase }) {
-  if (isOpen(purchase)) return false;
-  if (purchase.status === 'settled_verified') return true;
-  if (claimed && !requested) return false;
-  if (recorded || !(planned || requested)) return true;
+export function isRequestFinished(db, id) {
   const { lane, delivery } = relayRecord(db, id, 'create', { spent: request => isSpent(db, request) });
   if (lane === 'unknown' || relayRecord(db, id, 'pay').lane !== 'unsigned') return false;
   return delivery?.state !== 'claimed' || isSpent(db, delivery);
 }
 
-// How many unfinished purchases an earlier version's file holds, or null when it cannot be read. It only reads: the view, which gives
-// the grants of version 4 the two columns that the reader expects, belongs to this connection alone.
-function countUnfinished(db) {
+// The IDs of the unfinished purchases in an earlier version's file, or null when it cannot be read.
+function unfinishedIn(db) {
   try {
-    if (!db.prepare('SELECT 1 FROM operations LIMIT 1').get()) return 0;
+    if (!db.prepare('SELECT 1 FROM operations LIMIT 1').get()) return [];
     // A file from before the delivery tables holds no request, so only the purchase's own record can say that a wallet claimed one.
     if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'agreement_create_deliveries'").get()) {
-      return db.prepare("SELECT status, terms, state FROM operations WHERE kind = 'purchase'").all()
-        .filter(purchase => isOpen(purchase) || JSON.parse(purchase.state).protocol?.walletAnchorClaimed).length;
+      return db.prepare(`SELECT id, status, terms, state, ${sentCondition(db)} AS sent FROM operations o WHERE kind = 'purchase'`).all()
+        .filter(purchase => isOpen(purchase) || JSON.parse(purchase.state).protocol?.walletAnchorClaimed || (purchase.sent && purchase.status !== 'settled_verified'))
+        .map(({ id }) => id);
     }
-    db.exec('CREATE TEMP VIEW signed_relay_grants AS SELECT *, NULL AS given_back_at, NULL AS lease_ended_at FROM main.signed_relay_grants');
-    return db.prepare(PURCHASES).all().filter(purchase => !isFinished(db, purchase)).length;
+    return earlierPurchases(db).all().filter(purchase => !isFinished(purchase, id => isRequestFinished(db, id))).map(({ id }) => id);
   } catch { return null; }
 }
 
 // Reads an existing file through a read-only connection: closing a read-write one checkpoints a crashed
 // WAL file into the database, so a refused file's bytes must never meet one. Returns the number of schema
 // objects, the stored version (null when there is no version row), for a stored current version the first
-// schema difference and for an earlier one its number of unfinished purchases. Throws an error carrying the cause
+// schema difference and for an earlier one the IDs of its unfinished purchases. Throws an error carrying the cause
 // when the file cannot be read.
 function readState(path) {
   let db;
@@ -599,7 +567,7 @@ function readState(path) {
     const legacy = isCurrentVersion(version) && !db.prepare("SELECT 1 FROM meta WHERE key='signed_relay_keys'").get();
     const difference = isCurrentVersion(version) ? inspectRules(db, !legacy) : null;
     const needsIndex = isCurrentVersion(version) && !db.prepare("SELECT 1 FROM sqlite_master WHERE name='operations_pending_delivery'").get();
-    return { objects, version, difference, legacy: legacy || needsIndex, unfinished: isEarlierVersion(version) ? countUnfinished(db) : null };
+    return { objects, version, difference, legacy: legacy || needsIndex, unfinished: isEarlierVersion(version) ? unfinishedIn(db) : null };
   } catch (error) {
     throw new Error(`cannot read the state database ${path}: ${error.message}. Nothing in the file was changed. It may hold an unfinished purchase. ${keepAll()}`, { cause: error });
   } finally {
@@ -711,12 +679,21 @@ function prepareFile(path) {
  * file is read through a read-only connection first and opened only if its stored version text is exactly "5" and
  * its schema (SQL text, columns, indexes, PRAGMA user_version and application_id) equals the one a new file gets;
  * permissions are set before inspection. Only the shared index of an existing WAL may change on refusal.
- * Throws an error with code `unsupported_state_schema_version` for another version (no migration), whose message says whether an
- * earlier version's file holds an unfinished purchase and what to do, an error with
+ * An earlier version's file without an unfinished purchase is set aside under another name, never deleted, and a new one is created.
+ * Throws an error with code `unsupported_state_schema_version` for any other file of another version (no migration), whose message
+ * names the unfinished purchases of an earlier version's file and says what to do, an error with
  * code `purchase_state_schema_mismatch` for a schema that differs, and an error carrying the cause when the
  * file cannot be read.
  */
 export function openDatabase(path) {
+  let db;
+  // After an older file was set aside, the next round starts the new one.
+  do db = openOrSetAside(path); while (!db);
+  return db;
+}
+
+// Opens the file, or sets an older one aside and returns null.
+function openOrSetAside(path) {
   if (path !== IN_MEMORY) path = prepareFile(path);
   let state = path === IN_MEMORY || statSync(path).size === 0 ? null : readState(path);
   if (!state || state.objects === 0) {
@@ -725,7 +702,13 @@ export function openDatabase(path) {
     state = readState(path);
   }
   if (state.version === null) throw new PurchaseStateSchemaError('the schema has no version row');
-  if (!isCurrentVersion(state.version)) throw new UnsupportedStateSchemaVersionError(state.version, state.unfinished);
+  if (!isCurrentVersion(state.version)) {
+    const { kept, unfinished } = state.unfinished?.length === 0 ? setAside(path, state.version, unfinishedIn) : state;
+    if (!kept) throw new UnsupportedStateSchemaVersionError(state.version, unfinished);
+    process.stderr.write(`The app database of version ${state.version} held no unfinished purchase. The old file is kept under its new name ${JSON.stringify(kept)}, and a new database was started. ` +
+      "Accounts, wallet links and saved one-time keys start anew. The wallet's own record of payments (wallet-journal.sqlite) stays in use.\n");
+    return null;
+  }
   if (state.difference) throw new PurchaseStateSchemaError(state.difference);
   // Extend only an exact previous schema. Recheck under the write lock in case another opener got there first.
   if (state.legacy) return connect(path, db => {
