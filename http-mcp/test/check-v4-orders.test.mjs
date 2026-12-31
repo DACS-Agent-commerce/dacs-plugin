@@ -12,7 +12,7 @@ const command = fileURLToPath(new URL('../bin/dacs-check-v4-orders.mjs', import.
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/purchase-store.json', import.meta.url), 'utf8'));
 
 function store(t, edit) {
-  const dir = mkdtempSync(join(tmpdir(), 'check-orders-')), path = join(dir, 'private #1?.sqlite');
+  const dir = mkdtempSync(join(tmpdir(), 'check-orders-')), path = join(dir, 'private #a?.sqlite');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const bytes = inflateSync(Buffer.from(fixture.deflate.join(''), 'base64'));
   // Keep the original WAL-mode file for the direct check. Build editable fixtures in
