@@ -25,7 +25,8 @@ const { createRateLimiter } = await import('../src/util/rate-limit.mjs');
 const { prepareSwitchOnOwner, tp1EndpointFromConfig } = await import('../src/sdk/switch-on.mjs');
 const { createWalletRpcRouter } = await import('../src/portal/wallet-rpc.mjs');
 const { TP1_AUTHORITY_MAX_AGE_MS, TP1_AUTHORITY_PATH, createTp1AuthorityRouter, createTp1ProcessReader, tp1ProfileAnswer } = await import('../src/portal/tp1-authority.mjs');
-const { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { RECORDED_RPC_ORIGIN, startEnabledRpcFixture } = await import('./helpers/enabled-rpc.mjs');
 const { PUBLIC_ORIGIN, openHeldTransport, startRelay, testClock } = await import('./helpers/relay-world.mjs');
 
 const { network, chainIdentity, pinVersion } = TP1_APPROVED_IDENTITY_RECORD;
@@ -34,12 +35,12 @@ const PROFILE_PATH = '/portal/api/embedded-wallet/profile';
 const NOW_MS = 1_800_000_000_000;
 const logger = createLogger({ level: 'error', sink: () => {} });
 
-/** The real loadConfig result for testnet-tp1 over NODE_ORIGIN, with `publicOrigin` as the public origin. */
-function tp1Config(t, publicOrigin = 'https://plugin.example') {
+/** The real loadConfig result for testnet-tp1 over the node at `rpcUrl`, with `publicOrigin` as the public origin. */
+function tp1Config(t, publicOrigin = 'https://plugin.example', rpcUrl = NODE_ORIGIN) {
   const dataDir = mkdtempSync(join(tmpdir(), 'tp1-authority-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   return loadConfig({ DACS_PUBLIC_ORIGIN: publicOrigin, DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: dataDir,
-    DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY,
+    DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: rpcUrl, DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY,
     DACS_EMBEDDED_WALLET_WRITES: 'testnet-tp1' }, { recorderNamespace });
 }
 
@@ -229,6 +230,7 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
     assert.equal(observed.length, 1, 'one observer for the process');
     assert.equal(observed[0].owner, built.services.switchOn.owner);
     assert.equal(observed[0].owner, owners[0].owner);
+    assert.equal(observed[0].reviewedNodeReplies, true, 'the known testnet replies are accepted');
     assert.deepEqual([owners[0].options.endpoint, owners[0].options.transportAuthority], [`${NODE_ORIGIN}/`, config.tp1TransportAuthority]);
     const origin = await serve(t, built.app);
     const host = { headers: { host: '127.0.0.1:9' } };
@@ -241,9 +243,53 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
     assert.deepEqual([...new Set(origins)], [NODE_ORIGIN], 'no seller request');
     assert.deepEqual([...new Set(node.reads)], ['getBlockByNumber'], 'only block reads');
 
+    node.chainIdentity = FIXTURE_CHAIN;
+    const another = await getJson(`${origin}${TP1_AUTHORITY_PATH}`, host);
+    assert.deepEqual([another.status, another.body], [409, { error: 'tp1_identity_unapproved' }]);
+
     node.mode = 'unreachable';
     const failed = await getJson(`${origin}${TP1_AUTHORITY_PATH}`, host);
     assert.deepEqual([failed.status, failed.body], [409, { error: 'tp1_authority_failed' }]);
+  });
+
+  await t.test('the switch-on app answers the authority from the recorded testnet replies, whose block zero is an error', async (t) => {
+    const config = tp1Config(t, 'http://127.0.0.1:9', `${RECORDED_RPC_ORIGIN}/`);
+    // Each reply is the recorded body, unchanged. The app builds the installed client's own observer.
+    const { fetchImpl, trace, markPhase } = startEnabledRpcFixture({ record: TP1_APPROVED_IDENTITY_RECORD });
+    const preparedOwner = prepareSwitchOnOwner({ config, fetchImpl });
+    const built = await createApp({ config, preparedOwner, recorderNamespace, fetchImpl, logger });
+    t.after(() => built.close());
+    const origin = await serve(t, built.app);
+    markPhase('route');
+    const answer = await getJson(`${origin}${TP1_AUTHORITY_PATH}`, { headers: { host: '127.0.0.1:9' } });
+    assert.equal(answer.status, 200, answer.text);
+    assert.deepEqual([answer.body.recordDigest, answer.body.chainIdentity], [TP1_IDENTITY_RECORD_DIGEST, chainIdentity]);
+    assert.deepEqual(trace.filter(({ phase }) => phase === 'route').map(({ blockNumber }) => blockNumber), [0, '0', 1, 2]);
+  });
+
+  await t.test('after a bound start, recorded replies with another block one or another block two are refused', async (t) => {
+    const config = tp1Config(t, 'http://127.0.0.1:9', `${RECORDED_RPC_ORIGIN}/`), other = 'c'.repeat(64);
+    const recorded = startEnabledRpcFixture({ record: TP1_APPROVED_IDENTITY_RECORD });
+    const changes = new Map();
+    const fetchImpl = async (input, init) => {
+      const response = await recorded.fetchImpl(input, init), change = changes.get(JSON.parse(init.body).params[0].data?.blockNumber);
+      if (!change) return response;
+      const reply = await response.json();
+      change(reply.response);
+      return Response.json(reply);
+    };
+    const built = await createApp({ config, preparedOwner: prepareSwitchOnOwner({ config, fetchImpl }), recorderNamespace, fetchImpl, logger });
+    t.after(() => built.close());
+    const url = `${await serve(t, built.app)}${TP1_AUTHORITY_PATH}`, host = { headers: { host: '127.0.0.1:9' } };
+    // The first and last rows show that the refusals come from the changed member alone.
+    for (const [number, change, status] of [[1, () => {}, 200], [1, (block) => { block.content.previousHash = other; }, 409], [2, (block) => { block.hash = other; }, 409], [2, () => {}, 200]]) {
+      changes.clear();
+      changes.set(number, change);
+      const answer = await getJson(url, host);
+      assert.equal(answer.status, status, `block ${number}: ${answer.text}`);
+      // The client reports a block it refuses as a failed read, so the route's code is the general one.
+      if (status === 409) assert.deepEqual(answer.body, { error: 'tp1_authority_failed' });
+    }
   });
 
   await t.test('a refused start releases the prepared connection and builds no observer', async (t) => {
