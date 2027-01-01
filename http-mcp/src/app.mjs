@@ -421,7 +421,7 @@ async function assembleApp(options, cleanup) {
   // The testnet pin's authority reading: one observer and reader for the process, over the composition's one node
   // connection, which the composition alone closes. Without a connection the route is absent and the wallet refuses.
   if (sdk?.owner && config.embeddedWallet.writes === 'testnet-tp1') {
-    const readAuthority = createTp1ProcessReader({ observer: nodeObserverFactory({ owner: sdk.owner, clock: { now } }), record: TP1_APPROVED_IDENTITY_RECORD,
+    const readAuthority = createTp1ProcessReader({ observer: nodeObserverFactory({ owner: sdk.owner, clock: { now }, reviewedNodeReplies: true }), record: TP1_APPROVED_IDENTITY_RECORD,
       recordDigest: TP1_IDENTITY_RECORD_DIGEST, now });
     app.use(createTp1AuthorityRouter({ config, readAuthority, limiter: createRateLimiter({ limit: TP1_AUTHORITY_READS_PER_MINUTE, windowMs: 60_000, now }), logger,
       maxAgeMs: TP1_AUTHORITY_MAX_AGE_MS, now }));
